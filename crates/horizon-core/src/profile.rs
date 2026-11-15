@@ -33,6 +33,11 @@ impl GameProfile {
         }
     }
 
+    /// Folder under `.local/horizon-client` for this profile. The pin stays `26.3`.
+    pub fn resources_name(self) -> &'static str {
+        self.name()
+    }
+
     pub fn protocol(self) -> i32 {
         match self {
             Self::Pinned => version::PROTOCOL_VERSION,
@@ -74,6 +79,8 @@ mod tests {
         assert_eq!(GameProfile::parse(Some("26.3")).protocol(), 777);
         assert_eq!(GameProfile::parse(Some("1.21.11")).protocol(), 774);
         assert_eq!(GameProfile::parse(Some("1.21.11")).data_version(), 4671);
+        assert_eq!(GameProfile::Pinned.resources_name(), "26.3");
+        assert_eq!(GameProfile::V1_21_11.resources_name(), "1.21.11");
         assert!(!GameProfile::V1_21_11.uses_adapter());
         assert_eq!(version::PROTOCOL_VERSION, 777);
         assert_eq!(GameProfile::Pinned.wire_protocol(Some(777)), 777);
