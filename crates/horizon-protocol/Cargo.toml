@@ -42,5 +42,9 @@ path = "examples/v1_21_11_login.rs"
 name = "v1_21_11_chunks"
 path = "examples/v1_21_11_chunks.rs"
 
+[[example]]
+name = "v1_21_11_world"
+path = "examples/v1_21_11_world.rs"
+
 [lints]
 workspace = true

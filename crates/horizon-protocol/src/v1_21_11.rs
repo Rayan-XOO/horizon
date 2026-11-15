@@ -95,18 +95,18 @@ pub fn hold_play(host: &str, port: u16, name: &str, hold: Duration) -> Result<Ho
     let info = client_information_play();
     c.send(&info.body)?;
     packets.push(info.recorded);
-    let loaded = player_loaded();
-    c.send(&loaded.body)?;
-    packets.push(loaded.recorded);
     let mut keep_alives = 0;
     let mut pings = 0;
     let mut place: Option<[f64; 3]> = None;
+    let mut loaded = false;
+    let mut dead = false;
     let mut moved = Instant::now();
     let end = Instant::now() + hold;
     while Instant::now() < end {
         if let Some(at) = place
             && moved.elapsed() >= Duration::from_secs(1)
         {
+            send_tick(&mut c, &mut packets)?;
             let sent = move_player(at);
             c.send(&sent.body)?;
             packets.push(sent.recorded);
@@ -118,6 +118,7 @@ pub fn hold_play(host: &str, port: u16, name: &str, hold: Duration) -> Result<Ho
                 if let Some(at) = place
                     && moved.elapsed() >= Duration::from_secs(1)
                 {
+                    send_tick(&mut c, &mut packets)?;
                     let sent = move_player(at);
                     c.send(&sent.body)?;
                     packets.push(sent.recorded);
@@ -146,6 +147,28 @@ pub fn hold_play(host: &str, port: u16, name: &str, hold: Duration) -> Result<Ho
             name: packet_name.clone(),
             payload: payload.clone(),
         });
+        if id == ids::play::clientbound::SET_HEALTH {
+            let mut health_reader = Reader::new(&payload);
+            if let Ok(health) = health_reader.f32() {
+                if health <= 0.0 && !dead {
+                    dead = true;
+                    place = None;
+                    let mut body = Writer::new();
+                    body.varint(0);
+                    let cmd = sent(
+                        ids::play::serverbound::CLIENT_COMMAND,
+                        "client_command",
+                        &body.data,
+                        false,
+                        false,
+                    );
+                    c.send(&cmd.body)?;
+                    packets.push(cmd.recorded);
+                } else if health > 0.0 {
+                    dead = false;
+                }
+            }
+        }
         if id == ids::play::clientbound::DISCONNECT {
             return Err(Error::new(format!(
                 "server disconnect packet after {} packets, last_rx={packet_name} ({} bytes)",
@@ -159,6 +182,13 @@ pub fn hold_play(host: &str, port: u16, name: &str, hold: Duration) -> Result<Ho
             }
             c.send(&sent.body)?;
             packets.push(sent.recorded);
+            if sent.place.is_some() && !loaded {
+                send_tick(&mut c, &mut packets)?;
+                let done = player_loaded();
+                c.send(&done.body)?;
+                packets.push(done.recorded);
+                loaded = true;
+            }
             if sent.keep_alive {
                 keep_alives += 1;
             }
@@ -168,8 +198,16 @@ pub fn hold_play(host: &str, port: u16, name: &str, hold: Duration) -> Result<Ho
         }
     }
     if keep_alives == 0 {
+        let chunks = packets
+            .iter()
+            .filter(|p| p.name == "level_chunk_with_light")
+            .count();
+        let batch = packets
+            .iter()
+            .filter(|p| p.name == "chunk_batch_start")
+            .count();
         return Err(Error::new(format!(
-            "client closed after hold with no play keep_alive in {}s ({} packets)",
+            "client closed after hold with no play keep_alive in {}s ({} packets, chunks={chunks}, batch={batch})",
             hold.as_secs(),
             packets.len()
         )));
@@ -349,6 +387,63 @@ pub fn registry_counts(text: &str) -> Result<(usize, usize, usize, usize)> {
     ))
 }
 
+/// Reads the data-generator report directory (registries, blocks, items).
+/// The 26.3 pin and its resource folder are not used.
+pub fn load_reports(dir: &std::path::Path) -> Result<(usize, usize, usize, usize, i32)> {
+    let registries = std::fs::read_to_string(dir.join("registries.json"))
+        .map_err(|e| Error::new(format!("registries.json: {e}")))?;
+    let (registries, blocks, items, entities) = registry_counts(&registries)?;
+    let blocks_file = std::fs::read_to_string(dir.join("blocks.json"))
+        .map_err(|e| Error::new(format!("blocks.json: {e}")))?;
+    let blocks_json: serde_json::Value = serde_json::from_str(&blocks_file)
+        .map_err(|e| Error::new(format!("blocks.json: {e}")))?;
+    let mut states = 0i32;
+    for block in blocks_json.as_object().ok_or_else(|| Error::new("blocks.json"))?.values() {
+        states += block["states"].as_array().map(|a| a.len()).unwrap_or(0) as i32;
+    }
+    let items_file = std::fs::read_to_string(dir.join("items.json"))
+        .map_err(|e| Error::new(format!("items.json: {e}")))?;
+    let items_json: serde_json::Value = serde_json::from_str(&items_file)
+        .map_err(|e| Error::new(format!("items.json: {e}")))?;
+    let item_names = items_json.as_object().map(|o| o.len()).unwrap_or(0);
+    if item_names != items {
+        return Err(Error::new(format!(
+            "items.json has {item_names} names, registries has {items}"
+        )));
+    }
+    Ok((registries, blocks, items, entities, states))
+}
+
+/// Grayscale PPM of WORLD_SURFACE (heightmap type 1) for the columns.
+pub fn surface_ppm(columns: &[ChunkColumn]) -> Vec<u8> {
+    if columns.is_empty() {
+        return b"P5\n1 1\n255\n\0".to_vec();
+    }
+    let min_x = columns.iter().map(|c| c.x).min().unwrap();
+    let max_x = columns.iter().map(|c| c.x).max().unwrap();
+    let min_z = columns.iter().map(|c| c.z).min().unwrap();
+    let max_z = columns.iter().map(|c| c.z).max().unwrap();
+    let width = ((max_x - min_x + 1) * 16) as usize;
+    let height = ((max_z - min_z + 1) * 16) as usize;
+    let mut pixels = vec![0u8; width * height];
+    for column in columns {
+        let Some((_, map)) = column.heightmaps.iter().find(|(id, _)| *id == 1) else {
+            continue;
+        };
+        for z in 0..16 {
+            for x in 0..16 {
+                let y = heightmap_at(map, x, z);
+                let px = ((column.x - min_x) as usize) * 16 + x;
+                let pz = ((column.z - min_z) as usize) * 16 + z;
+                pixels[pz * width + px] = y.min(255) as u8;
+            }
+        }
+    }
+    let mut out = format!("P5\n{width} {height}\n255\n").into_bytes();
+    out.extend(pixels);
+    out
+}
+
 pub fn read_chunk(payload: &[u8]) -> Result<ChunkColumn> {
     let mut r = Reader::new(payload);
     let x = r.i32()?;
@@ -449,6 +544,19 @@ fn client_information_play() -> Sent {
         false,
         false,
     )
+}
+
+fn send_tick(c: &mut Connection, packets: &mut Vec<WirePacket>) -> Result<()> {
+    let tick = sent(
+        ids::play::serverbound::CLIENT_TICK_END,
+        "client_tick_end",
+        &[],
+        false,
+        false,
+    );
+    c.send(&tick.body)?;
+    packets.push(tick.recorded);
+    Ok(())
 }
 
 fn player_loaded() -> Sent {
@@ -871,6 +979,20 @@ mod tests {
         let (registries, blocks, items, entities) = registry_counts(&text).unwrap();
         println!("registries:{registries} blocks:{blocks} items:{items} entities:{entities}");
         assert_eq!((blocks, items, entities), (1166, 1505, 157));
+    }
+
+    #[test]
+    fn report_directory_loads_without_touching_the_pin() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/1.21.11-datagen/server-reports/reports");
+        if !path.join("registries.json").exists() {
+            eprintln!("skip: {} missing", path.display());
+            return;
+        }
+        let (registries, blocks, items, entities, states) = load_reports(&path).unwrap();
+        println!("reports registries:{registries} blocks:{blocks} items:{items} entities:{entities} states:{states}");
+        assert_eq!(horizon_core::version::PROTOCOL_VERSION, 777);
+        assert_eq!(states, 29671);
     }
 
     fn hex_bytes(text: &str) -> Vec<u8> {
