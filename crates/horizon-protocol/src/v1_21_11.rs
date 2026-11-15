@@ -319,6 +319,35 @@ fn read_light_layers(r: &mut Reader) -> Result<Vec<Vec<u8>>> {
         .collect()
 }
 
+/// Counts from a data-generator `registries.json`. Ids must be `0..len`.
+pub fn registry_counts(text: &str) -> Result<(usize, usize, usize, usize)> {
+    let root: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| Error::new(format!("registries.json: {e}")))?;
+    let registries = root.as_object().ok_or_else(|| Error::new("registries.json is not an object"))?;
+    let count = |name: &str| -> Result<usize> {
+        let entries = registries
+            .get(name)
+            .and_then(|v| v.get("entries"))
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| Error::new(format!("{name} has no entries")))?;
+        let mut ids: Vec<i64> = entries
+            .values()
+            .map(|v| v.get("protocol_id").and_then(|id| id.as_i64()).unwrap_or(-1))
+            .collect();
+        ids.sort_unstable();
+        if ids != (0..ids.len() as i64).collect::<Vec<_>>() {
+            return Err(Error::new(format!("{name} protocol ids are not 0..len")));
+        }
+        Ok(ids.len())
+    };
+    Ok((
+        registries.len(),
+        count("minecraft:block")?,
+        count("minecraft:item")?,
+        count("minecraft:entity_type")?,
+    ))
+}
+
 pub fn read_chunk(payload: &[u8]) -> Result<ChunkColumn> {
     let mut r = Reader::new(payload);
     let x = r.i32()?;
@@ -682,6 +711,20 @@ mod tests {
         );
         assert_eq!(failed, 0);
         assert!(chunks > 0);
+    }
+
+    #[test]
+    fn generator_registries_are_contiguous() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/1.21.11-datagen/server-reports/reports/registries.json");
+        if !path.exists() {
+            eprintln!("skip: {} missing", path.display());
+            return;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (registries, blocks, items, entities) = registry_counts(&text).unwrap();
+        println!("registries:{registries} blocks:{blocks} items:{items} entities:{entities}");
+        assert_eq!((blocks, items, entities), (1166, 1505, 157));
     }
 
     fn hex_bytes(text: &str) -> Vec<u8> {
