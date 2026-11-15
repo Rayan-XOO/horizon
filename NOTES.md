@@ -65,6 +65,13 @@ Play ping за эти 20 с сервер не прислал. Обработчи
 `Horizon joined the game`
 через 20 с `Horizon lost connection: Disconnected` (наш выход, не кик по таймауту).
 
+Обрыв на 20 с закрывал клиент: в записи нет пакета `disconnect`, сервер пишет
+`Disconnected`, не причину кика. Пятиминутный прогон (310 с):
+`Horizon[/127.0.0.1:16847] logged in` в 12:38:22, `lost connection: Disconnected`
+в 12:43:32. Клиент: `keep_alives:20`, `close: client closed after hold`.
+Keep-alive: 20 входящих id 43 и 20 ответов id 27 с тем же payload.
+Play ping за прогон не пришёл, pong не отправлялся.
+
 ## 4. Архитектура — ждёт подтверждения
 
 Предложен подход (б), см. `STAGE0.md`. Код клиента не начат.

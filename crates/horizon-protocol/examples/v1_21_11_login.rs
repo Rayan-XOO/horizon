@@ -21,6 +21,7 @@ fn main() {
                 hold.keep_alives,
                 hold.pings
             );
+            println!("close: {}", hold.close);
             if let Some(dir) = dir {
                 if let Err(err) = write_capture(&dir, &hold.packets) {
                     eprintln!("capture failed: {err}");

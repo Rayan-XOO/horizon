@@ -11,7 +11,7 @@ use crate::{
     crypto::offline_uuid,
     packets::{
         configuration::{self, ClientInformation},
-        handshake,
+        handshake, play,
         login::{self, GameProfile},
     },
     v1_21_11_ids as ids,
@@ -64,6 +64,9 @@ pub struct Hold {
     pub packets: Vec<WirePacket>,
     pub keep_alives: u32,
     pub pings: u32,
+    pub close: String,
+    pub last_rx: String,
+    pub last_tx: String,
 }
 
 /// Join, then stay in play for `hold`, answering keep-alive and ping by
@@ -89,14 +92,50 @@ pub fn hold_play(host: &str, port: u16, name: &str, hold: Duration) -> Result<Ho
     configure(&mut c)?;
     c.reader.set_read_timeout(Some(Duration::from_secs(1)))?;
     let mut packets = Vec::new();
+    let info = client_information_play();
+    c.send(&info.body)?;
+    packets.push(info.recorded);
+    let loaded = player_loaded();
+    c.send(&loaded.body)?;
+    packets.push(loaded.recorded);
     let mut keep_alives = 0;
     let mut pings = 0;
+    let mut place: Option<[f64; 3]> = None;
+    let mut moved = Instant::now();
     let end = Instant::now() + hold;
     while Instant::now() < end {
+        if let Some(at) = place
+            && moved.elapsed() >= Duration::from_secs(1)
+        {
+            let sent = move_player(at);
+            c.send(&sent.body)?;
+            packets.push(sent.recorded);
+            moved = Instant::now();
+        }
         let (id, payload) = match c.recv() {
             Ok(packet) => packet,
-            Err(err) if err.is_timed_out() => continue,
-            Err(err) => return Err(err),
+            Err(err) if err.is_timed_out() => {
+                if let Some(at) = place
+                    && moved.elapsed() >= Duration::from_secs(1)
+                {
+                    let sent = move_player(at);
+                    c.send(&sent.body)?;
+                    packets.push(sent.recorded);
+                    moved = Instant::now();
+                }
+                continue;
+            }
+            Err(err) => {
+                return Err(Error::new(format!(
+                    "client read error: {err}; last_rx={}",
+                    packets
+                        .iter()
+                        .rev()
+                        .find(|p| p.direction == "clientbound")
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("none")
+                )));
+            }
         };
         let packet_name = ids::name(State::Play, Direction::Clientbound, id)
             .unwrap_or("unknown")
@@ -104,51 +143,68 @@ pub fn hold_play(host: &str, port: u16, name: &str, hold: Duration) -> Result<Ho
         packets.push(WirePacket {
             direction: "clientbound",
             id,
-            name: packet_name,
+            name: packet_name.clone(),
             payload: payload.clone(),
         });
         if id == ids::play::clientbound::DISCONNECT {
             return Err(Error::new(format!(
-                "play disconnect after {} packets ({} bytes)",
+                "server disconnect packet after {} packets, last_rx={packet_name} ({} bytes)",
                 packets.len(),
                 payload.len()
             )));
         }
-        if id == ids::play::clientbound::KEEP_ALIVE {
-            let reply = echo(ids::play::serverbound::KEEP_ALIVE, &payload);
-            c.send(&reply)?;
-            packets.push(WirePacket {
-                direction: "serverbound",
-                id: ids::play::serverbound::KEEP_ALIVE,
-                name: "keep_alive".into(),
-                payload,
-            });
-            keep_alives += 1;
-        } else if id == ids::play::clientbound::PING {
-            let reply = echo(ids::play::serverbound::PONG, &payload);
-            c.send(&reply)?;
-            packets.push(WirePacket {
-                direction: "serverbound",
-                id: ids::play::serverbound::PONG,
-                name: "pong".into(),
-                payload,
-            });
-            pings += 1;
+        if let Some(sent) = reply_play(id, &payload)? {
+            if let Some(at) = sent.place {
+                place = Some(at);
+            }
+            c.send(&sent.body)?;
+            packets.push(sent.recorded);
+            if sent.keep_alive {
+                keep_alives += 1;
+            }
+            if sent.ping {
+                pings += 1;
+            }
         }
     }
     if keep_alives == 0 {
         return Err(Error::new(format!(
-            "no play keep_alive in {}s ({} packets)",
+            "client closed after hold with no play keep_alive in {}s ({} packets)",
             hold.as_secs(),
             packets.len()
         )));
     }
+    let last_rx = packets
+        .iter()
+        .rev()
+        .find(|p| p.direction == "clientbound")
+        .map(|p| format!("{}:{}", p.name, p.id))
+        .unwrap_or_else(|| "none".into());
+    let last_tx = packets
+        .iter()
+        .rev()
+        .find(|p| p.direction == "serverbound")
+        .map(|p| format!("{}:{}", p.name, p.id))
+        .unwrap_or_else(|| "none".into());
     Ok(Hold {
         player: profile.name,
+        close: format!(
+            "client closed after hold; last_rx={last_rx} last_tx={last_tx} keep_alives={keep_alives}"
+        ),
+        last_rx,
+        last_tx,
         packets,
         keep_alives,
         pings,
     })
+}
+
+struct Sent {
+    body: Vec<u8>,
+    recorded: WirePacket,
+    keep_alive: bool,
+    ping: bool,
+    place: Option<[f64; 3]>,
 }
 
 fn echo(id: i32, payload: &[u8]) -> Vec<u8> {
@@ -156,6 +212,119 @@ fn echo(id: i32, payload: &[u8]) -> Vec<u8> {
     w.varint(id);
     w.bytes(payload);
     w.data
+}
+
+fn sent(id: i32, name: &str, payload: &[u8], keep_alive: bool, ping: bool) -> Sent {
+    Sent {
+        body: echo(id, payload),
+        recorded: WirePacket {
+            direction: "serverbound",
+            id,
+            name: name.into(),
+            payload: payload.to_vec(),
+        },
+        keep_alive,
+        ping,
+        place: None,
+    }
+}
+
+/// Captured `player_position` bytes parse as the pinned layout with nothing left over.
+pub fn read_player_position(payload: &[u8]) -> Result<play::PlayerPosition> {
+    let mut r = Reader::new(payload);
+    let packet = play::PlayerPosition::read(&mut r)?;
+    if r.remaining() != 0 {
+        return Err(Error::new(format!(
+            "player_position has {} extra bytes",
+            r.remaining()
+        )));
+    }
+    Ok(packet)
+}
+
+fn reply_play(id: i32, payload: &[u8]) -> Result<Option<Sent>> {
+    if id == ids::play::clientbound::KEEP_ALIVE {
+        return Ok(Some(sent(
+            ids::play::serverbound::KEEP_ALIVE,
+            "keep_alive",
+            payload,
+            true,
+            false,
+        )));
+    }
+    if id == ids::play::clientbound::PING {
+        return Ok(Some(sent(
+            ids::play::serverbound::PONG,
+            "pong",
+            payload,
+            false,
+            true,
+        )));
+    }
+    if id == ids::play::clientbound::CHUNK_BATCH_FINISHED {
+        let mut body = Writer::new();
+        body.f32(64.0);
+        return Ok(Some(sent(
+            ids::play::serverbound::CHUNK_BATCH_RECEIVED,
+            "chunk_batch_received",
+            &body.data,
+            false,
+            false,
+        )));
+    }
+    if id == ids::play::clientbound::PLAYER_POSITION {
+        let position = read_player_position(payload)?;
+        let mut body = Writer::new();
+        // Pre-26.3 accept_teleportation is the teleport id alone (adapter client_session).
+        body.varint(position.teleport);
+        let mut reply = sent(
+            ids::play::serverbound::ACCEPT_TELEPORTATION,
+            "accept_teleportation",
+            &body.data,
+            false,
+            false,
+        );
+        reply.place = Some(position.position);
+        return Ok(Some(reply));
+    }
+    Ok(None)
+}
+
+fn client_information_play() -> Sent {
+    let mut body = Writer::new();
+    ClientInformation::write(&ClientInformation::new(8), &mut body);
+    sent(
+        ids::play::serverbound::CLIENT_INFORMATION,
+        "client_information",
+        &body.data,
+        false,
+        false,
+    )
+}
+
+fn player_loaded() -> Sent {
+    sent(
+        ids::play::serverbound::PLAYER_LOADED,
+        "player_loaded",
+        &[],
+        false,
+        false,
+    )
+}
+
+fn move_player(at: [f64; 3]) -> Sent {
+    let mut body = Writer::new();
+    body.f64(at[0]);
+    body.f64(at[1]);
+    body.f64(at[2]);
+    body.u8(1);
+    sent(
+        ids::play::serverbound::MOVE_PLAYER_POS,
+        "move_player_pos",
+        &body.data,
+        false,
+        false,
+    )
 }
 
 fn intention(host: &str, port: u16) -> Vec<u8> {
@@ -345,5 +514,20 @@ mod tests {
         assert_eq!(r.varint().unwrap(), 27);
         assert_ne!(27, crate::ids::play::serverbound::KEEP_ALIVE);
         assert_eq!(r.rest(), payload);
+    }
+
+    #[test]
+    fn captured_player_position_parses_with_nothing_left() {
+        let payload = hex("0140120000000000004061200000000000c01a000000000000000000000000000000000000000000000000000000000000000000000000000000000000");
+        let packet = read_player_position(&payload).unwrap();
+        assert_eq!(packet.teleport, 1);
+        assert_eq!(packet.position[1], 137.0);
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
     }
 }
