@@ -502,6 +502,11 @@ mod tests {
         assert_eq!(ServerVersion::V1_21_11.mapped_block_state(0), 0);
         assert_eq!(ServerVersion::V1_21_11.mapped_block_state(40000), 1);
         assert_eq!(ServerVersion::Current.mapped_block_state(1), 0);
+        let ids = ServerVersion::V1_21_11.ids().unwrap();
+        let fallback = (0..29671)
+            .filter(|id| ids.block_state.up(*id).is_none())
+            .count();
+        assert_eq!(fallback, 0);
         assert_eq!(
             ServerVersion::from_protocol(773),
             Some(ServerVersion::V1_21_10)
