@@ -38,5 +38,9 @@ path = "examples/item_wire_probe.rs"
 name = "v1_21_11_login"
 path = "examples/v1_21_11_login.rs"
 
+[[example]]
+name = "v1_21_11_chunks"
+path = "examples/v1_21_11_chunks.rs"
+
 [lints]
 workspace = true

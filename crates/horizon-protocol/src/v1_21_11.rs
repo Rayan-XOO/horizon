@@ -229,7 +229,19 @@ fn sent(id: i32, name: &str, payload: &[u8], keep_alive: bool, ping: bool) -> Se
     }
 }
 
-/// Captured `player_position` bytes parse as the pinned layout with nothing left over.
+/// A network column as 1.21.11 sends it: sections have no fluid count.
+#[derive(Clone, Debug)]
+pub struct ChunkColumn {
+    pub x: i32,
+    pub z: i32,
+    pub sections: Vec<crate::chunk::Section>,
+    pub sky_layers: usize,
+    pub block_layers: usize,
+    pub light_ok: bool,
+    pub light_error: String,
+}
+
+/// `player_position` from the 1.21.11 capture parses as the pinned layout with nothing left over.
 pub fn read_player_position(payload: &[u8]) -> Result<play::PlayerPosition> {
     let mut r = Reader::new(payload);
     let packet = play::PlayerPosition::read(&mut r)?;
@@ -240,6 +252,71 @@ pub fn read_player_position(payload: &[u8]) -> Result<play::PlayerPosition> {
         )));
     }
     Ok(packet)
+}
+
+/// Reads a `level_chunk_with_light` body. Sections are the non-empty count, then
+/// block and biome palettes. 26.1's fluid count is absent (adapter `v1_21_11::chunk`).
+fn read_chunk_buffer(buffer: &[u8]) -> Result<Vec<crate::chunk::Section>> {
+    let mut r = Reader::new(buffer);
+    let mut sections = Vec::new();
+    while r.remaining() > 0 {
+        sections.push(crate::chunk::Section {
+            non_empty: r.i16()?,
+            fluids: 0,
+            states: crate::chunk::Paletted::read(&mut r, crate::chunk::Strategy::Blocks, 0)?,
+            biomes: crate::chunk::Paletted::read(&mut r, crate::chunk::Strategy::Biomes, 0)?,
+        });
+    }
+    Ok(sections)
+}
+
+pub fn debug_chunk(payload: &[u8]) -> String {
+    let mut r = Reader::new(payload);
+    let mut parts = vec![format!("len={}", payload.len())];
+    match (r.i32(), r.i32()) {
+        (Ok(x), Ok(z)) => parts.push(format!("xz={x},{z} left={}", r.remaining())),
+        _ => return parts.join(" "),
+    }
+    match crate::chunk::ChunkData::read(&mut r) {
+        Ok(chunk) => {
+            let sections = read_chunk_buffer(&chunk.buffer);
+            let head: String = r.rest().iter().take(24).map(|b| format!("{b:02x}")).collect();
+            parts.push(format!(
+                "buffer={} entities={} sections={:?} left={} head={head}",
+                chunk.buffer.len(),
+                chunk.block_entities.len(),
+                sections.as_ref().map(|s| s.len()),
+                r.remaining()
+            ));
+        }
+        Err(err) => parts.push(format!("chunk_data_err={err} left={}", r.remaining())),
+    }
+    parts.join(" ")
+}
+
+pub fn read_chunk(payload: &[u8]) -> Result<ChunkColumn> {
+    let mut r = Reader::new(payload);
+    let x = r.i32()?;
+    let z = r.i32()?;
+    let chunk = crate::chunk::ChunkData::read(&mut r)?;
+    let sections = read_chunk_buffer(&chunk.buffer)?;
+    let light_left = r.remaining();
+    let light = crate::chunk::LightData::read(&mut r);
+    let light_ok = light.is_ok() && r.remaining() == 0;
+    let light_error = if light_ok {
+        String::new()
+    } else {
+        format!("{light_left} bytes of light not read by the pinned codec")
+    };
+    Ok(ChunkColumn {
+        x,
+        z,
+        sections,
+        sky_layers: light.as_ref().map(|l| l.sky.len()).unwrap_or(0),
+        block_layers: light.as_ref().map(|l| l.block.len()).unwrap_or(0),
+        light_ok,
+        light_error,
+    })
 }
 
 fn reply_play(id: i32, payload: &[u8]) -> Result<Option<Sent>> {
@@ -522,6 +599,26 @@ mod tests {
         let packet = read_player_position(&payload).unwrap();
         assert_eq!(packet.teleport, 1);
         assert_eq!(packet.position[1], 137.0);
+    }
+
+    #[test]
+    fn a_section_without_a_fluid_count_reads_back() {
+        use crate::chunk::{Paletted, Section, Strategy};
+        let section = Section {
+            non_empty: 4096,
+            fluids: 7,
+            states: Paletted::from_values(&[1; 4096], Strategy::Blocks, 0),
+            biomes: Paletted::from_values(&[0; 64], Strategy::Biomes, 0),
+        };
+        let mut w = Writer::new();
+        w.i16(section.non_empty);
+        section.states.write(&mut w);
+        section.biomes.write(&mut w);
+        let column = read_chunk_buffer(&w.data).unwrap();
+        assert_eq!(column.len(), 1);
+        assert_eq!(column[0].fluids, 0);
+        assert_eq!(column[0].states.get(0), 1);
+        assert_eq!(column[0].biomes.get(3), 0);
     }
 
     fn hex(text: &str) -> Vec<u8> {
