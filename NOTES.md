@@ -40,6 +40,31 @@ Java 21 в системе нет. Есть Java 8 (`1.8.0_503`) и JDK 25
 (`C:\Program Files\Eclipse Adoptium\jdk-25.0.4.101-hotspot`).
 Генераторы на них не запускались.
 
+## 5. Сверка play-id с `--reports --server`
+
+Команда Java 21, вывод только в `.local/1.21.11-datagen`:
+
+`java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports --server --output .local/1.21.11-datagen/server-reports`
+
+`--help` генератора: `--server` значит «включить серверные генераторы», не поднять сервер.
+`packets.json` этого прогона побайтно совпал с прогоном `--reports` без `--server` (18374 байта).
+
+Play-id в `crates/horizon-protocol/src/v1_21_11_ids.rs` против этого `packets.json`:
+clientbound 139/139, serverbound 66/66, расхождений имён и номеров нет.
+
+Вопрос: отчёт даёт только `protocol_id`. Раскладки полей play-пакетов в нём нет.
+Не выводить их из 26.3. Разбор — только по записанному проводу и отдельному тесту.
+
+Прогон 20 с на `127.0.0.1:25566`: `player:Horizon packets:752 keep_alives:1 pings:0`.
+Запись: `.local/1.21.11-capture/play.jsonl` (не в git).
+Keep-alive id 43, 8 байт `0000000003947029`, ответ id 27 с теми же байтами.
+Play ping за эти 20 с сервер не прислал. Обработчик есть, проводом не подтверждён.
+
+`stdout.log`:
+`Horizon[/127.0.0.1:42414] logged in with entity id 370`
+`Horizon joined the game`
+через 20 с `Horizon lost connection: Disconnected` (наш выход, не кик по таймауту).
+
 ## 4. Архитектура — ждёт подтверждения
 
 Предложен подход (б), см. `STAGE0.md`. Код клиента не начат.

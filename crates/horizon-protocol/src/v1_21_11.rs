@@ -2,7 +2,7 @@
 //! ([`crate::v1_21_11_ids`]), not a translation of protocol 777.
 //! Shared codecs are used only where the wire layout is the same.
 //! `login_finished` is the profile alone: 1.21.11 has no session id after it.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{
     Direction, Error, Result, State,
@@ -45,6 +45,117 @@ pub fn join_offline(host: &str, port: u16, name: &str) -> Result<String> {
     let (id, _) = c.recv()?;
     let packet = ids::name(State::Play, Direction::Clientbound, id).unwrap_or("unknown");
     Ok(format!("play:{packet} player:{}", profile.name))
+}
+
+/// One packet as it was on the wire. The payload is not parsed: the packets
+/// report names the id and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WirePacket {
+    pub direction: &'static str,
+    pub id: i32,
+    pub name: String,
+    pub payload: Vec<u8>,
+}
+
+/// How long the play connection stayed, and the packets seen.
+#[derive(Clone, Debug)]
+pub struct Hold {
+    pub player: String,
+    pub packets: Vec<WirePacket>,
+    pub keep_alives: u32,
+    pub pings: u32,
+}
+
+/// Join, then stay in play for `hold`, answering keep-alive and ping by
+/// sending the same payload back under the 1.21.11 serverbound id.
+pub fn hold_play(host: &str, port: u16, name: &str, hold: Duration) -> Result<Hold> {
+    let mut c = Connection::connect(host, port, Duration::from_secs(10))?;
+    c.reader.set_read_timeout(Some(Duration::from_secs(20)))?;
+    c.send(&intention(host, port))?;
+    c.send(&login_hello(name))?;
+    let profile = login(&mut c)?;
+    if profile.name != name {
+        return Err(Error::new(format!(
+            "server named the player {}, expected {name}",
+            profile.name
+        )));
+    }
+    c.send(&login::Serverbound::LoginAcknowledged(crate::packets::Empty).encode())?;
+    c.send(&configuration::Serverbound::CustomPayload(configuration::CustomPayload {
+        channel: "minecraft:brand".into(),
+        data: brand(),
+    }).encode())?;
+    c.send(&configuration::Serverbound::ClientInformation(ClientInformation::new(8)).encode())?;
+    configure(&mut c)?;
+    c.reader.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut packets = Vec::new();
+    let mut keep_alives = 0;
+    let mut pings = 0;
+    let end = Instant::now() + hold;
+    while Instant::now() < end {
+        let (id, payload) = match c.recv() {
+            Ok(packet) => packet,
+            Err(err) if err.is_timed_out() => continue,
+            Err(err) => return Err(err),
+        };
+        let packet_name = ids::name(State::Play, Direction::Clientbound, id)
+            .unwrap_or("unknown")
+            .to_string();
+        packets.push(WirePacket {
+            direction: "clientbound",
+            id,
+            name: packet_name,
+            payload: payload.clone(),
+        });
+        if id == ids::play::clientbound::DISCONNECT {
+            return Err(Error::new(format!(
+                "play disconnect after {} packets ({} bytes)",
+                packets.len(),
+                payload.len()
+            )));
+        }
+        if id == ids::play::clientbound::KEEP_ALIVE {
+            let reply = echo(ids::play::serverbound::KEEP_ALIVE, &payload);
+            c.send(&reply)?;
+            packets.push(WirePacket {
+                direction: "serverbound",
+                id: ids::play::serverbound::KEEP_ALIVE,
+                name: "keep_alive".into(),
+                payload,
+            });
+            keep_alives += 1;
+        } else if id == ids::play::clientbound::PING {
+            let reply = echo(ids::play::serverbound::PONG, &payload);
+            c.send(&reply)?;
+            packets.push(WirePacket {
+                direction: "serverbound",
+                id: ids::play::serverbound::PONG,
+                name: "pong".into(),
+                payload,
+            });
+            pings += 1;
+        }
+    }
+    if keep_alives == 0 {
+        return Err(Error::new(format!(
+            "no play keep_alive in {}s ({} packets)",
+            hold.as_secs(),
+            packets.len()
+        )));
+    }
+    Ok(Hold {
+        player: profile.name,
+        packets,
+        keep_alives,
+        pings,
+    })
+}
+
+fn echo(id: i32, payload: &[u8]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.varint(id);
+    w.bytes(payload);
+    w.data
 }
 
 fn intention(host: &str, port: u16) -> Vec<u8> {
@@ -224,5 +335,15 @@ mod tests {
         assert_eq!(r.varint().unwrap(), ids::handshake::serverbound::INTENTION);
         assert_eq!(r.varint().unwrap(), 774);
         assert_ne!(774, crate::PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn play_keep_alive_reply_uses_the_1_21_11_id_and_the_same_bytes() {
+        let payload = [1, 2, 3, 4, 5, 6, 7, 8];
+        let body = echo(ids::play::serverbound::KEEP_ALIVE, &payload);
+        let mut r = Reader::new(&body);
+        assert_eq!(r.varint().unwrap(), 27);
+        assert_ne!(27, crate::ids::play::serverbound::KEEP_ALIVE);
+        assert_eq!(r.rest(), payload);
     }
 }
