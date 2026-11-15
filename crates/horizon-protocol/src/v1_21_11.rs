@@ -415,6 +415,23 @@ pub fn load_reports(dir: &std::path::Path) -> Result<(usize, usize, usize, usize
 }
 
 /// Grayscale PPM of WORLD_SURFACE (heightmap type 1) for the columns.
+/// Highest non-air state in the column, in the server's own numbering.
+pub fn top_state(column: &ChunkColumn) -> i32 {
+    for section in column.sections.iter().rev() {
+        for y in (0..16).rev() {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let id = section.states.get((y << 8) | (z << 4) | x);
+                    if id != 0 && id != 15090 && id != 15091 {
+                        return id;
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
 pub fn surface_ppm(columns: &[ChunkColumn]) -> Vec<u8> {
     if columns.is_empty() {
         return b"P5\n1 1\n255\n\0".to_vec();

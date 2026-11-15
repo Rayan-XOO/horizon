@@ -51,6 +51,17 @@ impl GameProfile {
     pub fn uses_adapter(self) -> bool {
         false
     }
+
+    /// Protocol on the wire. A 1.21.11 setting forces 774. Otherwise a server
+    /// that reports 774 is joined as 1.21.11, and every other report stays on
+    /// the pin so a 26.3 server is unchanged.
+    pub fn wire_protocol(self, server_protocol: Option<i32>) -> i32 {
+        match self {
+            Self::V1_21_11 => 774,
+            Self::Pinned if server_protocol == Some(774) => 774,
+            Self::Pinned => version::PROTOCOL_VERSION,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -65,5 +76,9 @@ mod tests {
         assert_eq!(GameProfile::parse(Some("1.21.11")).data_version(), 4671);
         assert!(!GameProfile::V1_21_11.uses_adapter());
         assert_eq!(version::PROTOCOL_VERSION, 777);
+        assert_eq!(GameProfile::Pinned.wire_protocol(Some(777)), 777);
+        assert_eq!(GameProfile::Pinned.wire_protocol(None), 777);
+        assert_eq!(GameProfile::Pinned.wire_protocol(Some(774)), 774);
+        assert_eq!(GameProfile::V1_21_11.wire_protocol(Some(777)), 774);
     }
 }
