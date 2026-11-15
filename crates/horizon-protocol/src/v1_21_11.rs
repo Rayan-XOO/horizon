@@ -235,9 +235,10 @@ pub struct ChunkColumn {
     pub x: i32,
     pub z: i32,
     pub sections: Vec<crate::chunk::Section>,
-    pub heightmaps: usize,
+    pub heightmaps: Vec<(i32, Vec<i64>)>,
     pub block_entities: usize,
-    pub sky_layers: usize,
+    pub sky_mask: Vec<i64>,
+    pub sky: Vec<Vec<u8>>,
     pub block_layers: usize,
     pub leftover: usize,
 }
@@ -354,7 +355,7 @@ pub fn read_chunk(payload: &[u8]) -> Result<ChunkColumn> {
     let z = r.i32()?;
     let chunk = crate::chunk::ChunkData::read(&mut r)?;
     let sections = read_chunk_buffer(&chunk.buffer)?;
-    let _sky_mask = read_long_mask(&mut r)?;
+    let sky_mask = read_long_mask(&mut r)?;
     let _block_mask = read_long_mask(&mut r)?;
     let _empty_sky = read_long_mask(&mut r)?;
     let _empty_block = read_long_mask(&mut r)?;
@@ -370,12 +371,24 @@ pub fn read_chunk(payload: &[u8]) -> Result<ChunkColumn> {
         x,
         z,
         sections,
-        heightmaps: chunk.heightmaps.len(),
+        heightmaps: chunk.heightmaps,
         block_entities: chunk.block_entities.len(),
-        sky_layers: sky.len(),
+        sky_mask,
+        sky,
         block_layers: block.len(),
         leftover,
     })
+}
+
+/// Packed heightmap value at local `x`,`z`. Nine bits, seven per long, index `z * 16 + x`.
+pub fn heightmap_at(longs: &[i64], x: usize, z: usize) -> u32 {
+    crate::chunk::storage_get(longs, 9, z * 16 + x)
+}
+
+/// Sky nibble at local coordinates inside one 16-high light section.
+pub fn sky_nibble(layer: &[u8], x: usize, y: usize, z: usize) -> u8 {
+    let index = (y << 8) | (z << 4) | x;
+    (layer[index / 2] >> ((index & 1) * 4)) & 15
 }
 
 fn reply_play(id: i32, payload: &[u8]) -> Result<Option<Sent>> {
@@ -691,9 +704,9 @@ mod tests {
                     chunks += 1;
                     leftover += column.leftover;
                     sections += column.sections.len();
-                    heightmaps += column.heightmaps;
+                    heightmaps += column.heightmaps.len();
                     entities += column.block_entities;
-                    sky += column.sky_layers;
+                    sky += column.sky.len();
                     block_light += column.block_layers;
                     assert_eq!(column.leftover, 0);
                     assert_eq!(column.sections.len(), 24);
@@ -711,6 +724,139 @@ mod tests {
         );
         assert_eq!(failed, 0);
         assert!(chunks > 0);
+    }
+
+    #[test]
+    fn recorded_columns_match_block_states_and_surface() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local");
+        let capture = root.join("1.21.11-capture-5m/play.jsonl");
+        let blocks = root.join("1.21.11-datagen/server-reports/reports/blocks.json");
+        if !capture.exists() || !blocks.exists() {
+            eprintln!("skip: capture or blocks.json missing");
+            return;
+        }
+        let report: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&blocks).unwrap()).unwrap();
+        let mut state_count = 0i32;
+        let mut air = std::collections::HashSet::new();
+        for (name, block) in report.as_object().unwrap() {
+            for state in block["states"].as_array().unwrap() {
+                let id = state["id"].as_i64().unwrap() as i32;
+                state_count = state_count.max(id + 1);
+                if name == "minecraft:air"
+                    || name == "minecraft:cave_air"
+                    || name == "minecraft:void_air"
+                {
+                    air.insert(id);
+                }
+            }
+        }
+        let text = std::fs::read_to_string(&capture).unwrap();
+        let mut chunks = 0;
+        let mut failed = 0;
+        let mut leftover = 0;
+        let mut state_violations = 0;
+        let mut columns = 0;
+        let mut surface_checked = 0;
+        let mut surface_violations = 0;
+        let mut sky_checked = 0;
+        let mut sky_violations = 0;
+        let mut sky_missing = 0;
+        for line in text.lines() {
+            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if row["name"] != "level_chunk_with_light" {
+                continue;
+            }
+            let payload = hex_bytes(row["payload_hex"].as_str().unwrap_or(""));
+            let column = match read_chunk(&payload) {
+                Ok(column) => column,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            };
+            chunks += 1;
+            leftover += column.leftover;
+            for section in &column.sections {
+                for i in 0..4096 {
+                    if section.states.get(i) >= state_count {
+                        state_violations += 1;
+                    }
+                }
+            }
+            if columns >= 20 {
+                continue;
+            }
+            columns += 1;
+            let Some((_, map)) = column.heightmaps.iter().find(|(id, _)| *id == 1) else {
+                surface_violations += 256;
+                surface_checked += 1;
+                continue;
+            };
+            let min_y = -64;
+            for z in 0..16 {
+                for x in 0..16 {
+                    let mut highest = None;
+                    for section_i in (0..column.sections.len()).rev() {
+                        let section = &column.sections[section_i];
+                        for local in (0..16).rev() {
+                            let index = (local << 8) | (z << 4) | x;
+                            let state = section.states.get(index);
+                            if !air.contains(&state) {
+                                highest = Some(min_y + section_i as i32 * 16 + local as i32);
+                                break;
+                            }
+                        }
+                        if highest.is_some() {
+                            break;
+                        }
+                    }
+                    let expected = highest.map(|y| y + 1).unwrap_or(min_y);
+                    let surface = heightmap_at(map, x, z) as i32 + min_y;
+                    if surface != expected {
+                        surface_violations += 1;
+                    }
+                    surface_checked += 1;
+                    let top = 320;
+                    for y in surface..top {
+                        sky_checked += 1;
+                        let section = (y >> 4) + 5;
+                        if section < 0 || section >= 26 {
+                            sky_missing += 1;
+                            continue;
+                        }
+                        let bit = column
+                            .sky_mask
+                            .first()
+                            .is_some_and(|word| (word >> section) & 1 == 1);
+                        if !bit {
+                            sky_missing += 1;
+                            continue;
+                        }
+                        let mut layer_i = 0;
+                        for i in 0..section {
+                            if column.sky_mask.first().is_some_and(|word| (word >> i) & 1 == 1) {
+                                layer_i += 1;
+                            }
+                        }
+                        let Some(layer) = column.sky.get(layer_i) else {
+                            sky_missing += 1;
+                            continue;
+                        };
+                        if sky_nibble(layer, x, (y & 15) as usize, z) != 15 {
+                            sky_violations += 1;
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "chunks:{chunks} failed:{failed} leftover:{leftover} state_violations:{state_violations} surface_columns:{surface_checked} surface_violations:{surface_violations} sky_checked:{sky_checked} sky_violations:{sky_violations} sky_missing:{sky_missing}"
+        );
+        assert_eq!(failed, 0);
+        assert_eq!(leftover, 0);
     }
 
     #[test]

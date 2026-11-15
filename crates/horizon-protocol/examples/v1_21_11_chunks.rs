@@ -30,7 +30,7 @@ fn main() {
                         column.x,
                         column.z,
                         column.sections.len(),
-                        column.sky_layers,
+                        column.sky.len(),
                         column.block_layers
                     );
                 }
