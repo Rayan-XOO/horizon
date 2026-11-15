@@ -7,9 +7,8 @@ fn main() {
     let mut sections = 0;
     let mut non_empty = 0i64;
     let mut failed = 0;
-    let mut light_failed = 0;
+    let mut leftover = 0;
     let mut first = String::new();
-    let mut light_error = String::new();
     for line in text.lines() {
         let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -24,12 +23,7 @@ fn main() {
                 chunks += 1;
                 sections += column.sections.len();
                 non_empty += column.sections.iter().map(|s| i64::from(s.non_empty)).sum::<i64>();
-                if !column.light_ok {
-                    light_failed += 1;
-                    if light_error.is_empty() {
-                        light_error = column.light_error.clone();
-                    }
-                }
+                leftover += column.leftover;
                 if first.is_empty() {
                     first = format!(
                         "first:{}:{} sections:{} sky:{} block_light:{}",
@@ -49,12 +43,9 @@ fn main() {
             }
         }
     }
-    println!("chunks:{chunks} failed:{failed} light_failed:{light_failed} sections:{sections} non_empty_blocks:{non_empty}");
+    println!("chunks:{chunks} failed:{failed} leftover:{leftover} sections:{sections} non_empty_blocks:{non_empty}");
     if !first.is_empty() {
         println!("{first}");
-    }
-    if !light_error.is_empty() {
-        println!("light_error:{light_error}");
     }
     if chunks == 0 {
         std::process::exit(1);

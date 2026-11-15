@@ -235,10 +235,11 @@ pub struct ChunkColumn {
     pub x: i32,
     pub z: i32,
     pub sections: Vec<crate::chunk::Section>,
+    pub heightmaps: usize,
+    pub block_entities: usize,
     pub sky_layers: usize,
     pub block_layers: usize,
-    pub light_ok: bool,
-    pub light_error: String,
+    pub leftover: usize,
 }
 
 /// `player_position` from the 1.21.11 capture parses as the pinned layout with nothing left over.
@@ -294,28 +295,57 @@ pub fn debug_chunk(payload: &[u8]) -> String {
     parts.join(" ")
 }
 
+/// Four masks as a VarInt count of longs, then that many longs, then two lists of
+/// 2048-byte layers. Checked against the capture, not assumed from the formula.
+fn read_long_mask(r: &mut Reader) -> Result<Vec<i64>> {
+    let n = r.count(4)?;
+    (0..n).map(|_| r.i64()).collect()
+}
+
+fn read_light_layers(r: &mut Reader) -> Result<Vec<Vec<u8>>> {
+    let n = r.count(r.remaining())?;
+    (0..n)
+        .map(|_| {
+            let layer = r.byte_array(2048)?;
+            if layer.len() == 2048 {
+                Ok(layer)
+            } else {
+                Err(Error::new(format!(
+                    "light layer is {} bytes, not 2048",
+                    layer.len()
+                )))
+            }
+        })
+        .collect()
+}
+
 pub fn read_chunk(payload: &[u8]) -> Result<ChunkColumn> {
     let mut r = Reader::new(payload);
     let x = r.i32()?;
     let z = r.i32()?;
     let chunk = crate::chunk::ChunkData::read(&mut r)?;
     let sections = read_chunk_buffer(&chunk.buffer)?;
-    let light_left = r.remaining();
-    let light = crate::chunk::LightData::read(&mut r);
-    let light_ok = light.is_ok() && r.remaining() == 0;
-    let light_error = if light_ok {
-        String::new()
-    } else {
-        format!("{light_left} bytes of light not read by the pinned codec")
-    };
+    let _sky_mask = read_long_mask(&mut r)?;
+    let _block_mask = read_long_mask(&mut r)?;
+    let _empty_sky = read_long_mask(&mut r)?;
+    let _empty_block = read_long_mask(&mut r)?;
+    let sky = read_light_layers(&mut r)?;
+    let block = read_light_layers(&mut r)?;
+    let leftover = r.remaining();
+    if leftover != 0 {
+        return Err(Error::new(format!(
+            "chunk {x},{z} has {leftover} bytes left"
+        )));
+    }
     Ok(ChunkColumn {
         x,
         z,
         sections,
-        sky_layers: light.as_ref().map(|l| l.sky.len()).unwrap_or(0),
-        block_layers: light.as_ref().map(|l| l.block.len()).unwrap_or(0),
-        light_ok,
-        light_error,
+        heightmaps: chunk.heightmaps.len(),
+        block_entities: chunk.block_entities.len(),
+        sky_layers: sky.len(),
+        block_layers: block.len(),
+        leftover,
     })
 }
 
@@ -599,6 +629,66 @@ mod tests {
         let packet = read_player_position(&payload).unwrap();
         assert_eq!(packet.teleport, 1);
         assert_eq!(packet.position[1], 137.0);
+    }
+
+    #[test]
+    fn recorded_chunks_leave_nothing() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/1.21.11-capture-5m/play.jsonl");
+        if !path.exists() {
+            eprintln!("skip: {} missing", path.display());
+            return;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut chunks = 0;
+        let mut failed = 0;
+        let mut leftover = 0;
+        let mut sections = 0;
+        let mut heightmaps = 0;
+        let mut entities = 0;
+        let mut sky = 0;
+        let mut block_light = 0;
+        for line in text.lines() {
+            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if row["name"] != "level_chunk_with_light" {
+                continue;
+            }
+            let hex = row["payload_hex"].as_str().unwrap_or("");
+            let payload = hex_bytes(hex);
+            match read_chunk(&payload) {
+                Ok(column) => {
+                    chunks += 1;
+                    leftover += column.leftover;
+                    sections += column.sections.len();
+                    heightmaps += column.heightmaps;
+                    entities += column.block_entities;
+                    sky += column.sky_layers;
+                    block_light += column.block_layers;
+                    assert_eq!(column.leftover, 0);
+                    assert_eq!(column.sections.len(), 24);
+                }
+                Err(err) => {
+                    failed += 1;
+                    if failed == 1 {
+                        eprintln!("first failure: {err}");
+                    }
+                }
+            }
+        }
+        println!(
+            "chunks:{chunks} failed:{failed} leftover:{leftover} sections:{sections} heightmaps:{heightmaps} block_entities:{entities} sky_layers:{sky} block_layers:{block_light}"
+        );
+        assert_eq!(failed, 0);
+        assert!(chunks > 0);
+    }
+
+    fn hex_bytes(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
