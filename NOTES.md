@@ -1,21 +1,45 @@
-# Вопросы, на которые в этом дереве нет ответа
+# Вопросы
 
-Не выдумывать поведение, пока нет источника.
+## 1. DataVersion 1.21.11 — закрыт
 
-1. DataVersion сохранений 1.21.11 в репозитории не записан. Фиксеры знают
-   текущий 5023 (`horizon-world` `datafix`), но не номер, с которого начинается
-   1.21.11. Не добавлять константу, пока её не даст `version.json` jar игрока
-   или отчёт data generator.
+`4671`.
 
-2. Формат ресурспака и датапака 1.21.11 в репозитории не записан. У 26.3 это
-   (97, 1) и (121, 0). Не копировать чужие таблицы wiki.
+Источник: запись `version.json` внутри клиентского jar
+(`1.21.11/1.21.11.jar`, zip-entry `version.json`, поле `world_version`).
+Классы jar не читались. Это не отчёт data generator: генераторы не
+запускались, Java 21 нет.
 
-3. Нет jar 1.21.11 и нет прогона data generators для него. M2 нельзя закрыть
-   подстановкой id. Генерация — только `horizon-prepare` по jar игрока, Java
-   на ПК, результат в `.local/` (в git не класть).
+## 2. Форматы паков 1.21.11 — закрыт
 
-4. Архитектура: отдельный клиент с реестрами 1.21.11 вместо перевода в 26.3
-   потребует второй пин и второй подготовленной папки. Эта сессия его не
-   начинает: адаптер уже покрывает протокол, а данные без jar нечем заполнить.
-   Если нужен именно свой мир 1.21.11, а не вход на сервер 774 ресурсами 26.3 —
-   это развилка, её надо подтвердить до M2.
+Ресурспак `(75, 0)`, датапак `(94, 1)`.
+
+Источник: тот же `version.json`, объект `pack_version`
+(`resource_major` / `resource_minor`, `data_major` / `data_minor`).
+
+## 3. Jar и SHA-1 — частично закрыт
+
+Файлы лежат в `1.21.11/`, не в `.local/1.21.11-source`.
+
+| Что | Значение | Источник |
+|---|---|---|
+| client sha1 | `ba2df812c2d12e0219c489c4cd9a5e1f0760f5bd` | `1.21.11/1.21.11.json` `downloads.client.sha1` |
+| client size | 31152600 | тот же json |
+| локальный jar | тот же sha1 и size | SHA-1 файла `1.21.11/1.21.11.jar` |
+| server sha1 | `64bb6d763bed0a9f1d632ec347938594144943ed` | `downloads.server.sha1` |
+| server url | `https://piston-data.mojang.com/v1/objects/64bb6d763bed0a9f1d632ec347938594144943ed/server.jar` | `downloads.server.url` |
+| server size | 56327581 | `downloads.server.size` |
+| asset index | id `29`, sha1 `39cafd4fd3edc4a1e3c2f20bd83ea3382dab43f1` | `assetIndex` |
+| Java | major 21, component `java-runtime-delta` | json `javaVersion` и `version.json` `java_version` |
+| protocol | 774 | `version.json` `protocol_version` (совпадает с адаптером) |
+| id / stable | `1.21.11`, stable | `version.json` |
+| build_time | `2025-12-09T12:20:42+00:00` | `version.json` |
+
+Серверный jar не скачивался. Data generators не запускались.
+
+Java 21 в системе нет. Есть Java 8 (`1.8.0_503`) и JDK 25
+(`C:\Program Files\Eclipse Adoptium\jdk-25.0.4.101-hotspot`).
+Генераторы на них не запускались.
+
+## 4. Архитектура — ждёт подтверждения
+
+Предложен подход (б), см. `STAGE0.md`. Код клиента не начат.
