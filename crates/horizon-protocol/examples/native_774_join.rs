@@ -154,8 +154,9 @@ fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::
     let mut decode_errors = 0;
     // The player's own menu, as the server last sent it: a click names this state.
     let mut menu_state = 0;
-    // The stack the probe puts in hotbar slot 0, components and all.
-    let mut stack = Stack::new(1, 64);
+    // The stack the probe puts in hotbar slot 0: a filled map, whose 1.21.11
+    // id differs from the pin's, with a component the pin numbers differently.
+    let mut stack = Stack::new(1104, 64);
     stack
         .added
         .push((item::component::DYED_COLOR, item::Component::Int(-6265536)));
@@ -164,7 +165,7 @@ fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::
             step = 1;
             step_at = Instant::now();
         }
-        if step > 0 && step < 13 && step_at.elapsed() >= Duration::from_millis(600) {
+        if step > 0 && step < 14 && step_at.elapsed() >= Duration::from_millis(600) {
             if let Some(pos) = position {
                 act(&mut c, step, pos, menu_state, &stack);
             }
@@ -304,17 +305,54 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3], menu_state: i32, stack: &Stac
                 item: Some(stack.clone()),
             }),
         ),
-        3 => send(
+        3 => {
+            send(
+                c,
+                play::Serverbound::ChatCommand(play::ChatCommand {
+                    command: "execute if items entity @s hotbar.0 minecraft:filled_map run say horizon-item-ok".into(),
+                }),
+            );
+            send(
+                c,
+                play::Serverbound::ChatCommand(play::ChatCommand {
+                    command: "execute if data entity @s Inventory[{Slot:0b}].components.\"minecraft:dyed_color\" run say horizon-component-ok".into(),
+                }),
+            );
+        }
+        // A real pickup: the slot empties, the cursor takes the stack. Its
+        // hashed form names the item and the component in 1.21.11's numbers.
+        4 => send(
             c,
-            play::Serverbound::ChatCommand(play::ChatCommand {
-                command: "execute if data entity @s Inventory[{Slot:0b}].components.\"minecraft:dyed_color\" run say horizon-component-ok".into(),
+            play::Serverbound::ContainerClick(play::ContainerClick {
+                container: 0,
+                state: menu_state,
+                slot: 36,
+                button: 0,
+                input: 0,
+                changed: vec![(36, None)],
+                carried: Some(item::Hashed::of(stack)),
             }),
         ),
-        4 => send(
+        5 => send(
+            c,
+            play::Serverbound::ChatCommand(play::ChatCommand {
+                command:
+                    "execute unless data entity @s Inventory[{Slot:0b}] run say horizon-click-ok"
+                        .into(),
+            }),
+        ),
+        6 => send(
+            c,
+            play::Serverbound::SetCreativeModeSlot(play::SetCreativeModeSlot {
+                slot: 36,
+                item: Some(Stack::new(1, 64)),
+            }),
+        ),
+        7 => send(
             c,
             play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 0 }),
         ),
-        5 => {
+        8 => {
             send(
                 c,
                 play::Serverbound::ChatCommand(play::ChatCommand {
@@ -339,7 +377,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3], menu_state: i32, stack: &Stac
                 }),
             );
         }
-        6 => send(
+        9 => send(
             c,
             play::Serverbound::ChatCommand(play::ChatCommand {
                 command: format!(
@@ -350,7 +388,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3], menu_state: i32, stack: &Stac
                 ),
             }),
         ),
-        7 => {
+        10 => {
             for (sequence, action) in [(2, 0), (3, 2)] {
                 send(
                     c,
@@ -363,7 +401,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3], menu_state: i32, stack: &Stac
                 );
             }
         }
-        8 => send(
+        11 => send(
             c,
             play::Serverbound::ChatCommand(play::ChatCommand {
                 command: format!(
@@ -374,7 +412,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3], menu_state: i32, stack: &Stac
                 ),
             }),
         ),
-        9 => send(
+        12 => send(
             c,
             play::Serverbound::MovePlayerPos(play::MovePlayerPos {
                 x: at[0] + 0.5,
@@ -383,7 +421,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3], menu_state: i32, stack: &Stac
                 flags: 1,
             }),
         ),
-        10 => send(
+        13 => send(
             c,
             play::Serverbound::Chat(play::Chat {
                 message: "horizon native 774".into(),
@@ -397,28 +435,6 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3], menu_state: i32, stack: &Stac
                     acknowledged: [0; 3],
                     checksum: 0,
                 },
-            }),
-        ),
-        // A real pickup: the slot empties, the cursor takes the stack. Its
-        // hashed form names the component by the pinned id the client uses.
-        11 => send(
-            c,
-            play::Serverbound::ContainerClick(play::ContainerClick {
-                container: 0,
-                state: menu_state,
-                slot: 36,
-                button: 0,
-                input: 0,
-                changed: vec![(36, None)],
-                carried: Some(item::Hashed::of(stack)),
-            }),
-        ),
-        12 => send(
-            c,
-            play::Serverbound::ChatCommand(play::ChatCommand {
-                command:
-                    "execute unless data entity @s Inventory[{Slot:0b}] run say horizon-click-ok"
-                        .into(),
             }),
         ),
         _ => {}
