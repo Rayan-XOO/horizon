@@ -2394,6 +2394,10 @@ struct Game<'a> {
     >,
     /// Frames drawn with the player in the world, for `--world-frames`.
     world_frames: u64,
+    /// When the world was first drawn, for `--screenshot-after`.
+    world_since: Option<Instant>,
+    /// The one picture `--screenshot-after` takes, so the rest of the run leaves it alone.
+    screenshot_after_taken: bool,
     fps: f32,
     fps_frames: u64,
     fps_at: Instant,
@@ -11324,6 +11328,21 @@ impl Game<'_> {
                                 );
                             }
                             self.world_frames += 1;
+                            // `--screenshot-after N`: one picture once the world has been
+                            // drawn for N seconds, for a harness that starts a run headless.
+                            let world_since = *self.world_since.get_or_insert_with(Instant::now);
+                            if let Some(after) = self.options.screenshot_after
+                                && !self.screenshot_after_taken
+                                && world_since.elapsed() >= Duration::from_secs(after)
+                            {
+                                self.screenshot_after_taken = true;
+                                if let Some(path) = self.take_screenshot() {
+                                    log::info!(
+                                        "Horizon: screenshot after {after} s: {}",
+                                        path.display()
+                                    );
+                                }
+                            }
                         }
                         self.frames += 1;
                         self.fps_frames += 1;
@@ -11567,6 +11586,8 @@ impl<'a> Game<'a> {
             kept_block_entities: Default::default(),
             item_level_cache: Default::default(),
             world_frames: 0,
+            world_since: None,
+            screenshot_after_taken: false,
             fps: 0.0,
             fps_frames: 0,
             fps_at: now,

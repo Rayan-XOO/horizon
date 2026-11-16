@@ -113,3 +113,63 @@ impl<'a> BlockStateJsonCodec<'a> {
 }
 
 pub(crate) use horizon_core::text::parse_java_integer as java_integer;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DATA_VERSION, nbt::Tag};
+
+    #[test]
+    fn a_data_pack_block_state_uses_name_and_properties() {
+        let registry = BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![
+                    Tag::compound([
+                        ("id", Tag::String("minecraft:cave_vines".into())),
+                        (
+                            "properties",
+                            Tag::compound([("berries", Tag::String("false".into()))]),
+                        ),
+                    ]),
+                    Tag::compound([
+                        ("id", Tag::String("minecraft:cave_vines".into())),
+                        (
+                            "properties",
+                            Tag::compound([("berries", Tag::String("true".into()))]),
+                        ),
+                    ]),
+                ]),
+            ),
+            (
+                "defaults",
+                Tag::compound([("minecraft:cave_vines", Tag::Int(0))]),
+            ),
+        ]))
+        .unwrap();
+        let codec = BlockStateJsonCodec::new(&registry, BTreeSet::new()).unwrap();
+        assert_eq!(
+            codec
+                .decode(
+                    r#"{"id":"minecraft:cave_vines","properties":{"berries":"true"}}"#,
+                    true
+                )
+                .unwrap(),
+            BlockStateId(1)
+        );
+        assert_eq!(
+            codec
+                .decode(
+                    r#"{"Name":"minecraft:cave_vines","Properties":{"berries":"true"}}"#,
+                    true
+                )
+                .unwrap(),
+            BlockStateId(1)
+        );
+        assert_eq!(
+            codec.decode(r#""minecraft:cave_vines""#, false).unwrap(),
+            BlockStateId(0)
+        );
+    }
+}
