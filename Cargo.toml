@@ -93,6 +93,9 @@ naga = { path = "third_party/naga" }
 libmimalloc-sys = { path = "third_party/libmimalloc-sys" }
 # winit with an input filter on Android (gamepad and mouse events; third_party/winit).
 winit = { path = "third_party/winit" }
+# time-macros 0.2.32, whose `Self::Target` in `Deref::deref` is ambiguous from
+# rustc 1.100 (a `Deref` receiver now also matches `Receiver`): third_party/time-macros.
+time-macros = { path = "third_party/time-macros" }
 
 # Line tables keep file:line in backtraces; full debug info made every
 # example and test binary hundreds of megabytes and slow to link.
