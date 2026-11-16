@@ -560,6 +560,55 @@ jar 1.21.11 не компилировать: модели и язык берут
   (`false` для обоих профилей) — уберу/верну в контракт при сведении в master;
   enum-реестры `Builtin` для профиля 1.21.11 — зона main (записано в прогоне 4).
 
+- Прогон 8. Слияния: master (`24b65cb`: генератор мира 1.21.11 без выходов
+  экспортёров) влит; lane-qa (`badfdfd`) уже предок. Конфликт только в этом
+  файле, разделы main/net/qa сохранены. Протокольный код слияние не меняло.
+- Проверки после слияния: `cargo test -p horizon-protocol --lib` — 496 passed,
+  1 ignored.
+- Сборка клиента в этой копии после слияния снова упирается в память:
+  `cargo build -p horizon-client --no-default-features -j 1` — OOM на
+  `horizon-client-lib`; с `CARGO_PROFILE_DEV_DEBUG=0` доходит до
+  `horizon-client` и падает `STATUS_STACK_BUFFER_OVERRUN`/`Allocation failed`
+  при свободной фиксации ~6–10 ГБ (страничного файла нет). Для прогона взята
+  dev-сборка от 13:20 из прогона 6 (кодек 774 с тех пор не менялся; слияние
+  master затронуло только `horizon-world/worldgen`).
+- **Этапы 3 и 5 перепроверены после слияний, в пробнике и в настоящем окне.**
+  Сервер 1.21.11 (Java 21, `.local/1.21.11-net-25567`, offline, creative, порт
+  **25572**: 25567 держит чужой java pid 26344).
+  - Пробник `native_774_join 127.0.0.1 25572 NetProbe 30`:
+    `logged_in:true registries:24 chunks:9 keep_alives:1 teleports:2 chats:7
+    acks:2 block_updates:7 steps:13 decode_errors:0`; в логе сервера
+    `horizon-item-ok`, `horizon-component-ok`, `horizon-click-ok`,
+    `horizon-place-ok`, `horizon-break-ok`, чат `[Not Secure]`.
+  - Окно (`HORIZON_GAME_VERSION=1.21.11` и
+    `--resources .local/horizon-client/1.21.11`, свежие `HORIZON_HOME`,
+    `game-dir`, `XDG_*`): ресурсы 1.21.11 загружены (`29671 block states,
+    1505 items, 65 biomes`), окно вошло как NetWin (`screen playing`,
+    213 чанков, `decode_errors:0`), keep-alive держится.
+  - Этап 5 в окне: `move forward 2` (+3.15 блока, `MovePlayerPos`),
+    `break`/`place` листвы и поставленного камня (`PlayerAction`/`UseItemOn`,
+    блок менялся), `give filled_map 3` (clientbound контент 1.21.11 читается),
+    `chat` и `/list` (ответы — translatable с hover-событиями),
+    `/summon armor_stand` (AddEntity+metadata) и `/kill` (RemoveEntities).
+  - **Новое: смена измерения и смерть/респавн нативным кодеком.**
+    `/execute in minecraft:the_nether run tp NetWin 0 70 0` → `dimension:
+    the_nether`, чанк ада декодирован (netherrack/lava), `decode_errors:0`;
+    возврат в overworld; `/kill NetWin` → экран `dead` с кнопкой Respawn;
+    `horizon-ctl respawn` → `screen playing`, здоровье 20, мировая точка
+    спавна (-10.5, 72, 20.5), `decode_errors:0`. Значит 774-ные
+    `respawn`/`game event`/респавн клиента проходят в обе стороны.
+  - В логе сервера: ни `moved wrongly`, ни ошибок пакетов; в логе клиента —
+    только отсутствующие в 1.21.11 текстуры `block/destroy_oit_stage_*`
+    (зона main).
+  - Снимок `.local/net-run8.png` (1280×720): листва, земля, вода и хотбар с
+    камнем и картой из ресурсов 1.21.11.
+- `horizon-ctl entities` по-прежнему отдаёт `tracked.mobs: 0` (объекты видны
+  в `status.objects`); это прежнее замечание, не связано с 774.
+- Процессы закрыты по PID (`taskkill /T /F`), порт 25572 освобождён; чужие
+  java (`26344`, `7836`) и чужой `horizon-client` (11588) не трогал.
+- Открытых задач net нет: этапы 3 и 5 закрыты и после слияний проверены и в
+  пробнике, и в окне.
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.
