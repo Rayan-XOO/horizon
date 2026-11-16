@@ -14,6 +14,9 @@ mod pinned_ids;
 pub mod session;
 mod translate;
 pub(crate) use translate::v1_20_2::read_component as read_legacy_component;
+/// For the native 1.21.11 layer (`crate::v1_21_11::native`): the world-clock
+/// registry and the mob types whose entity data moved, both 1.21.11 facts.
+pub(crate) use translate::v1_21_11::{AGEABLE as AGEABLE_1_21_11, world_clocks as world_clocks_1_21_11};
 pub mod v1_20_2;
 mod v1_20_2_ids;
 pub mod v1_20_3;

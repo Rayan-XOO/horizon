@@ -816,7 +816,13 @@ fn run(
             && let Some(version) = server_profile(address)
         {
             log::info!("Joining {address} as a {} server", version.name());
-            c.adapt(version);
+            if version == horizon_protocol::adapter::ServerVersion::V1_21_11 {
+                // 1.21.11 speaks its own codec: ids and layouts are its own, with
+                // no translation to the pinned release.
+                c.native_774();
+            } else {
+                c.adapt(version);
+            }
         }
         (host, port, c)
     };

@@ -234,6 +234,8 @@ pub struct ConnReader {
     pub counters: Arc<Counters>,
     /// Set for a server of an older release: what arrives is renumbered.
     adapter: Option<Arc<crate::adapter::Session>>,
+    /// Set for a 1.21.11 server: what arrives is 1.21.11's own codec.
+    native: Option<Arc<crate::v1_21_11::native::Native774>>,
     /// Set on a server for a client of an older release: what arrives is renumbered.
     older_client: Option<Arc<crate::adapter::ClientSession>>,
 }
@@ -252,6 +254,8 @@ pub struct ConnWriter {
     counters: Arc<Counters>,
     /// Set for a server of an older release: what is sent is renumbered.
     adapter: Option<Arc<crate::adapter::Session>>,
+    /// Set for a 1.21.11 server: what is sent is 1.21.11's own codec.
+    native: Option<Arc<crate::v1_21_11::native::Native774>>,
     /// Set on a server for a client of an older release: what is sent is renumbered.
     older_client: Option<Arc<crate::adapter::ClientSession>>,
 }
@@ -395,6 +399,7 @@ impl Connection {
                 threshold: None,
                 counters: counters.clone(),
                 adapter: None,
+                native: None,
                 older_client: None,
             },
             writer: ConnWriter {
@@ -403,9 +408,17 @@ impl Connection {
                 threshold: None,
                 counters,
                 adapter: None,
+                native: None,
                 older_client: None,
             },
         })
+    }
+    /// Speak 1.21.11 (protocol 774) natively from now on (before the handshake): ids and layouts are
+    /// 1.21.11's own, with no translation to the pinned release ([`crate::v1_21_11::native`]).
+    pub fn native_774(&mut self) {
+        let session = Arc::new(crate::v1_21_11::native::Native774::new());
+        self.reader.native = Some(session.clone());
+        self.writer.native = Some(session);
     }
     /// Speak to a server of `version` from now on (before the handshake): packets are renumbered both
     /// ways (crate::adapter). The pinned version needs nothing.
@@ -491,8 +504,20 @@ impl ConnReader {
         if let Some(packet) = self.adapter.as_ref().and_then(|a| a.next_incoming()) {
             return Ok(packet);
         }
+        if let Some(packet) = self.native.as_ref().and_then(|n| n.next_incoming()) {
+            return Ok(packet);
+        }
         loop {
             match self.next()? {
+                Next::Packet((id, payload)) if self.native.is_some() => {
+                    let native = self.native.as_ref().expect("checked");
+                    if let Some(packet) = native.clientbound(id, &payload)? {
+                        return Ok(packet);
+                    }
+                    if let Some(packet) = native.next_incoming() {
+                        return Ok(packet);
+                    }
+                }
                 Next::Packet((id, payload)) if self.older_client.is_some() => {
                     let client = self.older_client.as_ref().expect("checked");
                     if let Some(packet) = client.serverbound(id, payload)? {
@@ -655,6 +680,9 @@ impl ConnReader {
 impl ConnWriter {
     /// The server release selected for this connection (local play uses the pinned release).
     pub fn server_version(&self) -> crate::adapter::ServerVersion {
+        if let Some(native) = &self.native {
+            return native.version();
+        }
         self.adapter
             .as_ref()
             .map_or(crate::adapter::ServerVersion::Current, |a| a.version)
@@ -689,6 +717,15 @@ impl ConnWriter {
                 Some(body) => self.send_contents(&frame::contents(&body, self.threshold)?),
                 None => Ok(()),
             };
+        }
+        if let Some(native) = self.native.clone() {
+            if let Some(body) = native.serverbound(body)? {
+                self.send_contents(&frame::contents(&body, self.threshold)?)?;
+            }
+            for body in native.take_outgoing() {
+                self.send_contents(&frame::contents(&body, self.threshold)?)?;
+            }
+            return Ok(());
         }
         if let Some(a) = self.adapter.clone() {
             if let Some(body) = a.serverbound(body)? {
