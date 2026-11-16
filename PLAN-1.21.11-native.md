@@ -1022,3 +1022,8 @@ jar 1.21.11 не компилировать: модели и язык берут
     `cell_size_xz: 0` по-прежнему отвергается прежним тестом.
   - Оба прошли (`cargo test -p horizon-world --lib -j 1 ... --test-threads=1`,
     `CARGO_PROFILE_TEST_DEBUG=0`); `rustfmt --check` на файлах чист.
+
+  - `worldgen::carver::generation::tests::a_nether_cave_carver_decodes_as_
+    the_cave_shape`: `nether_cave` из 1.21.11 (реальная форма: floor_level -0.7,
+    множители числами, `y_scale` 0.5) проходит `WorldCarver::from_json` как
+    `Cave`, а не отвергается; 6/6 `worldgen::carver` зелёные.
