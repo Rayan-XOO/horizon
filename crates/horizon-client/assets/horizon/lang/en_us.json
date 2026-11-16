@@ -1,5 +1,6 @@
 {
   "horizon.no_resources.title": "No prepared game files",
+  "horizon.pause.world_options": "World Options...",
   "horizon.no_resources.prepare": "Prepare them with horizon-prepare --prepare, or pass --resources <folder>.",
   "horizon.no_resources.looked_in": "No prepared game files in %s",
   "horizon.no_resources.quit": "Quit",

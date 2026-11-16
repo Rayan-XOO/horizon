@@ -375,7 +375,11 @@ impl RenderAssets {
         }
         for stage in 0..10 {
             sprites.insert(root, &format!("minecraft:block/destroy_stage_{stage}"))?;
-            sprites.insert(root, &format!("minecraft:block/destroy_oit_stage_{stage}"))?;
+            // Only 26.3's improved-transparency set has these: 1.21.11 has the
+            // plain one alone. A missing sprite here would not be drawn (the
+            // cracks fall back to the plain set), so it must not become the
+            // atlas's missing texture.
+            let _ = sprites.try_insert(root, &format!("minecraft:block/destroy_oit_stage_{stage}"));
         }
         let fusion = if draws {
             let _step = crate::spans::startup::step("core.fusion");

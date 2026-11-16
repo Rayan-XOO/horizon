@@ -351,6 +351,22 @@ fn channel(v: f32) -> i32 {
     if (i as f32) > scaled { i - 1 } else { i }
 }
 
+/// The colour of a 1.21.11 `minecraft:bed` special model (`minecraft:red`),
+/// which names the block models `<colour>_bed_head`/`_foot`.
+fn bed_colour(model: &Value) -> Option<String> {
+    let m = model.as_object()?;
+    if ident(required(m, "type").ok()?).ok()? != "minecraft:bed" {
+        return None;
+    }
+    let texture = ident(required(m, "texture").ok()?).ok()?;
+    Some(
+        texture
+            .strip_prefix("minecraft:")
+            .unwrap_or(texture.as_str())
+            .to_owned(),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // The model tree
 // ---------------------------------------------------------------------------
@@ -547,6 +563,27 @@ impl ItemModelNode {
                     tints: Vec::new(),
                 })
             }
+            // 1.21.11 describes a bed as a 3D `special` whose `base` is an
+            // empty display-only template: draw the head and foot block models
+            // instead, as 26.3's own `items/<colour>_bed.json` composite does.
+            "minecraft:special" if get(m, "model").and_then(bed_colour).is_some() => {
+                let colour = get(m, "model").and_then(bed_colour).unwrap();
+                Self::Composite {
+                    transformation: optional_transformation(m)?,
+                    models: vec![
+                        Self::Model(ModelLeaf {
+                            model: format!("minecraft:block/{colour}_bed_head"),
+                            transformation: None,
+                            tints: Vec::new(),
+                        }),
+                        Self::Model(ModelLeaf {
+                            model: format!("minecraft:block/{colour}_bed_foot"),
+                            transformation: Some(Mat4::translation([0.0, 0.0, 1.0])),
+                            tints: Vec::new(),
+                        }),
+                    ],
+                }
+            }
             "minecraft:special" => Self::Special {
                 base: ident(required(m, "base")?)?,
                 transformation: optional_transformation(m)?,
@@ -615,6 +652,9 @@ pub enum TintSource {
     CustomModelData { index: i32, default: i32 },
     Dye(i32),
     Grass { temperature: f32, downfall: f32 },
+    /// `minecraft:map_color`: a map's own colour is not known offline; its
+    /// `default` (the empty-map colour) stands in.
+    MapColor(i32),
     Firework(i32),
     Potion(i32),
     Team(i32),
@@ -642,6 +682,7 @@ impl TintSource {
                 temperature: unit(required(m, "temperature")?)?,
                 downfall: unit(required(m, "downfall")?)?,
             },
+            "minecraft:map_color" => Self::MapColor(default()?),
             "minecraft:firework" => Self::Firework(default()?),
             "minecraft:potion" => Self::Potion(default()?),
             "minecraft:team" => Self::Team(default()?),
@@ -1670,6 +1711,7 @@ impl Resolve<'_> {
             } => self
                 .env
                 .grass_color(f64::from(*temperature), f64::from(*downfall)),
+            TintSource::MapColor(default) => opaque(*default),
             TintSource::Firework(default) => {
                 let colors: Vec<i32> = self
                     .component("minecraft:firework_explosion")

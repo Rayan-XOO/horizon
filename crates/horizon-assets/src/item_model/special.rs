@@ -12,6 +12,10 @@ pub enum SpecialKind {
         color: String,
         wall: bool,
     },
+    /// 1.21.11's 3D bed: its flat `base` item model stands in for the icon.
+    Bed {
+        texture: String,
+    },
     Book {
         open_angle: f32,
         page1: f32,
@@ -96,6 +100,9 @@ impl SpecialModel {
                     Some(a) => one_of(a, &["wall", "ground"])? == "wall",
                 },
             },
+            "minecraft:bed" => SpecialKind::Bed {
+                texture: ident(required(m, "texture")?)?,
+            },
             "minecraft:book" => SpecialKind::Book {
                 open_angle: float(required(m, "open_angle")?)?,
                 page1: float(required(m, "page1")?)?,
@@ -162,6 +169,10 @@ impl SpecialModel {
                     put("attachment", json!("wall"));
                 }
                 "banner"
+            }
+            SpecialKind::Bed { texture } => {
+                put("texture", json!(texture));
+                "bed"
             }
             SpecialKind::Book {
                 open_angle,
