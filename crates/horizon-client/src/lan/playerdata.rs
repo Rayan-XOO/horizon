@@ -25,8 +25,14 @@ pub fn directory(world: &Path) -> PathBuf {
     dir
 }
 
-fn directory_path(world: &Path) -> PathBuf {
-    world.join("players").join("data")
+pub(crate) fn directory_path(world: &Path) -> PathBuf {
+    if horizon_core::profile::GameProfile::selected()
+        == horizon_core::profile::GameProfile::V1_21_11
+    {
+        world.join("playerdata")
+    } else {
+        world.join("players").join("data")
+    }
 }
 
 pub fn path(world: &Path, uuid: u128) -> PathBuf {

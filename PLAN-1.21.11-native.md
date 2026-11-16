@@ -959,6 +959,26 @@ jar 1.21.11 не компилировать: модели и язык берут
   пин-константы PROTOCOL_VERSION/GAME_VERSION). Окно-проверка с ванильным
   клиентом 1.21.11 — за qa (пункт 3), после этой проводки.
 
+- Прогон 11, продолжение — проводка LAN сделана (коммит `e29b0b7`).
+  `Shared` теперь хранит `profile` (`GameProfile::selected()`); `status_json`
+  берёт протокол профиля (774) и его имя («1.21.11»), `status_json_for`
+  показывает имя профиля. В `lan/conn.rs::serve_connection` на профиле
+  1.21.11 логин с handshake-протоколом 774 зовёт `c.serve_native_774()`
+  (иначе — отказ incompatible/outdated с именем профиля); профиль 26.3 идёт
+  прежним путём (`older_client`/`serve_login`). `cargo check -p horizon-client
+  --lib -j 1` — ok (1м16с). `cargo test -p horizon-protocol --lib` — 501.
+- **Чего не хватает для полного входа ванильного 1.21.11** (это данные, не
+  кодек; общая с main работа по этапу 2): конфигурация/регистры, которые
+  сервер шлёт в `serve_login`→`serve_configuration`, строятся из
+  `data::SyncData` (пин 26.3 `configuration`-кодек и 26.3-ные раскладки
+  регистров). `serving_clientbound` переводит только раскладки, отличающиеся
+  по форме; содержимое реестров/чанков должно быть уже 1.21.11-ным. Локально
+  `registries.json` профиля 1.21.11 есть в `.local`, но проводку
+  `SyncData`/чанков на 1.21.11-регистры и их 774-форму делает main (этап 2),
+  после чего этот слой заработает без правок. Ядро кодека (чтение
+  serverbound 774, запись clientbound 774) от этого не зависит и покрыто
+  тестами.
+
 
 
 ## Прогресс qa
@@ -1773,3 +1793,14 @@ jar 1.21.11 не компилировать: модели и язык берут
 3. Проверка в ОКНЕ: Horizon 1.21.11 открывает мир для LAN, ванильный клиент 1.21.11 заходит и играет; скриншоты обоих окон. 26.3 одиночная игра не ломается (регрессия).
 Разделение: net — пункт 1 (LAN/протокол), main — пункт 2 (мир/сохранения), qa — пункт 3.
 
+
+
+## Прогресс lane-codex
+
+- Прогон 1 (17.11.2026): `git merge --no-edit master lane-net lane-qa` — fast-forward до `e230c47`, конфликтов нет. План, CONTRIBUTING и последние 15 коммитов прочитаны. Работа только локально, порт 25569.
+- Этап 8 п.2, сохранения: отдельный writer 1.21.11 (4671), WorldGenSettings/generate_features, встроенные погода, время, сложность, game_rules и Player; каталоги region, DIM-1, DIM1, playerdata. Палитры Name/Properties, чтение обеих схем. Обновление мира и перенос каталогов в 26.3 для 1.21.11 отключены; другая DataVersion отвергается до изменения файлов. Схема сверена с настоящим level.dat локального vanilla-1.21.11, включая spawn и типизированный game_rules.
+- Проверка `cargo +stable-x86_64-pc-windows-gnu check -p horizon-client --lib --no-default-features --target x86_64-pc-windows-gnu --config profile.dev.package.syn.opt-level=0 --config profile.dev.package.proc-macro2.opt-level=0` прошла (4м22с); CARGO_BUILD_JOBS=6, RUST_MIN_STACK=67108864. Обычная команда выбирает MSVC без link.exe; GNU с оптимизацией сборочных syn/proc-macro2 падал 0xC0000409. Обход — opt-level=0 только для двух сборочных зависимостей, без изменения Cargo.toml.
+- Добавлен тест записи и повторного чтения обоих профилей в отдельных процессах, ещё не запускался. Живая проверка открытия мира ванилью и обратного открытия ещё не выполнена. Этап 8 п.2 не закрыт.
+- Генерация: убрана подмена shifted_noise/weird_scaled_sampler константой 0; shifted_noise использует смещённый шум, добавлен sampler редкости для туннелей/пещер. Коэффициенты и формула сверены через javap с собственным server-inner.jar 1.21.11: euk$aa и eux$a (ledger в этой копии ещё не построен). Конфигурации configured_feature разворачиваются из config в формат бандла: ранее пропускались руды с ошибкой targets.
+- Приватные ресурсы .local/horizon-client/1.21.11 пересобраны (29671 состояний, 1166 блоков), общая папка main не менялась. Python tests.test_gen_1211_tables: 19/19; cargo test -p horizon-core --lib (GNU, debug=0, --test-threads=1): 165 passed, 4 ignored, включая sampler редкости.
+- Release и совместный прогон core/world при шести заданиях упёрлись в commit limit Windows: LLVM out of memory, os error 1455 (нет достаточного файла подкачки). Обход: отдельные проверки, для тяжёлой release-сборки -j 1 поверх CARGO_BUILD_JOBS=6; RUST_MIN_STACK=67108864; opt-level=0 только у сборочных syn/proc-macro2, release lto=false/codegen-units=16. Игровой код остаётся opt-level=3. Проверка TNT на release ещё не выполнена, этап 7 п.9 не закрыт.

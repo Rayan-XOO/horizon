@@ -46,7 +46,7 @@ pub use body::Body;
 pub use conn::{Holding, PlayerSender, flush_all};
 use horizon_protocol::packets::play;
 use horizon_protocol::{
-    GAME_VERSION, PROTOCOL_VERSION, crypto::uuid_string, packets::configuration::ClientInformation,
+    GAME_VERSION, crypto::uuid_string, packets::configuration::ClientInformation,
     text::translatable,
 };
 use std::{
@@ -465,6 +465,8 @@ pub struct Shared {
     turned_away: Mutex<(usize, Option<Instant>)>,
     /// A stop waits for a proxy to move the players out (`arrivals::StopWait`): no login comes in.
     shutting_down: AtomicBool,
+    /// The game profile this server speaks as: 26.3 (protocol 777) or 1.21.11 (774, natively).
+    profile: horizon_core::profile::GameProfile,
 }
 impl Shared {
     /// The registries and tags a new connection is sent.
@@ -588,11 +590,20 @@ impl Shared {
     /// ServerStatus.CODEC): description, players with up to 12 shuffled
     /// names, version, favicon and enforcesSecureChat when true.
     pub fn status_json(&self) -> String {
-        self.status_json_for(PROTOCOL_VERSION)
+        self.status_json_for(self.profile.protocol())
+    }
+    /// This server's profile (26.3 or 1.21.11): its protocol, name and data version.
+    pub fn profile(&self) -> horizon_core::profile::GameProfile {
+        self.profile
     }
     /// [`Self::status_json`] stating `protocol`: an older client's own, when it may join.
     pub fn status_json_for(&self, protocol: i32) -> String {
         use crate::server::json::Json;
+        let game_version = if self.profile == horizon_core::profile::GameProfile::V1_21_11 {
+            self.profile.name()
+        } else {
+            GAME_VERSION
+        };
         let motd = self.motd.lock().unwrap().clone();
         let online: Vec<(u128, String)> = self.online.lock().unwrap().clone();
         let count = self.online();
@@ -632,7 +643,7 @@ impl Shared {
             (
                 "version".to_owned(),
                 Json::Object(vec![
-                    ("name".to_owned(), Json::String(GAME_VERSION.to_owned())),
+                    ("name".to_owned(), Json::String(game_version.to_owned())),
                     ("protocol".to_owned(), Json::Number(protocol.to_string())),
                 ]),
             ),
@@ -723,6 +734,7 @@ impl Lan {
             turned_away: Mutex::new((0, None)),
             shutting_down: AtomicBool::new(false),
             random: Mutex::new(crate::server::java_properties::now_millis() as u64 | 1),
+            profile: horizon_core::profile::GameProfile::selected(),
             config,
         });
         let mut lan = Self {

@@ -16,6 +16,7 @@
 mod backpressure;
 mod block_entity_order;
 mod far_regions;
+mod legacy_1211;
 mod respawn;
 mod writes;
 use writes::{Outstanding, Writer};
@@ -36,7 +37,6 @@ use horizon_core::{
 use horizon_world::attachments::{ATTACHMENTS_KEY, attachment_compound};
 use horizon_world::worldgen::blending::BlendingData;
 use horizon_world::{
-    DATA_VERSION,
     chunk::{BlockState, block_entity_pos},
     chunk_status::ChunkStatus,
     compression::Compression,
@@ -57,7 +57,17 @@ use std::{
     },
 };
 
+#[cfg(test)]
+use horizon_world::DATA_VERSION;
+
 pub const VERSION_NAME: &str = horizon_core::VANILLA_VERSION;
+
+fn data_version() -> i32 {
+    horizon_core::profile::GameProfile::selected().data_version()
+}
+fn legacy_profile() -> bool {
+    horizon_core::profile::GameProfile::selected() == horizon_core::profile::GameProfile::V1_21_11
+}
 
 #[cfg(test)]
 mod compression_bench;
@@ -141,6 +151,14 @@ fn compound_or_empty(tag: Option<Tag>) -> Tag {
 
 /// `dimensions/<namespace>/<path>` inside a world folder.
 pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
+    if legacy_profile() {
+        match dimension {
+            "minecraft:overworld" => return world.to_owned(),
+            "minecraft:the_nether" => return world.join("DIM-1"),
+            "minecraft:the_end" => return world.join("DIM1"),
+            _ => {}
+        }
+    }
     let (namespace, path) = dimension
         .split_once(':')
         .unwrap_or(("minecraft", dimension));
@@ -169,10 +187,15 @@ impl SessionLock {
         match file.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::Error(e)) if locks_unsupported(&e) => {
-                log::warn!("{}: no file locks here ({e}); the world opens unlocked", world.display());
+                log::warn!(
+                    "{}: no file locks here ({e}); the world opens unlocked",
+                    world.display()
+                );
             }
             Err(_) => {
-                return Err(format!("{} is already open in another instance", world.display()).into());
+                return Err(
+                    format!("{} is already open in another instance", world.display()).into(),
+                );
             }
         }
         file.set_len(0)?;
@@ -223,10 +246,21 @@ pub fn upgrade_older_world_with(
     let Some(root) = read_dat(&world.join("level.dat")) else {
         return Ok(());
     };
-    let version = root.get("Data").map_or(i64::from(DATA_VERSION), |d| {
+    let version = root.get("Data").map_or(i64::from(data_version()), |d| {
         number(d.get("DataVersion")).unwrap_or(-1) // saves of 1.8 and before have none
     });
-    if version >= i64::from(DATA_VERSION) {
+    if legacy_profile() {
+        return if version == i64::from(data_version()) {
+            Ok(())
+        } else {
+            Err(format!(
+                "expected world DataVersion {}, got {version}",
+                data_version()
+            )
+            .into())
+        };
+    }
+    if version >= i64::from(data_version()) {
         return Ok(());
     }
     if version < i64::from(horizon_world::datafix::OLDEST_SUPPORTED) {
@@ -246,6 +280,9 @@ pub fn upgrade_older_world_with(
 /// first (`BackupStatus.FILE_FIXING_REQUIRED`). Saves of 1.8 and before have no
 /// DataVersion, read as -1.
 pub fn needs_file_fixes(world: &Path) -> bool {
+    if legacy_profile() {
+        return false;
+    }
     let Some(root) = read_dat(&world.join("level.dat")) else {
         return false;
     };
@@ -283,9 +320,9 @@ pub fn downgraded_from(world: &Path) -> Option<String> {
     let root = read_dat(&world.join("level.dat"))?;
     let version = root.get("Data")?.get("Version");
     let id = version.map_or(0, |v| {
-        number(v.get("Id")).unwrap_or_else(|| i64::from(DATA_VERSION))
+        number(v.get("Id")).unwrap_or_else(|| i64::from(data_version()))
     });
-    if id <= i64::from(DATA_VERSION) {
+    if id <= i64::from(data_version()) {
         return None;
     }
     Some(saved_version_name(version))
@@ -419,6 +456,9 @@ pub fn world_gen_unstable(world: &Path) -> bool {
 /// Move a world saved by an older Horizon build (pre-26.3 layout with a
 /// DataVersion that keeps vanilla from upgrading it) into the 26.3 layout.
 pub fn migrate_legacy(world: &Path) -> Result<()> {
+    if legacy_profile() {
+        return Ok(());
+    }
     for (old, dimension) in [
         ("", "minecraft:overworld"),
         ("DIM-1", "minecraft:the_nether"),
@@ -1286,7 +1326,7 @@ fn poi_root(sections: Compound) -> NamedTag {
     NamedTag {
         name: "".into(),
         tag: Tag::compound([
-            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("DataVersion", Tag::Int(data_version())),
             ("Sections", Tag::Compound(sections)),
         ]),
     }
@@ -1489,6 +1529,7 @@ pub fn encode_with(
                         let state = registry.state(BlockStateId(id));
                         match state {
                             // BlockState.CODEC: the block name for default states.
+                            Some(s) if legacy_profile() => s.to_legacy_nbt(),
                             Some(s)
                                 if tables.is_some_and(|t| {
                                     t.default_state.get(id as usize) == Some(&true)
@@ -1641,7 +1682,7 @@ pub fn encode_with(
         .map(|e| Tag::Compound(e.root.clone()))
         .unwrap_or_else(|| Tag::Compound(Compound::new()));
     for (key, value) in [
-        ("DataVersion", Tag::Int(DATA_VERSION)),
+        ("DataVersion", Tag::Int(data_version())),
         ("xPos", Tag::Int(chunk.x)),
         ("zPos", Tag::Int(chunk.z)),
         ("yPos", Tag::Int(shape.min_section())),
@@ -2448,8 +2489,11 @@ fn upgrade_record<'a>(
     context: impl FnOnce() -> Option<&'a DatafixContext>,
 ) -> Result<()> {
     use horizon_world::datafix::{self, schema::Ty};
+    if legacy_profile() {
+        return Ok(());
+    }
     let default = if folder == Folder::Poi { 1945 } else { -1 };
-    if number(record.tag.get("DataVersion")).unwrap_or(default) >= i64::from(DATA_VERSION) {
+    if number(record.tag.get("DataVersion")).unwrap_or(default) >= i64::from(data_version()) {
         return Ok(());
     }
     let context = match folder {
@@ -2582,7 +2626,7 @@ impl SaveDir {
             &path,
             Tag::compound([
                 ("data", Tag::Compound(data)),
-                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("DataVersion", Tag::Int(data_version())),
             ]),
         )
     }
@@ -3004,7 +3048,7 @@ impl SaveDir {
                 let tag = (!entities.is_empty()).then(|| NamedTag {
                     name: "".into(),
                     tag: Tag::compound([
-                        ("DataVersion", Tag::Int(DATA_VERSION)),
+                        ("DataVersion", Tag::Int(data_version())),
                         ("Position", Tag::IntArray(vec![x, z])),
                         ("Entities", Tag::List(entities)),
                     ]),
@@ -3228,6 +3272,12 @@ fn read_saved_data(world: &Path, name: &str) -> Option<Tag> {
 pub fn world_gen_settings(world: &Path) -> Option<Tag> {
     // A world still to be file-fixed has them in level.dat in an older shape: they are read as
     // the fixes would leave them, so the questions on opening it are the same ones.
+    if legacy_profile() {
+        return read_dat(&world.join("level.dat"))?
+            .get("Data")?
+            .get("WorldGenSettings")
+            .cloned();
+    }
     if let Ok(Some(settings)) = horizon_world::datafix::files::current_world_gen_settings(world) {
         return Some(settings);
     }
@@ -3239,9 +3289,23 @@ pub fn world_gen_settings(world: &Path) -> Option<Tag> {
     })
 }
 fn write_saved_data(world: &Path, name: &str, data: Tag) -> Result<()> {
+    if legacy_profile() && name == "world_gen_settings" {
+        let mut root = read_dat(&world.join("level.dat"))
+            .unwrap_or_else(|| Tag::compound([("Data", Tag::Compound(Compound::new()))]));
+        let mut data = data;
+        if let Tag::Compound(map) = &mut data {
+            if let Some(value) = map.remove(&"generate_structures".into()) {
+                map.insert("generate_features".into(), value);
+            }
+        }
+        if let Some(level) = root.get_mut("Data") {
+            put(level, "WorldGenSettings", data);
+        }
+        return write_dat(&world.join("level.dat"), root);
+    }
     write_dat(
         &saved_data_path(world, name),
-        Tag::compound([("data", data), ("DataVersion", Tag::Int(DATA_VERSION))]),
+        Tag::compound([("data", data), ("DataVersion", Tag::Int(data_version()))]),
     )
 }
 pub use horizon_client_core::uuid::{uuid_from_text, uuid_text};
@@ -3518,7 +3582,14 @@ impl WorldGen {
             .and_then(|o| o.get("generator"));
         Some(Self {
             preset: generator.map_or(WorldPreset::Normal, WorldPreset::of_generator),
-            structures: flag("generate_structures", true),
+            structures: flag(
+                if legacy_profile() {
+                    "generate_features"
+                } else {
+                    "generate_structures"
+                },
+                true,
+            ),
             bonus_chest: flag("bonus_chest", false),
         })
     }
@@ -3890,6 +3961,9 @@ impl Level {
             level.hardcore = n(d.get("hardcore")) != 0;
             level.difficulty_locked = n(d.get("locked")) != 0;
         }
+        if legacy_profile() {
+            legacy_1211::read_level(&mut level, data);
+        }
         level.allow_commands = Some(n(data.get("allowCommands")) != 0);
         // WorldDataConfiguration.MAP_CODEC's `enabled_features`, flat in the
         // Data compound and omitted when the flags are vanilla's default.
@@ -3913,7 +3987,11 @@ impl Level {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), *v))
             .collect();
-        let saved_rules = read_saved_data(dir, "game_rules");
+        let saved_rules = if legacy_profile() {
+            data.get("game_rules").cloned()
+        } else {
+            read_saved_data(dir, "game_rules")
+        };
         if let Some(Tag::Compound(map)) = &saved_rules {
             for (k, v) in map {
                 let name = k.to_string_lossy();
@@ -3986,7 +4064,7 @@ impl Level {
         // `singleplayer_uuid` (a world from a server, a Realms download) the owner loads their
         // own file, not another player's (`PlayerList.loadPlayerData`): `load_owner` does.
         let uuid = uuid_from_tag(data.get("singleplayer_uuid"));
-        let player_dir = dir.join("players").join("data");
+        let player_dir = crate::lan::playerdata::directory_path(dir);
         // PlayerDataStorage.load: the player's file, else its .dat_old.
         let owner = uuid.and_then(|u| {
             let name = uuid_text(u);
@@ -4209,7 +4287,7 @@ impl Level {
             .unwrap_or(Tag::Byte(0));
         let uuid = self.player_uuid.unwrap_or([0, 0, 0, 0]);
         let mut entries: Vec<(&str, Tag)> = vec![
-            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("DataVersion", Tag::Int(data_version())),
             ("UUID", uuid_tag(uuid)),
             ("Rotation", floats(&self.rotation)),
             ("Motion", doubles(&self.motion)),
@@ -4371,7 +4449,7 @@ impl Level {
 
     /// The temporary world a Realms upload packs
     /// (`RealmsCreateWorldFlow.createTemporaryWorldFolder`): level.dat as
-    /// `WorldData.createTag(null)` writes it — no `singleplayer_uuid` — with the world
+    /// `WorldData.createTag(null)` writes it вЂ” no `singleplayer_uuid` вЂ” with the world
     /// generation and game rules, and no player file or weather/clocks the server makes
     /// on its own. The caller writes the data packs and removes the folder.
     pub fn write_upload(&mut self, dir: &Path) -> Result<()> {
@@ -4382,15 +4460,16 @@ impl Level {
     /// (`PlayerDataStorage.save`): the one level.dat names.
     pub fn write_player(&mut self, dir: &Path) -> Result<()> {
         let uuid = self.ensure_player_uuid();
-        let player_file = dir
-            .join("players")
-            .join("data")
-            .join(format!("{}.dat", uuid_text(uuid)));
+        let player_file =
+            crate::lan::playerdata::directory(dir).join(format!("{}.dat", uuid_text(uuid)));
         back_up_unreadable_player(&player_file);
         write_dat(&player_file, self.player_tag())
     }
 
     fn write_internal(&mut self, dir: &Path, write_player: bool, upload: bool) -> Result<()> {
+        if legacy_profile() {
+            return legacy_1211::write_level(self, dir, write_player, upload);
+        }
         fs::create_dir_all(dir)?;
         restore_level_dat(dir);
         let existing = read_dat(&dir.join("level.dat")).and_then(|r| r.get("Data").cloned());
@@ -4455,8 +4534,8 @@ impl Level {
             Some(Tag::List(l)) => l.clone(),
             _ => Vec::new(),
         };
-        if history.last() != Some(&Tag::Int(DATA_VERSION)) {
-            history.push(Tag::Int(DATA_VERSION));
+        if history.last() != Some(&Tag::Int(data_version())) {
+            history.push(Tag::Int(data_version()));
         }
         let mut brands: Vec<Tag> = match data.get("ServerBrands") {
             Some(Tag::List(l)) => l.clone(),
@@ -4489,12 +4568,12 @@ impl Level {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
         for (key, value) in [
-            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("DataVersion", Tag::Int(data_version())),
             (
                 "Version",
                 Tag::compound([
                     ("Name", string(VERSION_NAME)),
-                    ("Id", Tag::Int(DATA_VERSION)),
+                    ("Id", Tag::Int(data_version())),
                     ("Snapshot", Tag::Byte(0)),
                     ("Series", string("main")),
                 ]),

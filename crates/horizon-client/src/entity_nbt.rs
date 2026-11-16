@@ -476,6 +476,12 @@ fn conversion_time(m: &Mob) -> i32 {
 /// default, `{id, properties}` for any other state.
 pub fn state_to_nbt(registry: &BlockRegistry, state: BlockStateId) -> Tag {
     match registry.state(state) {
+        Some(s)
+            if horizon_core::profile::GameProfile::selected()
+                == horizon_core::profile::GameProfile::V1_21_11 =>
+        {
+            s.to_legacy_nbt()
+        }
         Some(s) if registry.default_state(&s.name) == Some(state) => string(&s.name),
         Some(s) => s.to_nbt(),
         None => string("minecraft:air"),
