@@ -90,6 +90,17 @@ pub(super) fn write_level(level: &mut Level, dir: &Path, player: bool, upload: b
         (JavaString::from(format!("minecraft:{name}").as_str()), tag)
     }));
     put(&mut data, "game_rules", rules);
+    if data.get("DragonFight").is_none() {
+        put(
+            &mut data,
+            "DragonFight",
+            Tag::compound([
+                ("NeedsStateScanning", Tag::Byte(1)),
+                ("DragonKilled", Tag::Byte(0)),
+                ("PreviouslyKilled", Tag::Byte(0)),
+            ]),
+        );
+    }
     if data.get("DataPacks").is_none() {
         put(
             &mut data,
@@ -195,6 +206,11 @@ mod tests {
             assert_eq!(data.get("Difficulty"), Some(&Tag::Byte(3)));
             assert!(data.get("game_rules").is_some());
             assert!(data.get("Player").is_some());
+            assert_eq!(
+                data.get("DragonFight")
+                    .and_then(|t| t.get("NeedsStateScanning")),
+                Some(&Tag::Byte(1))
+            );
             assert!(!dir.join("data/minecraft/world_gen_settings.dat").exists());
             assert_eq!(dimension_dir(&dir, "minecraft:overworld"), dir);
             assert_eq!(
