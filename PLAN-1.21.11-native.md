@@ -1884,6 +1884,17 @@ esources loaded in 2.2s; 29671
 - Процессы закрыты (`horizon-ctl quit`, process count 0, 25568 не слушает),
   чужие java/horizon-client не трогал.
 
+- Догон: master (`9aea3d0`, main run 13) и lane-net (`613c1af`, net run 12:
+  recipe book на 774, сохранения 1.21.11 через `save/storage.rs`, chunk
+  storage oracle) влиты, конфликтов в коде нет. `cargo check -p
+  horizon-client --lib -j 1` — зелёный (1м56с). `cargo test -p
+  horizon-protocol -p horizon-core --lib` — 504 и 165 passed.
+- Блокер этапа 8 п.1 из прошлой записи (`net.rs::run` шлёт 777 в handshake
+  на `local`/LAN-входе) в lane-net `613c1af` ещё не закрыт — та же строка
+  `protocol: PROTOCOL_VERSION` без `native_774()` для `local`. Дерево
+  собирается, но одиночная игра профиля 1.21.11 по-прежнему отключается
+  своим сервером; окно п.3 снимать рано. Жду net.
+
 ## Этап 7 - играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
 
 Пользователь зашёл окном (Horizon-1.21.11.bat: сервер 25566, HORIZON_GAME_VERSION=1.21.11) и нашёл:
