@@ -35,25 +35,25 @@ fn a_mods_tint_source_is_untinted_and_an_unknown_vanilla_one_fails() {
 }
 
 #[test]
-fn a_1_21_11_bed_draws_its_head_and_foot_block_models() {
+fn a_1_21_11_bed_is_a_special_model_with_its_item_base() {
     let item = ClientItem::from_json(
         r#"{"model":{"type":"minecraft:special","base":"minecraft:item/red_bed",
         "model":{"type":"minecraft:bed","texture":"minecraft:red"}}}"#,
     )
     .unwrap();
-    let ItemModelNode::Composite { models, .. } = &item.model else {
-        panic!("a bed is not a composite: {:?}", item.model);
+    let ItemModelNode::Special { base, model, .. } = &item.model else {
+        panic!("a bed is not a special model: {:?}", item.model);
     };
-    assert_eq!(models.len(), 2);
-    let ItemModelNode::Model(head) = &models[0] else {
-        panic!("no head");
-    };
-    assert_eq!(head.model, "minecraft:block/red_bed_head");
-    let ItemModelNode::Model(foot) = &models[1] else {
-        panic!("no foot");
-    };
-    assert_eq!(foot.model, "minecraft:block/red_bed_foot");
-    assert!(foot.transformation.is_some());
+    assert_eq!(base, "minecraft:item/red_bed");
+    assert_eq!(
+        model.kind,
+        SpecialKind::Bed {
+            texture: "minecraft:red".into()
+        }
+    );
+    let mut deps = Vec::new();
+    item.model.dependencies(&mut deps);
+    assert_eq!(deps, ["minecraft:item/red_bed"]);
 }
 
 #[test]

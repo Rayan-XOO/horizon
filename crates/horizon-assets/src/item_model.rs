@@ -351,22 +351,6 @@ fn channel(v: f32) -> i32 {
     if (i as f32) > scaled { i - 1 } else { i }
 }
 
-/// The colour of a 1.21.11 `minecraft:bed` special model (`minecraft:red`),
-/// which names the block models `<colour>_bed_head`/`_foot`.
-fn bed_colour(model: &Value) -> Option<String> {
-    let m = model.as_object()?;
-    if ident(required(m, "type").ok()?).ok()? != "minecraft:bed" {
-        return None;
-    }
-    let texture = ident(required(m, "texture").ok()?).ok()?;
-    Some(
-        texture
-            .strip_prefix("minecraft:")
-            .unwrap_or(texture.as_str())
-            .to_owned(),
-    )
-}
-
 // ---------------------------------------------------------------------------
 // The model tree
 // ---------------------------------------------------------------------------
@@ -564,26 +548,10 @@ impl ItemModelNode {
                 })
             }
             // 1.21.11 describes a bed as a 3D `special` whose `base` is an
-            // empty display-only template: draw the head and foot block models
-            // instead, as 26.3's own `items/<colour>_bed.json` composite does.
-            "minecraft:special" if get(m, "model").and_then(bed_colour).is_some() => {
-                let colour = get(m, "model").and_then(bed_colour).unwrap();
-                Self::Composite {
-                    transformation: optional_transformation(m)?,
-                    models: vec![
-                        Self::Model(ModelLeaf {
-                            model: format!("minecraft:block/{colour}_bed_head"),
-                            transformation: None,
-                            tints: Vec::new(),
-                        }),
-                        Self::Model(ModelLeaf {
-                            model: format!("minecraft:block/{colour}_bed_foot"),
-                            transformation: Some(Mat4::translation([0.0, 0.0, 1.0])),
-                            tints: Vec::new(),
-                        }),
-                    ],
-                }
-            }
+            // empty display-only template. Its `minecraft:bed` renderer draws
+            // `textures/entity/bed/<colour>.png` (see the item renderer), so
+            // the node stays a `special` model instead of naming block models
+            // that 1.21.11 does not ship.
             "minecraft:special" => Self::Special {
                 base: ident(required(m, "base")?)?,
                 transformation: optional_transformation(m)?,
