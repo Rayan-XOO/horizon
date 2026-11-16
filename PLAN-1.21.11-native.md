@@ -1007,3 +1007,18 @@ jar 1.21.11 не компилировать: модели и язык берут
   (496), carver-форм 1.21.11 (+5), регрессия 26.3 и ревью двух новых
   коммитов — зелёные. Следующее: ревью этапа 4 (меш из моделей 1.21.11) по
   мере появления коммитов main, финальный fmt при сведении в master.
+
+- Прогон 7. Слияния: `lane-net` (`b11ccb3`, в нём master `ed80c8a`) влит
+  fast-forward'ом, `master` уже был предком; конфликтов нет.
+- Добавлены тесты под изменения этапов 1–2 из main `34f6e95`, которых у main
+  не было (зона qa — тесты реестров/ресурсов):
+  - `registry::json::tests::a_data_pack_block_state_uses_name_and_properties`:
+    датапак-написание `Name`/`Properties` и подготовленное `id`/`properties`
+    дают одно состояние (cave_vines berries=true → id 1); строка без `full`
+    даёт default-состояние. Синтетический реестр из NBT, `.local` не нужен.
+  - `worldgen::density::tests::a_data_pack_interpolated_node_keeps_vanillas_
+    default_cell_sizes`: `interpolated` без `cell_size_xz`/`cell_size_y`
+    компилируется с ванильными дефолтами 4/8, с явными размерами — тоже;
+    `cell_size_xz: 0` по-прежнему отвергается прежним тестом.
+  - Оба прошли (`cargo test -p horizon-world --lib -j 1 ... --test-threads=1`,
+    `CARGO_PROFILE_TEST_DEBUG=0`); `rustfmt --check` на файлах чист.
