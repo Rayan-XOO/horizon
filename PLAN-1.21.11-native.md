@@ -718,3 +718,28 @@ jar 1.21.11 не компилировать: модели и язык берут
   `ServerPlayerGameMode`: `isDestroyingBlock` в creative не выставляется).
   Тест `a_player_action_loses_the_destroy_direction_of_26_3` закрепляет
   правильное соответствие, менять его не нужно.
+- Своя сборка клиента прошла: `cargo build -p horizon-client -j 1` — 3м19с
+  (5 предупреждений в `game/touch.rs`/`window_handler.rs`, не наши). Сборка
+  `horizon-client-lib --bin horizon-ctl` с тем же флагом упала машинно на
+  `horizon-client-render` (STATUS_STACK_BUFFER_OVERRUN при работе чужих
+  lane-сборок); для прогона использован ctl прошлой сборки этой копии —
+  контрольный протокол не менялся.
+- Регрессия 26.3 (этап 6) — пройдена на **своей сборке этой ветки** (после
+  слияний, коммит `1e301f6`-base), порт 25568:
+  - сервер 26.3 из `.local/vanilla-26.3-qa` (Zulu 25, `-cp` 39 jar +
+    `server-26.3.jar`, `Win32_Process Create`), `Done (0.731s)`, `*:25568`;
+  - клиент `target/debug/horizon-client.exe` (без `HORIZON_GAME_VERSION`),
+    свежие `HORIZON_HOME`/`game-dir` в `%TEMP%\opencode\qa-reg6`,
+    `--server 127.0.0.1:25568 --name HorizonQA --offscreen
+    --resources ...\horizon-client\26.3 --render-distance 6 --control`;
+  - сервер: `HorizonQA logged in … joined the game`; `horizon-ctl state` —
+    `screen playing`, overworld, survival, игрок (-16.5,66,7.5), тики идут;
+  - `horizon-ctl screenshot` 1280x720: лес — дубы, берёзы, трава, подкоренная
+    земля, HUD (сердца, еда, хотбар, подсказка управления), рука от первого
+    лица; соответствует `client26.png`. Пин и prepare 26.3 не тронуты.
+  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+    слушателя на 25568 не осталось, чужие процессы не тронуты.
+- Итог прогона: этап 6 подтверждён ещё раз на своей сборке; тесты кодеков
+  (496), carver-форм 1.21.11 (+5), регрессия 26.3 и ревью двух новых
+  коммитов — зелёные. Следующее: ревью этапа 4 (меш из моделей 1.21.11) по
+  мере появления коммитов main, финальный fmt при сведении в master.
