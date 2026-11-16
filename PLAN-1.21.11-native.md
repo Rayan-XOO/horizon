@@ -547,6 +547,23 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Окружение этой копии: `RUSTUP_HOME`/`CARGO_HOME` не попадают в шелл
   агента, cargo/rustc зовутся из `C:\Users\Rayan\scoop\persist\rustup\...`
   с `stable-x86_64-pc-windows-gnu` (override на папку already set).
+- Полный тестовый прогон на освободившейся машине:
+  - `cargo test -p horizon-core --lib` — 163 passed, 4 ignored.
+  - `cargo test -p horizon-world --lib -- --test-threads=1` — 503 passed,
+    3 ignored за 218 с (прежние прогоны падали по памяти; теперь прошло).
+  - `cargo test -p horizon-items --lib` — 128 passed, 2 ignored; отдельно
+    `one_twenty_one_eleven_tables_decode_in_registry_order -- --ignored`
+    проходит и под профилем по умолчанию: `gameplay-facts.json` 29671
+    состояний, `facts.json` 1166 блоков, 1505 предметов, трава/вода/листва/
+    короткая трава дают ожидаемые факты. Проверка main засчитана.
+  - `cargo clippy -p horizon-protocol --lib -- -D warnings` — чисто.
+  - `cargo test -p horizon-client-render --lib -- --test-threads=1` (с
+    `CARGO_PROFILE_TEST_DEBUG=0`, иначе не линкуется по памяти) — 2274 passed,
+    3 failed, 69 ignored. Красные чужие: два `crash::tests::*` падают только
+    потому, что `DEBUG=0` убирает символы из отчёта (в обычной сборке им нужен
+    debuginfo), и `gfx::hdr::tests::the_menu_blur_keeps_the_light_it_blurs`
+    даёт 3.988 вместо 4.0 на Intel UHD/Vulkan. `crash.rs` и `gfx/hdr.rs` не
+    менялись ни в одной из трёх веток с базового коммита — это не наш код.
 - Дальше: следить за сборкой клиента на 1.21.11 (упор этапа 1, зона main),
   затем ревью этапа 4 (модели/меш) и повторная проверка fmt перед сведением
   в master.
