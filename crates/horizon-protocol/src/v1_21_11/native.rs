@@ -46,6 +46,14 @@ fn from_u8(v: u8) -> State {
     }
 }
 
+/// Writes what was read under the version's own structures back in its own numbers: the enum registries
+/// (components, particles, serializers) go down again, the client's content tables untouched.
+fn native_write() -> Option<crate::adapter::ids::Guard> {
+    VERSION
+        .ids()
+        .map(|ids| crate::adapter::ids::renumbering(ids, crate::adapter::ids::Way::NativeWrite))
+}
+
 /// One connection's 1.21.11 states and layout conversions. Shared by a
 /// connection's reader and writer.
 pub struct Native774 {
@@ -113,6 +121,11 @@ impl Native774 {
     /// A packet body from the server (VarInt id + 1.21.11 payload), as the
     /// pinned client reads it. `None`: the pinned client has no such packet.
     pub fn clientbound(&self, id: i32, payload: &[u8]) -> Result<Option<(i32, Vec<u8>)>> {
+        // The client reads 1.21.11's structures with its own tables: the version's quirks, items and
+        // other content tables numbered as it sent them, the codecs' own enum registries pinned.
+        if let Some(ids) = VERSION.ids() {
+            crate::adapter::ids::renumbering(ids, crate::adapter::ids::Way::Native).keep();
+        }
         let state = self.reading();
         let Some(pinned) = VERSION.clientbound_id(state, id) else {
             return Ok(None);
@@ -236,6 +249,7 @@ impl Native774 {
                 }
             }
         }
+        let _write = native_write();
         let mut w = Writer::new();
         play::SetEntityData::write(&p, &mut w);
         Ok(w.data)
@@ -621,6 +635,7 @@ fn particles(payload: &[u8]) -> Result<Vec<u8>> {
     let speed = r.f32()?;
     let count = r.i32()?;
     let particle = crate::entity_data::Particle::read(&mut r)?;
+    let _write = native_write();
     let mut w = Writer::new();
     play::LevelParticles::write(
         &play::LevelParticles {
@@ -694,7 +709,10 @@ fn advancements(payload: &[u8]) -> Result<Vec<u8>> {
             w.nbt(&r.nbt()?);
             w.nbt(&r.nbt()?);
             let icon = crate::item::Template::read(&mut r)?;
-            crate::item::Template::write(&icon, &mut w);
+            {
+                let _write = native_write();
+                crate::item::Template::write(&icon, &mut w);
+            }
             w.varint(r.varint()?);
             let flags = r.i32()?;
             w.i32(flags);
@@ -880,6 +898,66 @@ mod tests {
         assert_eq!(
             attack(&w.data).unwrap(),
             (nids::play::serverbound::INTERACT, vec![12, 1, 0])
+        );
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_native_read_keeps_content_ids_and_pins_the_enum_ones() {
+        use crate::adapter::ids::{self, Way};
+        let ids = VERSION.ids().unwrap();
+        let _native = ids::renumbering(ids, Way::Native);
+        assert_eq!(ids::item(26), 26);
+        assert_eq!(ids::block_state(100), 100);
+        assert_eq!(ids::slot_display(4), 6);
+        assert_eq!(ids::component(41), 45);
+        assert!(ids::quirks().stacks_in_components);
+        let _write = ids::renumbering(ids, Way::NativeWrite);
+        assert_eq!(ids::component(45), 41);
+        assert_eq!(ids::item(26), 26);
+    }
+
+    #[test]
+    fn recorded_play_packets_decode_as_the_pinned_client_reads_them() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/1.21.11-capture-5m/play.jsonl");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let n = Native774::new();
+        n.set_reading(State::Play);
+        let mut decoded = 0;
+        let mut failures = Vec::new();
+        for line in text.lines() {
+            let Ok(packet) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if packet["dir"] != "clientbound" {
+                continue;
+            }
+            let id = packet["id"].as_i64().unwrap() as i32;
+            let payload = unhex(packet["payload_hex"].as_str().unwrap());
+            let name = packet["name"].as_str().unwrap_or("?");
+            let Some((pinned, body)) = n.clientbound(id, &payload).unwrap() else {
+                continue;
+            };
+            decoded += 1;
+            if let Err(e) = play::Clientbound::decode(pinned, &body) {
+                failures.push(format!("{name}: {e}"));
+            }
+        }
+        assert!(decoded > 1000, "{decoded} clientbound packets decoded");
+        assert!(
+            failures.is_empty(),
+            "{} of {decoded}: {:?}",
+            failures.len(),
+            &failures[..failures.len().min(20)]
         );
     }
 
