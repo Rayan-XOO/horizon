@@ -449,6 +449,15 @@ jar 1.21.11 не компилировать: модели и язык берут
   texture): нужен встроенный рендер кровати по `entity/bed/<цвет>.png` (как
   special-renderer), это отдельный кусок. Предупреждений он не даёт.
 
+- После слияний (master `6464937`): `cargo check -p horizon-client -j 1` -
+  зелёный (2м59с, RUST_MIN_STACK=2ГиБ, CARGO_PROFILE_DEV_DEBUG=0);
+  cargo test -p horizon-items --lib - 128 passed, 2 ignored;
+  cargo test -p horizon-protocol --lib - 497 passed, 1 ignored;
+  cargo test -p horizon-client-render --lib и cargo test -p horizon-world
+  --lib падают до запуска тестов по памяти (memory allocation ... failed
+  на --emit=metadata из-за выключенного debug), не по коду; повторить,
+  когда на машине освободится коммит.
+
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
