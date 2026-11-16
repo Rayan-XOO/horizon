@@ -280,7 +280,7 @@ pub(super) fn load_core(
         biomes: biomes?,
         environment: environment?,
         visibility: visibility?,
-        item_renderer: item_renderer?,
+        item_renderer: item_renderer.map_err(|e| format!("item renderer: {e}"))?,
         collision: Arc::new(collision?),
         assets,
         render,
@@ -318,12 +318,12 @@ pub(super) fn gameplay_tables(
             startup::time("core.light", || {
                 LightTables::load(root, assets.registry, &facts)
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("light: {e}"))
         });
         let motion = startup::time("core.motion", || {
             MotionResources::load_with_facts(root, assets, &facts)
         })
-        .map_err(|e| e.to_string());
+        .map_err(|e| format!("motion: {e}"));
         (light.join(), motion)
     });
     Ok(GameplayTables {
@@ -366,8 +366,10 @@ pub(super) fn load_resources(
         let _step = startup::step("ui.load");
         if headless {
             UiResources::server(root)
+                .map_err(|e| -> Box<dyn std::error::Error> { format!("ui: {e}").into() })
         } else {
             UiResources::load(root, vanilla_root)
+                .map_err(|e| -> Box<dyn std::error::Error> { format!("ui: {e}").into() })
         }
     };
     // The menu bundle loads on this thread while workers build the world
@@ -446,10 +448,13 @@ pub(super) fn load_resources(
     if let Some(folder) = launch_world {
         world_loading::preload_launch_world(folder, &root, assets.registry, biomes.clone());
     }
-    let tables = Arc::new(startup::time("pack.mesh_tables", || {
-        MeshTables::new(&assets, &render, &facts, visibility)
-            .map(|t| t.with_polytone_colormaps(&root, assets.registry))
-    })?);
+    let tables = Arc::new(
+        startup::time("pack.mesh_tables", || {
+            MeshTables::new(&assets, &render, &facts, visibility)
+                .map(|t| t.with_polytone_colormaps(&root, assets.registry))
+        })
+        .map_err(|e| format!("mesh tables: {e}"))?,
+    );
     let pack_step = startup::step("pack.assemble");
     let pack = PackResources::assemble(
         &root,
@@ -472,7 +477,8 @@ pub(super) fn load_resources(
     }
     progress.set(5);
     let suffocation =
-        horizon_client::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation)?;
+        horizon_client::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation)
+            .map_err(|e| format!("suffocation: {e}"))?;
     let resources = Resources {
         core: WorldCore {
             facts,
@@ -551,7 +557,8 @@ pub(super) fn load_resources(
             progress,
             started,
             !headless,
-        )?;
+        )
+        .map_err(|e| format!("world resources: {e}"))?;
         resources
             .rest
             .set(rest)

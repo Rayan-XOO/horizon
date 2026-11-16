@@ -76,12 +76,22 @@ impl CaveCarver {
         if !(0.0..=1.0).contains(&probability) || probability.is_sign_negative() {
             return Err(DecodeError::Field("carver probability"));
         }
-        let count = IntProvider::from_json(required(&object, "count")?.get())?;
+        // 1.21.11's cave carver carries the pre-1.21.5 shape: no count,
+        // thickness or room multiplier. Its carving maths is not ported yet,
+        // so those three stay neutral there; the rest is shared.
+        let count = match object.get("count") {
+            Some(raw) => IntProvider::from_json(raw.get())?,
+            None => IntProvider::Constant(1),
+        };
         if count.bounds()[0] < 0 {
             return Err(DecodeError::Field("carver count"));
         }
         let provider = |name| FloatProvider::from_json(required(&object, name)?.get());
-        let thickness = provider("thickness")?;
+        let provider_or = |name, default| match object.get(name) {
+            Some(raw) => FloatProvider::from_json(raw.get()),
+            None => Ok(FloatProvider::Constant(default)),
+        };
+        let thickness = provider_or("thickness", 1.0)?;
         if thickness.bounds()[0] < 0. {
             return Err(DecodeError::Field("carver thickness"));
         }
@@ -98,9 +108,9 @@ impl CaveCarver {
                 .map(|v| serde_json::from_str(v.get()))
                 .transpose()?
                 .unwrap_or(false),
-            room_vertical_radius_multiplier: provider("room_vertical_radius_multiplier")?,
-            horizontal_radius_multiplier: provider("horizontal_radius_multiplier")?,
-            vertical_radius_multiplier: provider("vertical_radius_multiplier")?,
+            room_vertical_radius_multiplier: provider_or("room_vertical_radius_multiplier", 1.0)?,
+            horizontal_radius_multiplier: provider_or("horizontal_radius_multiplier", 1.0)?,
+            vertical_radius_multiplier: provider_or("vertical_radius_multiplier", 1.0)?,
             start_vertical_radius_multiplier: optional(&object, "start_vertical_radius_multiplier")
                 .map(|v| FloatProvider::from_json(v.get()))
                 .transpose()?
