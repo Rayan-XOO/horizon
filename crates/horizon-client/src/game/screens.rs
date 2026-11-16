@@ -170,7 +170,7 @@ fn pause_buttons(
             x0 + 110.0,
             y0 + 122.0 + down,
             98.0,
-            "options.worldOptions.button",
+            "horizon.pause.world_options",
             9,
             true,
         ),
@@ -339,6 +339,15 @@ impl Game<'_> {
     pub(super) fn external_server(&self) -> bool {
         self.remote.is_some() && self.integrated.is_none()
     }
+    /// Whether the atlas has the pause menu's icon row. It is 26.3's art:
+    /// 1.21.11 ships no `gui/sprites/pause_menu/bug`, so the row is not drawn
+    /// there rather than as four empty buttons.
+    fn pause_icons_shown(&self) -> bool {
+        self.gui
+            .atlas
+            .sprites
+            .contains_key("gui/sprites/pause_menu/bug")
+    }
     pub(super) fn draw_pause_menu(&mut self, batch: &mut HudBatch) {
         let friends = self.friends_shown();
         let atlas = &self.gui.atlas;
@@ -391,10 +400,14 @@ impl Game<'_> {
                 tooltip = Some(Text::translate("menu.custom_options.tooltip", &[]));
             }
         }
+        let icons_shown = self.pause_icons_shown();
         for (i, (x, y, sprite)) in pause_icons(w, h, links, additions.is_some(), &self.pause_rows())
             .into_iter()
             .enumerate()
         {
+            if !icons_shown {
+                break;
+            }
             let active = icon_active(i, friends);
             let is_focused = (self.pause_focus == Some(10) && i == FRIENDS_ICON)
                 || (self.pause_focus == Some(12 + i as u8));
@@ -528,6 +541,7 @@ impl Game<'_> {
         let additions = self.pause_screen_additions();
         let icons = pause_icons(w, h, links, additions.is_some(), &self.pause_rows());
         let friends = icons[FRIENDS_ICON];
+        let icons_shown = self.pause_icons_shown();
         let hit = pause_buttons(
             w,
             h,
@@ -541,14 +555,19 @@ impl Game<'_> {
         .map(|b| b.4)
         .or_else(|| {
             // The report bugs, feedback and player reporting icons (ids 12, 13 and 15).
+            if !icons_shown {
+                return None;
+            }
             [0, 1, 3]
                 .into_iter()
                 .find(|&i| ui::hovered(self.cursor, icons[i].0, icons[i].1, 20.0, 20.0))
                 .map(|i| 12 + i as u8)
         })
         .or_else(|| {
-            (self.friends_shown() && ui::hovered(self.cursor, friends.0, friends.1, 20.0, 20.0))
-                .then_some(10)
+            (icons_shown
+                && self.friends_shown()
+                && ui::hovered(self.cursor, friends.0, friends.1, 20.0, 20.0))
+            .then_some(10)
         });
         if let Some(id) = hit {
             self.pause_focus = Some(id);
@@ -577,7 +596,9 @@ impl Game<'_> {
         );
         let mut active_ids: Vec<u8> = buttons.into_iter().filter(|b| b.5).map(|b| b.4).collect();
         let friends = self.friends_shown();
-        active_ids.extend(pause_icon_focus_ids(friends));
+        if self.pause_icons_shown() {
+            active_ids.extend(pause_icon_focus_ids(friends));
+        }
         if active_ids.is_empty() {
             return Ok(());
         }
@@ -629,19 +650,21 @@ impl Game<'_> {
                     .map(|b| (b.4, b.0, b.1, b.2))
                     .collect();
                 let friends = self.friends_shown();
-                for (i, (x, y, _)) in pause_icons(
-                    w,
-                    h,
-                    links,
-                    self.pause_screen_additions().is_some(),
-                    &self.pause_rows(),
-                )
-                .into_iter()
-                .enumerate()
-                {
-                    if icon_active(i, friends) {
-                        let id = if i == FRIENDS_ICON { 10 } else { 12 + i as u8 };
-                        rects.push((id, x, y, 20.0));
+                if self.pause_icons_shown() {
+                    for (i, (x, y, _)) in pause_icons(
+                        w,
+                        h,
+                        links,
+                        self.pause_screen_additions().is_some(),
+                        &self.pause_rows(),
+                    )
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if icon_active(i, friends) {
+                            let id = if i == FRIENDS_ICON { 10 } else { 12 + i as u8 };
+                            rects.push((id, x, y, 20.0));
+                        }
                     }
                 }
                 let cur_id = self.pause_focus.unwrap_or(0);
