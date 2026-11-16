@@ -806,11 +806,8 @@ mod tests {
     fn play_id(name: &str) -> i32 {
         (0..256)
             .find(|&id| {
-                crate::v1_21_11_ids::name(
-                    State::Play,
-                    crate::Direction::Clientbound,
-                    id,
-                ) == Some(name)
+                crate::v1_21_11_ids::name(State::Play, crate::Direction::Clientbound, id)
+                    == Some(name)
             })
             .unwrap()
     }
@@ -877,8 +874,10 @@ mod tests {
         }
         w.varint(0); // no sky layers
         w.varint(0); // no block layers
-        let (id, body) =
-            (ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT, chunk(&w.data).unwrap());
+        let (id, body) = (
+            ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT,
+            chunk(&w.data).unwrap(),
+        );
         let play::Clientbound::LevelChunkWithLight(c) =
             play::Clientbound::decode(id, &body).unwrap()
         else {
@@ -959,6 +958,50 @@ mod tests {
             failures.len(),
             &failures[..failures.len().min(20)]
         );
+    }
+
+    #[test]
+    fn recorded_serverbound_packets_have_a_1_21_11_id_or_a_rewrite() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/1.21.11-capture-5m/play.jsonl");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        use ids::play::serverbound as sb;
+        let rewritten = [
+            sb::ACCEPT_TELEPORTATION,
+            sb::PLAYER_ACTION,
+            sb::INTERACT,
+            sb::ATTACK,
+            sb::PUNCH,
+            sb::SIGN_UPDATE,
+        ];
+        let mut checked = 0;
+        let mut missing = Vec::new();
+        for line in text.lines() {
+            let Ok(packet) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if packet["dir"] != "serverbound" {
+                continue;
+            }
+            let name = packet["name"].as_str().unwrap_or("?");
+            let Some(pinned) = (0..256).find(|&id| {
+                ids::name(State::Play, crate::Direction::Serverbound, id) == Some(name)
+            }) else {
+                continue;
+            };
+            checked += 1;
+            if VERSION.serverbound_id(State::Play, pinned).is_none()
+                && !rewritten.contains(&pinned)
+            {
+                missing.push(name.to_owned());
+            }
+        }
+        assert!(checked > 100, "{checked} serverbound packets checked");
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "no 1.21.11 id: {missing:?}");
     }
 
     #[test]
