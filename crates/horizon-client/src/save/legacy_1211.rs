@@ -180,6 +180,7 @@ mod tests {
             bonus_chest: true,
         };
         write_world_gen_settings(&dir, level.seed, options).unwrap();
+        upgrade_older_world(&dir).unwrap();
         level.write(&dir).unwrap();
         let before = fs::read(dir.join("level.dat")).unwrap();
         upgrade_older_world(&dir).unwrap();
@@ -218,6 +219,11 @@ mod tests {
         assert_eq!(back.game_rule("keep_inventory"), 1);
         assert_eq!(back.inventory, vec![(0, "minecraft:diamond".into(), 7, 0)]);
         assert_eq!(WorldGen::read(&dir), Some(options));
+        let current_chunk = NamedTag {
+            name: "".into(),
+            tag: Tag::compound([("DataVersion", Tag::Int(expected_version))]),
+        };
+        assert!(!record_is_old(&current_chunk));
         fs::remove_dir_all(dir).unwrap();
     }
 }

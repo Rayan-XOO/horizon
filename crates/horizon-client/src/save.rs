@@ -1983,7 +1983,14 @@ pub fn encode_proto(
         }
     }
     for (key, value) in [
-        ("Status", string(status.name())),
+        (
+            "Status",
+            string(if legacy_profile() && status == ChunkStatus::Terrain {
+                "minecraft:carvers"
+            } else {
+                status.name()
+            }),
+        ),
         ("isLightOn", Tag::Byte(0)),
         ("block_entities", Tag::List(proto.block_entities.clone())),
         ("entities", Tag::List(proto.entities.clone())),
@@ -2006,7 +2013,12 @@ pub fn decode_proto(
     tables: Option<&SaveTables>,
     layout: ColumnLayout,
 ) -> Option<SavedProto> {
-    let status = ChunkStatus::parse(&text(root.tag.get("Status"))?).ok()?;
+    let name = text(root.tag.get("Status"))?;
+    let status = if legacy_profile() && matches!(name.as_str(), "minecraft:carvers" | "carvers") {
+        ChunkStatus::Terrain
+    } else {
+        ChunkStatus::parse(&name).ok()?
+    };
     if !(ChunkStatus::Terrain..ChunkStatus::Full).contains(&status) {
         return None;
     }
@@ -3300,6 +3312,7 @@ fn write_saved_data(world: &Path, name: &str, data: Tag) -> Result<()> {
         }
         if let Some(level) = root.get_mut("Data") {
             put(level, "WorldGenSettings", data);
+            put(level, "DataVersion", Tag::Int(data_version()));
         }
         return write_dat(&world.join("level.dat"), root);
     }
@@ -5298,8 +5311,10 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
 /// `IOWorker.createOldDataForRegion`'s test of one record: saved before DataVersion 4997, or
 /// with `blending_data`.
 fn record_is_old(root: &NamedTag) -> bool {
+    // IOWorker.isOldChunk: 1.21.11's cutoff predates the 26.3 terrain change.
+    let cutoff = if legacy_profile() { 4295 } else { 4997 };
     let before_blending = match root.tag.get("DataVersion") {
-        Some(Tag::Int(version)) => *version < 4997,
+        Some(Tag::Int(version)) => *version < cutoff,
         _ => true,
     };
     before_blending || root.tag.get("blending_data").is_some()
