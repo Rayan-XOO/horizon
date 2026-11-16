@@ -303,7 +303,7 @@ impl Native774 {
             _ => None,
         };
         let (old, payload) = match converted {
-            Some(converted) => converted,
+            Some((old, payload)) => (old, payload),
             None => {
                 let Some(old) = VERSION.serverbound_id(state, id) else {
                     return Ok(None);
@@ -843,7 +843,7 @@ mod tests {
         for state in [1, 2, 3] {
             section.varint(state);
         }
-        for _ in 0..1024 {
+        for _ in 0..256 {
             section.i64(0); // 4 bits per entry over 4096 blocks
         }
         section.u8(0); // single biome
