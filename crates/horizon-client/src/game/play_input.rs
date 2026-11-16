@@ -55,7 +55,9 @@ impl Game<'_> {
         if self.toggles.is_down(slot) {
             self.keys.insert(key);
         } else {
-            self.keys.remove(&key);
+            // `horizon-ctl move --sprint/--sneak` holds the key itself for the
+            // walk: a modifier event resolving the mapping must not end it.
+            self.keys.remove_unless_held_by(&key, Source::Agent);
         }
     }
     pub(super) fn update_modifiers(&mut self, state: winit::keyboard::ModifiersState) {
