@@ -3,6 +3,19 @@ import unittest
 from tools import gen_1211_tables as tables
 
 
+class FeatureBundleTests(unittest.TestCase):
+    def test_configured_feature_config_reaches_the_engine_decoder(self):
+        ore = {
+            "type": "minecraft:ore",
+            "config": {"size": 9, "targets": [{"state": {"Name": "minecraft:iron_ore"}}]},
+        }
+        self.assertEqual(tables.feature_definition(ore), {
+            "type": "minecraft:ore", "size": 9,
+            "targets": [{"state": {"Name": "minecraft:iron_ore"}}],
+        })
+        self.assertIn("config", ore)
+
+
 def empty_cells():
     return [[[False] * 16 for _ in range(16)] for _ in range(16)]
 

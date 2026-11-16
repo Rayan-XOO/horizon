@@ -2,7 +2,6 @@
 //! run block behavior, lighting, heightmaps, neighbor updates or scheduled ticks.
 pub use crate::block_state_properties::BlockProperties;
 use crate::{
-    DATA_VERSION,
     compression::invalid,
     nbt::{Compound, JavaString, NamedTag, Tag},
     registry::{BlockRegistry, BlockStateId},
@@ -221,6 +220,19 @@ impl BlockState {
         }
         Tag::Compound(map)
     }
+    /// The block-state codec used by saved palettes before 26.x.
+    pub fn to_legacy_nbt(&self) -> Tag {
+        let mut tag = self.to_nbt();
+        if let Tag::Compound(map) = &mut tag {
+            if let Some(name) = map.remove(&key("id")) {
+                map.insert(key("Name"), name);
+            }
+            if let Some(properties) = map.remove(&key("properties")) {
+                map.insert(key("Properties"), properties);
+            }
+        }
+        tag
+    }
     pub fn from_nbt(tag: &Tag) -> io::Result<Self> {
         if let Tag::String(name) = tag {
             return Ok(Self {
@@ -228,11 +240,11 @@ impl BlockState {
                 properties: BlockProperties::new(),
             });
         }
-        let Some(Tag::String(name)) = tag.get("id") else {
+        let Some(Tag::String(name)) = tag.get("id").or_else(|| tag.get("Name")) else {
             return Err(invalid("block state is missing id"));
         };
         let mut properties = Vec::new();
-        if let Some(tag) = tag.get("properties") {
+        if let Some(tag) = tag.get("properties").or_else(|| tag.get("Properties")) {
             let Tag::Compound(map) = tag else {
                 return Err(invalid("block properties are not a compound"));
             };
@@ -282,9 +294,10 @@ impl ChunkData {
         let Some(Tag::Int(version)) = root.tag.get("DataVersion") else {
             return Err(invalid("chunk is missing DataVersion"));
         };
-        if *version != DATA_VERSION {
+        if *version != horizon_core::profile::GameProfile::selected().data_version() {
             return Err(invalid(format!(
-                "expected DataVersion {DATA_VERSION}, got {version}; data fixing is not implemented"
+                "expected DataVersion {}, got {version}; data fixing is not implemented",
+                horizon_core::profile::GameProfile::selected().data_version()
             )));
         }
         // `SerializableChunkData.parse` reads `getListOrEmpty("sections")`, so a
@@ -794,6 +807,23 @@ impl<'r> BlockSection<'r> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_saved_palettes_keep_block_properties_and_compound_defaults() {
+        use super::*;
+        let legacy = Tag::compound([
+            ("Name", Tag::String("minecraft:oak_log".into())),
+            ("Properties", Tag::compound([("axis", Tag::String("x".into()))])),
+        ]);
+        let state = BlockState::from_nbt(&legacy).unwrap();
+        assert_eq!(state.name, "minecraft:oak_log");
+        assert_eq!(state.properties.get("axis").map(String::as_str), Some("x"));
+        assert_eq!(state.to_legacy_nbt(), legacy);
+        let modern = state.to_nbt();
+        assert!(modern.get("id").is_some());
+        assert_eq!(BlockState::from_nbt(&modern).unwrap(), state);
+        let air = BlockState::from_nbt(&Tag::String("minecraft:air".into())).unwrap();
+        assert_eq!(air.to_legacy_nbt(), Tag::compound([("Name", Tag::String("minecraft:air".into()))]));
+    }
     use super::*;
     fn saved(palette: &PalettedContainer) -> (usize, Option<usize>) {
         let Tag::Compound(map) = palette.to_nbt() else {

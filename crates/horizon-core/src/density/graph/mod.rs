@@ -75,6 +75,11 @@ pub enum GraphNode {
         noise: NoiseId,
         kind: ShiftNoiseKind,
     },
+    RarityNoise {
+        noise: NoiseId,
+        input: FunctionId,
+        mapper: RarityMapper,
+    },
     BlendedNoise(BlendedNoise),
     EndIslands,
     WorldField(WorldField),
@@ -172,6 +177,7 @@ impl GraphNode {
                 ..
             } => vec![shift_x, shift_y, shift_z],
             Self::Reference { input, .. }
+            | Self::RarityNoise { input, .. }
             | Self::Unary { input, .. }
             | Self::Clamp { input, .. }
             | Self::Slice { input, .. }
@@ -212,6 +218,11 @@ impl GraphNode {
         };
         let id = |v: FunctionId| v.0 as u64;
         match *self {
+            Self::RarityNoise {
+                noise,
+                input,
+                mapper,
+            } => vec![23, noise.0 as u64, id(input), mapper as u64],
             Self::Reference { input, holder } => match holder {
                 Some(holder) => vec![22, 1, holder.0 as u64],
                 None => vec![22, 0, id(input)],
@@ -419,7 +430,10 @@ impl DensityGraph {
         {
             return Err(CompileError::UnknownHolder);
         }
-        if let GraphNode::Noise { noise, .. } | GraphNode::OffsetNoise { noise, .. } = node {
+        if let GraphNode::Noise { noise, .. }
+        | GraphNode::OffsetNoise { noise, .. }
+        | GraphNode::RarityNoise { noise, .. } = node
+        {
             self.noise_entry(noise)?;
         }
         if let GraphNode::IntervalSelect {
@@ -595,6 +609,7 @@ impl DensityGraph {
                 return Ok(if kind == ShiftNoiseKind::Shift { 7 } else { 5 });
             }
             GraphNode::BlendedNoise(_) => return Ok(7),
+            GraphNode::RarityNoise { .. } => return Ok(7),
             GraphNode::Noise {
                 xz_scale, y_scale, ..
             } => {
@@ -631,6 +646,10 @@ impl DensityGraph {
             GraphNode::Noise { noise, .. } => {
                 let [min, max] = self.noise_entry(noise)?.definition.range();
                 Interval::new(min, max)?
+            }
+            GraphNode::RarityNoise { noise, mapper, .. } => {
+                let [min, max] = self.noise_entry(noise)?.definition.range();
+                Interval::new(0.0, min.abs().max(max.abs()) * mapper.max_scale())?
             }
             GraphNode::OffsetNoise { noise, .. } => {
                 let [min, max] = self.noise_entry(noise)?.definition.range();

@@ -3,7 +3,7 @@
 mod facts;
 mod json;
 pub(crate) mod snapshot;
-use crate::{DATA_VERSION, chunk::BlockState, compression::invalid, nbt::Tag};
+use crate::{chunk::BlockState, compression::invalid, nbt::Tag};
 use horizon_core::fast_hash::FxHashMap;
 pub use json::BlockStateJsonCodec;
 pub(crate) use json::java_integer;
@@ -96,7 +96,11 @@ fn state_key(state: &BlockState) -> u64 {
 }
 impl BlockRegistry {
     pub fn from_nbt(tag: &Tag) -> io::Result<Self> {
-        if tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
+        if tag.get("DataVersion")
+            != Some(&Tag::Int(
+                horizon_core::profile::GameProfile::selected().data_version(),
+            ))
+        {
             return Err(invalid("block registry DataVersion mismatch"));
         }
         let Some(Tag::List(entries)) = tag.get("states") else {
