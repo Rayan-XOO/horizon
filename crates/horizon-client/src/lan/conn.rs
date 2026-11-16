@@ -737,7 +737,27 @@ fn serve_connection(
             Ok(())
         }
         handshake::LOGIN | handshake::TRANSFER => {
-            if let Some(version) = older_client(&shared, intention.protocol) {
+            if shared.profile() == horizon_core::profile::GameProfile::V1_21_11 {
+                // A 1.21.11 profile serves 774 clients natively; the pinned 26.3 client cannot
+                // join, and an older client needs the adapter, which this profile does not use.
+                if intention.protocol != horizon_protocol::v1_21_11::native::PROTOCOL {
+                    let key = if intention.protocol < 754 {
+                        "multiplayer.disconnect.outdated_client"
+                    } else {
+                        "multiplayer.disconnect.incompatible"
+                    };
+                    let json = format!(
+                        "{{\"translate\":\"{key}\",\"with\":[\"{}\"]}}",
+                        shared.profile().name()
+                    );
+                    let _ = c.send(
+                        &login::Clientbound::Disconnect(login::Disconnect { reason_json: json })
+                            .encode(),
+                    );
+                    return Ok(());
+                }
+                c.serve_native_774();
+            } else if let Some(version) = older_client(&shared, intention.protocol) {
                 c.serve_older(version);
             } else if intention.protocol != PROTOCOL_VERSION {
                 let key = if intention.protocol < 754 {
