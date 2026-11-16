@@ -229,6 +229,89 @@ fn topmost(layers: Vec<Vec<Option<SelectedModels>>>) -> Vec<Option<(usize, Selec
     }
     picked
 }
+/// The block model-state document of `root`: `model-states.json` when the
+/// prepared folder has one, else derived from the registry's own states.
+///
+/// A native 1.21.11 folder carries its blockstates and models straight from
+/// the jar but no prepared model-state document. The registry already lists
+/// every state with its properties, so the document's schema (each property's
+/// named values, or its integer range when the values are contiguous) and the
+/// possible states in native order read back from it: the same document the
+/// 26.3 preparation exports.
+pub(crate) fn load_model_states(
+    root: &Path,
+    registry: &BlockRegistry,
+) -> Result<BTreeMap<String, Value>> {
+    let path = root.join("model-states.json");
+    if path.is_file() {
+        return Ok(serde_json::from_slice(&fs::read(path)?)?);
+    }
+    Ok(derive_model_states(registry))
+}
+
+/// [`load_model_states`]'s derivation from the registry alone.
+pub(crate) fn derive_model_states(registry: &BlockRegistry) -> BTreeMap<String, Value> {
+    type Properties = horizon_world::chunk::BlockProperties;
+    let mut by_name: BTreeMap<&str, Vec<&Properties>> = BTreeMap::new();
+    for index in 0..registry.len() {
+        if let Some(state) = registry.state(BlockStateId(index as u32)) {
+            by_name.entry(state.name.as_str()).or_default().push(&state.properties);
+        }
+    }
+    by_name
+        .into_iter()
+        .map(|(name, states)| {
+            let mut domains: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+            for properties in &states {
+                for (key, value) in properties.iter() {
+                    domains.entry(key.as_str()).or_default().insert(value.as_str());
+                }
+            }
+            let schema: serde_json::Map<String, Value> = domains
+                .into_iter()
+                .map(|(key, values)| {
+                    let numbers: Option<Vec<i64>> = values
+                        .iter()
+                        .map(|value| value.parse::<i64>().ok())
+                        .collect();
+                    let mut numbers = numbers;
+                    let contiguous = numbers.as_mut().is_some_and(|numbers| {
+                        if numbers.len() != values.len() || numbers.is_empty() {
+                            return false;
+                        }
+                        numbers.sort_unstable();
+                        numbers.windows(2).all(|pair| pair[1] == pair[0] + 1)
+                    });
+                    let domain = match numbers {
+                        Some(numbers) if contiguous => {
+                            serde_json::json!({
+                                "integer": [numbers[0], numbers[numbers.len() - 1]],
+                            })
+                        }
+                        _ => serde_json::json!({ "named": values.into_iter().collect::<Vec<_>>() }),
+                    };
+                    (key.to_owned(), domain)
+                })
+                .collect();
+            let possible: Vec<Value> = states
+                .into_iter()
+                .map(|properties| {
+                    Value::Object(
+                        properties
+                            .iter()
+                            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                            .collect(),
+                    )
+                })
+                .collect();
+            (
+                name.to_owned(),
+                serde_json::json!({ "schema": schema, "states": possible }),
+            )
+        })
+        .collect()
+}
+
 impl StateModels {
     pub fn load(
         root: &Path,
@@ -236,8 +319,7 @@ impl StateModels {
         blocks: &[&str],
         sprites: &mut Sprites,
     ) -> Result<Self> {
-        let facts: BTreeMap<String, Value> =
-            serde_json::from_slice(&fs::read(root.join("model-states.json"))?)?;
+        let facts = load_model_states(root, registry)?;
         Self::from_facts(root, registry, blocks, sprites, &facts)
     }
     /// Bind and bake models using an already parsed model-state document.
@@ -616,6 +698,38 @@ pub fn descriptor(name: &str, overrides: &[(&str, &str)]) -> BlockState {
 mod tests {
     use super::*;
     use crate::model_library::ParsedModels;
+
+    #[test]
+    fn a_missing_model_state_document_is_read_back_from_the_registry() {
+        let facts = r#"{"defaults":{"minecraft:air":0,"minecraft:snow":1,"minecraft:oak_leaves":3},"states":[
+            ["minecraft:air",true,false,"",{"id":"minecraft:air","properties":{}}],
+            ["minecraft:snow",false,false,"",{"id":"minecraft:snow","properties":{"layers":"1"}}],
+            ["minecraft:snow",false,false,"",{"id":"minecraft:snow","properties":{"layers":"2"}}],
+            ["minecraft:oak_leaves",false,false,"",{"id":"minecraft:oak_leaves","properties":{"persistent":"false","waterlogged":"false"}}],
+            ["minecraft:oak_leaves",false,false,"",{"id":"minecraft:oak_leaves","properties":{"persistent":"true","waterlogged":"false"}}]
+        ]}"#;
+        let (registry, _) = BlockRegistry::from_facts_json_bytes(facts.as_bytes()).unwrap();
+        let states = derive_model_states(&registry);
+        assert_eq!(states["minecraft:air"]["schema"], serde_json::json!({}));
+        assert_eq!(states["minecraft:air"]["states"], serde_json::json!([{}]));
+        assert_eq!(
+            states["minecraft:snow"]["schema"],
+            serde_json::json!({"layers": {"integer": [1, 2]}})
+        );
+        assert_eq!(
+            states["minecraft:snow"]["states"],
+            serde_json::json!([{"layers": "1"}, {"layers": "2"}])
+        );
+        // Boolean-like values stay named, sorted, in the registry's order.
+        assert_eq!(
+            states["minecraft:oak_leaves"]["schema"]["persistent"],
+            serde_json::json!({"named": ["false", "true"]})
+        );
+        assert_eq!(
+            states["minecraft:oak_leaves"]["states"][1],
+            serde_json::json!({"persistent": "true", "waterlogged": "false"})
+        );
+    }
 
     /// #7013: a pack's blockstate file that defines only some states (here
     /// a fence gate's `powered=true` ones) keeps vanilla's model for the

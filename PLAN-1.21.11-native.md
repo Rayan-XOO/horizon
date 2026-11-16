@@ -130,6 +130,87 @@ jar 1.21.11 не компилировать: модели и язык берут
 
 ## Прогресс main
 
+- Слияния: `lane-net` (1bccb83) влит, `lane-qa` совпадал с master на момент прогона.
+  В `lane-net` нашлась ошибка сборки: `v1_21_11/native.rs:305` — `let ... else`
+  в `else` возвращал кортеж, а не расходился (E0308), и лишний импорт
+  `packets::configuration`. Исправлено минимально (match + чистка импорта),
+  иначе ветка не собиралась.
+- Этап 1/4: `model-states.json` больше не обязателен. Если файла нет,
+  документ выводится из самого реестра
+  (`models/catalog.rs::derive_model_states`, `load_model_states`): схема
+  свойств (named-значения либо integer-диапазон для подряд идущих чисел) и
+  состояния в нативном порядке. Проверка на 26.3: вывод совпал с готовым
+  `model-states.json` для всех 1286 блоков реестра (0 расхождений; в файле
+  ещё 2 блока вне реестра — item_frame/glow_item_frame). Для 1.21.11 вывод
+  даёт 1166 блоков. Блокстейты и модели пекутся из `assets/` этой папки.
+- Этап 4 (заготовка): при профиле 1.21.11 без `occlusion.nbt` световые
+  таблицы строятся из фактов (`LightTables::new`), без паники и без 26.3.
+- Локально (не в git) из `server.jar` (внутренний `server-1.21.11.jar`)
+  распакован `data/` (7557 файлов) в `.local/horizon-client/1.21.11`:
+  биомы, `dimension_type`, рецепты, теги, worldgen/структуры. Это закрывает
+  `Biomes::load` и `Environment::load` без папки 26.3.
+- Прогон (старый бинарь, headless, профиль 1.21.11): после появления
+  выведенного `model-states.json` загрузка проходит реестр и печёт модели
+  (1122 слоя спрайтов 32 px), затем упирается в следующее отсутствие:
+  `block-behaviours.json` / `gameplay-facts.json` (`BlockFacts`). Это
+  ровно упор из плана.
+- Следующие упоры (по коду загрузки): `occlusion.nbt` → закрыт фолбэком;
+  `cached-collision.nbt` (нужен пустой реестр коллизий), `movement-properties.nbt`
+  + `attributes.json` (`MotionResources`), `items.json`, `entity-models.json`,
+  звуки и панорама. `gameplay-facts.json` — по-состоянийный экспорт из
+  объектов блоков, из `--reports` не выводится; путь этапа 2 — построить
+  таблицу поведения из `blocks.json` (`definition.type`/`properties`/`states`)
+  либо отдельный экспортёр под jar 1.21.11, не запуская экспортёры 26.3.
+- Проверка: `cargo check -p horizon-client-render -p horizon-protocol --lib`
+  проходит. Линковка lib-тестов падает по памяти машины
+  (`rustc-LLVM ERROR: out of memory`, `STATUS_STACK_BUFFER_OVERRUN`), не по
+  коду; прогнать тест `models::catalog::tests::a_missing_model_state_document_is_read_back_from_the_registry`
+  стоит на qa, когда память свободна.
+- Прогон 2. Слияния: `lane-net` (d545466, фикс serverbound в
+  `v1_21_11/native.rs`) и `lane-qa` (af5ecda) влиты; конфликт в
+  `v1_21_11/native.rs` решён в пользу версии net.
+- Таблицы, которых у 1.21.11 не было, теперь выводятся из локальных отчётов и
+  моделей: `tools/gen_1211_tables.py` пишет `gameplay-facts.json` (29671
+  состояние, по-state факты из blockstates/models: полный куб, окклюзия,
+  жидкость, свет, коллизия), `block-behaviours.json` (цепочки классов из
+  `definition.type`, per-state sturdy/solid), `movement-properties.nbt`
+  (friction/speed/jump/bounce по имени блока), `cached-collision.nbt`
+  (полный куб либо пусто через канонические формы), `landing-definitions.json`,
+  `damage-catalog.json`, `player-float-ids.json`, `items.json` (плоские
+  компоненты из отчёта) и `attributes.json` (реестр атрибутов и базы игрока).
+  В git ничего из этого не попадает — только скрипт.
+- Версия таблиц: `GameProfile::accepts_data_version` (pin 5023 либо версия
+  выбранного профиля). Её читают `movement_properties`, `collision`,
+  `block_properties`, каталог атрибутов и каталог урона; 26.3 без переменной
+  профиля по-прежнему принимает только 5023 (проверено тестом).
+- Из локального client jar добраны `textures/colormap` (трава/листва),
+  `textures/font`, `gui`, `misc`, `particle`, `entity`, `environment`,
+  `painting`, `map`, `mob_effect`, `font/` — в `.local`, не в git.
+- Проверка таблиц без окна: `cargo test -p horizon-items --lib
+  blocks::decode::tests::one_twenty -- --ignored` проходит (реестр 29671,
+  трава — MODEL+полный куб, вода — INVISIBLE/fluid, листва окклюдирует,
+  короткая трава пропускает небо); пробник на `horizon-world` прочитал
+  movement/collision/attributes/damage/landing (удалён после прогона).
+- Упор: сборка `horizon-client-render` падает по памяти (`STATUS_STACK_BUFFER_OVERRUN`,
+  LLVM OOM) при трёх параллельных lane-сборках; `cargo check` проходит.
+  Причина точнее: на машине нет файла подкачки (`commit limit` = 32 ГБ, без
+  pagefile), а три lane одновременно держат коммит; `memory allocation of
+  50855952 bytes failed` при свободных ~7 ГБ RAM. Обход: сборка с
+  `CARGO_PROFILE_DEV_DEBUG=0`, `-j 1` в момент, когда другие lane не собирают.
+- Теги: `block-tags.json` теперь собирается скриптом из `data/*/tags/block`
+  (207 тегов) плюс недостающие в 1.21.11 `blocks_motion*`,
+  `blocks_fluid_flow`, `causes_suffocation`, `suppresses_bounce`. Из client jar
+  добраны `atlases`, `items`, `particles`, `equipment`, `texts`,
+  `waypoint_style`, `post_effect` и `textures/item`, чтобы атлас и модели
+  предметов читались; `sounds.json` и звуки в jar нет — они в индексе 29,
+  без них звук молчит, загрузка не падает.
+- Следующие упоры (по коду загрузки): `entity-types.json` (обязателен для
+  `MobData::load`, нужны размеры/категории/атрибуты сущностей 1.21.11 —
+  из отчётов не выводятся), затем звуки из индекса 29.
+- Следующее: запустить окно с профилем 1.21.11 на `.local/horizon-client/1.21.11`
+  и закрывать по одному следующие отсутствия, затем этап 4 — дневной скриншот
+  равнины.
+
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
@@ -172,7 +253,6 @@ jar 1.21.11 не компилировать: модели и язык берут
   этого не зависит.
 - Сборка `horizon-ctl` в той же копии падает по памяти (`rustc-LLVM ERROR: out
   of memory`); повторю, когда другие агенты освободят commit.
-
 
 ## Прогресс qa
 

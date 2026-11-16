@@ -1001,6 +1001,92 @@ mod tests {
     }
 
     #[test]
+    fn registry_report_counts_contiguous_protocol_ids() {
+        let text = r#"{
+            "minecraft:block": {"entries": {
+                "minecraft:air": {"protocol_id": 0},
+                "minecraft:stone": {"protocol_id": 1}
+            }},
+            "minecraft:item": {"entries": {
+                "minecraft:air": {"protocol_id": 0},
+                "minecraft:stone": {"protocol_id": 1},
+                "minecraft:dirt": {"protocol_id": 2}
+            }},
+            "minecraft:entity_type": {"entries": {
+                "minecraft:pig": {"protocol_id": 0}
+            }},
+            "minecraft:biome": {"entries": {}}
+        }"#;
+        assert_eq!(registry_counts(text).unwrap(), (4, 2, 3, 1));
+    }
+
+    #[test]
+    fn registry_report_rejects_a_gap_and_a_missing_registry() {
+        let gap = r#"{
+            "minecraft:block": {"entries": {
+                "minecraft:air": {"protocol_id": 0},
+                "minecraft:stone": {"protocol_id": 2}
+            }},
+            "minecraft:item": {"entries": {}},
+            "minecraft:entity_type": {"entries": {}}
+        }"#;
+        let error = registry_counts(gap).unwrap_err().to_string();
+        assert!(error.contains("0..len"), "unexpected error: {error}");
+
+        let missing = r#"{
+            "minecraft:item": {"entries": {}},
+            "minecraft:entity_type": {"entries": {}}
+        }"#;
+        let error = registry_counts(missing).unwrap_err().to_string();
+        assert!(error.contains("minecraft:block has no entries"), "{error}");
+    }
+
+    #[test]
+    fn report_directory_sums_states_and_matches_item_names() {
+        let dir = std::env::temp_dir().join(format!("horizon-reports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("registries.json"),
+            r#"{
+                "minecraft:block": {"entries": {
+                    "minecraft:air": {"protocol_id": 0},
+                    "minecraft:stone": {"protocol_id": 1}
+                }},
+                "minecraft:item": {"entries": {
+                    "minecraft:air": {"protocol_id": 0},
+                    "minecraft:stone": {"protocol_id": 1}
+                }},
+                "minecraft:entity_type": {"entries": {
+                    "minecraft:pig": {"protocol_id": 0}
+                }}
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("blocks.json"),
+            r#"{
+                "minecraft:air": {"states": [{"id": 0}, {"id": 1}]},
+                "minecraft:stone": {"states": [{"id": 2}]}
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("items.json"),
+            r#"{"minecraft:air": {}, "minecraft:stone": {}}"#,
+        )
+        .unwrap();
+        assert_eq!(load_reports(&dir).unwrap(), (3, 2, 2, 1, 3));
+
+        std::fs::write(dir.join("items.json"), r#"{"minecraft:air": {}}"#).unwrap();
+        let error = load_reports(&dir).unwrap_err().to_string();
+        assert!(
+            error.contains("items.json has 1 names, registries has 2"),
+            "{error}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn report_directory_loads_without_touching_the_pin() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/1.21.11-datagen/server-reports/reports");

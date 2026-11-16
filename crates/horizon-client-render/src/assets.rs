@@ -456,6 +456,31 @@ mod tests {
     use horizon_world::loot::PackOverlay;
 
     #[test]
+    fn resources_of_another_data_version_are_rejected() {
+        // The check compares against the process-wide profile selected from
+        // `HORIZON_GAME_VERSION`; skip when the run itself is 1.21.11.
+        if horizon_core::profile::GameProfile::selected() != horizon_core::profile::GameProfile::Pinned
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("horizon-assets-dv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("horizon-resources.json"),
+            r#"{"data_version": 4671}"#,
+        )
+        .unwrap();
+        // Without `HORIZON_GAME_VERSION` the pin (26.3) is selected, so the
+        // 1.21.11 folder must not pass the loader.
+        let error = match super::Assets::load(&dir) {
+            Ok(_) => panic!("a 1.21.11 manifest was accepted by the 26.3 profile"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("data version"), "unexpected error: {error}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn always_edible_and_consume_effects_loaded() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client/26.3");

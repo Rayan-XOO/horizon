@@ -1,7 +1,7 @@
 //! Registered entity defaults and lazy attribute instances. Cross-attribute bulk
 //! mutation/serialization order is deliberately outside this per-attribute API.
 use super::{Definition, Instance, Observer};
-use crate::{DATA_VERSION, compression::invalid};
+use crate::compression::invalid;
 use serde_json::Value;
 use std::{collections::BTreeMap, convert::Infallible, io, sync::Arc};
 
@@ -49,7 +49,12 @@ impl Catalog {
     /// Imports a version-checked export of registered definitions and actual
     /// DefaultAttributes suppliers. Defaults contain base values, not instances.
     pub fn from_json(v: &Value) -> io::Result<Self> {
-        if v["data_version"].as_i64() != Some(i64::from(DATA_VERSION)) {
+        let version = v["data_version"].as_i64();
+        if !version.is_some_and(|version| {
+            i32::try_from(version).is_ok_and(|version| {
+                horizon_core::profile::GameProfile::selected().accepts_data_version(version)
+            })
+        }) {
             return Err(invalid("attribute catalog data version mismatch"));
         }
         let mut attributes = Vec::new();
