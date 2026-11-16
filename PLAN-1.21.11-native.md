@@ -1,17 +1,14 @@
-# Нативный клиент 1.21.11
+## Этап 8 - одиночная игра и LAN на 1.21.11 (найдено пользователем 16.11.2026, НЕ ГОТОВО)
 
-
-## Этап 8 — одиночная игра и LAN на 1.21.11 (найдено пользователем 16.11.2026, НЕ ГОТОВО)
-
-Проверка пользователя: локальный мир, созданный в Horizon с HORIZON_GAME_VERSION=1.21.11 и открытый для LAN, ванильный клиент 1.21.11 не пускает: «Клиент несовместим! Используйте 26.3». Причина в коде: встроенный сервер и LAN-хост берут PROTOCOL_VERSION/GAME_VERSION из пина 26.3 (horizon-core/src/version.rs VANILLA_VERSION="26.3", horizon-protocol lib.rs), lan/conn.rs отказывает всем, кроме 777; world_session.rs пишет «Starting integrated minecraft server version 26.3». То есть в профиле 1.21.11 нативен только клиент к внешнему серверу, а одиночный мир всё ещё движок 26.3.
+Проверка пользователя: локальный мир, созданный в Horizon с HORIZON_GAME_VERSION=1.21.11 и открытый для LAN, ванильный клиент 1.21.11 не пускает: "Клиент несовместим! Используйте 26.3". Причина в коде: встроенный сервер и LAN-хост берут PROTOCOL_VERSION/GAME_VERSION из пина 26.3 (horizon-core/src/version.rs VANILLA_VERSION="26.3", horizon-protocol lib.rs), lan/conn.rs отказывает всем, кроме 777; world_session.rs пишет "Starting integrated minecraft server version 26.3". То есть в профиле 1.21.11 нативен только клиент к внешнему серверу, а одиночный мир всё ещё движок 26.3.
 
 Задачи:
-1. Встроенный сервер и LAN в профиле 1.21.11 говорят протоколом 774, версия «1.21.11» в статусе/логах/level.dat (DataVersion 4671), регистры и данные 1.21.11.
+1. Встроенный сервер и LAN в профиле 1.21.11 говорят протоколом 774, версия "1.21.11" в статусе/логах/level.dat (DataVersion 4671), регистры и данные 1.21.11.
 2. Генерация мира 1.21.11 (не 26.3), формат сохранения 1.21.11; мир, созданный в Horizon 1.21.11, открывается ванильным 1.21.11 и наоборот.
 3. Проверка в ОКНЕ: Horizon 1.21.11 открывает мир для LAN, ванильный клиент 1.21.11 заходит и играет; скриншоты обоих окон. 26.3 одиночная игра не ломается (регрессия).
-Разделение: net — пункт 1 (LAN/протокол), main — пункт 2 (мир/сохранения), qa — пункт 3.
+Разделение: net - пункт 1 (LAN/протокол), main - пункт 2 (мир/сохранения), qa - пункт 3.
 
-Гибрид «окно 26.3 + `adapt(V1_21_11)`» не считается клиентом 1.21.11.
+Гибрид "окно 26.3 + `adapt(V1_21_11)`" не считается клиентом 1.21.11.
 Скриншоты `client.png` / `day.png` показывают текстуры и модели **26.3**:
 состояния 1.21.11 перенумерованы в палитру 26.3 (`BLOCK_STATE_UP`),
 неизвестное рисуется камнем. Это выбрасывается из профиля 1.21.11.
@@ -35,12 +32,12 @@
 - Движок окна: wgpu, ввод, аудиомикшер, horizon-ctl. Он не знает версию,
   пока ему не подсунуть чужие модели.
 
-Выбросить из профиля 1.21.11 (адаптер для «клиент 26.3 говорит со старым
-сервером» не удалять):
+Выбросить из профиля 1.21.11 (адаптер для "клиент 26.3 говорит со старым
+сервером" не удалять):
 
-- `net.rs` `server_profile()` → `Connection::adapt(V1_21_11)`.
+- `net.rs` `server_profile()` -> `Connection::adapt(V1_21_11)`.
 - `GameProfile::wire_protocol`: пинг 774 не должен включать перевод в 777.
-- `mapped_block_state` и камень-заглушка как способ «показать мир 1.21.11».
+- `mapped_block_state` и камень-заглушка как способ "показать мир 1.21.11".
 - Утверждение, что ресурсы `.local/horizon-client/26.3` годятся для этого профиля.
 
 Противоречие сейчас: `uses_adapter()` возвращает false, а вход окна всё равно
@@ -63,14 +60,14 @@
 Его не ломать. Второй профиль готовится отдельной командой с своим корнем
 и Java 21 (у 1.21.11 `java_version` 21, не 25). Экспортёры 26.3 против
 jar 1.21.11 не компилировать: модели и язык берутся из jar и индекса ассетов,
-реестры — из уже снятого `--reports`.
+реестры - из уже снятого `--reports`.
 
 Факты версии, не вместо пина, а рядом с ним: протокол 774, DataVersion 4671,
 ресурспак (75, 0), датапак (94, 1). Источник: `version.json` внутри client jar.
 
 ## Что сделать версионным
 
-Один процесс, два профиля. Код 26.3 не ветвится «если 1.21.11» по всему
+Один процесс, два профиля. Код 26.3 не ветвится "если 1.21.11" по всему
 `game.rs`. Версия выбирается на границе: ресурсы, таблицы, кодеки.
 
 | Слой | 26.3 (как сейчас) | 1.21.11 |
@@ -106,7 +103,7 @@ jar 1.21.11 не компилировать: модели и язык берут
 
 2. **Реестры.** Игровые таблицы блоков, предметов и сущностей читают отчёт
    1.21.11 (29671 состояний, 1166 блоков, 1505 предметов, 157 сущностей).
-   Нет перевода id в 26.3 и нет камня для «неизвестного». Оценка: 2–3 дня.
+   Нет перевода id в 26.3 и нет камня для "неизвестного". Оценка: 2–3 дня.
 
 3. **Нативный play в окне.** Login, чанки, позиция, keep-alive идут кодеками
    774 (`v1_21_11.rs`), не через адаптер. Сервер 1.21.11 принимает вход.
@@ -115,7 +112,7 @@ jar 1.21.11 не компилировать: модели и язык берут
 4. **Меш из моделей 1.21.11.** Дневной скриншот равнины: трава, дуб, вода
    различимы и взяты из jar 1.21.11, не из атласа 26.3. Оценка: 5–8 дней.
 
-5. **Действия.** Ходьба, сломать, поставить, инвентарь, чат — пакеты 774,
+5. **Действия.** Ходьба, сломать, поставить, инвентарь, чат - пакеты 774,
    сервер их принимает. Оценка: 4–6 дней.
 
 6. **Регрессия 26.3.** Без переменной профиля окно входит на сервер 26.3
@@ -128,7 +125,7 @@ jar 1.21.11 не компилировать: модели и язык берут
 
 - Не коммитить jar, ассеты, отчёты, `.local/`.
 - Не подменять пин 26.3 и не менять `applicationId`.
-- Не чинить «камень» дописыванием `BLOCK_STATE_UP`: это путь гибрида.
+- Не чинить "камень" дописыванием `BLOCK_STATE_UP`: это путь гибрида.
 - Не запускать экспортёры 26.3 на jar 1.21.11.
 
 ## Распределение на три ветки (параллельная работа)
@@ -457,9 +454,9 @@ jar 1.21.11 не компилировать: модели и язык берут
 - В рабочем дереве уже были несохранённые правки (композита кровати) - добавлены
   отдельным коммитом.
 - **Кровати подключены целиком.** 1.21.11 рисует кровать BedRenderer-ом из
-  	extures/entity/bed/<цвет>.png; подключено и в мире (Kind::Bed, head/foot
-  по part), и в предмете (ed_head/ed_foot из ed_part). Скрипт
-  gen_1211_tables.py теперь ставит lock_entity: true для minecraft:bed
+  `textures/entity/bed/<цвет>.png`; подключено и в мире (Kind::Bed, head/foot
+  по part), и в предмете (`bed_head`/`bed_foot` из `bed_part`). Скрипт
+  gen_1211_tables.py теперь ставит `block_entity: true` для minecraft:bed
   (BLOCK_ENTITY_TYPES), иначе в мире кровать рисовалась бы только
   particle-заглушкой модели. cargo test -p horizon-assets --lib - 54/54.
 - **Упор памяти обойдён.** Без страничного файла rustc падал
@@ -470,18 +467,40 @@ jar 1.21.11 не компилировать: модели и язык берут
 - **Окно проверено**: сервер 1.21.11 на **25596** (не 25566 - там чужой
   java 7836 держит порт; .local/vanilla-1.21.11 не трогал, запустил копию
   в %TEMP%\opencode\main-srv), клиент HORIZON_GAME_VERSION=1.21.11
-  --resources .local/horizon-client/1.21.11: esources loaded in 2.2s; 29671
-  block states, 1505 items, 65 biomes, lock sprites: 1112 layers,
+  --resources .local/horizon-client/1.21.11: 
+esources loaded in 2.2s; 29671
+  block states, 1505 items, 65 biomes, lock sprites: 1112 layers,
   Joining 127.0.0.1:25596 as a 1.21.11 server, MainWin joined the game;
   state - playing, creative, тики идут; скриншоты в
   %TEMP%\opencode\main-play; кровать в креативном инвентаре (слот 900).
   Сервер и клиент закрыты по PID; чужие java не тронуты.
 - Мелочи: в game/touch.rs импорт osk теперь #[cfg(target_os = "android")],
   в game/window_handler.rs параметр event_loop у suspended помечен
-  llow(unused_variables) вне Android - сборка без предупреждений.
+  llow(unused_variables) вне Android - сборка без предупреждений.
 - Осталось по зоне main: пункт 9 этапа 7 (TNT/производительность на release:
   нужна release-сборка и замер, памяти на машине под неё нет). Остальное по
   этапу 7 (5-7) - зона net; пункты 1-4 проверены и закрыты.
+
+
+- Прогон 13 (слияния + проверка сборки). Слияния: lane-net (74aa33b) и
+  lane-qa (22f708b) влиты в master. Конфликт только в этом плане:
+  master/lane-qa держали его в UTF-16, а lane-net пересохранил в UTF-8 со
+  своей двойной трансляцией; взяты разделы main и net целиком из своих
+  ветвей, раздел Прогон 1 lane-net добавлен под net, разделы qa и этапа 7
+  - из master. Заодно убраны кавычки-ёлочки и тире, которые ломали
+  сохранение. Код слит без конфликтов (кроме этого плана).
+- Сборка слитого дерева: cargo check -p horizon-client --lib -j 1
+  (RUST_MIN_STACK=67108864, CARGO_PROFILE_DEV_DEBUG=0) - зелёный,
+  3 предупреждения в game/touch.rs (не наши, были и раньше).
+  Тесты: horizon-protocol --lib - 497 passed, 1 ignored;
+  horizon-core --lib - 164 passed, 4 ignored. Vendored `ime-macros
+  из [patch.crates-io] на месте, сборка им больше не блокируется.
+- Заметка всем: план писать в UTF-8 без -Encoding-сюрпризов PowerShell
+  (Set-Content -Encoding utf8 или редактор), иначе git видит UTF-16 и
+  каждое слияние снова даёт конфликт.
+- Дальше по зоне main: пункт 9 этапа 7 (TNT на release) - нужна
+  (BLOCK_ENTITY_TYPES), иначе в мире кровать рисовалась бы только
+  этапу 7 (5-7) - зона net; пункты 1-4 этапа 7 закрыты и проверены в окне.
 
 
 ## Прогресс net
@@ -918,6 +937,18 @@ jar 1.21.11 не компилировать: модели и язык берут
   774-серверный слой (clientbound-кодирование 774 + serverbound-декодирование
   774 на данных 1.21.11), иначе окно получит ложную версию. Отдельная работа
   на несколько дней (как в плане, этап 8).
+- Догон слияний (конец прогона 10): master (`37e7def`) и lane-qa (`c0d0d9b`)
+  продвинулись и влиты в lane-net ещё раз. План снова не сливался автоматически
+  (в base — старый UTF-16, git зовёт бинарным). Решено: план приведён к
+  **UTF-8 + LF** (как у master и lane-qa), взята чистая версия lane-qa (разделы
+  без дублей), в раздел main вклеен свежий «Прогон 12» master (кровати, обход
+  памяти, окно на 25596), мой run 10 (ниже) сохранён. У master в его копии
+  плана разделы «Прогон main/net» задвоены — в этой версии дублей нет.
+- **Проверка слитого дерева**: `cargo check -p horizon-client --lib -j 1` —
+  ok (54 с) с `RUST_MIN_STACK=2147483648` (2 ГиБ, как нашёл main; на 64 МБ
+  rustc падал 0xC0000409 на линковке). `cargo test -p horizon-protocol --lib` —
+  497 passed, 1 ignored. Код трёх веток совместим, 26.3 не сломан.
+
 
 ## Прогресс qa
 
@@ -925,13 +956,13 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Сборка была сломана машинно: `time-macros 0.2.32` не компилируется с rustc
   1.100 (E0223, `Self::Target` в `Deref::deref` стал двусмысленным).
   Исправлено: вендорный патч `third_party/time-macros` (одна строка: `-> &T`)
-  и запись в `[patch.crates-io]` корневого Cargo.toml — поможет всем веткам.
+  и запись в `[patch.crates-io]` корневого Cargo.toml - поможет всем веткам.
 - Окружение машины: MSVC link.exe не найден (папка VS 18 пуста), в этой копии
   включён `rustup override set stable-x86_64-pc-windows-gnu`. Страничный файл
   мал: полный `cargo check --workspace` падает по памяти (os error 1455).
   Собирать с `-j 2` и только нужные крейты; полная проверка workspace заняла
   >2 ч и не дожила до конца.
-- Второй прогон: слиты master `1bccb83` (кодек 774 — `v1_21_11/native.rs`,
+- Второй прогон: слиты master `1bccb83` (кодек 774 - `v1_21_11/native.rs`,
   `connection.rs`, `net.rs`) и lane-net `d545466` (правка serverbound и теста
   секции). `cargo check -p horizon-client` проходит; конфликтов не было.
 - Третий прогон: слит master `ebeab0d` (вывод `model-states.json` из реестра,
@@ -941,14 +972,14 @@ jar 1.21.11 не компилировать: модели и язык берут
   `models::catalog::tests::a_missing_model_state_document_is_read_back_from_the_registry`
   прогнан и проходит, как и `assets::tests::resources_of_another_data_version_are_rejected`.
 - Тесты 1.21.11, добавлено в lane-qa:
-  - `assets::tests::resources_of_another_data_version_are_rejected` — манифест
+  - `assets::tests::resources_of_another_data_version_are_rejected` - манифест
     с `data_version` 4671 не проходит загрузчик профиля 26.3.
-  - `registry_counts` — непрерывные protocol_id и отказ при дыре/отсутствующем
-    реестре; `load_reports` — сумма состояний и сверка числа предметов с
+  - `registry_counts` - непрерывные protocol_id и отказ при дыре/отсутствующем
+    реестре; `load_reports` - сумма состояний и сверка числа предметов с
     `registries.json`. Данные синтетические, `.local` не нужен.
   - `cargo test -p horizon-protocol --lib`: 488 passed (включая native.rs).
   - `cargo test -p horizon-core --lib`: 162 passed.
-  - `worldgen::generator::tests` — 20 passed при `--test-threads=1`; при
+  - `worldgen::generator::tests` - 20 passed при `--test-threads=1`; при
     параллельном запуске часть тестов падала не по логике, а по нехватке
     памяти (`memory allocation ... failed`, STATUS_STACK_BUFFER_OVERRUN).
 - Регрессия 26.3 (этап 6) пройдена вживую на порту 25568:
@@ -956,30 +987,30 @@ jar 1.21.11 не компилировать: модели и язык берут
   versions, Java 25), клиент вошёл как HorizonQA, 9 чанков, 36 мобов, статус
   `playing`; PNG 1280x720 показывает лес, траву и дубы. Сервер и клиент
   подняты через `Win32_Process Create`, после снятия кадра клиент закрыт
-  командой `quit`, сервер — `taskkill /PID ... /T /F`.
+  командой `quit`, сервер - `taskkill /PID ... /T /F`.
   Клиент запускался debug-сборкой из общей базы (`1.21.11/target/debug`,
   коммит до вендорного патча): своя сборка `naga` в этой копии падает по
   памяти, пока на машине одновременно компилируют другие ветки.
 - Упор: `cargo build -p horizon-client` (dev и fast) упирается в
-  `rustc-LLVM ERROR: out of memory` — на `naga`, а после освобождения памяти
+  `rustc-LLVM ERROR: out of memory` - на `naga`, а после освобождения памяти
   на `horizon-world`; свободной фиксации ~4,7 ГБ при 31,7 ГБ без страничного
   файла. Обход для прогона: готовая сборка общей базы; после освобождения
   памяти повторить свою сборку. `CARGO_PROFILE_TEST_DEBUG=0` позволяет
   слинковать тестовый бинарник `horizon-client-render` (так и прогнан тест
   каталога моделей).
 - Ревью коммита `5234547` (native 774):
-  - `connection::tests::native_774_spans_login_configuration_and_play` —
+  - `connection::tests::native_774_spans_login_configuration_and_play` -
     новый сквозной тест `Connection::native_774`: handshake 774, login
     `finished` с дописанным id сессии, `login_acknowledged` и
     `finish_configuration` в 774-id, вставка world clocks перед финальным
     пакетом конфигурации, keep-alive в обе стороны (pinned 28 ↔ 774 27,
-    774 43 → pinned 45). Проходит; полный `horizon-protocol --lib` —
+    774 43 -> pinned 45). Проходит; полный `horizon-protocol --lib` -
     488 passed.
   - `Native774` уже говорит на проводе 774, но id пакетов всё ещё
     переводятся через таблицы `ServerVersion` (`VERSION.clientbound_id` /
     `serverbound_id`) в pinned-id: это переходное состояние, пока этап 2
     не заменит таблицы клиента на 1.21.11. Для этапа 3 это достаточно, для
-    «нативности» без pinned-таблиц — нет.
+    "нативности" без pinned-таблиц - нет.
   - `net.rs::ping` (список серверов) всегда отправляет
     `PROTOCOL_VERSION` 777, даже когда выбран профиль 1.21.11. Vanilla
     отвечает на status независимо от заявленного протокола, поэтому вход
@@ -988,7 +1019,7 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Дальше: дожать свою сборку клиента, полный прогон `horizon-world` с
   `--test-threads=1`, затем ревью этапов 1–5 по мере появления коммитов.
 - Четвёртый прогон: master был уже влит (master содержит merge lane-qa),
-  слит lane-net `116eeb7` («Read 1.21.11 natively…») — конфликтов нет.
+  слит lane-net `116eeb7` ("Read 1.21.11 natively...") - конфликтов нет.
   `cargo check -p horizon-protocol --lib` и `cargo test -p horizon-protocol
   --lib` проходят: 490 passed, 1 ignored (было 488; +2 новых теста
   lane-net). `recorded_play_packets_decode_as_the_pinned_client_reads_them`
@@ -996,9 +1027,9 @@ jar 1.21.11 не компилировать: модели и язык берут
   clientbound-пакетов play декодируются pinned-клиентом через `Native`).
 - Ревью `116eeb7` (native `Native`/`NativeWrite`):
   - Идея верная: при чтении 1.21.11 контентные таблицы (items, blocks, sound,
-    entity_type, attribute) идут без перенумерации (`Way::Native` → identity),
+    entity_type, attribute) идут без перенумерации (`Way::Native` -> identity),
     а enum-реестры кодеков (component, particle, slot_display, serializer,
-    argument parser) — в pinned через `apply_up`. Это требует, чтобы таблицы
+    argument parser) - в pinned через `apply_up`. Это требует, чтобы таблицы
     клиента были уже 1.21.11 (этап 2 main); до этого контентные id будут
     неверны.
   - **Найдено: обратное направление (serverbound) не перенумеровывает
@@ -1012,51 +1043,51 @@ jar 1.21.11 не компилировать: модели и язык берут
     таких веток нет. Значит компоненты в стеках (а без этапа 2 и id предметов)
     уходят на 1.21.11-сервер pinned-номерами. Заметка для lane-net: добавить в
     `Native774::serverbound` те же две ветки, декодируя pinned и кодируя под
-    `native_write()` (`Way::NativeWrite`), — это `.down()` для enum-реестров и
+    `native_write()` (`Way::NativeWrite`), - это `.down()` для enum-реестров и
     identity для контента, что для нативного профиля и нужно. Остальные
     serverbound-пакеты несут либо чистые позиции/действия, либо id пакета, и
     байт-в-байт проходят, как в адаптере.
   - `recorded_play_packets_...` читает 26 МБ из `.local` и без файла молча
     возвращается (`return`), т.е. это dev-проверка, а не тест с сигналом без
     данных; для CI такой файл недоступен. Не блокер (файл есть локально),
-    но по правилам «тестов с сигналом» это ближе к harness.
+    но по правилам "тестов с сигналом" это ближе к harness.
   - `clientbound` ставит `Way::Native` через `Guard::keep()`, т.е. потоковый
     thread-local остаётся выставленным насовсем. Для отдельного сетевого
     потока это и нужно, но если тот же поток потом откроет соединение 26.3
     (переподключение из окна), `ACTIVE` останется `Native` и 26.3-пакеты
     прочтутся с чужими enum-реестрами. Риск невелик (у play свой поток), но
-    стоит сбрасывать контекст в `Connection::native_774`-эквиваленте «выкл»
-    или при старте нового соединения — заметка lane-net.
+    стоит сбрасывать контекст в `Connection::native_774`-эквиваленте "выкл"
+    или при старте нового соединения - заметка lane-net.
 - Тесты кодеков 774, добавлено в lane-qa (`v1_21_11/native.rs`):
-  - `a_player_action_loses_the_destroy_direction_of_26_3` — 26.3 action 0→0,
-    2→1, 5→4, а 1 и 8 не отправляются вовсе; хвост payload сохраняется.
-  - `a_teleport_acknowledgement_drops_the_position_26_3_echoes` — нативный
+  - `a_player_action_loses_the_destroy_direction_of_26_3` - 26.3 action 0->0,
+    2->1, 5->4, а 1 и 8 не отправляются вовсе; хвост payload сохраняется.
+  - `a_teleport_acknowledgement_drops_the_position_26_3_echoes` - нативный
     `accept_teleportation` несёт только id телепорта.
-  - `the_intention_states_774_and_moves_both_directions_on` — handshake
+  - `the_intention_states_774_and_moves_both_directions_on` - handshake
     пишет 774, тот же хост/порт/intent, и оба состояния уходят в Login.
   Все 10 тестов `v1_21_11::native` проходят.
 - Проверки после слияний в этом прогоне:
-  - `cargo test -p horizon-protocol --lib` — 490 passed, 1 ignored.
-  - `cargo test -p horizon-core --lib` — 162 passed, 4 ignored.
-  - `cargo test -p horizon-world --lib -- --test-threads=1` — снова
+  - `cargo test -p horizon-protocol --lib` - 490 passed, 1 ignored.
+  - `cargo test -p horizon-core --lib` - 162 passed, 4 ignored.
+  - `cargo test -p horizon-world --lib -- --test-threads=1` - снова
     `memory allocation ... failed`/STATUS_STACK_BUFFER_OVERRUN на сборке
     lib test: в это время на машине шли чужие `rustc` (~2,4 ГБ) и пять
     `opencode`; свободной фиксации было ~2,8 ГБ. Не код.
-  - `cargo check -p horizon-client-render --lib --tests` — то же (OOM на
+  - `cargo check -p horizon-client-render --lib --tests` - то же (OOM на
     самой `horizon-client-render`), `cargo check -p horizon-client` доходит
     до `horizon-client-lib` и падает по памяти там. Код до этого места
     (включая `horizon-client-render`, `horizon-protocol`, `horizon-world`)
     компилируется.
 - Ревью `309e2f2` (main, модели из реестра):
   - `models/catalog.rs::derive_model_states` строит схему из собранных
-    доменов: подряд идущие числа → `integer [min,max]`, иначе сортированные
-    `named`; состояния — в порядке реестра. Тест на синтетике проверяет
+    доменов: подряд идущие числа -> `integer [min,max]`, иначе сортированные
+    `named`; состояния - в порядке реестра. Тест на синтетике проверяет
     integer/named/пустое.
   - `light.rs` при профиле 1.21.11 без `occlusion.nbt` берёт `LightTables::new`
-    (полные грани), без паники; для 26.3 файл есть — путь не меняется.
+    (полные грани), без паники; для 26.3 файл есть - путь не меняется.
   - `models.rs` теперь всегда идёт через `load_model_states`: для 26.3
     `model-states.json` есть, поведение прежнее.
-- Дальше: как освободится память — `horizon-client-render`/`horizon-world`
+- Дальше: как освободится память - `horizon-client-render`/`horizon-world`
   lib tests и своя сборка клиента; затем живой вход на 26.3 (порт 25568).
   Блокер по-прежнему машинный (нет страничного файла + чужие сборки), не код.
 - `cargo fmt -p horizon-protocol -- --check` красный ещё до нас: на master 29
@@ -1065,25 +1096,25 @@ jar 1.21.11 не компилировать: модели и язык берут
   `adapter.rs`) от прошлых прогонов. Массовый `cargo fmt` сейчас даст
   конфликты с master/lane-net, поэтому оставляю финальный fmt-прогон на
   момент, когда все этапы сойдутся в master.
-- Живая регрессия 26.3 (этап 6) — пройдена снова в этом прогоне, порт 25568:
+- Живая регрессия 26.3 (этап 6) - пройдена снова в этом прогоне, порт 25568:
   - Сервер 26.3 поднят из `.local/vanilla-26.3-qa` (Java 25) через
     `Win32_Process Create`: `-cp` из 39 jar `libraries/` +
     `versions/26.3/server-26.3.jar net.minecraft.server.Main --nogui`
     (`java -jar` не годится: это не bundler, без classpath падает на
     `joptsimple`). `Done (0.330s)`, `*:25568`.
-  - Клиент — debug-сборка lane-net `1.21.11-net/target/debug/horizon-client.exe`
+  - Клиент - debug-сборка lane-net `1.21.11-net/target/debug/horizon-client.exe`
     (своя сборка в этой копии по памяти не линкуется, см. ниже), свежие
     `HORIZON_HOME`/`game-dir`/`player-dir` в `%TEMP%\opencode\qa26`,
     `--server 127.0.0.1:25568 --name HorizonQA --offscreen
     --resources ...\horizon-client\26.3 --world-frames 240 --render-distance 6`.
-  - Итог: сервер `HorizonQA logged in … joined the game`; smoke-report
+  - Итог: сервер `HorizonQA logged in ... joined the game`; smoke-report
     `chunks 213, meshed_sections 3772, frames 241, player (-16.5,66,7.5),
-    error null`; ресурсы `35723 block states, 1658 items, 67 biomes` — это
+    error null`; ресурсы `35723 block states, 1658 items, 67 biomes` - это
     26.3 (пин цел). Сервер закрыт по PID, слушателя на 25568 не осталось;
     чужие `horizon-client`/`java` не трогал.
   - Оговорка: профиль 26.3 моим слиянием не менялся (добавлены только тесты
     774 и заметки), поэтому нормальный вход достаточно проверен этим
-    прогоном на готовом бинаре; ссылку на «свою» сборку дам, когда она
+    прогоном на готовом бинаре; ссылку на "свою" сборку дам, когда она
     соберётся.
 - Найден ещё один машинный упор: под `RUSTFLAGS=-C debuginfo=0`/`-C
   strip=debuginfo` mingw `ld` 16.1.0 не линкует cdylib `horizon-perf`
@@ -1094,16 +1125,16 @@ jar 1.21.11 не компилировать: модели и язык берут
   в память (аллокация 9,4 МБ не удалась) даже когда чужих `rustc` нет
   (свободной фиксации ~4,9 ГБ, страничного файла нет).
 - Пятый прогон. Слияния: master (`a95b2c8`) уже был предком; lane-net
-  (`c0e1611`) влит fast-forward'ом — свои прежние тесты и заметки сохранены,
+  (`c0e1611`) влит fast-forward'ом - свои прежние тесты и заметки сохранены,
   конфликтов нет.
 - Ревью `c0e1611` (профиль выбирает кодек): в `net.rs:819` `native_774()`
   теперь только при `GameProfile::selected()==V1_21_11`, иначе `adapt(version)`.
-  Это сохраняет прежний автоподход пина к серверу 774 (его таблицы — 26.3,
+  Это сохраняет прежний автоподход пина к серверу 774 (его таблицы - 26.3,
   адаптер переводит id) и не пускает 1.21.11-кодек на 26.3-ресурсы. Логика
   согласуется с `server_profile`: профиль 1.21.11 возвращает V1_21_11 ещё до
-  пинга, пин — по статусу 774. Замечание: `net.rs::ping` (строка ~1402)
+  пинга, пин - по статусу 774. Замечание: `net.rs::ping` (строка ~1402)
   по-прежнему объявляет 777 при профиле 1.21.11 (для списка серверов); на вход
-  не влияет. `uses_adapter()` остаётся мёртвым (`false` для обоих профилей) —
+  не влияет. `uses_adapter()` остаётся мёртвым (`false` для обоих профилей) -
   либо убрать, либо вернуть в контракт (заметка main/net).
 - Ревью `f07242d` (пробник `native_774_join`): входит через
   `Connection::native_774`, гоняет login/configuration/play, чанки, позицию,
@@ -1117,7 +1148,7 @@ jar 1.21.11 не компилировать: модели и язык берут
     Сегодня это не смешивает версии: в `.local/horizon-client/1.21.11`
     `cached-collision.nbt`/`movement-properties.nbt` имеют 4671, а 26.3-ные
     лежат в своей папке. Но контракт разрешает читать 26.3-таблицу под
-    профилем 1.21.11 — если файл когда-нибудь окажется рядом, гибрид пройдёт
+    профилем 1.21.11 - если файл когда-нибудь окажется рядом, гибрид пройдёт
     молча; стоит либо принимать строго `self.data_version()`, либо явно
     ограничить исключением. Заметка main.
   - `registry.rs:99` и `chunk.rs:282` всё ещё сверяют `DataVersion` с пином
@@ -1126,28 +1157,28 @@ jar 1.21.11 не компилировать: модели и язык берут
     (этап 4+) на этом откажет. Заметка main.
   - `gen_1211_tables.py` пишет только в `--root`, штампует 4671, 26.3 не
     читает; теги 1.21.11 (207) плюс шесть синтезированных motion/fluid/
-    suffocation — проверены по файлу.
-  - Производные факты — приближение (так и написано): `hardness` по умолчанию
+    suffocation - проверены по файлу.
+  - Производные факты - приближение (так и написано): `hardness` по умолчанию
     0.6 (у воздуха 0.6, у гранита/полированного гранита 0.6 вместо 1.5),
     `requires_tool` всегда False. Для загрузки и отрисовки годится; если
     клиент начнёт предсказывать время добычи, это будет расходиться с
-    сервером — заметка main.
+    сервером - заметка main.
 - Проверки после слияния (сборка в этой копии):
-  - `cargo check -p horizon-protocol --lib` — ok;
-    `cargo test -p horizon-protocol --lib` — 494 passed, 1 ignored (на прошлом
+  - `cargo check -p horizon-protocol --lib` - ok;
+    `cargo test -p horizon-protocol --lib` - 494 passed, 1 ignored (на прошлом
     прогоне было 490); пример собирается.
-  - `cargo fmt -p horizon-core -- --check` — чисто. `-p horizon-protocol` —
+  - `cargo fmt -p horizon-core -- --check` - чисто. `-p horizon-protocol` -
     28 расхождений, все в старых файлах 1.21.11 (`v1_21_11.rs`,
     `v1_21_11_ids.rs`, `v1_21_11/native.rs`, `adapter.rs`, два старых
-    примера); новый пример отформатирован. Финальный fmt — при сведении всех
+    примера); новый пример отформатирован. Финальный fmt - при сведении всех
     этапов в master.
   - Машинный тупик сборки повторился: первый `cargo build -p horizon-client
     --no-default-features -j 1` упал `rustc-LLVM ERROR: out of memory` на
     `horizon-client` (lib) при свободной фиксации ~1,8 ГБ (остальные lane
     собирали). Повтор, когда lane освободили commit, собрался за 2м06с;
     `horizon-client.exe` 546 МБ. `horizon-ctl` собрался за 5м45с. 5
-    предупреждений — в `game/touch.rs` и `window_handler.rs`, не наши.
-- Регрессия 26.3 (этап 6) — пройдена вживую на своей сборке из этой ветки,
+    предупреждений - в `game/touch.rs` и `window_handler.rs`, не наши.
+- Регрессия 26.3 (этап 6) - пройдена вживую на своей сборке из этой ветки,
   порт 25568:
   - сервер 26.3 из `.local/vanilla-26.3-qa` (Java 25, `-cp` 39 jar +
     `versions/26.3/server-26.3.jar net.minecraft.server.Main --nogui`) поднят
@@ -1157,11 +1188,11 @@ jar 1.21.11 не компилировать: модели и язык берут
     в `%TEMP%\opencode\qa-reg5`, `--server 127.0.0.1:25568 --name HorizonQA
     --offscreen --resources ...\horizon-client\26.3 --render-distance 6
     --control --control-socket ...`; сервер: `HorizonQA ... joined the game`;
-  - `horizon-ctl state` — `screen playing`, позиция (-16.5,66,7.5); снимок
-    экрана 1280x720 через `horizon-ctl screenshot`: лес, трава, дубы, HUD —
+  - `horizon-ctl state` - `screen playing`, позиция (-16.5,66,7.5); снимок
+    экрана 1280x720 через `horizon-ctl screenshot`: лес, трава, дубы, HUD -
     как 26.3 (`client26.png`); smoke-report `chunks 213, meshed_sections 3981,
     frames 2520, error null`;
-  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+  - клиент закрыт `horizon-ctl quit`, сервер - `taskkill /PID ... /T /F`;
     слушателя на 25568 не осталось, чужие java/horizon-client не трогал.
 - Проверка нативного 774-входа этой сборки (этапы 3 и 5), порт 25568:
   сервер 1.21.11 (Java 21, `.local/1.21.11-qa-25568`, offline, ops QAProbe)
@@ -1172,72 +1203,72 @@ jar 1.21.11 не компилировать: модели и язык берут
   Наблюдение для net: при паре `PlayerAction` (26.3 action 0 и 2) сервер
   один раз пишет `Mismatch in destroy block pos: is{0,0,0} is{0,69,6}`, хотя
   блок в creative ломается; похоже на creative-мгновенное разрушение плюс
-  abort/stop в пробнике, но стоит сверить, что проба шлёт stop (26.3 3 → 1.21.11 2),
+  abort/stop в пробнике, но стоит сверить, что проба шлёт stop (26.3 3 -> 1.21.11 2),
   а не abort, и откуда берётся 0,0,0.
 - Найдено по ходу: опция `--screenshot-after` (`launch_options.rs:317`)
-  разбирается, но нигде не используется (грепом по `crates/` — только
+  разбирается, но нигде не используется (грепом по `crates/` - только
   объявление/парсинг). Для этапа 4 снимок сейчас берётся через
   `horizon-ctl screenshot`; опцию либо дореализовать (main), либо убрать.
 - Окружение этой копии: `RUSTUP_HOME`/`CARGO_HOME` не попадают в шелл
   агента, cargo/rustc зовутся из `C:\Users\Rayan\scoop\persist\rustup\...`
   с `stable-x86_64-pc-windows-gnu` (override на папку already set).
 - Полный тестовый прогон на освободившейся машине:
-  - `cargo test -p horizon-core --lib` — 163 passed, 4 ignored.
-  - `cargo test -p horizon-world --lib -- --test-threads=1` — 503 passed,
+  - `cargo test -p horizon-core --lib` - 163 passed, 4 ignored.
+  - `cargo test -p horizon-world --lib -- --test-threads=1` - 503 passed,
     3 ignored за 218 с (прежние прогоны падали по памяти; теперь прошло).
-  - `cargo test -p horizon-items --lib` — 128 passed, 2 ignored; отдельно
+  - `cargo test -p horizon-items --lib` - 128 passed, 2 ignored; отдельно
     `one_twenty_one_eleven_tables_decode_in_registry_order -- --ignored`
     проходит и под профилем по умолчанию: `gameplay-facts.json` 29671
     состояний, `facts.json` 1166 блоков, 1505 предметов, трава/вода/листва/
     короткая трава дают ожидаемые факты. Проверка main засчитана.
-  - `cargo clippy -p horizon-protocol --lib -- -D warnings` — чисто.
+  - `cargo clippy -p horizon-protocol --lib -- -D warnings` - чисто.
   - `cargo test -p horizon-client-render --lib -- --test-threads=1` (с
-    `CARGO_PROFILE_TEST_DEBUG=0`, иначе не линкуется по памяти) — 2274 passed,
+    `CARGO_PROFILE_TEST_DEBUG=0`, иначе не линкуется по памяти) - 2274 passed,
     3 failed, 69 ignored. Красные чужие: два `crash::tests::*` падают только
     потому, что `DEBUG=0` убирает символы из отчёта (в обычной сборке им нужен
     debuginfo), и `gfx::hdr::tests::the_menu_blur_keeps_the_light_it_blurs`
     даёт 3.988 вместо 4.0 на Intel UHD/Vulkan. `crash.rs` и `gfx/hdr.rs` не
-    менялись ни в одной из трёх веток с базового коммита — это не наш код.
+    менялись ни в одной из трёх веток с базового коммита - это не наш код.
 - Дальше: следить за сборкой клиента на 1.21.11 (упор этапа 1, зона main),
   затем ревью этапа 4 (модели/меш) и повторная проверка fmt перед сведением
   в master.
 - Шестой прогон. Слияния: master (`1e301f6`, мир 1.21.11 без выходов
-  экспортёров 26.3) и lane-net (`8b7d1f8`, `24c3fd7`, `d488df2`) — конфликтов
+  экспортёров 26.3) и lane-net (`8b7d1f8`, `24c3fd7`, `d488df2`) - конфликтов
   нет. `cargo check -p horizon-protocol|horizon-client|horizon-client-render
-  --lib` — ok.
+  --lib` - ok.
 - Тесты после слияний:
-  - `cargo test -p horizon-protocol --lib` — 496 passed, 1 ignored (+2 к
+  - `cargo test -p horizon-protocol --lib` - 496 passed, 1 ignored (+2 к
     прошлому прогону, за счёт слияний lane-net).
-  - `cargo test -p horizon-core --lib` — 163 passed, 4 ignored.
-  - `cargo test -p horizon-items --lib` — 128 passed, 2 ignored.
-  - `cargo test -p horizon-world --lib -- --test-threads=1` — 506 passed
+  - `cargo test -p horizon-core --lib` - 163 passed, 4 ignored.
+  - `cargo test -p horizon-items --lib` - 128 passed, 2 ignored.
+  - `cargo test -p horizon-world --lib -- --test-threads=1` - 506 passed
     (503 прежних + 5 новых carver-тестов; в сумме 508, но два фильтруются
     при обычном прогоне как ignored... фактически: 506 passed, 3 ignored),
     225 с.
   - `cargo test -p horizon-client-render --lib -- --test-threads=1`
-    (`CARGO_PROFILE_TEST_DEBUG=0`) — 2274 passed, 3 failed, 69 ignored:
+    (`CARGO_PROFILE_TEST_DEBUG=0`) - 2274 passed, 3 failed, 69 ignored:
     те же три машинных (`crash::tests::*` без debuginfo, HDR-размытие 3.988
     на Intel UHD/Vulkan). Не наши файлы.
-  - `cargo clippy -p horizon-protocol --lib -- -D warnings` — чисто.
-  - `cargo fmt -p horizon-protocol -- --check` — расхождения по-прежнему
+  - `cargo clippy -p horizon-protocol --lib -- -D warnings` - чисто.
+  - `cargo fmt -p horizon-protocol -- --check` - расхождения по-прежнему
     только в старых файлах 1.21.11 (`v1_21_11.rs`, `v1_21_11_ids.rs`,
     `adapter.rs`, два старых примера). Новый код lane-net
     (`connection.rs`, `native.rs`, `ids.rs`, пример) отформатирован.
-    Финальный fmt — при сведении этапов в master.
+    Финальный fmt - при сведении этапов в master.
 - Ревью `1e301f6` (master, мир 1.21.11 без выходов экспортёров):
   - Фолбэк сущностей профильно-защищён (`native_profile_without_mobs()`):
     без `entity-types.json`/`entity-models.json` у 1.21.11 мир открывается
     без мобов; остальные профили оба файла требуют, как раньше.
   - Ошибки загрузки ресурсов теперь называют шаг (`light:`, `motion:`,
-    `ui:`, `mesh tables:`, …) — раньше был голый `os error 2` без имени
+    `ui:`, `mesh tables:`, ...) - раньше был голый `os error 2` без имени
     файла, ровно то, на чём вязла ветка net.
   - Проверено по живому `carvers.json` 1.21.11: у cave действительно нет
     `count`/`thickness`/`room_vertical_radius_multiplier`, дефолты нейтральны.
     В `worldgen::carver::tests` добавлено 5 тестов: 1.21.11-форма (нейтральные
     константы), форма с полями (читаются как написаны), проверка probability,
     каньон без `y_scale` (нейтраль), каньон с `y_scale` (читается).
-  - **Найдено: заметка «у каньона 1.21.11 нет y scale» не соответствует
-    данным.** В `carvers.json` 1.21.11 у каньона есть `yScale: 3.0` — на
+  - **Найдено: заметка "у каньона 1.21.11 нет y scale" не соответствует
+    данным.** В `carvers.json` 1.21.11 у каньона есть `yScale: 3.0` - на
     верхнем уровне и в camelCase, а декодер читает `shape.y_scale` (запись
     подготовленного 26.3). Реальные данные уходят в фолбэк 1.0 вместо 3.0.
     Заметка main: нормализовать `yScale` в `shape.y_scale` в
@@ -1245,15 +1276,15 @@ jar 1.21.11 не компилировать: модели и язык берут
     или принять алиас в `CanyonCarver::from_json`. Не блокер: математика
     высекания ещё не перенесена.
   - Также: cave 1.21.11 несёт `yScale` (uniform 0.1–0.9), поля для которого
-    в `CaveCarver` нет вовсе; у подготовленного 26.3 его тоже нет — это
+    в `CaveCarver` нет вовсе; у подготовленного 26.3 его тоже нет - это
     прежний разрыв паритета, не эта ветка.
 - Ревью `bf0abde`/`24c3fd7` (lane-net, serverbound-перенумерация): оба
   замечания из моего пятого прогона закрыты.
   - `Native774::serverbound` перекодирует `SET_CREATIVE_MODE_SLOT` и
     `CONTAINER_CLICK`: чтение под `pinned()`, запись под
-    `Way::NativeWrite` (гвард scoped, не `keep()`), наружу — 774-id
+    `Way::NativeWrite` (гвард scoped, не `keep()`), наружу - 774-id
     (`VERSION.serverbound_id`). Тест `a_creative_slot_carries_its_components
-    _in_the_1_21_11_numbers` закрепляет dyed_color 47 → 42 и обратное чтение.
+    _in_the_1_21_11_numbers` закрепляет dyed_color 47 -> 42 и обратное чтение.
   - `ids::reset()` + вызов в `Connection::over`: контекст прошлой связи на
     потоке больше не течёт в новую; тест `a_new_connection_clears_the_version
     _an_earlier_one_left`. Пробник сбрасывает контекст перед каждым send.
@@ -1261,10 +1292,10 @@ jar 1.21.11 не компилировать: модели и язык берут
     как и было замечено.
   - Пробник доказывает компоненты на живом сервере:
     `execute if data entity @s Inventory[...].components."minecraft:dyed_color"`
-    → `horizon-component-ok`; клик курсором с hashed-стеком →
+    -> `horizon-component-ok`; клик курсором с hashed-стеком ->
     `horizon-click-ok`.
 - Своя сборка `horizon-client` (dev, `-j 1`) опять упала
-  STATUS_STACK_BUFFER_OVERRUN на lib при свободных ~7,5 ГБ commit — посреди
+  STATUS_STACK_BUFFER_OVERRUN на lib при свободных ~7,5 ГБ commit - посреди
   сборки чужой `rustc` занял ~2 ГБ (свободно осталось 2 ГБ). Повторить, когда
   машина свободна.
 - Живая проверка нативного 774-входа этой ветки, порт 25568: сервер 1.21.11
@@ -1275,30 +1306,30 @@ jar 1.21.11 не компилировать: модели и язык берут
   teleports:1 chats:7 acks:2 block_updates:16 steps:13 decode_errors:0`; в
   логе `horizon-item-ok`, `horizon-component-ok` (dyed_color на сервере),
   `horizon-click-ok`, `horizon-place-ok`, `horizon-break-ok`.
-- **«Mismatch in destroy block pos» объяснён — это не перевод, а нумерация в
+- **"Mismatch in destroy block pos" объяснён - это не перевод, а нумерация в
   самом пробнике.** Перечитал enum через `javap` по нетройскому jar 26.3:
   26.3 нумерует действия `0=START, 1=CHANGE_DESTROY_DIRECTION, 2=ABORT,
-  3=STOP, 4=DROP_ALL, 5=DROP_ITEM, 6=RELEASE, 7=SWAP, 8=STAB`, а 1.21.11 —
-  классически `0=START, 1=ABORT, 2=STOP, …`. Перевод в `Native774::serverbound`
-  (`0→0, 1|8→отбросить, n→n-1`) корректен: 26.3 ABORT(2)→774 ABORT(1),
-  26.3 STOP(3)→774 STOP(2). А пробник в шаге break шлёт 26.3 action **2**,
-  считая его STOP (старая нумерация), — реально это ABORT. В creative START
+  3=STOP, 4=DROP_ALL, 5=DROP_ITEM, 6=RELEASE, 7=SWAP, 8=STAB`, а 1.21.11 -
+  классически `0=START, 1=ABORT, 2=STOP, ...`. Перевод в `Native774::serverbound`
+  (`0->0, 1|8->отбросить, n->n-1`) корректен: 26.3 ABORT(2)->774 ABORT(1),
+  26.3 STOP(3)->774 STOP(2). А пробник в шаге break шлёт 26.3 action **2**,
+  считая его STOP (старая нумерация), - реально это ABORT. В creative START
   ломает блок мгновенно и не пишет `destroyPos` (остаётся `BlockPos.ZERO`),
   поэтому последующий ABORT по другой позиции логирует
-  `Mismatch in destroy block pos: is{0,0,0} is{…}` из `abortDestroyBlock`.
+  `Mismatch in destroy block pos: is{0,0,0} is{...}` из `abortDestroyBlock`.
   Harmless, но заметка lane-net: в `native_774_join.rs` шаг break должен слать
   start(0) и **stop(3)**, чтобы действительно закрыть STOP-ветку; STOP в
   creative никаких предупреждений не даёт (проверено по байткоду
   `ServerPlayerGameMode`: `isDestroyingBlock` в creative не выставляется).
   Тест `a_player_action_loses_the_destroy_direction_of_26_3` закрепляет
   правильное соответствие, менять его не нужно.
-- Своя сборка клиента прошла: `cargo build -p horizon-client -j 1` — 3м19с
+- Своя сборка клиента прошла: `cargo build -p horizon-client -j 1` - 3м19с
   (5 предупреждений в `game/touch.rs`/`window_handler.rs`, не наши). Сборка
   `horizon-client-lib --bin horizon-ctl` с тем же флагом упала машинно на
   `horizon-client-render` (STATUS_STACK_BUFFER_OVERRUN при работе чужих
-  lane-сборок); для прогона использован ctl прошлой сборки этой копии —
+  lane-сборок); для прогона использован ctl прошлой сборки этой копии -
   контрольный протокол не менялся.
-- Регрессия 26.3 (этап 6) — пройдена на **своей сборке этой ветки** (после
+- Регрессия 26.3 (этап 6) - пройдена на **своей сборке этой ветки** (после
   слияний, коммит `1e301f6`-base), порт 25568:
   - сервер 26.3 из `.local/vanilla-26.3-qa` (Zulu 25, `-cp` 39 jar +
     `server-26.3.jar`, `Win32_Process Create`), `Done (0.731s)`, `*:25568`;
@@ -1306,29 +1337,29 @@ jar 1.21.11 не компилировать: модели и язык берут
     свежие `HORIZON_HOME`/`game-dir` в `%TEMP%\opencode\qa-reg6`,
     `--server 127.0.0.1:25568 --name HorizonQA --offscreen
     --resources ...\horizon-client\26.3 --render-distance 6 --control`;
-  - сервер: `HorizonQA logged in … joined the game`; `horizon-ctl state` —
+  - сервер: `HorizonQA logged in ... joined the game`; `horizon-ctl state` -
     `screen playing`, overworld, survival, игрок (-16.5,66,7.5), тики идут;
-  - `horizon-ctl screenshot` 1280x720: лес — дубы, берёзы, трава, подкоренная
+  - `horizon-ctl screenshot` 1280x720: лес - дубы, берёзы, трава, подкоренная
     земля, HUD (сердца, еда, хотбар, подсказка управления), рука от первого
     лица; соответствует `client26.png`. Пин и prepare 26.3 не тронуты.
-  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+  - клиент закрыт `horizon-ctl quit`, сервер - `taskkill /PID ... /T /F`;
     слушателя на 25568 не осталось, чужие процессы не тронуты.
 - Итог прогона: этап 6 подтверждён ещё раз на своей сборке; тесты кодеков
   (496), carver-форм 1.21.11 (+5), регрессия 26.3 и ревью двух новых
-  коммитов — зелёные. Следующее: ревью этапа 4 (меш из моделей 1.21.11) по
+  коммитов - зелёные. Следующее: ревью этапа 4 (меш из моделей 1.21.11) по
   мере появления коммитов main, финальный fmt при сведении в master.
 
 - Прогон 7. Слияния: `lane-net` (`b11ccb3`, в нём master `ed80c8a`) влит
   fast-forward'ом, `master` уже был предком; конфликтов нет.
 - Добавлены тесты под изменения этапов 1–2 из main `34f6e95`, которых у main
-  не было (зона qa — тесты реестров/ресурсов):
+  не было (зона qa - тесты реестров/ресурсов):
   - `registry::json::tests::a_data_pack_block_state_uses_name_and_properties`:
     датапак-написание `Name`/`Properties` и подготовленное `id`/`properties`
-    дают одно состояние (cave_vines berries=true → id 1); строка без `full`
+    дают одно состояние (cave_vines berries=true -> id 1); строка без `full`
     даёт default-состояние. Синтетический реестр из NBT, `.local` не нужен.
   - `worldgen::density::tests::a_data_pack_interpolated_node_keeps_vanillas_
     default_cell_sizes`: `interpolated` без `cell_size_xz`/`cell_size_y`
-    компилируется с ванильными дефолтами 4/8, с явными размерами — тоже;
+    компилируется с ванильными дефолтами 4/8, с явными размерами - тоже;
     `cell_size_xz: 0` по-прежнему отвергается прежним тестом.
   - Оба прошли (`cargo test -p horizon-world --lib -j 1 ... --test-threads=1`,
     `CARGO_PROFILE_TEST_DEBUG=0`); `rustfmt --check` на файлах чист.
@@ -1339,37 +1370,37 @@ jar 1.21.11 не компилировать: модели и язык берут
     `Cave`, а не отвергается; 6/6 `worldgen::carver` зелёные.
 
 - Сборка этой ветки после слияний: `cargo build -p horizon-client -j 1`
-  с `CARGO_PROFILE_DEV_DEBUG=0` — `Finished` за 7м49с (339 МБ exe).
+  с `CARGO_PROFILE_DEV_DEBUG=0` - `Finished` за 7м49с (339 МБ exe).
   Первый заход упал не по коду: `naga` OOM/STATUS_STACK_BUFFER_OVERRUN, пока
   чужая lane собирала; повтор на освободившейся памяти прошёл.
 - Полный тестовый прогон на этой сборке/дереве:
-  - `horizon-protocol --lib` — 496 passed, 1 ignored;
-  - `horizon-core --lib` — 163 passed, 4 ignored;
-  - `horizon-items --lib` — 128 passed, 2 ignored; ignored-тест
-    `one_twenty_one_eleven_tables_decode_in_registry_order` — ok;
-  - `horizon-world --lib -- --test-threads=1` — 510 passed, 3 ignored
+  - `horizon-protocol --lib` - 496 passed, 1 ignored;
+  - `horizon-core --lib` - 163 passed, 4 ignored;
+  - `horizon-items --lib` - 128 passed, 2 ignored; ignored-тест
+    `one_twenty_one_eleven_tables_decode_in_registry_order` - ok;
+  - `horizon-world --lib -- --test-threads=1` - 510 passed, 3 ignored
     (226 с; сюда входят три новых теста прогона 7);
-  - `worldgen::carver` — 6/6 (включая новый `nether_cave`).
-- Регрессия 26.3 (этап 6) — пройдена на **своей сборке этой ветки** (HEAD
+  - `worldgen::carver` - 6/6 (включая новый `nether_cave`).
+- Регрессия 26.3 (этап 6) - пройдена на **своей сборке этой ветки** (HEAD
   `9c83d33`), порт 25568:
   - сервер 26.3 из `.local/vanilla-26.3-qa` (Zulu 25, `-cp` 39 jar +
     `server-26.3.jar`), поднят `Win32_Process Create` прямо `java.exe`
-    (через батник с `set /p CP=<файл` сервер не стартовал — длинный
+    (через батник с `set /p CP=<файл` сервер не стартовал - длинный
     classpath, учту на будущее), `Done (0.278s)`, `*:25568`;
   - клиент `target/debug/horizon-client.exe` (без `HORIZON_GAME_VERSION`),
     свежие `HORIZON_HOME`/`game-dir` в `%TEMP%\opencode\qa-reg7`,
     `--server 127.0.0.1:25568 --name HorizonQA --offscreen
     --resources ...\horizon-client\26.3 --render-distance 6 --control`;
-  - сервер: `HorizonQA logged in … joined the game`; `horizon-ctl state` —
+  - сервер: `HorizonQA logged in ... joined the game`; `horizon-ctl state` -
     `screen playing`, overworld, survival, игрок (-16.5,66,7.5), тики идут;
-  - `horizon-ctl screenshot` 1280x720: лес — дубы, трава, подкоренная земля,
+  - `horizon-ctl screenshot` 1280x720: лес - дубы, трава, подкоренная земля,
     HUD (сердца, еда, хотбар, подсказка управления), рука от первого лица;
     соответствует `client26.png`. Пин и prepare 26.3 не тронуты;
-  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+  - клиент закрыт `horizon-ctl quit`, сервер - `taskkill /PID ... /T /F`;
     слушателя на 25568 не осталось, чужие java (26344, 7836) не трогал.
 - Ревью main `34f6e95` и `5d4a687`: кодеки `Name`/`Properties` и
   `nether_cave`, необязательные `cell_size_*` (4/8) и перенос `yScale` в
-  `shape.y_scale` — по данным совпадают (canyon 3.0, cave uniform 0.1–0.9,
+  `shape.y_scale` - по данным совпадают (canyon 3.0, cave uniform 0.1–0.9,
   nether 0.5); в `carvers.json` 1.21.11 после скрипта `y_scale` внутри
   `shape`, как читает декодер. Замечание: у `nether_cave` в самой игре
   по-прежнему нет `y_scale`-поля в `CaveCarver` (прежний разрыв паритета,
@@ -1378,89 +1409,89 @@ jar 1.21.11 не компилировать: модели и язык берут
   `.local/main-plains-oak3.png` (равнина: трава/дуб/вода) и
   `.local/main-forest1.png`; атлас 1122 слоя из client jar, не 26.3. Он же
   ужесточил `accepts_data_version` до версии профиля и дореализовал
-  `--screenshot-after` (обе — заметки qa), затем влил `lane-qa` (`899328e`)
-  и `lane-net` (`746e5b0`) и поставил `ВСЁ ГОТОВО`. Ниже — проверка этого
+  `--screenshot-after` (обе - заметки qa), затем влил `lane-qa` (`899328e`)
+  и `lane-net` (`746e5b0`) и поставил `ВСЁ ГОТОВО`. Ниже - проверка этого
   дерева своей сборкой (порт 25568).
 
 - Прогон 8 (финальный). Слияния: `lane-net` (`152bee5`, в нём `746e5b0`) и
-  `master` (`6ea211e`, в нём main `0b328a8` и слияния обеих веток) — конфликт
+  `master` (`6ea211e`, в нём main `0b328a8` и слияния обеих веток) - конфликт
   только в этом плане; разделы main/net/qa сохранены, `ВСЁ ГОТОВО` оставлено
   в конце. Код слит без конфликтов.
 - Ревью `746e5b0`: пробник `native_774_join` в шаге break теперь шлёт 26.3
   STOP (3), который `Native774::serverbound` переводит в 774 STOP (2), а не
-  ABORT — ровно замечание qa из прогона 6; тест соответствия действий не
+  ABORT - ровно замечание qa из прогона 6; тест соответствия действий не
   менялся.
 - Ревью `0b328a8` (main): `accepts_data_version` теперь принимает только
   версию играющего профиля (26.3-таблица под 1.21.11 и наоборот отвергается;
-  тест обновлён — это моя заметка прогона 5). `--screenshot-after N`
+  тест обновлён - это моя заметка прогона 5). `--screenshot-after N`
   дореализован: один снимок через N секунд после первого кадра мира, путь в
   лог; опция в `--help`.
 - Сборка слитого дерева: `cargo build -p horizon-client -j 1`
-  (`CARGO_PROFILE_DEV_DEBUG=0`) — `Finished` за 1м50с.
+  (`CARGO_PROFILE_DEV_DEBUG=0`) - `Finished` за 1м50с.
 - **Этап 4 проверен на этом дереве своей сборкой** (порт 25568, сервер
   1.21.11 из `.local/1.21.11-qa-25568`, Java 21, offline, creative, `QAProbe`
-  op; RCON 25577 занят чужой lane — только предупреждение):
+  op; RCON 25577 занят чужой lane - только предупреждение):
   - клиент с `HORIZON_GAME_VERSION=1.21.11` и
-    `--resources .local/horizon-client/1.21.11`: «resources loaded in 27.3s;
-    29671 block states, 1505 items, 65 biomes», «block sprites: 1122 layers
-    at 32 px», «Joining 127.0.0.1:25568 as a 1.21.11 server»; ни `adapt()`,
+    `--resources .local/horizon-client/1.21.11`: "resources loaded in 27.3s;
+    29671 block states, 1505 items, 65 biomes", "block sprites: 1122 layers
+    at 32 px", "Joining 127.0.0.1:25568 as a 1.21.11 server"; ни `adapt()`,
     ни папки 26.3;
-  - `horizon-ctl state` — `screen playing`, creative, 213 чанков,
-    `decode_errors:0`; `status.server.entities` — 15 видов (armadillo, bat,
+  - `horizon-ctl state` - `screen playing`, creative, 213 чанков,
+    `decode_errors:0`; `status.server.entities` - 15 видов (armadillo, bat,
     chest_minecart, chicken, creeper, enderman, glow_squid, item, nautilus,
     pig, sheep, skeleton, spider, squid, zombie);
   - этап 5 на этом же соединении: чат `<QAProbe> qa 774 window ok`, `/list`,
-    `/give @s diamond 2` — сервер дал «Diamonds!», предметы в инвентаре
-    (2 алмаза + 64 камня); `place` не нашёл видимой грани в траве — это
+    `/give @s diamond 2` - сервер дал "Diamonds!", предметы в инвентаре
+    (2 алмаза + 64 камня); `place` не нашёл видимой грани в траве - это
     геометрия площадки, не кодек (установка/ломание проверены net в окне);
   - `--screenshot-after 15` сработал: `Horizon: screenshot after 15 s:
-    …game\screenshots\2026-11-16_15.04.16.png`; кадр 1280x720 — трава,
+    ...game\screenshots\2026-11-16_15.04.16.png`; кадр 1280x720 - трава,
     высокий дуб, камень в руке из ресурсов 1.21.11 (не 26.3);
-  - закрыто: `quit`, сервер `taskkill /PID … /T /F`, слушателя на 25568 нет.
+  - закрыто: `quit`, сервер `taskkill /PID ... /T /F`, слушателя на 25568 нет.
 - **Этап 6 перепроверен на этом же бинаре**: сервер 26.3
   (`.local/vanilla-26.3-qa`, Zulu 25, 25568), клиент без
-  `HORIZON_GAME_VERSION`: «resources loaded in 3.3s; 35723 block states,
-  1658 items, 67 biomes», `screen playing`, survival, `HorizonQA joined`;
-  `--screenshot-after 12` дал кадр леса (дубы, трава, HUD, рука) — как
+  `HORIZON_GAME_VERSION`: "resources loaded in 3.3s; 35723 block states,
+  1658 items, 67 biomes", `screen playing`, survival, `HorizonQA joined`;
+  `--screenshot-after 12` дал кадр леса (дубы, трава, HUD, рука) - как
   `client26.png`; пин/prepare 26.3 не тронуты. Сервер и клиент закрыты,
   чужие java (26344, 7836) и чужой `horizon-client` (11588) не трогал.
-- Тесты после финальных слияний: `horizon-protocol --lib` — 496 passed,
-  1 ignored; `horizon-core --lib` — 163 passed, 4 ignored (включая
-  `profile::…only_the_playing_profile_versions_are_accepted`); пример
+- Тесты после финальных слияний: `horizon-protocol --lib` - 496 passed,
+  1 ignored; `horizon-core --lib` - 163 passed, 4 ignored (включая
+  `profile::...only_the_playing_profile_versions_are_accepted`); пример
   `native_774_join` собирается; прогоны `world` (510 passed, 3 ignored) и
-  `items` (128 passed, 2 ignored) — того же дерева выше; `rustfmt --check`
-  на затронутых файлах чист (у `game.rs` — только старый `android_ime.rs`).
+  `items` (128 passed, 2 ignored) - того же дерева выше; `rustfmt --check`
+  на затронутых файлах чист (у `game.rs` - только старый `android_ime.rs`).
 - Итог: этапы 1–6 закрыты и проверены; master `6ea211e` уже несёт
-  `ВСЁ ГОТОВО`. Хвост lane-qa (этот коммит — тесты и финальная проверка)
+  `ВСЁ ГОТОВО`. Хвост lane-qa (этот коммит - тесты и финальная проверка)
   готов к последнему слиянию в master.
 
 
-- Прогон 9 (этап 7, пункт 8 — физика). Слияния: `lane-net` (`b424ebc`) и master
+- Прогон 9 (этап 7, пункт 8 - физика). Слияния: `lane-net` (`b424ebc`) и master
   (`5df19c2`) влиты; конфликт только в этом плане (строки этапа 7 совпадали,
   взята версия master с пунктом 9). Код слит без конфликтов.
 - Диагностика в окне (сервер 1.21.11, порт 25568, профиль 1.21.11, ресурсы
-  `.local/horizon-client/1.21.11`; порт держал мой же старый java — закрыт по
+  `.local/horizon-client/1.21.11`; порт держал мой же старый java - закрыт по
   PID, затем сервер поднялся):
-  - скорость: `move forward 2` — 8.38–8.58 блоков за 2.11–2.14 с (4.0–4.3 б/с),
-    как ваниль; `back`/`left` те же; спринт удержанием ControlLeft — 13.34
-    блока за 2.3 с (5.8 б/с); прыжок — вершина +1.252 (ванильные 0.42/0.08/
+  - скорость: `move forward 2` - 8.38–8.58 блоков за 2.11–2.14 с (4.0–4.3 б/с),
+    как ваниль; `back`/`left` те же; спринт удержанием ControlLeft - 13.34
+    блока за 2.3 с (5.8 б/с); прыжок - вершина +1.252 (ванильные 0.42/0.08/
     0.98), гравитация и приземление верные. То есть скорость, прыжок и
     гравитация совпадают с ванилой 1.21.11.
-  - коллизии были неверные, и это и есть «кривые»: старый
+  - коллизии были неверные, и это и есть "кривые": старый
     `cached-collision.nbt` профиля 1.21.11 содержал только две
     канонические формы (пусто и полный куб). В одиночной игре (headless,
     профиль 1.21.11) игрок проходил сквозь забор и упирался в плиту как в
     полный блок (не заходил на половинную высоту), а на выделенном сервере
-    клиентское предсказание расходилось с настоящей коллизией сервера —
+    клиентское предсказание расходилось с настоящей коллизией сервера -
     отсюда рывки/застревания в окне.
-- Исправлено в `tools/gen_1211_tables.py` (зона main, но пункт 8 — мой;
+- Исправлено в `tools/gen_1211_tables.py` (зона main, но пункт 8 - мой;
   правка только в секции коллизий, остальные выходы скрипта не меняются):
   - `cached-collision.nbt` теперь per-state: форма собирается из геометрии
     моделей блока (`variants`/`multipart` с условиями по свойствам состояния,
     повороты `x`/`y` на четверть), как её выбирает `BlockStateModelLoader`;
-    пусто и полный куб остаются каноническими формами 0/1, остальные —
+    пусто и полный куб остаются каноническими формами 0/1, остальные -
     неканонические mixed-grid 1/16 (`canonical: 0`, `occupied`, координаты).
-  - `NO_COLLISION_TYPES` — семейства, у которых `getCollisionShape` пуст при
+  - `NO_COLLISION_TYPES` - семейства, у которых `getCollisionShape` пуст при
     нарисованной модели (цветы, трава, саженцы, факелы, лианы, рельсы,
     провод, культуры, грибы, водоросли и т.п.).
   - В итоге 548 форм вместо двух: плиты (низ/верх/двойная), ступени (24 формы),
@@ -1471,8 +1502,8 @@ jar 1.21.11 не компилировать: модели и язык берут
     `cached-support.nbt`); это `.local`, в git не попадает.
 - Проверено в одиночной игре (headless, профиль 1.21.11, ресурсы с новым
   файлом): забор останавливает на грани столба (центр z=3.07 у блока z=3),
-  нижняя плита поднимает на y=101.5, нижняя ступень — 101 → 101.5 → 102,
-  слои снега 1/16, трава/камень — полный куб, растения проходятся.
+  нижняя плита поднимает на y=101.5, нижняя ступень - 101 -> 101.5 -> 102,
+  слои снега 1/16, трава/камень - полный куб, растения проходятся.
 - `horizon-ctl move --sprint/--sneak` не применял флаги: агент жмёт
   ControlLeft/ShiftLeft, а `sync_toggle` снимал их при любом событии
   модификаторов. Исправлено: `HeldKeys::remove_unless_held_by` (тест
@@ -1487,43 +1518,43 @@ jar 1.21.11 не компилировать: модели и язык берут
 
 - Прогон 10 (этап 7, пункт 8). Слияния: master `aa8de9b` (в нём только
   слияния веток) влит; конфликт был в этом плане, потому что master теперь
-  хранит его в UTF-16 (кто-то записал через PowerShell) — git считает файл
+  хранит его в UTF-16 (кто-то записал через PowerShell) - git считает файл
   бинарным. Разрешено: содержимое master сохранено, мой раздел добавлен, файл
   записан обратно в UTF-8+CRLF (в git он снова текстовый). Заметка main/net:
   не писать план через `Set-Content`/`Out-File` без `-Encoding utf8`, иначе
   снова UTF-16.
 - Этап 6 (26.3) перепроверен на этом дереве, порт 25568: сервер 26.3
   (`.local/vanilla-26.3-qa`, Java 25, `-Xmx512M -XX:+UseSerialGC`,
-  `ActiveProcessorCount=2` — при обычном `-Xmx1G` JVM умирает от native OOM
-  на этой машине), клиент без `HORIZON_GAME_VERSION`: «resources loaded in
-  3.6s; 35723 block states, 1658 items, 67 biomes», вход `QAProbe`, survival;
-  снимок — лес (дубы, листва, трава), HUD (сердца, еда, хотбар), рука; как
+  `ActiveProcessorCount=2` - при обычном `-Xmx1G` JVM умирает от native OOM
+  на этой машине), клиент без `HORIZON_GAME_VERSION`: "resources loaded in
+  3.6s; 35723 block states, 1658 items, 67 biomes", вход `QAProbe`, survival;
+  снимок - лес (дубы, листва, трава), HUD (сердца, еда, хотбар), рука; как
   `client26.png`. Пин 26.3 не тронут.
 - Пункт 8, что уже верно (замеры в окне и headless, профиль 1.21.11):
   ходьба 8.37–8.58 блока за 2.1 с, назад/влево так же; спринт удержанием
   ControlLeft 13.34 за 2.3 с; прыжок +1.252; гравитация/приземление как
   ваниль. Коллизии: плиты (низ/верх/двойная), ступени (24 формы), заборы по
-  16 соединениям, слои снега 1/16, растения пусты — всё из моделей блока
+  16 соединениям, слои снега 1/16, растения пусты - всё из моделей блока
   (`tools/gen_1211_tables.py`, `cached-collision.nbt`: 548 форм вместо двух,
   координаты сжаты до плоскостей изменения).
 - Остаётся один дефект пункта 8: на **нижнюю плиту** игрок заходит (y=+0.5),
-  но у края останавливается и сползает назад (`z` 2.93 → 2.83 за 10 тиков при
+  но у края останавливается и сползает назад (`z` 2.93 -> 2.83 за 10 тиков при
   зажатом W); так и на выделенном сервере 1.21.11, и в одиночной игре. На
   том же тесте 26.3 (та же сборка клиента, creative `QA263Phys`) игрок
-  проходит плиту и идёт дальше (y 101.5 → 101). Ядро движения
+  проходит плиту и идёт дальше (y 101.5 -> 101). Ядро движения
   (`resolve_step_movement`) для обоих вариантов формы (26.3 cube-метаданные
-  `[0, 0.5, 1]` и наш сжатый `[0, 0.5]`) даёт одинаковый результат — добавлен
+  `[0, 0.5, 1]` и наш сжатый `[0, 0.5]`) даёт одинаковый результат - добавлен
   тест `a_trimmed_slab_grid_steps_like_the_vanilla_cube_metadata`
-  (`cargo test -p horizon-core --lib geometry::movement` — 7/7). Значит
+  (`cargo test -p horizon-core --lib geometry::movement` - 7/7). Значит
   разница вне ядра: шаг/запрос формы у перемещённой формы в игровом пути или
-  сверка с сервером. Следующий шаг — инструментировать `motion.rs` (лог
+  сверка с сервером. Следующий шаг - инструментировать `motion.rs` (лог
   кандидатов шага и собранных форм) и пересобрать клиент; сборка сейчас
   упирается в память машины (`horizon-world`/`horizon-client-render`, native
   OOM у rustc и java при живых чужих серверах).
 - Ещё замечено в одиночной игре 1.21.11 (не мой код, заметки):
   - серверный поток пишет `Starting integrated minecraft server version 26.3`
-    при профиле 1.21.11 — косметическая строка из пина (main);
-  - `recipe_book_add: unknown slot display 16/40` — клиент не читает enum
+    при профиле 1.21.11 - косметическая строка из пина (main);
+  - `recipe_book_add: unknown slot display 16/40` - клиент не читает enum
     `slot_display` встроенного сервера (нужны пиновые номера для enum-реестров
     `Builtin`, заметка net из прогона 4); на выделенном сервере 1.21.11 не
     проявляется;
@@ -1531,45 +1562,45 @@ jar 1.21.11 не компилировать: модели и язык берут
     бандле (main): 158 placed features пропускаются, обычный мир при этом
     генерируется.
 - Порт 25568: сервер 1.21.11 на этой машине сейчас не поднимается (JVM
-  native OOM, как у 26.3) — окно-снимок пункта 8 отложен до освобождения
+  native OOM, как у 26.3) - окно-снимок пункта 8 отложен до освобождения
   памяти; числа выше сняты до этого, на тех же бинарнике и таблицах.
 
 
 - Хвост прогона 10: окно-снимок пункта 8 и повторная живая проверка не
-  сняты — машина занята живыми клиентами main и net (порты 25566/25572),
+  сняты - машина занята живыми клиентами main и net (порты 25566/25572),
   JVM и headless-клиент падают native OOM (`memory allocation ... failed`),
-  `cargo build`/`cargo test` — `STATUS_STACK_BUFFER_OVERRUN` на
+  `cargo build`/`cargo test` - `STATUS_STACK_BUFFER_OVERRUN` на
   `horizon-world`/`horizon-client-render`. Это машинный упор, не код;
-  `cargo test -p horizon-core --lib` — 164 passed, 4 ignored; тест
+  `cargo test -p horizon-core --lib` - 164 passed, 4 ignored; тест
   `geometry::movement::a_trimmed_slab_grid_steps_like_the_vanilla_cube_metadata`
   в нём проходит. Генератор форм покрыт `tests/test_gen_1211_tables.py`
   (12 тестов: выбор варианта/`multipart` по свойствам, повороты на четверть,
-  сжатие сетки — плита `[0, 0.5]`, ступень, полный куб, обрезка пустых краёв,
+  сжатие сетки - плита `[0, 0.5]`, ступень, полный куб, обрезка пустых краёв,
   пустая сетка, семейства без коллизии); `python -m unittest
-  tests.test_gen_1211_tables` — 12/12. Своих процессов не оставил (leftover
+  tests.test_gen_1211_tables` - 12/12. Своих процессов не оставил (leftover
   `qa-phys1` client закрыт по PID); чужие java/клиенты не трогал.
 - Открыто у qa: (1) ядро разобраться с остановкой на краю нижней плиты
-  (кандидат — шаг в игровом пути либо сверка с сервером; числа выше);
+  (кандидат - шаг в игровом пути либо сверка с сервером; числа выше);
   (2) окно-снимки пункта 8 и всех пунктов этапа 7 после того, как main и net
   закроют 1–7 и 9; (3) `pr_ready.py` на свободной машине.
 
 
-- Прогон 11 (этап 7, пункт 8 — дефект нижней плиты). Слияния: master
-  `24801f8` и lane-net `7c542af` уже предки lane-qa — вливать нечего.
+- Прогон 11 (этап 7, пункт 8 - дефект нижней плиты). Слияния: master
+  `24801f8` и lane-net `7c542af` уже предки lane-qa - вливать нечего.
 - **Причина найдена, это не движение и не кодек, а факты блока.** В
   `tools/gen_1211_tables.py` `classify()` считает блок полным, если **любой**
-  его вариант — полный куб. У плиты есть вариант `type=double`, поэтому все
+  его вариант - полный куб. У плиты есть вариант `type=double`, поэтому все
   её состояния (`bottom`, `top`, `double`) получали `full_collision: true` и
   `solid_render: true` в `gameplay-facts.json`. `Game::closest_space_nudge`
-  (`LocalPlayer.moveTowardsClosestSpace`) видит по этим фактам «голова в
-  удушающем блоке» и каждый тик двигает игрока на 0.1 к ближайшей свободной
+  (`LocalPlayer.moveTowardsClosestSpace`) видит по этим фактам "голова в
+  удушающем блоке" и каждый тик двигает игрока на 0.1 к ближайшей свободной
   стороне; игрока, вставшего на нижнюю плиту (y ровно на её верху), это
-  сталкивало с плиты и снова роняло на землю — те самые `z 2.93 → 2.83` и
-  «сползает назад». В 26.3 факты пер-состояние из экспортёров, поэтому там
+  сталкивало с плиты и снова роняло на землю - те самые `z 2.93 -> 2.83` и
+  "сползает назад". В 26.3 факты пер-состояние из экспортёров, поэтому там
   дефекта нет.
 - Исправлено: `state_geometry()` собирает ячейки и боксы **выбранных этим
   состоянием** моделей (вариант/`multipart`), `state_is_full()` решает по
-  геометрии состояния, а фолбэк на блок — только если у блока нет
+  геометрии состояния, а фолбэк на блок - только если у блока нет
   blockstate-файла. У плиты `bottom` теперь `full_collision: false`,
   `solid_render: false`, `shape_occlusion: false`, `dampening: 0`,
   контур `[0,0,0..1,0.5,1]`; `double` остаётся полным кубом. Те же факты
@@ -1577,167 +1608,202 @@ jar 1.21.11 не компилировать: модели и язык берут
   всех вариантов). Заметка main: это же чинит контур выделения и затенение
   плит в этапах 1–4.
 - Проверка (одиночная игра профиля 1.21.11, своя сборка, порт не занят):
-  падение сверху на нижнюю плиту — приземление на y=121.5 при x=0.5 (было
-  проваливание до 121 и сдвиг на x=1.481); на верхнюю — y=122.0; проход по
+  падение сверху на нижнюю плиту - приземление на y=121.5 при x=0.5 (было
+  проваливание до 121 и сдвиг на x=1.481); на верхнюю - y=122.0; проход по
   линии нижних плит: y=121.5 на всём участке, z уменьшается каждый тик без
-  откатов, затем сход на землю y=121 и падение с края площадки — как и должно
+  откатов, затем сход на землю y=121 и падение с края площадки - как и должно
   быть. До правки те же шаги давали провал и сдвиг.
-- Тесты: `python -m unittest tests.test_gen_1211_tables` — 14 (было 12);
+- Тесты: `python -m unittest tests.test_gen_1211_tables` - 14 (было 12);
   новые `state_is_full`: половина плиты не полна, даже если у блока есть
-  полный вариант; без blockstate-файла — ответ блока. `.local` перегенерирован
+  полный вариант; без blockstate-файла - ответ блока. `.local` перегенерирован
   (`states 29671, blocks 1166, full cubes 631`, `bottom` false / `double` true).
 - Диагностика временная и убрана: логи `SCAN`/`COLLIDE` в
   `block_collision_scan.rs`/`motion.rs` и `tmp_slab_debug.rs` откатил; в
   коммите только генератор и тест (`3916fc3`). Сборка с логами: сначала
   падала 0xC0000409, прошла с `CARGO_INCREMENTAL=0` за 9м31с.
 - Дальше: чистая пересборка, регрессия 26.3 (порт 25568), `pr_ready.py`;
-  окно-снимки пункта 8 и всех пунктов этапа 7 — когда main и net закроют
+  окно-снимки пункта 8 и всех пунктов этапа 7 - когда main и net закроют
   1–7 и 9. Машинный упор по-прежнему: без страничного файла rustc падает
   0xC0000409 на `horizon-client`/`horizon-client-render`, если чужие сборки
   держат память; помогает `-j 1` + `CARGO_INCREMENTAL=0`.
 - Слияния продолжения прогона 11: master `4ae214c` и lane-net `2f8a425`
-  (в нём `c3656ee` — только слияния). В `tools/gen_1211_tables.py`
+  (в нём `c3656ee` - только слияния). В `tools/gen_1211_tables.py`
   авто-слияние: правки main (`OFFSET_TYPES`, `plant`) и мой пер-состояние
-  расчёт соединены; `plant` по-прежнему считает полноту блока (трава-блок —
-  полный куб и не растение), а `offset`/`full_collision`/контур — по
+  расчёт соединены; `plant` по-прежнему считает полноту блока (трава-блок -
+  полный куб и не растение), а `offset`/`full_collision`/контур - по
   состоянию. `.local` перегенерирован, плита bottom false / double true,
-  `python -m unittest tests.test_gen_1211_tables` — 14/14.
+  `python -m unittest tests.test_gen_1211_tables` - 14/14.
 - Ревью `4ae214c` (main, этап 7, пункты 2–4): трава и мебель больше не
-  получают случайный `OffsetType` (иначе рвались дыры в рельефе) — это и
+  получают случайный `OffsetType` (иначе рвались дыры в рельефе) - это и
   есть дыры пункта 2; кровати рисуются композитом из block-моделей
   `*_bed_head`/`*_bed_foot` (нога со сдвигом 1 по z), `map_color` даёт
   `default`-цвет, отсутствующие `destroy_oit_stage_*` не становятся
-  «missing»-текстурой и трещины падают на `destroy_stage_*` (есть тест),
+  "missing"-текстурой и трещины падают на `destroy_stage_*` (есть тест),
   иконки паузы не рисуются, если в атласе нет `gui/sprites/pause_menu/bug`,
   а подпись World Options берёт `horizon.pause.world_options` (ключ добавлен
   в `en_us.json`). Явных ошибок нет; замечания: `pause_icons_shown` судит
   по одной иконке (достаточно), `try_insert` глушит и другие ошибки атласа
   (приемлемо, спрайт не рисуется). Окраска биомов (пункт 1) в этом коммите
-  не закрыта — за main.
+  не закрыта - за main.
 - Сборка чистого дерева пока ждёт память: свободной фиксации 26 МБ, чужая
   lane держит `rustc` ~2 ГБ. Начну, как освободится; сборка с логами для
   диагностики уже была, дерево после откатов и слияний не собиралось.
 - **Машинный упор сборки объяснён и обойдён.** `STATUS_STACK_BUFFER_OVERRUN`
-  (0xC0000409) на `horizon-client`/`horizon-client-lib` — это переполнение
+  (0xC0000409) на `horizon-client`/`horizon-client-lib` - это переполнение
   стека потоков rustc, а не память: с `RUST_MIN_STACK=67108864` (64 МБ)
   `cargo build -p horizon-client -j 1` (`CARGO_PROFILE_DEV_DEBUG=0`,
   `CARGO_INCREMENTAL=0`) прошёл за 3м34с; без переменной падал на том же
   дереве стабильно. Заметка main/net: в этой копии экспортировать
-  `RUST_MIN_STACK` перед cargo, иначе «падение по памяти» ложно.
-- `cargo check -p horizon-client-render --lib` после слияний — ok (main
+  `RUST_MIN_STACK` перед cargo, иначе "падение по памяти" ложно.
+- `cargo check -p horizon-client-render --lib` после слияний - ok (main
   правил `assets.rs`); `cargo check -p horizon-client-lib` без переменной
   падал тем же стеком и до кода не дошёл.
 - **Новая обязательная проверка пункта 8** (дописана в этап 7 в `01d0ac1`):
   прыжком с земли нельзя залезть на забор/стену (коллизия 1.5), игрок не
   встаёт на верх забора; также стена, калитка, панель. Нашёл и починил:
-  - Модель забора/стены/калитки — 16 px (1.0), но коллизия ванилы — **24 px
+  - Модель забора/стены/калитки - 16 px (1.0), но коллизия ванилы - **24 px
     (1.5)**: `FenceBlock`/`WallBlock` дают столб 1.5 и полноростные плечи к
-    каждой связи, `FenceGateBlock` закрыт — панель 0..1.5, открыт — **пусто**.
+    каждой связи, `FenceGateBlock` закрыт - панель 0..1.5, открыт - **пусто**.
     Генератор брал коллизию из модели, поэтому на забор/стену/калитку можно
-    было запрыгнуть. Оракул — собственный экспорт 26.3
+    было запрыгнуть. Оракул - собственный экспорт 26.3
     (`.local/horizon-client/26.3/cached-collision.nbt`): забор y [0,1.5],
     x/z [0.375,0.625] со связями до края; стена столб [0.25,0.75]; калитка
-    закрыта x [0,1], z [0.375,0.625], открыта — shape 0; панель y [0,1.0].
+    закрыта x [0,1], z [0.375,0.625], открыта - shape 0; панель y [0,1.0].
   - Исправлено в `tools/gen_1211_tables.py`: `fence_collision`,
     `wall_collision`, `gate_collision` строят коллизию по правилу ванилы
     (сетка 16x24x16; `compressed_grid`/`_change_planes`/`_fill_cells`
     обобщены на высоту 24 и дробные боксы), `collision_cells` выбирает их по
     типу блока. Панель/прутья остались из модели: 26.3 тоже 1.0, и прыжок
-    через одиночную панель — ванильное поведение (в окне игрок её
+    через одиночную панель - ванильное поведение (в окне игрок её
     перепрыгивает; это не регрессия).
   - Сгенерированный `cached-collision.nbt` 1.21.11 теперь совпадает с 26.3
     для забора (shape: x [0,0.375,0.625,1], y [0,1.5], z то же, occupied
     крест), стены (столб [0.25,0.75], y [0,1.5]) и калитки (закрыта
-    1.5/4 px, открыта пустая). Тесты генератора — 18 (было 14): высоты
+    1.5/4 px, открыта пустая). Тесты генератора - 18 (было 14): высоты
     забора/стены/калитки, тонкость по оси `facing`, пустая открытая калитка.
 - Окно-проверка этой правки (профиль 1.21.11, не `--offscreen`, порт не
   занят): площадка y=120, забор x[-1..1] z=-2, стена z=-4, калитка z=-6,
   панель x=-3 z=-2, плита x=3 z=-2. Прыжок с зажатым W в забор: пик
-  y=122.25 (верх забора 122.5), z упирается в -1.07 и не проходит; стена —
-  приземление y=121.00, z=-2.95; калитка — y=121.00, z=-5.07; в панель
+  y=122.25 (верх забора 122.5), z упирается в -1.07 и не проходит; стена -
+  приземление y=121.00, z=-2.95; калитка - y=121.00, z=-5.07; в панель
   пешком упирается (z=-1.14, шаг 0.6 её не берёт), прыжком перелетает
-  (y=121 по ту сторону) — как в ваниле. Снимок
+  (y=121 по ту сторону) - как в ваниле. Снимок
   `.local/qa-stage7-fence.png` (забор, стена, калитка, панель, плита).
-- Регрессия 26.3 (этап 6) — окно, сервер 26.3 на 25568 (Zulu 25,
+- Регрессия 26.3 (этап 6) - окно, сервер 26.3 на 25568 (Zulu 25,
   `-Xmx512M -XX:+UseSerialGC -XX:ActiveProcessorCount=2`, stdin от NUL:
   без него в консоль сервера попадает чужой ввод и он завершается). Клиент
   без профиля: `resources loaded in 3.6s; 35723 block states, 1658 items,
   67 biomes`, вход `HorizonQA`, `/tp` в лес (-16.5,66,7.5) (op добавлен в
   `.local/vanilla-26.3-qa/ops.json`), `screen playing`; снимок
-  `.local/qa-26.3-regression2.png` — дубы, берёзы, трава, HUD, рука, как
+  `.local/qa-26.3-regression2.png` - дубы, берёзы, трава, HUD, рука, как
   `client26.png`. Пин/prepare 26.3 не тронуты; сервер и клиент закрыты по
   PID, чужие java/клиенты не трогал.
 - Сборка чистого дерева после слияний: `cargo build -p horizon-client -j 1`
-  (`RUST_MIN_STACK=67108864`, `CARGO_INCREMENTAL=0`) — 3м34с, отладочные
+  (`RUST_MIN_STACK=67108864`, `CARGO_INCREMENTAL=0`) - 3м34с, отладочные
   логи `SCAN`/`COLLIDE` из `motion.rs`/`block_collision_scan.rs` откатаны
   перед сборкой.
-- Тесты после слияний и правки: `cargo check -p horizon-client --lib` — ok
+- Тесты после слияний и правки: `cargo check -p horizon-client --lib` - ok
   (2м06с, со `RUST_MIN_STACK`); `cargo test -p horizon-core --lib
-  --test-threads=1` — 164 passed, 4 ignored; `cargo test -p horizon-protocol
-  --lib` — 496 passed, 1 ignored; `python -m unittest
-  tests.test_gen_1211_tables` — 18/18.
-- `python tools/pr_ready.py --quick --base master`: scope 3 файла (+158/−7),
-  Cargo.lock не менялся; rustfmt/clippy/тесты крейтов — «нет Rust-правок»;
+  --test-threads=1` - 164 passed, 4 ignored; `cargo test -p horizon-protocol
+  --lib` - 496 passed, 1 ignored; `python -m unittest
+  tests.test_gen_1211_tables` - 18/18.
+- `python tools/pr_ready.py --quick --base master`: scope 3 файла (+158/-7),
+  Cargo.lock не менялся; rustfmt/clippy/тесты крейтов - "нет Rust-правок";
   label `skip-release`. Красные, но не наши: **public tree** (в git лежат
-  `packaging/android/.../*.java` — скрипт запрещает Java в дереве; так на
+  `packaging/android/.../*.java` - скрипт запрещает Java в дереве; так на
   базе) и **layers** (у `horizon-android`/`horizon-mod-sdk`/
   `horizon-native-abi` нет записи в `tools/layers.json`; так на базе);
-  **Python tests** 980 run, 6 failures + 6 errors — на этой машине нет
+  **Python tests** 980 run, 6 failures + 6 errors - на этой машине нет
   MSVC `link.exe` (launcher fixture), а часть скриптов ждёт `/bin/bash`
   (под Windows путь превращается в `C:Users...`). Наш тест генератора в
   этом прогоне зелёный.
-- Итог прогона 11: пункт 8 закрыт в окне — плита (падение/проход, факты
+- Итог прогона 11: пункт 8 закрыт в окне - плита (падение/проход, факты
   пер-состояние) и забор/стена/калитка (1.5, не залезть), панель как в
   ваниле (1.0). Этап 6 (26.3) зелёный в окне. `ВСЁ ГОТОВО` не ставить:
-  пункты 1–7 и 9 этапа 7 — за main/net (у main незакоммиченный рендер
-  кроватей, у net — creative/native), скриншоты этих пунктов делает qa
+  пункты 1–7 и 9 этапа 7 - за main/net (у main незакоммиченный рендер
+  кроватей, у net - creative/native), скриншоты этих пунктов делает qa
   после их коммитов.
 - Заметка main: `tools/gen_1211_tables.py` правили и main (offset/plant), и
   qa (`state_geometry`/`state_is_full`, `collision_cells` +
   `fence_collision`/`wall_collision`/`gate_collision`, обобщённые
   `_fill_cells`/`_change_planes`/`compressed_grid` до сетки 16x24x16).
   При слиянии сохранить обе части и **перегенерировать**
-  `.local/horizon-client/1.21.11` (`gen_1211_tables.py --reports … --root
-  …`): без этого в прогоне останутся старые 1.0-коллизии забора/стены/
+  `.local/horizon-client/1.21.11` (`gen_1211_tables.py --reports ... --root
+  ...`): без этого в прогоне останутся старые 1.0-коллизии забора/стены/
   калитки. Тем же скриптом закрывается и контур/окклюзия плит.
 - Осталось у qa: окно-снимки пунктов 1–7 и 9 (после коммитов main/net),
-  финальная строка «ВСЁ ГОТОВО» — только когда все пункты этапа 7
-  проверены в окне; при сведении — последний `cargo fmt` (старые файлы
+  финальная строка "ВСЁ ГОТОВО" - только когда все пункты этапа 7
+  проверены в окне; при сведении - последний `cargo fmt` (старые файлы
   1.21.11 в `horizon-protocol` по-прежнему не отформатированы, это было до
   qa; массовый fmt даст конфликты с чужими ветками).
 
 
-## Этап 7 — играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
+- Прогон 12 (qa). Слияния: master (`85b9f15`, позже `0046c43`) и lane-net
+  (`37f5e23`, net run 11: серверный кодек 774, LAN-проводка, сохранения
+  1.21.11, rarity) влиты. Конфликт только в плане: в трёх ветках он снова
+  перекодирован (UTF-16 / двойной cp1251), поэтому бралась чистая UTF-8
+  версия. Код слияние не меняло — `git diff HEAD master` по коду пуст.
+- Сборка слитого дерева: `cargo check -p horizon-client --lib -j 1`
+  (`RUST_MIN_STACK=2147483648`, `CARGO_PROFILE_DEV_DEBUG=0`,
+  `CARGO_INCREMENTAL=0`) — `Finished` за 2м48с.
+- Тесты после слияний (26.3-профиль, `HORIZON_GAME_VERSION` снят):
+  `horizon-protocol --lib` — 501 passed, 1 ignored; `horizon-core --lib` —
+  165 passed, 4 ignored; `horizon-items --lib` — 128 passed, 2 ignored;
+  `horizon-world --lib` — 504 passed (484 + модуль `worldgen::generator` 20),
+  11 ignored; `python -m unittest tests.test_gen_1211_tables` — 19/19.
+  `horizon-client-render --lib` — 2265 passed, 1 failed (`gfx::hdr::
+  the_menu_blur_keeps_the_light_it_blurs`, 3.988 вместо 4.0 на Intel
+  UHD/Vulkan — машинная точность GPU, файл не менялся), 2 `crash::tests`
+  требуют debuginfo (в обычной сборке зелоны; под `TEST_DEBUG=0` падают).
+- Замечание про машину: полноразмерный прогон `horizon-world` одним
+  процессом падал `memory allocation ... failed` / 0xC0000409 на
+  `worldgen::generator`, пока другие lane держали 3–8 процессов `rustc`
+  (свободно <2 ГБ commit, файла подкачки нет). Не код: те же тесты по
+  модулям зелёные.
+- Замечание про `HORIZON_GAME_VERSION`: в этой копии переменная приходит в
+  каждый шелл (`1.21.11`), из-за чего 26.3-тесты падали
+  «collision DataVersion mismatch» (читали 26.3-папку как 1.21.11). Гонять
+  через `cmd /c "set HORIZON_GAME_VERSION= && ..."`.
+- Окно-проверка этапа 8 п.3 (ванильный клиент 1.21.11 заходит на LAN-хост
+  Horizon) и снимки этапа 7 отложены двумя причинами:
+  (1) данные: сервер в `serve_configuration` шлёт `SyncData` пина 26.3, а не
+  регистры 1.21.11 — это этап 2 (main), без него ванильный клиент 1.21.11
+  не пройдёт конфигурацию;
+  (2) машина: `cargo build -p horizon-client --bin horizon-client` доходит до
+  `horizon-client` (lib) и падает `memory allocation ... failed` /
+  0xC0000409, пока другие lane держат `rustc` непрерывно (свободно 1–3 ГБ
+  commit). Зависимости (world, render, protocol) уже собраны.
+- Итог прогона: дерево всех трёх веток слито, собирается, тесты кодеков и
+  реестров зелёные; окно и `ВСЁ ГОТОВО` ждут этапа 2 (SyncData 1.21.11) и
+  свободной памяти.
+
+## Этап 7 - играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
 
 Пользователь зашёл окном (Horizon-1.21.11.bat: сервер 25566, HORIZON_GAME_VERSION=1.21.11) и нашёл:
 
 1. Нет окраски биомов: трава/листва частично серые или жёлто-оливковые (grass/foliage colormap 1.21.11 не применяется).
 2. Дыры в рельефе: часть граней/блоков не рисуется, сквозь мир видно небо.
 3. Часть блоков без текстур (missing).
-4. Меню паузы: пустые иконки-кнопки, вместо текста ключ menu.worldOptions.button… — нет переводов 1.21.11.
+4. Меню паузы: пустые иконки-кнопки, вместо текста ключ menu.worldOptions.button... - нет переводов 1.21.11.
 5. Инвентарь (E) не открывается.
 6. Чат (T, /) не открывается.
 7. Список игроков (Tab) не работает.
-8. Физика/движение игрока кривые (коллизии, гравитация, прыжок, скорость — сверить с ванилой 1.21.11).
+8. Физика/движение игрока кривые (коллизии, гравитация, прыжок, скорость - сверить с ванилой 1.21.11).
    Обязательная проверка в окне: прыжком с земли НЕЛЬЗЯ залезть на забор/стену (коллизия 1.5 блока), игрок не должен вставать на верх забора; также стена, калитка, панель, ступенька/плита (на них залезать можно).
 
-9. Производительность: массовые взрывы TNT дают ~1 FPS (debug-сборка). Проверить и оптимизировать на release (cargo build --release): прайминг/физика TNT, частицы взрывов, пересборка чанков — цель как в 26.3, без просадок. (ветка main)
-Правило: финальную отметку завершения (стоп-фразу цикла) писать отдельной строкой ТОЛЬКО когда каждый пункт выше проверен в ОКНЕ (не --offscreen) со скриншотом через horizon-ctl, и регрессия 26.3 зелёная. Разделение: main — 1–4 (рендер/ресурсы/UI), net — 5–7 (экраны, пакеты чата/инвентаря/таба), qa — 8 + проверки скриншотами всех пунктов.
+9. Производительность: массовые взрывы TNT дают ~1 FPS (debug-сборка). Проверить и оптимизировать на release (cargo build --release): прайминг/физика TNT, частицы взрывов, пересборка чанков - цель как в 26.3, без просадок. (ветка main)
+Правило: финальную отметку завершения (стоп-фразу цикла) писать отдельной строкой ТОЛЬКО когда каждый пункт выше проверен в ОКНЕ (не --offscreen) со скриншотом через horizon-ctl, и регрессия 26.3 зелёная. Разделение: main - 1–4 (рендер/ресурсы/UI), net - 5–7 (экраны, пакеты чата/инвентаря/таба), qa - 8 + проверки скриншотами всех пунктов.
 
 
 Задачи:
-1. Встроенный сервер и LAN в профиле 1.21.11 говорят протоколом 774, версия «1.21.11» в статусе/логах/level.dat (DataVersion 4671), регистры и данные 1.21.11.
+1. Встроенный сервер и LAN в профиле 1.21.11 говорят протоколом 774, версия "1.21.11" в статусе/логах/level.dat (DataVersion 4671), регистры и данные 1.21.11.
 2. Генерация мира 1.21.11 (не 26.3), формат сохранения 1.21.11; мир, созданный в Horizon 1.21.11, открывается ванильным 1.21.11 и наоборот.
 3. Проверка в ОКНЕ: Horizon 1.21.11 открывает мир для LAN, ванильный клиент 1.21.11 заходит и играет; скриншоты обоих окон. 26.3 одиночная игра не ломается (регрессия).
-Разделение: net — пункт 1 (LAN/протокол), main — пункт 2 (мир/сохранения), qa — пункт 3.
+Разделение: net - пункт 1 (LAN/протокол), main - пункт 2 (мир/сохранения), qa - пункт 3.
 
-
-
-## Прогресс lane-codex
-
-- Прогон 1 (17.11.2026): `git merge --no-edit master lane-net lane-qa` — fast-forward до `e230c47`, конфликтов нет. План, CONTRIBUTING и последние 15 коммитов прочитаны. Работа только локально, порт 25569.
+- Прогон 1 (17.11.2026): `git merge --no-edit master lane-net lane-qa` - fast-forward до `e230c47`, конфликтов нет. План, CONTRIBUTING и последние 15 коммитов прочитаны. Работа только локально, порт 25569.
 - Этап 8 п.2, сохранения: отдельный writer 1.21.11 (4671), WorldGenSettings/generate_features, встроенные погода, время, сложность, game_rules и Player; каталоги region, DIM-1, DIM1, playerdata. Палитры Name/Properties, чтение обеих схем. Обновление мира и перенос каталогов в 26.3 для 1.21.11 отключены; другая DataVersion отвергается до изменения файлов. Схема сверена с настоящим level.dat локального vanilla-1.21.11, включая spawn и типизированный game_rules.
-- Проверка `cargo +stable-x86_64-pc-windows-gnu check -p horizon-client --lib --no-default-features --target x86_64-pc-windows-gnu --config profile.dev.package.syn.opt-level=0 --config profile.dev.package.proc-macro2.opt-level=0` прошла (4м22с); CARGO_BUILD_JOBS=6, RUST_MIN_STACK=67108864. Обычная команда выбирает MSVC без link.exe; GNU с оптимизацией сборочных syn/proc-macro2 падал 0xC0000409. Обход — opt-level=0 только для двух сборочных зависимостей, без изменения Cargo.toml.
+- Проверка `cargo +stable-x86_64-pc-windows-gnu check -p horizon-client --lib --no-default-features --target x86_64-pc-windows-gnu --config profile.dev.package.syn.opt-level=0 --config profile.dev.package.proc-macro2.opt-level=0` прошла (4м22с); CARGO_BUILD_JOBS=6, RUST_MIN_STACK=67108864. Обычная команда выбирает MSVC без link.exe; GNU с оптимизацией сборочных syn/proc-macro2 падал 0xC0000409. Обход - opt-level=0 только для двух сборочных зависимостей, без изменения Cargo.toml.
 - Добавлен тест записи и повторного чтения обоих профилей в отдельных процессах, ещё не запускался. Живая проверка открытия мира ванилью и обратного открытия ещё не выполнена. Этап 8 п.2 не закрыт.
 - Генерация: убрана подмена shifted_noise/weird_scaled_sampler константой 0; shifted_noise использует смещённый шум, добавлен sampler редкости для туннелей/пещер. Коэффициенты и формула сверены через javap с собственным server-inner.jar 1.21.11: euk$aa и eux$a (ledger в этой копии ещё не построен). Конфигурации configured_feature разворачиваются из config в формат бандла: ранее пропускались руды с ошибкой targets.
 - Приватные ресурсы .local/horizon-client/1.21.11 пересобраны (29671 состояний, 1166 блоков), общая папка main не менялась. Python tests.test_gen_1211_tables: 19/19; cargo test -p horizon-core --lib (GNU, debug=0, --test-threads=1): 165 passed, 4 ignored, включая sampler редкости.

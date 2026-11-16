@@ -68,6 +68,9 @@ pub struct Native774 {
     incoming: Mutex<VecDeque<(i32, Vec<u8>)>>,
     /// Packet bodies to send right after the one being sent.
     outgoing: Mutex<Vec<Vec<u8>>>,
+    /// Whether this session serves a 1.21.11 client, rather than joining a 1.21.11 server
+    /// ([`Native774::server_session`]).
+    server: AtomicBool,
 }
 
 impl Default for Native774 {
@@ -85,6 +88,7 @@ impl Native774 {
             kinds: Mutex::new(HashMap::new()),
             incoming: Mutex::new(VecDeque::new()),
             outgoing: Mutex::new(Vec::new()),
+            server: AtomicBool::new(false),
         }
     }
 
@@ -98,6 +102,154 @@ impl Native774 {
 
     pub fn version(&self) -> ServerVersion {
         VERSION
+    }
+
+    /// Whether this session serves a 1.21.11 client (a server) rather than joining a 1.21.11
+    /// server as a client: both directions move together with the connection's state, the
+    /// serverbound direction read as a server reads it, the clientbound one written for the
+    /// client ([`Self::serving_clientbound`]).
+    pub fn is_server(&self) -> bool {
+        self.server.load(Ordering::Acquire)
+    }
+
+    /// The same codec, serving a 1.21.11 client: [`ConnReader::recv`] takes what the client
+    /// sent as its own serverbound layouts ([`Self::serverbound`], going up to the pinned
+    /// structures). State changes of the handshake and the login/configuration acknowledgements
+    /// move the reading side.
+    pub fn server_session(self: &std::sync::Arc<Self>) -> std::sync::Arc<Self> {
+        self.server.store(true, Ordering::Release);
+        self.clone()
+    }
+
+    /// Move both directions to the login state, for a server that has taken a client's handshake and
+    /// serves it from the login on.
+    pub fn start_login(&self) {
+        self.set_reading(State::Login);
+        self.set_writing(State::Login);
+    }
+
+    /// The clientbound body a 1.21.11 client reads for the packet `body` (VarInt pinned id and
+    /// payload) the server would send the pinned client. `None` when that client has no such
+    /// packet, so the server sends nothing.
+    pub fn serving_clientbound(&self, body: &[u8]) -> Result<Option<Vec<u8>>> {
+        let state = self.writing();
+        let mut r = Reader::new(body);
+        let id = r.varint()?;
+        let payload = r.rest();
+        let Some(old) = VERSION.clientbound_id_down(state, id) else {
+            return Ok(None);
+        };
+        // The server's writing side moves with what it tells the client.
+        match (state, id) {
+            (State::Login, ids::login::clientbound::LOGIN_FINISHED) => {
+                self.set_writing(State::Configuration)
+            }
+            (State::Configuration, ids::configuration::clientbound::FINISH_CONFIGURATION) => {
+                self.set_writing(State::Play)
+            }
+            (State::Play, ids::play::clientbound::START_CONFIGURATION) => {
+                self.set_writing(State::Configuration)
+            }
+            _ => {}
+        }
+        // The client's own content tables make the values say what they mean; only the structures
+        // whose layouts differ are rewritten, in 1.21.11's numbering.
+        let payload = {
+            let _write = native_write();
+            self.clientbound_to_client(state, id, payload)?
+        };
+        let mut w = Writer::new();
+        w.varint(old);
+        w.bytes(&payload);
+        Ok(Some(w.data))
+    }
+
+    /// A pinned clientbound payload as a 1.21.11 client reads it: the inverse of
+    /// [`Self::convert_clientbound`] where the layouts differ, as they were before the pinned
+    /// release changed them.
+    fn clientbound_to_client(&self, state: State, id: i32, payload: &[u8]) -> Result<Vec<u8>> {
+        use ids::play::clientbound as cb;
+        let body = match (state, id) {
+            // The session id after the profile is the pinned release's; 1.21.11 has none.
+            (State::Login, ids::login::clientbound::LOGIN_FINISHED) => {
+                if payload.len() < 16 {
+                    return Err(crate::Error::new(
+                        "login finished shorter than its session id",
+                    ));
+                }
+                payload[..payload.len() - 16].to_vec()
+            }
+            (State::Play, cb::LOGIN) => login_to_client(payload)?,
+            (State::Play, cb::RESPAWN) => respawn_to_client(payload)?,
+            (State::Play, cb::SET_PLAYER_TEAM) => team_to_client(payload)?,
+            (State::Play, cb::SET_TIME) => set_time_to_client(payload)?,
+            (State::Play, cb::LEVEL_CHUNK_WITH_LIGHT) => chunk_to_client(payload)?,
+            (State::Play, cb::LIGHT_UPDATE) => light_update_to_client(payload)?,
+            (State::Play, cb::SET_ENTITY_DATA) => self.entity_data_to_client(payload)?,
+            // The pinned release sends the kind as an id in its own table; 1.21.11 a counted VarInt.
+            (State::Play, cb::ADD_ENTITY) => {
+                let mut r = Reader::new(payload);
+                let entity = r.varint()?;
+                let uuid = r.uuid()?;
+                let kind = r.varint()?;
+                // The pinned id is what the entity data's per-type layout is keyed by.
+                self.kinds.lock().unwrap().insert(entity, kind);
+                let kind = VERSION
+                    .ids()
+                    .and_then(|ids| ids.entity_type.down(kind))
+                    .unwrap_or(kind);
+                let mut w = Writer::new();
+                w.varint(entity);
+                w.uuid(uuid);
+                w.varint(kind);
+                w.bytes(r.rest());
+                w.data
+            }
+            (State::Play, cb::REMOVE_ENTITIES) => {
+                let mut r = Reader::new(payload);
+                let n = r.count(r.remaining())?;
+                let mut kinds = self.kinds.lock().unwrap();
+                for _ in 0..n {
+                    kinds.remove(&r.varint()?);
+                }
+                payload.to_vec()
+            }
+            (State::Play, cb::MOVE_ENTITY_POS) => move_entity_to_client(payload, true, false)?,
+            (State::Play, cb::MOVE_ENTITY_POS_ROT) => move_entity_to_client(payload, true, true)?,
+            (State::Play, cb::MOVE_ENTITY_ROT) => move_entity_to_client(payload, false, true)?,
+            (State::Play, cb::ENTITY_POSITION_SYNC) => position_sync_to_client(payload)?,
+            (State::Play, cb::LEVEL_PARTICLES) => particles_to_client(payload)?,
+            // The pinned release tells whether the sound plays; 1.21.11 always plays it.
+            (State::Play, cb::EXPLODE) => {
+                let mut body = payload.to_vec();
+                if body.pop() != Some(1) {
+                    return Err(crate::Error::new("explode: the last flag is not the sound"));
+                }
+                body
+            }
+            (State::Play, cb::UPDATE_ADVANCEMENTS) => advancements_to_client(payload)?,
+            (State::Play, cb::ANIMATE) => animate_to_client(payload)?,
+            _ => payload.to_vec(),
+        };
+        Ok(body)
+    }
+
+    /// Entity data of an AgeableMob with the entry 26.1 inserted after the baby
+    /// flag (16) moved back out, as 1.21.11 laid it out.
+    fn entity_data_to_client(&self, payload: &[u8]) -> Result<Vec<u8>> {
+        let mut p = play::SetEntityData::read(&mut Reader::new(payload))?;
+        let kind = self.kinds.lock().unwrap().get(&p.id).copied();
+        if kind.is_some_and(|kind| crate::adapter::AGEABLE_1_21_11.contains(&kind)) {
+            for (index, _, _) in &mut p.values {
+                if *index >= 18 {
+                    *index -= 1;
+                }
+            }
+        }
+        let _write = native_write();
+        let mut w = Writer::new();
+        play::SetEntityData::write(&p, &mut w);
+        Ok(w.data)
     }
 
     fn set_reading(&self, state: State) {
@@ -259,7 +411,21 @@ impl Native774 {
     /// 1.21.11 server reads it. `None`: that server has no such packet, so
     /// nothing is sent.
     pub fn serverbound(&self, body: &[u8]) -> Result<Option<Vec<u8>>> {
-        let state = self.writing();
+        // A client session sends its serverbound packets from the state it writes in; a server
+        // session reads the client's from the state it reads in.
+        let server = self.is_server();
+        let state = if server {
+            self.reading()
+        } else {
+            self.writing()
+        };
+        let advance = |state: State| {
+            if server {
+                self.set_reading(state)
+            } else {
+                self.set_writing(state)
+            }
+        };
         let mut r = Reader::new(body);
         let id = r.varint()?;
         let payload = r.rest();
@@ -268,13 +434,13 @@ impl Native774 {
                 return self.intention(payload).map(Some);
             }
             (State::Login, ids::login::serverbound::LOGIN_ACKNOWLEDGED) => {
-                self.set_writing(State::Configuration)
+                advance(State::Configuration)
             }
             (State::Configuration, ids::configuration::serverbound::FINISH_CONFIGURATION) => {
-                self.set_writing(State::Play)
+                advance(State::Play)
             }
             (State::Play, ids::play::serverbound::CONFIGURATION_ACKNOWLEDGED) => {
-                self.set_writing(State::Configuration)
+                advance(State::Configuration)
             }
             _ => {}
         }
@@ -360,7 +526,7 @@ impl Native774 {
     /// directions on.
     fn intention(&self, payload: &[u8]) -> Result<Vec<u8>> {
         let mut r = Reader::new(payload);
-        r.varint()?;
+        let protocol = r.varint()?;
         let host = r.string(255)?;
         let port = r.u16()?;
         let intent = r.varint()?;
@@ -373,7 +539,8 @@ impl Native774 {
         self.set_reading(next);
         let mut w = Writer::new();
         w.varint(nids::handshake::serverbound::INTENTION);
-        w.varint(PROTOCOL);
+        // A client states 774 to the server; a server passes the protocol the client stated.
+        w.varint(if self.is_server() { protocol } else { PROTOCOL });
         w.string(&host);
         w.u16(port);
         w.varint(intent);
@@ -826,6 +993,313 @@ fn sign_update(payload: &[u8]) -> Result<Vec<u8>> {
     Ok(w.data)
 }
 
+/// A pinned CommonPlayerSpawnInfo as a 1.21.11 client reads it: the game types
+/// as bytes (0xFF for none), and the portal cooldown and sea level after, which
+/// the pinned release keeps in the same place. The rest is laid out alike.
+fn spawn_info_to_client(spawn: &play::SpawnInfo, w: &mut Writer) {
+    w.varint(spawn.dimension_type);
+    w.string(&spawn.dimension);
+    w.i64(spawn.seed);
+    w.i8(spawn.game_type as i8);
+    w.i8(spawn.previous_game_type.map_or(-1, |t| t as i8));
+    w.bool(spawn.debug);
+    w.bool(spawn.flat);
+    <Opt<play::GlobalPos>>::write(&spawn.last_death, w);
+    w.varint(spawn.portal_cooldown);
+    w.varint(spawn.sea_level);
+}
+
+fn login_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let p = play::Login::read(&mut Reader::new(payload))?;
+    let mut w = Writer::new();
+    w.i32(p.player_id);
+    w.bool(p.hardcore);
+    w.varint(p.levels.len() as i32);
+    for level in &p.levels {
+        w.string(level);
+    }
+    w.varint(p.max_players);
+    w.varint(p.chunk_radius);
+    w.varint(p.simulation_distance);
+    w.bool(p.reduced_debug_info);
+    w.bool(p.show_death_screen);
+    w.bool(p.limited_crafting);
+    spawn_info_to_client(&p.spawn, &mut w);
+    w.bool(p.online_mode);
+    Ok(w.data)
+}
+
+fn respawn_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let p = play::Respawn::read(&mut Reader::new(payload))?;
+    let mut w = Writer::new();
+    spawn_info_to_client(&p.spawn, &mut w);
+    w.i8(p.keep);
+    Ok(w.data)
+}
+
+/// The pinned team parameters (name, prefix, suffix, visibility, collision, an
+/// optional colour, the options) as 1.21.11's own (name, options, visibility,
+/// collision, colour as a ChatFormatting, prefix, suffix).
+fn team_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let mut r = Reader::new(payload);
+    let mut w = Writer::new();
+    w.string(&r.string(32767)?);
+    let method = r.i8()?;
+    w.i8(method);
+    if method == 0 || method == 2 {
+        let name = r.nbt()?;
+        let prefix = r.nbt()?;
+        let suffix = r.nbt()?;
+        let visibility = r.varint()?;
+        let collision = r.varint()?;
+        let color = <Opt<crate::buf::VarInt>>::read(&mut r)?;
+        let options = r.i8()?;
+        w.nbt(&name);
+        w.i8(options);
+        w.varint(visibility);
+        w.varint(collision);
+        w.varint(color.unwrap_or(21));
+        w.nbt(&prefix);
+        w.nbt(&suffix);
+    }
+    w.bytes(r.rest());
+    Ok(w.data)
+}
+
+/// The pinned `set_time` (game time and a state per world clock) as 1.21.11's
+/// own (game time, day time, whether the day time runs), from the overworld
+/// clock (id 0).
+fn set_time_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let p = play::SetTime::read(&mut Reader::new(payload))?;
+    let clock = p.clocks.iter().find(|c| c.clock == 0).or(p.clocks.first());
+    let mut w = Writer::new();
+    w.i64(p.game_time);
+    w.i64(clock.map_or(0, |c| c.total_ticks));
+    w.bool(clock.is_some_and(|c| c.rate != 0.0));
+    Ok(w.data)
+}
+
+/// The pinned chunk (16-bit global palette, fluid count) back in 1.21.11's
+/// sections: the non-empty count, the states at 15 bits, the biomes; the fluid
+/// count is dropped.
+fn chunk_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let p = play::LevelChunkWithLight::read(&mut Reader::new(payload))?;
+    let mut sections = Vec::new();
+    let mut r = Reader::new(&p.chunk.buffer);
+    while r.remaining() > 0 {
+        let non_empty = r.i16()?;
+        let _fluids = r.i16()?;
+        let states = Paletted::read(&mut r, Strategy::Blocks, 0)?;
+        let biomes = Paletted::read(&mut r, Strategy::Biomes, 0)?;
+        sections.push(crate::chunk::Section {
+            non_empty,
+            fluids: 0,
+            states: states_down(&states, 15),
+            biomes,
+        });
+    }
+    let mut w = Writer::new();
+    w.i32(p.x);
+    w.i32(p.z);
+    <Heightmaps as Codec<Vec<(i32, Vec<i64>)>>>::write(&p.chunk.heightmaps, &mut w);
+    let buffer = crate::chunk::ChunkData::from_sections(&sections);
+    w.byte_array(&buffer);
+    <crate::buf::List<crate::chunk::BlockEntityInfo>>::write(&p.chunk.block_entities, &mut w);
+    light_data_to_client(&p.light, &mut w);
+    Ok(w.data)
+}
+
+/// The section's states packed for 1.21.11's 15-bit palette width; a palette is
+/// laid out alike.
+fn states_down(states: &Paletted, bits: u8) -> Paletted {
+    if !states.palette.is_empty() {
+        return states.clone();
+    }
+    let values: Vec<i32> = (0..crate::chunk::BLOCKS).map(|i| states.get(i)).collect();
+    Paletted::from_values(&values, Strategy::Blocks, bits)
+}
+
+fn light_update_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let p = play::LightUpdate::read(&mut Reader::new(payload))?;
+    let mut w = Writer::new();
+    w.varint(p.x);
+    w.varint(p.z);
+    light_data_to_client(&p.light, &mut w);
+    Ok(w.data)
+}
+
+/// The pinned light masks (little-endian bytes) back as 1.21.11's `toLongArray`
+/// (a VarInt count of longs), then the layers, which are laid out alike.
+fn light_data_to_client(light: &LightData, w: &mut Writer) {
+    fn mask(bytes: &[u8], w: &mut Writer) {
+        let longs = bytes.len().div_ceil(8);
+        w.varint(longs as i32);
+        for i in 0..longs {
+            let start = i * 8;
+            let mut word = [0u8; 8];
+            let end = (start + 8).min(bytes.len());
+            word[..end - start].copy_from_slice(&bytes[start..end]);
+            w.i64(i64::from_le_bytes(word));
+        }
+    }
+    mask(&light.sky_mask, w);
+    mask(&light.block_mask, w);
+    mask(&light.empty_sky_mask, w);
+    mask(&light.empty_block_mask, w);
+    <Layers as Codec<Vec<Vec<u8>>>>::write(&light.sky, w);
+    <Layers as Codec<Vec<Vec<u8>>>>::write(&light.block, w);
+}
+
+/// A pinned move (on-ground packed with the step count, before the angles) as
+/// 1.21.11 reads it: three Short deltas then on-ground, or the angles then
+/// on-ground.
+fn move_entity_to_client(payload: &[u8], pos: bool, rot: bool) -> Result<Vec<u8>> {
+    let m = match (pos, rot) {
+        (true, false) => play::MoveEntityPos::read(&mut Reader::new(payload))?.0,
+        (true, true) => play::MoveEntityPosRot::read(&mut Reader::new(payload))?.0,
+        _ => play::MoveEntityRot::read(&mut Reader::new(payload))?.0,
+    };
+    let mut w = Writer::new();
+    w.varint(m.id);
+    if let Some(play::VecDelta::Linear([x, y, z])) = m.delta {
+        w.i16(x);
+        w.i16(y);
+        w.i16(z);
+    }
+    if let Some((yaw, pitch)) = m.rotation {
+        w.i8(yaw);
+        w.i8(pitch);
+    }
+    w.bool(m.on_ground);
+    Ok(w.data)
+}
+
+/// A pinned `ENTITY_POSITION_SYNC` (where it goes as a path) as 1.21.11's own:
+/// position, a zero motion, the two angles, on-ground.
+fn position_sync_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let p = play::EntityPositionSync::read(&mut Reader::new(payload))?;
+    let position = match p.path {
+        play::PositionPath::Linear(position) => position,
+        // 1.21.11 sends one place; a stepping path ends where the entity ends up.
+        play::PositionPath::Stepped(steps) => steps.last().map_or([0.0; 3], |s| s.0),
+    };
+    let mut w = Writer::new();
+    w.varint(p.id);
+    for v in position {
+        w.f64(v);
+    }
+    for _ in 0..3 {
+        w.f64(0.0);
+    }
+    w.f32(p.yaw);
+    w.f32(p.pitch);
+    w.bool(p.on_ground);
+    Ok(w.data)
+}
+
+/// A pinned `LEVEL_PARTICLES` (particle first, a speed per axis, a VarInt count)
+/// as 1.21.11 lays it out: flags, position, spread, one max speed, an Int count,
+/// then the particle.
+fn particles_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let p = play::LevelParticles::read(&mut Reader::new(payload))?;
+    let mut w = Writer::new();
+    w.bool(p.override_limiter);
+    w.bool(p.always_show);
+    for v in p.pos {
+        w.f64(v);
+    }
+    for v in p.dist {
+        w.f32(v);
+    }
+    w.f32(p.max_speed[0]);
+    w.i32(p.count);
+    let _write = native_write();
+    crate::entity_data::Particle::write(&p.particle, &mut w);
+    Ok(w.data)
+}
+
+/// The pinned advancements (tab position after the whole advancement) as
+/// 1.21.11 keeps it, in the display after the background. The display's text and
+/// icon are copied as they came.
+fn advancements_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let mut r = Reader::new(payload);
+    let mut w = Writer::new();
+    w.bool(r.bool()?);
+    let n = r.count(r.remaining())?;
+    w.varint(n as i32);
+    let taken = |r: &Reader, from: usize| -> Vec<u8> {
+        let to = payload.len() - r.remaining();
+        payload[from..to].to_vec()
+    };
+    for _ in 0..n {
+        w.string(&r.string(32767)?);
+        let parent = r.bool()?;
+        w.bool(parent);
+        if parent {
+            w.string(&r.string(32767)?);
+        }
+        let display = r.bool()?;
+        w.bool(display);
+        if display {
+            let start = payload.len() - r.remaining();
+            r.nbt()?;
+            w.bytes(&taken(&r, start));
+            let start = payload.len() - r.remaining();
+            r.nbt()?;
+            w.bytes(&taken(&r, start));
+            let start = payload.len() - r.remaining();
+            crate::item::Template::read(&mut r)?;
+            w.bytes(&taken(&r, start));
+            w.varint(r.varint()?);
+            let flags = r.i32()?;
+            w.i32(flags);
+            if flags & 1 != 0 {
+                w.string(&r.string(32767)?);
+            }
+            // 1.21.11 keeps the tab position inside the display, after the background; the
+            // pinned release sent it after the whole advancement.
+            let x = r.f32()?;
+            let y = r.f32()?;
+            w.f32(x);
+            w.f32(y);
+        }
+        let groups = r.count(r.remaining())?;
+        w.varint(groups as i32);
+        for _ in 0..groups {
+            let k = r.count(r.remaining())?;
+            w.varint(k as i32);
+            for _ in 0..k {
+                w.string(&r.string(32767)?);
+            }
+        }
+        w.bool(r.bool()?);
+        if !display {
+            r.f32()?;
+            r.f32()?;
+        }
+    }
+    w.bytes(r.rest());
+    Ok(w.data)
+}
+
+/// The pinned `animate` (a byte action) as 1.21.11's own, back the way `animate`
+/// renumbered it (wake up 0 -> 2, critical hits 1, 2 -> 4, 5).
+fn animate_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let mut r = Reader::new(payload);
+    let id = r.varint()?;
+    let action = r.u8()?;
+    let action = match action {
+        0 => 2,
+        1 => 4,
+        2 => 5,
+        other => other,
+    };
+    let mut w = Writer::new();
+    w.varint(id);
+    w.u8(action);
+    Ok(w.data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,6 +1467,108 @@ mod tests {
             failures.len(),
             &failures[..failures.len().min(20)]
         );
+    }
+
+    #[test]
+    fn a_served_time_reads_back_as_the_overworld_clock() {
+        // The server holds the pinned packet; the client reads it in 1.21.11's own layout; a
+        // client's own read of the same bytes must give the same clock back.
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.start_login();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        let mut w = Writer::new();
+        w.varint(ids::play::clientbound::SET_TIME);
+        play::SetTime::write(
+            &play::SetTime {
+                game_time: 200,
+                clocks: vec![play::ClockState {
+                    clock: 0,
+                    total_ticks: 6000,
+                    partial_tick: 0.0,
+                    rate: 1.0,
+                }],
+            },
+            &mut w,
+        );
+        let served = server.serving_clientbound(&w.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            crate::v1_21_11_ids::play::clientbound::SET_TIME
+        );
+        let client = Native774::new();
+        client.set_reading(State::Play);
+        let (id, body) = client
+            .clientbound(crate::v1_21_11_ids::play::clientbound::SET_TIME, r.rest())
+            .unwrap()
+            .unwrap();
+        let play::Clientbound::SetTime(t) = play::Clientbound::decode(id, &body).unwrap() else {
+            panic!()
+        };
+        assert_eq!(t.game_time, 200);
+        assert_eq!((t.clocks[0].clock, t.clocks[0].total_ticks), (0, 6000));
+        assert_eq!(t.clocks[0].rate, 1.0);
+    }
+
+    #[test]
+    fn a_served_login_finished_leaves_out_the_session_id() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.start_login();
+        let mut w = Writer::new();
+        w.varint(ids::login::clientbound::LOGIN_FINISHED);
+        w.uuid(0x1234);
+        w.string("Horizon");
+        w.uuid(0x5678); // the pinned session id
+        let served = server.serving_clientbound(&w.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            crate::v1_21_11_ids::login::clientbound::LOGIN_FINISHED
+        );
+        assert_eq!(r.uuid().unwrap(), 0x1234);
+        assert_eq!(r.string(16).unwrap(), "Horizon");
+        assert_eq!(r.remaining(), 0);
+        // The server's writing side follows into configuration.
+        assert_eq!(server.writing(), State::Configuration);
+    }
+
+    #[test]
+    fn a_served_move_carries_the_deltas_after_the_id() {
+        let p = play::MoveEntity {
+            id: 7,
+            delta: Some(play::VecDelta::Linear([16, -32, 48])),
+            rotation: None,
+            on_ground: true,
+        };
+        let mut w = Writer::new();
+        play::MoveEntityPos::write(&play::MoveEntityPos(p), &mut w);
+        let body = move_entity_to_client(&w.data, true, false).unwrap();
+        let mut r = Reader::new(&body);
+        assert_eq!(r.varint().unwrap(), 7);
+        assert_eq!(
+            (r.i16().unwrap(), r.i16().unwrap(), r.i16().unwrap()),
+            (16, -32, 48)
+        );
+        assert!(r.bool().unwrap());
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn the_handshake_of_a_served_client_keeps_its_protocol() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        let mut w = Writer::new();
+        w.varint(ids::handshake::serverbound::INTENTION);
+        w.varint(PROTOCOL);
+        w.string("Horizon");
+        w.u16(25566);
+        w.varint(crate::packets::handshake::LOGIN);
+        let out = server.serverbound(&w.data).unwrap().unwrap();
+        let mut r = Reader::new(&out);
+        assert_eq!(r.varint().unwrap(), nids::handshake::serverbound::INTENTION);
+        assert_eq!(r.varint().unwrap(), PROTOCOL);
+        assert_eq!(r.string(255).unwrap(), "Horizon");
+        assert_eq!(server.reading(), State::Login);
     }
 
     #[test]

@@ -423,6 +423,20 @@ impl Connection {
         self.reader.native = Some(session.clone());
         self.writer.native = Some(session);
     }
+    /// Serve a 1.21.11 (protocol 774) client natively from now on (after its handshake): what it sends
+    /// goes up to the pinned serverbound packets, what the server sends is written in 774's own layouts
+    /// ([`crate::v1_21_11::native`]). The handshake already stated 774.
+    pub fn serve_native_774(&mut self) {
+        let session = Arc::new(crate::v1_21_11::native::Native774::new()).server_session();
+        // The handshake is done: the login follows on both sides.
+        session.start_login();
+        self.reader.native = Some(session.clone());
+        self.writer.native = Some(session);
+    }
+    /// Whether this connection speaks 1.21.11 natively, as a server ([`Self::serve_native_774`]).
+    pub fn serves_native_774(&self) -> bool {
+        self.writer.native.as_ref().is_some_and(|n| n.is_server())
+    }
     /// Speak to a server of `version` from now on (before the handshake): packets are renumbered both
     /// ways (crate::adapter). The pinned version needs nothing.
     pub fn adapt(&mut self, version: crate::adapter::ServerVersion) {
@@ -514,7 +528,25 @@ impl ConnReader {
             match self.next()? {
                 Next::Packet((id, payload)) if self.native.is_some() => {
                     let native = self.native.as_ref().expect("checked");
-                    if let Some(packet) = native.clientbound(id, &payload)? {
+                    // A server session reads what the 1.21.11 client sent as the pinned
+                    // serverbound packets; a client session, what the server sent as the pinned
+                    // clientbound ones.
+                    let packet = if native.is_server() {
+                        let mut body = Vec::with_capacity(payload.len() + 5);
+                        crate::buf::write_varint(&mut body, id);
+                        body.extend_from_slice(&payload);
+                        match native.serverbound(&body)? {
+                            Some(body) => {
+                                let mut r = crate::buf::Reader::new(&body);
+                                let id = r.varint()?;
+                                Some((id, r.rest().to_vec()))
+                            }
+                            None => None,
+                        }
+                    } else {
+                        native.clientbound(id, &payload)?
+                    };
+                    if let Some(packet) = packet {
                         return Ok(packet);
                     }
                     if let Some(packet) = native.next_incoming() {
@@ -549,6 +581,19 @@ impl ConnReader {
     pub fn buffered(&mut self) -> Result<Option<(i32, Vec<u8>)>> {
         loop {
             match self.next()? {
+                Next::Packet((id, payload))
+                    if self.native.as_ref().is_some_and(|n| n.is_server()) =>
+                {
+                    let native = self.native.as_ref().expect("checked");
+                    let mut body = Vec::with_capacity(payload.len() + 5);
+                    crate::buf::write_varint(&mut body, id);
+                    body.extend_from_slice(&payload);
+                    if let Some(body) = native.serverbound(&body)? {
+                        let mut r = crate::buf::Reader::new(&body);
+                        let id = r.varint()?;
+                        return Ok(Some((id, r.rest().to_vec())));
+                    }
+                }
                 Next::Packet((id, payload)) if self.older_client.is_some() => {
                     let client = self.older_client.as_ref().expect("checked");
                     if let Some(packet) = client.serverbound(id, payload)? {
@@ -722,10 +767,17 @@ impl ConnWriter {
             };
         }
         if let Some(native) = self.native.clone() {
-            if let Some(body) = native.serverbound(body)? {
+            // A server session writes the pinned clientbound packets for the 1.21.11 client; a
+            // client session writes its own serverbound packets for the 1.21.11 server.
+            let (body, outgoing) = if native.is_server() {
+                (native.serving_clientbound(body)?, Vec::new())
+            } else {
+                (native.serverbound(body)?, native.take_outgoing())
+            };
+            if let Some(body) = body {
                 self.send_contents(&frame::contents(&body, self.threshold)?)?;
             }
-            for body in native.take_outgoing() {
+            for body in outgoing {
                 self.send_contents(&frame::contents(&body, self.threshold)?)?;
             }
             return Ok(());
