@@ -254,7 +254,33 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Сборка `horizon-ctl` в той же копии падает по памяти (`rustc-LLVM ERROR: out
   of memory`); повторю, когда другие агенты освободят commit.
 
-## Прогресс qa
+- Прогон 3. Слияния: master (a95b2c8: таблицы и теги 1.21.11 из отчётов,
+  `tools/gen_1211_tables.py`) и lane-qa (c2abb37); конфликт был только в этом
+  файле, разделы main/net/qa сохранены целиком.
+- Этапы 3 и 5 проверены сквозь тот же слой, что и окно: новый пробник
+  `crates/horizon-protocol/examples/native_774_join.rs` входит через
+  `Connection::native_774()` (а не `hold_play` напрямую) и повторяет путь
+  `net.rs`: handshake → login → configuration → play. Живой сервер 1.21.11
+  принял вход по 774, 24 реестра, 9 чанков, keep-alive и 2 телепорта, 0 ошибок
+  декодирования пакетов.
+- Действия тем же пробником: creative-слот 36 (камень, id 1) и hotbar,
+  `UseItemOn` (сервер подтвердил `horizon-place-ok`), `PlayerAction` start/stop
+  (`horizon-break-ok`), `MovePlayerPos`, `/list` (команда без ведущего слеша),
+  `Chat` без подписи (`[Not Secure] <NetProbe> horizon native 774`). В логе
+  сервера нет `moved wrongly` и ошибок пакетов.
+- Порт: 25567 снова держит чужой java (pid 26344), 25569 — чужой java
+  (pid 7836), поэтому свой сервер поднят на 25570
+  (`.local/1.21.11-net-25567`, offline, ops NetProbe) и после прогона закрыт.
+  Вернуть 25567, когда чужие сокеты уйдут.
+- Окно всё ещё упирается в загрузку ресурсов (зона main, этап 1):
+  `.local/horizon-client/1.21.11` без `entity-models.json`,
+  `entity-types.json` и звуков из индекса 29. Сеть от этого не зависит.
+- Проверка: `cargo test -p horizon-protocol --lib native::tests` — 11/11,
+  включая запись 5 минут (57 774 клиентских пакета) и 328 серверных;
+  `cargo build -p horizon-protocol --example native_774_join` проходит.
+  `cargo clippy` на пример падает машинно (STATUS_STACK_BUFFER_OVERRUN на
+  `horizon-world`), как и записано у main; это не код.
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.

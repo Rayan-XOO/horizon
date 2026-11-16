@@ -1,0 +1,372 @@
+//! Join a 1.21.11 server through the native codec the window uses
+//! (`Connection::native_774`: pinned packets in, 1.21.11 packets on the wire),
+//! then drive what stage 3 and 5 ask for: chunks, the player's position,
+//! keep-alive, walking, breaking, placing, the hotbar and chat.
+//!
+//! `native_774_join.exe <host> <port> <name> <seconds>`
+use std::time::{Duration, Instant};
+
+use horizon_protocol::{
+    Direction, State,
+    buf::{Codec, Reader, Writer},
+    connection::Connection,
+    crypto::offline_uuid,
+    ids,
+    item::Stack,
+    packets::{
+        Empty,
+        configuration::{self as cfg, KeepAlive as KeepAlivePacket, Ping as PingPacket},
+        handshake, login, play,
+    },
+};
+
+fn brand() -> Vec<u8> {
+    let mut w = Writer::new();
+    w.string("horizon");
+    w.data
+}
+
+fn send(c: &mut Connection, packet: play::Serverbound) {
+    if let Err(e) = c.send(&packet.encode()) {
+        eprintln!("send failed: {e}");
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let host = args.next().unwrap_or_else(|| "127.0.0.1".into());
+    let port = args.next().and_then(|p| p.parse().ok()).unwrap_or(25567u16);
+    let name = args.next().unwrap_or_else(|| "NetProbe".into());
+    let seconds = args.next().and_then(|p| p.parse().ok()).unwrap_or(25u64);
+    match join(&host, port, &name, Duration::from_secs(seconds)) {
+        Ok(()) => {}
+        Err(err) => {
+            eprintln!("join failed: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::Result<()> {
+    let mut c = Connection::connect(host, port, Duration::from_secs(10))?;
+    c.native_774();
+    c.reader.set_read_timeout(Some(Duration::from_secs(15)))?;
+    c.send(
+        &handshake::Serverbound::Intention(handshake::Intention {
+            // The native layer states 774 on the wire.
+            protocol: horizon_protocol::PROTOCOL_VERSION,
+            host: host.to_owned(),
+            port,
+            intent: handshake::LOGIN,
+        })
+        .encode(),
+    )?;
+    c.send(
+        &login::Serverbound::Hello(login::ServerHello {
+            name: name.to_owned(),
+            uuid: offline_uuid(name),
+        })
+        .encode(),
+    )?;
+    let profile = loop {
+        let (id, payload) = c.recv()?;
+        match login::Clientbound::decode(id, &payload)? {
+            login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+            login::Clientbound::LoginFinished(p) => break p.profile,
+            login::Clientbound::Disconnect(d) => {
+                return Err(horizon_protocol::Error::new(format!(
+                    "disconnected during login: {}",
+                    d.reason_json
+                )));
+            }
+            login::Clientbound::Hello(_) => {
+                return Err(horizon_protocol::Error::new(
+                    "the server asks for an account (online mode)",
+                ));
+            }
+            _ => {}
+        }
+    };
+    if profile.name != name {
+        return Err(horizon_protocol::Error::new(format!(
+            "server named the player {}, expected {name}",
+            profile.name
+        )));
+    }
+    c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())?;
+    c.send(
+        &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+            channel: "minecraft:brand".into(),
+            data: brand(),
+        })
+        .encode(),
+    )?;
+    c.send(&cfg::Serverbound::ClientInformation(cfg::ClientInformation::new(8)).encode())?;
+
+    let mut registries = 0;
+    loop {
+        let (id, payload) = match c.recv() {
+            Ok(packet) => packet,
+            Err(err) if err.is_timed_out() => continue,
+            Err(err) => return Err(err),
+        };
+        match cfg::Clientbound::decode(id, &payload) {
+            Ok(cfg::Clientbound::SelectKnownPacks(_)) => c.send(
+                &cfg::Serverbound::SelectKnownPacks(cfg::SelectKnownPacks { packs: Vec::new() })
+                    .encode(),
+            )?,
+            Ok(cfg::Clientbound::Ping(p)) => c.send(&cfg::Serverbound::Pong(p).encode())?,
+            Ok(cfg::Clientbound::KeepAlive(k)) => {
+                c.send(&cfg::Serverbound::KeepAlive(k).encode())?
+            }
+            Ok(cfg::Clientbound::RegistryData(_)) => registries += 1,
+            Ok(cfg::Clientbound::FinishConfiguration(_)) => {
+                c.send(&cfg::Serverbound::FinishConfiguration(Empty).encode())?;
+                break;
+            }
+            Ok(cfg::Clientbound::Disconnect(d)) => {
+                return Err(horizon_protocol::Error::new(format!(
+                    "disconnected during configuration: {:?}",
+                    d.reason
+                )));
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("configuration packet {id}: {err}"),
+        }
+    }
+
+    let end = Instant::now() + hold;
+    let mut chunks = 0;
+    let mut keep_alives = 0;
+    let mut teleports = 0;
+    let mut acks = 0;
+    let mut block_updates = 0;
+    let mut chats = 0;
+    let mut logged_in = false;
+    let mut loaded_sent = false;
+    let mut position: Option<[f64; 3]> = None;
+    let mut step = 0u8;
+    let mut step_at = Instant::now();
+    let mut decode_errors = 0;
+    while Instant::now() < end {
+        if position.is_some() && step == 0 && chunks > 0 {
+            step = 1;
+            step_at = Instant::now();
+        }
+        if step > 0 && step < 10 && step_at.elapsed() >= Duration::from_millis(600) {
+            if let Some(pos) = position {
+                act(&mut c, step, pos);
+            }
+            step += 1;
+            step_at = Instant::now();
+        }
+        let (id, payload) = match c.recv() {
+            Ok(packet) => packet,
+            Err(err) if err.is_timed_out() => continue,
+            Err(err) => {
+                println!("read ended: {err}");
+                break;
+            }
+        };
+        let Some(packet) = ids::name(State::Play, Direction::Clientbound, id) else {
+            decode_errors += 1;
+            continue;
+        };
+        let mut r = Reader::new(&payload);
+        match packet {
+            "keep_alive" => match KeepAlivePacket::read(&mut r) {
+                Ok(k) => {
+                    send(&mut c, play::Serverbound::KeepAlive(k));
+                    keep_alives += 1;
+                }
+                Err(err) => {
+                    decode_errors += 1;
+                    eprintln!("keep_alive: {err}");
+                }
+            },
+            "ping" => match PingPacket::read(&mut r) {
+                Ok(p) => send(&mut c, play::Serverbound::Pong(p)),
+                Err(err) => {
+                    decode_errors += 1;
+                    eprintln!("ping: {err}");
+                }
+            },
+            "player_position" => match play::PlayerPosition::read(&mut r) {
+                Ok(p) => {
+                    position.get_or_insert(p.position);
+                    teleports += 1;
+                    send(
+                        &mut c,
+                        play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
+                            id: p.teleport,
+                            x: p.position[0],
+                            y: p.position[1],
+                            z: p.position[2],
+                            yaw: p.yaw,
+                            pitch: p.pitch,
+                        }),
+                    );
+                }
+                Err(err) => {
+                    decode_errors += 1;
+                    eprintln!("player_position: {err}");
+                }
+            },
+            "login" => logged_in = true,
+            "level_chunk_with_light" => {
+                chunks += 1;
+                if !loaded_sent {
+                    loaded_sent = true;
+                    send(&mut c, play::Serverbound::PlayerLoaded(Empty));
+                }
+            }
+            "system_chat" => {
+                chats += 1;
+                if chats <= 20
+                    && let Ok(p) = play::SystemChat::read(&mut Reader::new(&payload))
+                {
+                    println!("chat: {:?}", p.content);
+                }
+            }
+            "player_chat" | "disguised_chat" => chats += 1,
+            "block_changed_ack" => acks += 1,
+            "block_update" => block_updates += 1,
+            "disconnect" => {
+                println!("disconnected in play");
+                break;
+            }
+            _ => {}
+        }
+    }
+    println!(
+        "player:{} logged_in:{} registries:{} chunks:{} keep_alives:{} teleports:{} chats:{} acks:{} block_updates:{} steps:{} decode_errors:{}",
+        profile.name,
+        logged_in,
+        registries,
+        chunks,
+        keep_alives,
+        teleports,
+        chats,
+        acks,
+        block_updates,
+        step.saturating_sub(1),
+        decode_errors
+    );
+    Ok(())
+}
+
+/// What the client does once it stands in a loaded world: the hotbar, a chat
+/// command, a block placed and broken, a step and an unsigned chat line.
+fn act(c: &mut Connection, step: u8, at: [f64; 3]) {
+    let (x, y, z) = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32,
+    );
+    let block = [x + 2, y - 1, z];
+    match step {
+        1 => send(
+            c,
+            play::Serverbound::ChatCommand(play::ChatCommand {
+                command: "list".into(),
+            }),
+        ),
+        2 => send(
+            c,
+            play::Serverbound::SetCreativeModeSlot(play::SetCreativeModeSlot {
+                slot: 36,
+                item: Some(Stack::new(1, 64)),
+            }),
+        ),
+        3 => send(
+            c,
+            play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 0 }),
+        ),
+        4 => {
+            send(
+                c,
+                play::Serverbound::ChatCommand(play::ChatCommand {
+                    command: format!(
+                        "setblock {} {} {} minecraft:air",
+                        block[0],
+                        block[1] + 1,
+                        block[2]
+                    ),
+                }),
+            );
+            send(
+                c,
+                play::Serverbound::UseItemOn(play::UseItemOn {
+                    hand: 0,
+                    pos: block,
+                    face: 1,
+                    cursor: [0.5, 1.0, 0.5],
+                    inside: false,
+                    world_border: false,
+                    sequence: 1,
+                }),
+            );
+        }
+        5 => send(
+            c,
+            play::Serverbound::ChatCommand(play::ChatCommand {
+                command: format!(
+                    "execute if block {} {} {} minecraft:stone run say horizon-place-ok",
+                    block[0],
+                    block[1] + 1,
+                    block[2]
+                ),
+            }),
+        ),
+        6 => {
+            for (sequence, action) in [(2, 0), (3, 2)] {
+                send(
+                    c,
+                    play::Serverbound::PlayerAction(play::PlayerAction {
+                        action,
+                        pos: [block[0], block[1] + 1, block[2]],
+                        direction: 1,
+                        sequence,
+                    }),
+                );
+            }
+        }
+        7 => send(
+            c,
+            play::Serverbound::ChatCommand(play::ChatCommand {
+                command: format!(
+                    "execute if block {} {} {} minecraft:air run say horizon-break-ok",
+                    block[0],
+                    block[1] + 1,
+                    block[2]
+                ),
+            }),
+        ),
+        8 => send(
+            c,
+            play::Serverbound::MovePlayerPos(play::MovePlayerPos {
+                x: at[0] + 0.5,
+                y: at[1],
+                z: at[2] + 0.5,
+                flags: 1,
+            }),
+        ),
+        9 => send(
+            c,
+            play::Serverbound::Chat(play::Chat {
+                message: "horizon native 774".into(),
+                timestamp: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64),
+                salt: 0,
+                signature: None,
+                last_seen: play::LastSeenUpdate {
+                    offset: 0,
+                    acknowledged: [0; 3],
+                    checksum: 0,
+                },
+            }),
+        ),
+        _ => {}
+    }
+}
