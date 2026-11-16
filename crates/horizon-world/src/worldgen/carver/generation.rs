@@ -23,7 +23,9 @@ impl WorldCarver {
         )?)?
         .as_str()
         {
-            "minecraft:cave" => Ok(Self::Cave(CaveCarver::from_json(json)?)),
+            "minecraft:cave" | "minecraft:nether_cave" => {
+                Ok(Self::Cave(CaveCarver::from_json(json)?))
+            }
             "minecraft:canyon" => Ok(Self::Canyon(CanyonCarver::from_json(json)?)),
             _ => Err(DecodeError::Field("world carver type")),
         }

@@ -210,6 +210,80 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Следующее: запустить окно с профилем 1.21.11 на `.local/horizon-client/1.21.11`
   и закрывать по одному следующие отсутствия, затем этап 4 — дневной скриншот
   равнины.
+- Прогон 3. Ресурсы профиля 1.21.11 грузятся целиком без папки 26.3:
+  «resources loaded in 1.8s; 29671 block states, 1505 items, 65 biomes»,
+  атлас 1122 слоя, «live features ready». Дальше открытие мира проходит
+  карверы/шум/плотности; найдены и закрыты различия формата данных между
+  1.21.11 и 26.3:
+  - `block-behaviours.json` теперь с `fluids` (порядок реестра из
+    `registries.json`), `items` и `fire`, блоки — в порядке реестра;
+    синтетический тег `minecraft:uncarvable` (bedrock).
+  - `landing-definitions.json`: volume/pitch — 8 hex-цифр f32, не f64
+    (иначе `number too large to fit in target type`).
+  - `worldgen/`: бандлы собираются из `data/` (block_flags, block_tags,
+    biomes, biome_tags, carvers, features, placed_features, noises, densities,
+    settings, structures, structure_sets, template_pools, world_presets;
+    rules/conditions пусты), плюс `biome_parameters` из отчёта и структуры
+    из `data/minecraft/structure`.
+  - Переименования в плотностях: `argument1/2`→`left/right`,
+    `argument`→`input`, `end_islands`→`end_outer_islands`,
+    `cache_once`/`cache_all_in_cell`/`flat_cache`/`cache_2d`→`cache`,
+    `y_clamped_gradient`→`gradient` (+axis/from_y/to_y),
+    `invert`→`reciprocal`, `shift_a/b` input→noise; 26.3-несовместимые
+    `shifted_noise`/`weird_scaled_sampler` заменены константой 0 (пещерные
+    «лапши» в 1.21.11 не вырезаются); `noise_settings`: `firstOctave`→
+    `base_octave`, `amplitudes`→`amplitude_modifiers`+`octave_count`,
+    `preliminary_surface_level`→`chunk_surface_level`, вложенные плотности
+    роутера трансформируются так же.
+  - Кодеки: состояния блоков в JSON принимаются и в NBT-написании
+    (`Name`/`Properties`), как в датапаке 1.21.11; карвер `nether_cave`
+    читается как пещерный, у пещеры 1.21.11 нет `count`/`thickness`/
+    `room_vertical_radius_multiplier` (нейтральные значения), у каньона нет
+    `y_scale` (вертикальный радиус = горизонтальный); у интерполированной
+    плотности размеры ячейки необязательны (4/8).
+- Текущий упор: `invalid generator resources: unknown material density`.
+  В 1.21.11 поверхностные правила (`surface_rule`) — код внутри jar и
+  ссылаются на material rules, которых в датапаке 1.21.11 нет
+  (`minecraft:surface`, `minecraft:patch`, `minecraft:netherrack`, ...).
+  26.3 держит их в `data/minecraft/worldgen/material_rule/`. Копировать
+  папку 26.3 нельзя; нужно либо портировать эти правила в данные для
+  1.21.11, либо расширить экспортёр 1.21.11 (jar обфусцирован — упор из
+  этапа 1). Пока мир не открывается; всё до material rules проверено.
+- Проверки: `cargo test -p horizon-world --lib worldgen::density|registry|
+  carver` проходит; `cargo test -p horizon-items --lib blocks::decode::
+  tests::one_twenty -- --ignored` проходит; окно собирается (debug).
+- Общий разблокирующий путь для этого и следующих упоров (material rules,
+  entity-types/entity-models, creative tabs, sounds.json): получить
+  официальные mappings 1.21.11 из version_manifest_v2.json (в
+  `%APPDATA%\.minecraft`), ремапнуть client/server jar и один раз прогнать
+  существующие экспортёры под 1.21.11. Это отдельная задача вне моей зоны
+  (сеть/инструменты); после неё папка 1.21.11 собирается как 26.3, и
+  обходные синтетические таблицы можно выбросить.
+- Прогон 4. Слияния: `lane-net` (549e62d) и `lane-qa` (f7933fd) влиты; конфликт
+  только в этом файле, разделы net/qa сохранены.
+- Мир 1.21.11 открывается. Закрыты три упора по пути генератора:
+  - `spawn_target` 1.21.11 называет климатические поля роутера
+    (`temperature`, `humidity`, `continentalness`, `erosion`, `depth`,
+    `weirdness`); при загрузке они берутся из `RouterField`, `offset`
+    пропускается (в ваниле он не сэмплируется и всегда 0). 26.3 имена
+    регистров по-прежнему идут через `library.named_density`.
+  - отчёты `biome_parameters` лежат под `minecraft/`; скрипт теперь копирует
+    их на верхний уровень, как читает загрузчик. Плоские пресеты
+    (`flat_level_generator_preset`) больше не пишутся в бандл `presets`
+    (имя `minecraft:overworld` затирало мульти-нойзный пресет того же имени).
+  - собран `worldgen/blocks/`: `block-properties.nbt` (флаги из определения
+    блока, окклюзия из полного куба), `cached-collision.nbt` и
+    `cached-support.nbt` (канонические пустой/полный куб, Kind block_support),
+    `survival-rules.json` (таблица тип-блока → правило + исключения для
+    стеблей/грибов/корней), `survival-extra-definitions.json` (калитки,
+    ignition 0), `placement-definitions.json` (двойные растения, мшистый
+    ковёр). Всё выводится `tools/gen_1211_tables.py` из отчёта
+    `blocks.json`, не из 26.3.
+- Проверка без окна: `world_probe spawn_origin` → сид 1 даёт 0 0;
+  `world_probe chunk_dump .local/horizon-client/1.21.11 1 overworld
+  0,0,0,0` (с `HORIZON_GAME_VERSION=1.21.11`) генерирует чанк через биомы,
+  рельеф, карверы и декорации без ошибок.
+- Дальше: окно на профиле 1.21.11 (этап 4) — сборка идёт, затем скриншот.
 
 ## Прогресс net
 
@@ -344,6 +418,147 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Окно всё ещё упирается в загрузку ресурсов 1.21.11 (зона main, этап 1):
   нет `entity-models.json`, `entity-types.json` и звуков из индекса 29.
   Сеть от этого не зависит.
+
+- Прогон 5. Слияния: master (`1e301f6`) и lane-qa (`7c47e89`) уже предки
+  `lane-net`, сливать было нечего.
+- **Этапы 3 и 5 теперь работают в настоящем окне, не только в пробнике.**
+  Сборка `horizon-client.exe` + `horizon-ctl.exe` (`--no-default-features -j 1`,
+  dev) прошла; окно с `HORIZON_GAME_VERSION=1.21.11` и
+  `--resources .local/horizon-client/1.21.11` грузит ресурсы 1.21.11
+  (29671 состояние, 1505 предметов, 65 биомов) и входит на живой сервер
+  через `native_774()`.
+- Два пробела в локальных ресурсах 1.21.11 всплыли только на входе окна
+  (заметки для main, сам чужие таблицы не переписывал):
+  1. Нет `registries.json` — `remote.rs::builtin_registries` отказывал в входе
+     ещё до сети. Обход: положил отчёт
+     `.local/1.21.11-datagen/out/reports/registries.json` в
+     `.local/horizon-client/1.21.11/registries.json` (локально, не в git).
+     Формат отчёта `--reports` и есть тот, что читает `Builtin::parse`, так что
+     main может просто писать его из `gen_1211_tables.py`/prepare.
+  2. `attributes.json` профиля — это реестр атрибутов 1.21.11 (35), а в нём нет
+     четырёх атрибутов, которые movement/физика 26.3 требует безусловно:
+     `minecraft:air_drag_modifier`, `minecraft:bounciness`,
+     `minecraft:friction_modifier` (и ещё `below_name_distance`,
+     `name_tag_distance` для табличек). Окно падало
+     `missing movement attribute ...` в event loop. Ваниль 1.21.11 этих
+     атрибутов не знает, поэтому их вклад — единичный/нулевой.
+     Исправлено в `motion.rs` (три места, `MotionWorld`): при отсутствии
+     атрибута `air_drag_modifier`/`friction_modifier` берётся 1.0, у
+     `bounciness` — 0.0 (это и есть поведение 1.21.11). Для 26.3 атрибуты
+     есть, значения те же, что раньше.
+- Этап 3 в окне (сервер 1.21.11, offline, creative, порт 25572 — 25567 держит
+  чужой java pid 26344, 25569–25575 заняты другими lane): сервер
+  `NetWin joined the game`; `horizon-ctl state` — `screen playing`, позиция
+  (-25.5, 75.0, 8.5), creative, чанки загружены (crosshair по
+  `spruce_leaves`/`flowering_azalea_leaves`), keep-alive держится минутами.
+  В логе клиента нет ошибок перевода пакетов, декодирования или
+  `disconnected`; в логе сервера — ни `moved wrongly`, ни ошибок пакетов.
+- Этап 5 в окне через `horizon-ctl` на том же соединении:
+  - ходьба: `move forward 2` — `MovePlayerPos` принят, прошёл 9.26 блока;
+  - ломание: `break` по листве и по поставленному камню — `PlayerAction`
+    принят, блок стал воздухом;
+  - установка: `place` камня на видимую грань — `UseItemOn` принят, сервер
+    подтвердил `minecraft:stone` (серверных ошибок нет);
+  - инвентарь: `give minecraft:filled_map 3` (id 1104 в 1.21.11, не пиновый) —
+    `SET_CREATIVE_MODE_SLOT` с компонентами/ид 1.21.11 принят и сохранился в
+    инвентаре;
+  - чат: `<NetWin> hello native 774 from NetWin`; `/list` вернул
+    «There are 1 of a max of 5 players online: NetWin».
+- По замечанию qa о `Mismatch in destroy block pos: is{0,0,0} is{...}`:
+  это не баг кодека. В creative `START_DESTROY_BLOCK` ломает блок сразу и не
+  оставляет `destroyPos`, а следующий `STOP` в пробнике приходит на другую
+  позицию, и ваниль логирует расхождение с нулевой старой позицией
+  (`isDestroyingBlock` уже сброшен). Проба шлёт корректную пару start/stop
+  (26.3 0→0, 2→1), ломание подтверждается (`horizon-break-ok`). Оставил как
+  есть.
+- Процессы после прогона закрыты по PID (`taskkill /T /F`): сервер и клиент
+  этого lane; чужие java/horizon-client не трогал. Порт 25567 всё ещё занят
+  чужим java pid 26344.
+- Файлы: `crates/horizon-client/src/motion.rs` (три фолбэка атрибутов).
+  `rustfmt --check motion.rs` чист; `cargo build` клиента и `horizon-ctl`
+  проходит. `cargo fmt -p horizon-client --check` красный на чужом
+  `game/android_ime.rs` — это старый долг, не мой файл.
+- После коммита догнал lane-qa (`f7933fd`, в нём `c36ef3d` и `2f24c62`):
+  изменения только в этом плане, конфликтов нет.
+
+- Прогон 6. Слияния: master (`1e301f6`) и lane-qa (`f7933fd`) уже предки
+  `lane-net`, сливать было нечего; код ветки не менялся, сборка из прогона 5
+  (546 МБ `horizon-client.exe`, 389 МБ `horizon-ctl.exe`) годна.
+- Проверка кодеков: `cargo test -p horizon-protocol --lib native::` — 12/12,
+  включая запись play-потока.
+- **Этап 3 в окне повторён, теперь с сущностями.** Сервер 1.21.11 (Java 21,
+  `.local/1.21.11-net-25567`, offline, creative, `--port 25572`: 25567 держит
+  чужой java pid 26344; 25577 занят чужим RCON, поэтому RCON сервера не
+  поднялся — предупреждение, на вход не влияет). Окно с
+  `HORIZON_GAME_VERSION=1.21.11` и `--resources .local/horizon-client/1.21.11`
+  вошло как NetWin (`screen playing`, 213 чанков, `decode_errors:0`).
+  `status.server.entities` после входа: 15 видов сущностей одним пакетным
+  потоком (axolotl, bat, chest_minecart, cod, creeper, drowned, glow_squid,
+  item, salmon, skeleton, spider, squid, zombie, zombie_villager), т.е. спавн,
+  метаданные и движение сущностей 774 читаются. Проверка add/remove:
+  `/summon minecraft:armor_stand` → счётчик `minecraft:armor_stand` стал 1,
+  `/kill @e[tag=net774,type=minecraft:armor_stand]` → запись исчезла.
+- Этап 5 в окне, всё serverbound через кодеки 774:
+  - ходьба: `move back 2` — `MovePlayerPos` принят, 7.85 блока (первый
+    `move forward 2` дал 0.0 — игрок стоял в щели между mossy cobblestone,
+    не баг кодека);
+  - установка: `/give` камня и стола, `place 314 65 -681` — `UseItemOn`
+    принят, блок стал `crafting_table`; ломание `break 319 64 -684` —
+    `PlayerAction` принят, блок стал воздухом;
+  - инвентарь: `/give` (clientbound `ContainerSetContent`) — предметы
+    1.21.11-ных id (diamond/stone/crafting_table) легли в слоты; `interact`
+    по столу открыл меню «Crafting» (3×3), `click-slot` 0→100→0 провёл
+    `CONTAINER_CLICK` с hashed-стеком: сервер принял, 5 алмазов вернулись в
+    хотбар, ошибок в логе сервера нет;
+  - чат: `/data get`, `/summon`, `/kill`, `/tp`, `/give` — `ChatCommand`
+    принят; ответы сервера (translatable-компоненты с hover-событиями)
+    прочитаны как `SystemChat` («Zombie has the following entity data…»,
+    «Summoned new Zombie», «Killed Zombie»).
+- Снимок `horizon-ctl screenshot` (1280×720) показывает поставленный стол,
+  хотбар с алмазом/камнем/столом, подзол, мшистый булыжник и листву из
+  ресурсов 1.21.11 и строки чата — окно рисует мир, а не заглушку. Атлас
+  жалуется только на отсутствующие в 1.21.11 `block/destroy_oit_stage_*`
+  (зона main: текстуры), сеть от этого не зависит.
+- В логе сервера: ни `moved wrongly`, ни ошибок пакетов; единственное
+  `moved too quickly` — от `horizon-ctl tp`, который шлёт клиентскую позицию
+  без серверного `/tp` (тест-артефакт, не кодек). В логе клиента нет
+  `disconnected`/ошибок декодирования.
+- Заметка (не моя зона): `horizon-ctl entities` возвращает `tracked.mobs: 0`
+  на любом удалённом сервере — `agent.rs::entities_value` читает
+  `self.mobs`, а у клиента сервера сущности живут в remote-трекинге (это же
+  было бы и на 26.3, не связано с 774). Проверять этап 3 пришлось через
+  `status.server.entities` и счётчик armor_stand.
+- Процессы закрыты: клиент `horizon-ctl quit`, сервер `taskkill /PID … /T /F`;
+  чужие java (`26344`) не трогал. Порт 25572 освобождён.
+- Этапы 3 и 5 в моей зоне закрыты и проверены в окне; открытых задач net нет.
+- После коммита догнал master (`265ea46`: генератор мира и реестры 1.21.11,
+  `gen_1211_tables.py`): конфликтов в коде нет, этот план слит автоматически.
+  Проверки после слияния: `cargo check -p horizon-world -p horizon-protocol
+  --lib` и `cargo check -p horizon-client --lib -j 1` — зелёные (2м55с).
+
+- Прогон 7. Слияния: master (`265ea46`) уже предок `lane-net`; lane-qa
+  (`badfdfd`) влит — только `worldgen/carver.rs` и этот план, конфликтов нет.
+- Сборка после слияния: `cargo check -p horizon-protocol --lib -j 1` — ok;
+  `cargo check -p horizon-client --lib -j 1` — ok (4м42с, только чужие
+  предупреждения `game/touch.rs`/`window_handler.rs`).
+- Тесты: `cargo test -p horizon-protocol --lib` — 496 passed, 1 ignored;
+  отдельно `... native::` — 12/12, включая запись play-потока и serverbound.
+- **Этапы 3 и 5 перепроверены на живом сервере после слияний.** Сервер 1.21.11
+  (Java 21, `.local/1.21.11-net-25567`, offline, creative, порт **25572**:
+  25567 держит чужой java pid 26344 с закрытым сокетом, 25569 — чужой java
+  pid 7836). Пробник `native_774_join` (пересобран из текущей ветки):
+  `logged_in:true registries:24 chunks:9 keep_alives:1 teleports:2 chats:7
+  acks:2 block_updates:8 steps:13 decode_errors:0`. В логе сервера:
+  `NetProbe joined`, `horizon-item-ok`, `horizon-component-ok`,
+  `horizon-click-ok`, `horizon-place-ok`, `horizon-break-ok`, чат
+  `[Not Secure] <NetProbe> horizon native 774`; ни `moved wrongly`, ни ошибок
+  пакетов.
+- Процессы закрыты по PID (`taskkill /T /F`); чужие java (`26344`, `7836`) и
+  чужой `horizon-client` (pid 11588) не трогал. Порт 25572 освобождён;
+  25567 по-прежнему занят чужим сокетом.
+- Заметки без изменений: `uses_adapter()` в `horizon-core` остаётся мёртвым
+  (`false` для обоих профилей) — уберу/верну в контракт при сведении в master;
+  enum-реестры `Builtin` для профиля 1.21.11 — зона main (записано в прогоне 4).
 
 ## Прогресс qa
 

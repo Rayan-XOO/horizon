@@ -613,6 +613,15 @@ impl PlayerMotion {
             .value(Some(key), ValueKind::Computed)
             .map_err(attribute_error)?)
     }
+    pub fn attribute_or(&mut self, name: &str, default: f64) -> Result<f64> {
+        let Some(key) = self.attributes.key(name) else {
+            return Ok(default);
+        };
+        Ok(self
+            .attributes
+            .value(Some(key), ValueKind::Computed)
+            .map_err(attribute_error)?)
+    }
     /// Add (or remove) a transient attribute modifier, e.g. from equipment
     /// (`LivingEntity.collectEquipmentChanges` applying item modifiers).
     pub fn set_modifier(
@@ -2686,7 +2695,7 @@ impl RestitutionWorld for MotionWorld<'_, '_, '_> {
         Ok(self.player.shift_key_down)
     }
     fn entity_bounciness(&mut self) -> Result<f64> {
-        self.player.attribute("minecraft:bounciness")
+        self.player.attribute_or("minecraft:bounciness", 0.0)
     }
     fn velocity(&mut self) -> Result<Vec3> {
         Ok(self.player.velocity)
@@ -2760,7 +2769,7 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
             .friction)
     }
     fn friction_modifier(&mut self) -> Result<f64> {
-        self.player.attribute("minecraft:friction_modifier")
+        self.player.attribute_or("minecraft:friction_modifier", 1.0)
     }
     fn speed(&mut self) -> Result<f32> {
         Ok(self.player.attribute("minecraft:movement_speed")? as f32)
@@ -2845,7 +2854,7 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
         Ok(false)
     }
     fn air_drag_modifier(&mut self) -> Result<f64> {
-        self.player.attribute("minecraft:air_drag_modifier")
+        self.player.attribute_or("minecraft:air_drag_modifier", 1.0)
     }
     fn omnidirectional_air_mover(&mut self) -> Result<bool> {
         Ok(false)
@@ -2910,7 +2919,7 @@ impl LivingMotionWorld for MotionWorld<'_, '_, '_> {
         Ok(false)
     }
     fn air_drag_modifier(&mut self) -> Result<f64> {
-        self.player.attribute("minecraft:air_drag_modifier")
+        self.player.attribute_or("minecraft:air_drag_modifier", 1.0)
     }
 }
 
