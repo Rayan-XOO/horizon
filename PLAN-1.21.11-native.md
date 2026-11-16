@@ -503,6 +503,31 @@ esources loaded in 2.2s; 29671
   этапу 7 (5-7) - зона net; пункты 1-4 этапа 7 закрыты и проверены в окне.
 
 
+- Живой прогон окна на этом дереве не удался по машине: порты 25566/25569
+  держит чужая lane (connect отвечает, bind - 10013/используется),
+  `cargo build --profile fast -p horizon-client` падает на `horizon-perf-format`
+  (LLVM OOM) и `horizon-client-render`/`horizon-world` (0xC0000409), пока
+  другие lane компилируют (свободной фиксации 2,5-4,6 ГБ, страничного файла
+  нет). `cargo check -p horizon-client --lib` и тесты выше - зелёные;
+  окно 1.21.11 проверено прошлым прогоном на 25596. Повторю сборку/прогон,
+  когда лanes освободят коммит и 25566 будет свободен.
+- `.local/horizon-client/1.21.11` перегенерирован слитым `gen_1211_tables.py`:
+  states 29671, blocks 1166, full cubes 631, items 1505, attributes 35;
+  `python -m unittest tests.test_gen_1211_tables` - 19/19. Старые
+  `horizon-data.bin`/кеши спрайтов этой папки не пересобирались.
+- Повторы сборки: с теми же флагами (`RUST_MIN_STACK=67108864`,
+  `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_FAST_DEBUG=0`,
+  `CARGO_INCREMENTAL=0`, `-j 1`) падение остаётся на
+  `horizon-client-render` (то LLVM OOM, то 0xC0000409), свободно
+  1,9-4,9 ГБ фиксации. После `cargo clean -p serde --profile fast`
+  (битые rmeta, заметка qa) сборка пошла дальше, но всё равно
+  упирается в тот же лимит. На машине одновременно собирают другие
+  lane - это машинный упор, не код: `cargo check` и тесты зелёные.
+- После слияния lane-qa (98a696e, только план) и повторов, когда
+  чужие lane перестали компилировать: cargo check -p horizon-client --lib -j 1
+  зеленый за 1м29с (до этого падал memory allocation ... failed и
+  0xC0000409 в horizon-client-lib при 2,4 ГБ фиксации). Значит
+  предыдущие падения - чужие сборки, а не код слияния.
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
