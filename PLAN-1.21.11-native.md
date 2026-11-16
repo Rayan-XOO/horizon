@@ -130,6 +130,43 @@ jar 1.21.11 не компилировать: модели и язык берут
 
 ## Прогресс main
 
+- Слияния: `lane-net` (1bccb83) влит, `lane-qa` совпадал с master на момент прогона.
+  В `lane-net` нашлась ошибка сборки: `v1_21_11/native.rs:305` — `let ... else`
+  в `else` возвращал кортеж, а не расходился (E0308), и лишний импорт
+  `packets::configuration`. Исправлено минимально (match + чистка импорта),
+  иначе ветка не собиралась.
+- Этап 1/4: `model-states.json` больше не обязателен. Если файла нет,
+  документ выводится из самого реестра
+  (`models/catalog.rs::derive_model_states`, `load_model_states`): схема
+  свойств (named-значения либо integer-диапазон для подряд идущих чисел) и
+  состояния в нативном порядке. Проверка на 26.3: вывод совпал с готовым
+  `model-states.json` для всех 1286 блоков реестра (0 расхождений; в файле
+  ещё 2 блока вне реестра — item_frame/glow_item_frame). Для 1.21.11 вывод
+  даёт 1166 блоков. Блокстейты и модели пекутся из `assets/` этой папки.
+- Этап 4 (заготовка): при профиле 1.21.11 без `occlusion.nbt` световые
+  таблицы строятся из фактов (`LightTables::new`), без паники и без 26.3.
+- Локально (не в git) из `server.jar` (внутренний `server-1.21.11.jar`)
+  распакован `data/` (7557 файлов) в `.local/horizon-client/1.21.11`:
+  биомы, `dimension_type`, рецепты, теги, worldgen/структуры. Это закрывает
+  `Biomes::load` и `Environment::load` без папки 26.3.
+- Прогон (старый бинарь, headless, профиль 1.21.11): после появления
+  выведенного `model-states.json` загрузка проходит реестр и печёт модели
+  (1122 слоя спрайтов 32 px), затем упирается в следующее отсутствие:
+  `block-behaviours.json` / `gameplay-facts.json` (`BlockFacts`). Это
+  ровно упор из плана.
+- Следующие упоры (по коду загрузки): `occlusion.nbt` → закрыт фолбэком;
+  `cached-collision.nbt` (нужен пустой реестр коллизий), `movement-properties.nbt`
+  + `attributes.json` (`MotionResources`), `items.json`, `entity-models.json`,
+  звуки и панорама. `gameplay-facts.json` — по-состоянийный экспорт из
+  объектов блоков, из `--reports` не выводится; путь этапа 2 — построить
+  таблицу поведения из `blocks.json` (`definition.type`/`properties`/`states`)
+  либо отдельный экспортёр под jar 1.21.11, не запуская экспортёры 26.3.
+- Проверка: `cargo check -p horizon-client-render -p horizon-protocol --lib`
+  проходит. Линковка lib-тестов падает по памяти машины
+  (`rustc-LLVM ERROR: out of memory`, `STATUS_STACK_BUFFER_OVERRUN`), не по
+  коду; прогнать тест `models::catalog::tests::a_missing_model_state_document_is_read_back_from_the_registry`
+  стоит на qa, когда память свободна.
+
 ## Прогресс net
 
 ## Прогресс qa
