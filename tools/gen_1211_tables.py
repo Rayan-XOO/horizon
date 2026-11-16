@@ -182,7 +182,7 @@ TYPE_CLASSES = {
     "minecraft:double_plant": ["DoublePlantBlock", "Block"],
     "minecraft:sapling": ["SaplingBlock", "Block"],
     "minecraft:grass": ["BushBlock", "Block"],
-    "minecraft:tall_grass": ["DoublePlantBlock", "Block"],
+    "minecraft:tall_grass": ["BushBlock", "Block"],
     "minecraft:tinted_particle_leaves": ["LeavesBlock", "Block"],
     "minecraft:untinted_particle_leaves": ["LeavesBlock", "Block"],
     "minecraft:mangrove_leaves": ["MangroveLeavesBlock", "LeavesBlock", "Block"],
@@ -400,6 +400,121 @@ TYPE_CLASSES = {
     "minecraft:test": ["TestBlock", "Block"],
     "minecraft:test_instance": ["TestInstanceBlock", "Block"],
     "minecraft:jigsaw": ["JigsawBlock", "Block"],
+}
+
+# Vanilla's placement survival rule by block definition type (the BlockBehaviour
+# each type subclasses). Blocks of one type share a rule except the stems, fungi
+# and roots, whose rule names their plant.
+SURVIVAL_RULES = {
+    "minecraft:air": "Always",
+    "minecraft:liquid": "Always",
+    "minecraft:block": "Always",
+    "minecraft:door": "Door",
+    "minecraft:weathering_copper_door": "Door",
+    "minecraft:double_plant": "DoublePlant",
+    "minecraft:tall_flower": "DoublePlant",
+    "minecraft:tall_grass": "TagBelow:minecraft:supports_vegetation",
+    "minecraft:flower": "TagBelow:minecraft:supports_vegetation",
+    "minecraft:flower_bed": "TagBelow:minecraft:supports_vegetation",
+    "minecraft:eyeblossom": "TagBelow:minecraft:supports_vegetation",
+    "minecraft:firefly_bush": "TagBelow:minecraft:supports_vegetation",
+    "minecraft:sapling": "TagBelow:minecraft:supports_vegetation",
+    "minecraft:bush": "TagBelow:minecraft:supports_vegetation",
+    "minecraft:sweet_berry_bush": "TagBelow:minecraft:supports_vegetation",
+    "minecraft:dry_vegetation": "TagBelow:minecraft:supports_dry_vegetation",
+    "minecraft:short_dry_grass": "TagBelow:minecraft:supports_dry_vegetation",
+    "minecraft:tall_dry_grass": "TagBelow:minecraft:supports_dry_vegetation",
+    "minecraft:azalea": "TagBelow:minecraft:supports_azalea",
+    "minecraft:nether_sprouts": "TagBelow:minecraft:supports_nether_sprouts",
+    "minecraft:nether_wart": "TagBelow:minecraft:supports_nether_wart",
+    "minecraft:wither_rose": "TagBelow:minecraft:supports_wither_rose",
+    "minecraft:soul_fire": "TagBelow:minecraft:soul_fire_base_blocks",
+    "minecraft:crop": "Crop",
+    "minecraft:beetroot": "Crop",
+    "minecraft:carrot": "Crop",
+    "minecraft:potato": "Crop",
+    "minecraft:torchflower_crop": "Crop",
+    "minecraft:farm": "Farmland",
+    "minecraft:dirt_path": "Path",
+    "minecraft:cactus": "Cactus",
+    "minecraft:cactus_flower": "CactusFlower",
+    "minecraft:sugar_cane": "SugarCane",
+    "minecraft:waterlily": "LilyPad",
+    "minecraft:vine": "Vine",
+    "minecraft:kelp": "GrowingPlant",
+    "minecraft:kelp_plant": "GrowingPlant",
+    "minecraft:cave_vines": "GrowingPlant",
+    "minecraft:cave_vines_plant": "GrowingPlant",
+    "minecraft:twisting_vines": "GrowingPlant",
+    "minecraft:twisting_vines_plant": "GrowingPlant",
+    "minecraft:weeping_vines": "GrowingPlant",
+    "minecraft:weeping_vines_plant": "GrowingPlant",
+    "minecraft:big_dripleaf": "BigDripleaf",
+    "minecraft:big_dripleaf_stem": "BigDripleafStem",
+    "minecraft:small_dripleaf": "SmallDripleaf",
+    "minecraft:seagrass": "Seagrass",
+    "minecraft:tall_seagrass": "TallSeagrass",
+    "minecraft:sea_pickle": "SeaPickle",
+    "minecraft:scaffolding": "Scaffolding",
+    "minecraft:pointed_dripstone": "Speleothem",
+    "minecraft:chorus_plant": "ChorusPlant",
+    "minecraft:chorus_flower": "ChorusFlower",
+    "minecraft:pitcher_crop": "PitcherCrop",
+    "minecraft:cocoa": "Cocoa",
+    "minecraft:fire": "Fire",
+    "minecraft:bubble_column": "BubbleColumn",
+    "minecraft:frogspawn": "Frogspawn",
+    "minecraft:spore_blossom": "SporeBlossom",
+    "minecraft:hanging_moss": "HangingMoss",
+    "minecraft:mossy_carpet": "MossCarpet",
+    "minecraft:mossy_carpet_block": "MossCarpet",
+    "minecraft:snow_layer": "SnowLayer",
+    "minecraft:mangrove_propagule": "MangrovePropagule",
+    "minecraft:bamboo_sapling": "SupportsBamboo",
+    "minecraft:bamboo_stalk": "SupportsBamboo",
+    "minecraft:bell": "Bell",
+    "minecraft:piston_head": "PistonHead",
+    "minecraft:redstone_wire": "RedstoneWire",
+    "minecraft:multiface": "Multiface",
+    "minecraft:glow_lichen": "Multiface",
+    "minecraft:sculk_vein": "Multiface",
+    "minecraft:torch": "CenterBelow",
+    "minecraft:redstone_torch": "CenterBelow",
+    "minecraft:candle": "CenterBelow",
+    "minecraft:wall_torch": "FullBehind",
+    "minecraft:redstone_wall_torch": "FullBehind",
+    "minecraft:amethyst_cluster": "FullBehind",
+    "minecraft:ladder": "FullBehind",
+    "minecraft:base_coral_wall_fan": "FullBehind",
+    "minecraft:coral_wall_fan": "FullBehind",
+    "minecraft:trip_wire_hook": "FullBehind",
+    "minecraft:wall_banner": "SolidBehind",
+    "minecraft:wall_sign": "SolidBehind",
+    "minecraft:banner": "SolidBelow",
+    "minecraft:standing_sign": "SolidBelow",
+    "minecraft:cake": "SolidBelow",
+    "minecraft:candle_cake": "SolidBelow",
+    "minecraft:base_coral_fan": "FullBelow",
+    "minecraft:base_coral_plant": "FullBelow",
+    "minecraft:coral_fan": "FullBelow",
+    "minecraft:coral_plant": "FullBelow",
+    "minecraft:leaf_litter": "FullBelow",
+    "minecraft:hanging_roots": "FullAbove",
+    "minecraft:ceiling_hanging_sign": "CenterAbove",
+    "minecraft:button": "FaceAttached",
+    "minecraft:lever": "FaceAttached",
+    "minecraft:carpet": "NonAirBelow",
+    "minecraft:wool_carpet": "NonAirBelow",
+    "minecraft:rail": "RigidBelow",
+    "minecraft:powered_rail": "RigidBelow",
+    "minecraft:detector_rail": "RigidBelow",
+    "minecraft:comparator": "RigidBelow",
+    "minecraft:repeater": "RigidBelow",
+    "minecraft:pressure_plate": "RigidOrCenterBelow",
+    "minecraft:weighted_pressure_plate": "RigidOrCenterBelow",
+    "minecraft:lantern": "Lantern",
+    "minecraft:weathering_lantern": "Lantern",
+    "minecraft:mushroom": "Mushroom",
 }
 
 # blocks whose vanilla light emission is not 0, by name (the report has none)
@@ -1007,7 +1122,6 @@ def main():
         "features": "worldgen/configured_feature",
         "noises": "worldgen/noise",
         "placed_features": "worldgen/placed_feature",
-        "presets": "worldgen/flat_level_generator_preset",
         "processor_lists": "worldgen/processor_list",
         "settings": "worldgen/noise_settings",
         "state_providers": None,
@@ -1018,12 +1132,131 @@ def main():
     }.items():
         write_bundle(name, {} if folder is None else bundle(folder))
     write_bundle("rules", material_rules)
+
+    # The generator's block behaviour bundle. 26.3 exports it from the server
+    # jar's block classes; 1.21.11 has only the registry report, so the same
+    # loader formats are written from the definitions: properties and survival
+    # rules from the definition type, and the canonical full/empty cube for
+    # collision, support and occlusion shapes.
+    blocks_dir = worldgen / "blocks"
+    blocks_dir.mkdir(exist_ok=True)
+    flags = {}
+    for name in blocks:
+        kind = kinds[name]
+        value = 0
+        if full[name]:
+            value |= 16
+        if kind in PLANT_TYPES or kind in ("minecraft:air", "minecraft:liquid"):
+            value |= 4
+        if kind == "minecraft:liquid":
+            value |= 8
+        flags[name] = value
+    table = (
+        TAG_COMPOUND,
+        [
+            ("DataVersion", (TAG_INT, DATA_VERSION)),
+            (
+                "states",
+                (TAG_LIST, (TAG_COMPOUND, [state_tag(n, p) for n, p in states])),
+            ),
+            ("shapes", (TAG_LIST, (TAG_COMPOUND, [empty_shape, block_shape]))),
+            ("cached_shapes", (TAG_INT_ARRAY, cached)),
+        ],
+    )
+    write_nbt(blocks_dir / "cached-collision.nbt", table)
+    write_nbt(
+        blocks_dir / "cached-support.nbt",
+        (TAG_COMPOUND, [("Kind", (TAG_STRING, "block_support"))] + table[1]),
+    )
+    write_nbt(
+        blocks_dir / "block-properties.nbt",
+        (
+            TAG_COMPOUND,
+            [
+                ("DataVersion", (TAG_INT, DATA_VERSION)),
+                (
+                    "states",
+                    (TAG_LIST, (TAG_COMPOUND, [state_tag(n, p) for n, p in states])),
+                ),
+                ("blocks", (TAG_COMPOUND, [(n, (TAG_BYTE, f)) for n, f in flags.items()])),
+                ("occlusion", table),
+            ],
+        ),
+    )
+    survival = {}
+    for name in blocks:
+        kind = kinds[name]
+        rule = SURVIVAL_RULES.get(kind, "Always")
+        if kind in ("minecraft:stem", "minecraft:attached_stem"):
+            rule = (
+                "TagBelow:minecraft:supports_melon_stem"
+                if "melon" in name
+                else "TagBelow:minecraft:supports_pumpkin_stem"
+            )
+        elif kind == "minecraft:fungus":
+            rule = (
+                "TagBelow:minecraft:supports_crimson_fungus"
+                if "crimson" in name
+                else "TagBelow:minecraft:supports_warped_fungus"
+            )
+        elif kind == "minecraft:roots":
+            rule = (
+                "TagBelow:minecraft:supports_crimson_roots"
+                if "crimson" in name
+                else "TagBelow:minecraft:supports_warped_roots"
+            )
+        survival[name] = rule
+    with (blocks_dir / "survival-rules.json").open("w", encoding="utf-8") as stream:
+        json.dump(survival, stream, separators=(",", ":"))
+    with (blocks_dir / "survival-extra-definitions.json").open(
+        "w", encoding="utf-8"
+    ) as stream:
+        json.dump(
+            {
+                "fence_gates": sorted(
+                    name for name in blocks if kinds[name] == "minecraft:fence_gate"
+                ),
+                "ignition_odds": {name: 0 for name in blocks},
+            },
+            stream,
+            separators=(",", ":"),
+        )
+    with (blocks_dir / "placement-definitions.json").open(
+        "w", encoding="utf-8"
+    ) as stream:
+        json.dump(
+            {
+                "double_plants": sorted(
+                    name
+                    for name in blocks
+                    if kinds[name]
+                    in (
+                        "minecraft:double_plant",
+                        "minecraft:tall_flower",
+                        "minecraft:tall_seagrass",
+                        "minecraft:pitcher_crop",
+                        "minecraft:small_dripleaf",
+                    )
+                ),
+                "mossy_carpets": sorted(
+                    name for name in blocks if kinds[name] == "minecraft:mossy_carpet"
+                ),
+            },
+            stream,
+            separators=(",", ":"),
+        )
     for source, target in (
         (args.reports / "biome_parameters", worldgen / "biome_parameters"),
         (root / "data/minecraft/structure", worldgen / "structure"),
     ):
         if source.is_dir():
             shutil.copytree(source, target, dirs_exist_ok=True)
+    # The data generator nests the reports under the namespace; the loader
+    # reads one JSON file per preset at the top of the folder.
+    nested = worldgen / "biome_parameters/minecraft"
+    if nested.is_dir():
+        for file in nested.glob("*.json"):
+            shutil.copy2(file, worldgen / "biome_parameters" / file.name)
 
     defaults = {name: doc.get("components", {}) for name, doc in items.items()}
     with (root / "items.json").open("w", encoding="utf-8") as stream:
