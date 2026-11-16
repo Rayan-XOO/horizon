@@ -53,7 +53,16 @@ impl PrimedTnt {
         registry: &horizon_world::registry::BlockRegistry,
     ) -> horizon_world::nbt::Tag {
         self.block_state.map_or_else(
-            || horizon_world::nbt::Tag::String("minecraft:tnt".into()),
+            || {
+                let name = horizon_world::nbt::Tag::String("minecraft:tnt".into());
+                if horizon_core::profile::GameProfile::selected()
+                    == horizon_core::profile::GameProfile::V1_21_11
+                {
+                    horizon_world::nbt::Tag::compound([("Name", name)])
+                } else {
+                    name
+                }
+            },
             |state| horizon_client::entity_nbt::state_to_nbt(registry, state),
         )
     }

@@ -1,0 +1,117 @@
+//! Saved-data paths and world generation settings for each save format.
+use super::*;
+
+pub(super) fn data_version() -> i32 {
+    horizon_core::profile::GameProfile::selected().data_version()
+}
+pub(super) fn legacy_profile() -> bool {
+    horizon_core::profile::GameProfile::selected() == horizon_core::profile::GameProfile::V1_21_11
+}
+
+/// `dimensions/<namespace>/<path>` inside a world folder.
+pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
+    if legacy_profile() {
+        match dimension {
+            "minecraft:overworld" => return world.to_owned(),
+            "minecraft:the_nether" => return world.join("DIM-1"),
+            "minecraft:the_end" => return world.join("DIM1"),
+            _ => {}
+        }
+    }
+    let (namespace, path) = dimension
+        .split_once(':')
+        .unwrap_or(("minecraft", dimension));
+    world.join("dimensions").join(namespace).join(path)
+}
+/// `SavedDataStorage`: `{data: ..., DataVersion}` under `data/minecraft/`.
+pub(super) fn saved_data_path(world: &Path, name: &str) -> PathBuf {
+    world
+        .join("data")
+        .join("minecraft")
+        .join(format!("{name}.dat"))
+}
+pub(super) fn read_saved_data(world: &Path, name: &str) -> Option<Tag> {
+    read_dat(&saved_data_path(world, name))?
+        .get("data")
+        .cloned()
+}
+/// The world's generator settings: world_gen_settings.dat (26.3) or
+/// level.dat's Data.WorldGenSettings.
+pub fn world_gen_settings(world: &Path) -> Option<Tag> {
+    // A world still to be file-fixed has them in level.dat in an older shape: they are read as
+    // the fixes would leave them, so the questions on opening it are the same ones.
+    if legacy_profile() {
+        return read_dat(&world.join("level.dat"))?
+            .get("Data")?
+            .get("WorldGenSettings")
+            .cloned();
+    }
+    if let Ok(Some(settings)) = horizon_world::datafix::files::current_world_gen_settings(world) {
+        return Some(settings);
+    }
+    read_saved_data(world, "world_gen_settings").or_else(|| {
+        read_dat(&world.join("level.dat"))?
+            .get("Data")?
+            .get("WorldGenSettings")
+            .cloned()
+    })
+}
+pub(super) fn write_saved_data(world: &Path, name: &str, data: Tag) -> Result<()> {
+    if legacy_profile() && name == "world_gen_settings" {
+        let mut root = read_dat(&world.join("level.dat"))
+            .unwrap_or_else(|| Tag::compound([("Data", Tag::Compound(Compound::new()))]));
+        let mut data = data;
+        if let Tag::Compound(map) = &mut data {
+            if let Some(value) = map.remove(&"generate_structures".into()) {
+                map.insert("generate_features".into(), value);
+            }
+        }
+        if let Some(level) = root.get_mut("Data") {
+            put(level, "WorldGenSettings", data);
+            put(level, "DataVersion", Tag::Int(data_version()));
+        }
+        return write_dat(&world.join("level.dat"), root);
+    }
+    write_dat(
+        &saved_data_path(world, name),
+        Tag::compound([("data", data), ("DataVersion", Tag::Int(data_version()))]),
+    )
+}
+
+pub(super) fn write_dat_as(path: &Path, tag: Tag, durable: bool) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let bytes = nbt::write_named(
+        &NamedTag {
+            name: "".into(),
+            tag,
+        },
+        Limits::saved(),
+    )
+    .map_err(|e| e.to_string())?;
+    let compressed = Compression::Gzip.encode(&bytes)?;
+    let file = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.dat");
+    let temporary = path.with_file_name(format!("{file}_new"));
+    if durable {
+        write_synced(&temporary, &compressed)?;
+    } else {
+        fs::write(&temporary, compressed)?;
+    }
+    if path.exists() {
+        let old = match file.strip_suffix(".dat") {
+            Some(stem) => path.with_file_name(format!("{stem}.dat_old")),
+            None => path.with_file_name(format!("{file}_old")),
+        };
+        // Util.safeReplaceFile: no backup, no replacement.
+        fs::rename(path, old).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    fs::rename(temporary, path)?;
+    if durable {
+        sync_folder(path)?;
+    }
+    Ok(())
+}
