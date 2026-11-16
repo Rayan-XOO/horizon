@@ -299,6 +299,9 @@ pub struct NetConfig {
     /// The shapes of the world's levels: their dimension types go to
     /// clients when the world's data packs changed them.
     pub levels: crate::chunk::LevelShapes,
+    /// The game profile the server speaks as, overriding `GameProfile::selected()`
+    /// (tests that pin a profile without touching the process environment).
+    pub profile: Option<horizon_core::profile::GameProfile>,
 }
 impl NetConfig {
     /// A real TCP server confined to this machine, without multicast announcements.
@@ -346,6 +349,7 @@ impl NetConfig {
             levels: crate::chunk::LevelShapes::VANILLA,
             owner_profile: None,
             singleplayer_profile: None,
+            profile: None,
         }
     }
 }
@@ -734,7 +738,7 @@ impl Lan {
             turned_away: Mutex::new((0, None)),
             shutting_down: AtomicBool::new(false),
             random: Mutex::new(crate::server::java_properties::now_millis() as u64 | 1),
-            profile: horizon_core::profile::GameProfile::selected(),
+            profile: config.profile.unwrap_or_else(horizon_core::profile::GameProfile::selected),
             config,
         });
         let mut lan = Self {
@@ -1233,6 +1237,52 @@ mod tests {
         let lan = Lan::start_with(Arc::new(data::SyncData::empty()), dedicated).unwrap();
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 1, "Owner").is_none());
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 2, "oWNER").is_none());
+    }
+
+    /// The status a 1.21.11 world's server answers states that profile's own
+    /// protocol (774) and name, while the pinned profile keeps 26.3's version:
+    /// a vanilla 1.21.11 client reads the protocol before it is let in.
+    #[test]
+    fn the_status_names_the_profile_the_server_speaks() {
+        let open = || NetConfig {
+            announce: false,
+            listen: false,
+            ..NetConfig::loopback(0, "Status".into(), 8)
+        };
+        let pinned = Lan::start_with(
+            Arc::new(data::SyncData::empty()),
+            NetConfig {
+                profile: Some(horizon_core::profile::GameProfile::Pinned),
+                ..open()
+            },
+        )
+        .unwrap();
+        let old = Lan::start_with(
+            Arc::new(data::SyncData::empty()),
+            NetConfig {
+                profile: Some(horizon_core::profile::GameProfile::V1_21_11),
+                ..open()
+            },
+        )
+        .unwrap();
+        let version = |lan: &Lan| {
+            let status = crate::server::json::parse(&lan.shared.status_json(), true)
+                .expect("status json");
+            let version = status.get("version").expect("version");
+            (
+                version.get("protocol").and_then(|v| v.as_string()),
+                version.get("name").and_then(|v| v.as_string()),
+            )
+        };
+        assert_eq!(version(&pinned), Some(("777".to_owned(), "26.3".to_owned())));
+        assert_eq!(
+            version(&old),
+            Some(("774".to_owned(), "1.21.11".to_owned()))
+        );
+        assert_eq!(
+            old.shared.profile(),
+            horizon_core::profile::GameProfile::V1_21_11
+        );
     }
 
     #[test]

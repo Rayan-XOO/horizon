@@ -1,4 +1,4 @@
-//! Protocol 774 (1.21.11) as its own codec layer, for a 1.21.11 server without
+﻿//! Protocol 774 (1.21.11) as its own codec layer, for a 1.21.11 server without
 //! the adapter in `crate::adapter`. Packet ids come from [`crate::v1_21_11_ids`]
 //! and only packets whose *layout* changed between 1.21.11 and the pinned
 //! release are rewritten; registry ids (block states, items, components) go
@@ -229,7 +229,29 @@ impl Native774 {
             }
             (State::Play, cb::UPDATE_ADVANCEMENTS) => advancements_to_client(payload)?,
             (State::Play, cb::ANIMATE) => animate_to_client(payload)?,
+            // Item stacks carry the pinned ids: the 1.21.11 client gets its own back.
+            (State::Play, id @ (cb::CONTAINER_SET_CONTENT
+            | cb::CONTAINER_SET_SLOT
+            | cb::SET_EQUIPMENT
+            | cb::MERCHANT_OFFERS)) => self.content_to_server(id, payload)?,
             _ => payload.to_vec(),
+        };
+        Ok(body)
+    }
+
+    /// A pinned packet whose item stacks are the pinned ones, written with the client's ids.
+    fn content_to_server(&self, id: i32, payload: &[u8]) -> Result<Vec<u8>> {
+        let packet = {
+            let _pinned = crate::adapter::ids::pinned();
+            play::Clientbound::decode(id, payload)?
+        };
+        let body = {
+            let _down =
+                crate::adapter::ids::renumbering(VERSION.ids().unwrap(), crate::adapter::ids::Way::Down);
+            let encoded = packet.encode();
+            let mut r = Reader::new(&encoded);
+            r.varint()?;
+            r.rest().to_vec()
         };
         Ok(body)
     }
@@ -1342,6 +1364,75 @@ mod tests {
         assert_eq!(n.reading(), State::Configuration);
     }
 
+    /// 1.21.11 writes a tag slot display as the tag's bare name; with its quirk set, the client's
+    /// own reader parses the recipe book's packets as sent, without translating them.
+    #[test]
+    fn a_tag_slot_display_reads_as_its_bare_name() {
+        use crate::packets::recipes::{RecipeBookAdd, SlotDisplay};
+        // One shapeless entry whose ingredient is the tag slot display (type 4) as its bare name.
+        let mut w = Writer::new();
+        w.varint(1);
+        w.varint(7);
+        w.varint(0); // shapeless
+        w.varint(1); // one ingredient
+        w.varint(4); // tag slot display, 1.21.11's number
+        w.string("minecraft:planks");
+        w.varint(0); // result: empty
+        w.varint(0); // station: empty
+        w.varint(0); // no group
+        w.varint(0); // category
+        w.bool(false); // no requirements
+        w.i8(0); // no flags
+        w.bool(false); // does not replace
+        // The client reads the payload as the server sent it, in the version's own numbers.
+        let _native = crate::adapter::ids::renumbering(
+            VERSION.ids().unwrap(),
+            crate::adapter::ids::Way::Native,
+        );
+        let packet = RecipeBookAdd::read(&mut Reader::new(&w.data)).unwrap();
+        assert_eq!(
+            packet.entries[0].display,
+            crate::packets::recipes::RecipeDisplay::Shapeless {
+                ingredients: vec![SlotDisplay::Tag(crate::packets::recipes::HolderSet::Tag(
+                    "minecraft:planks".into()
+                ))],
+                result: SlotDisplay::Empty,
+                station: SlotDisplay::Empty,
+            }
+        );
+    }
+
+    /// A container packet's item ids are 1.21.11's, and the client reads them as they are.
+    #[test]
+    fn a_container_set_content_keeps_the_1_21_11_item_ids() {
+        use crate::packets::play::ContainerSetContent;
+        let mut w = Writer::new();
+        w.varint(0); // container
+        w.varint(1); // state
+        w.varint(2); // two slots
+        // A slot: the count, the item, then its component patch (no added, no removed).
+        w.varint(1);
+        w.varint(300); // 1.21.11's item id
+        w.varint(0); // no components added
+        w.varint(0); // nor removed
+        w.varint(0); // slot 1 empty
+        w.varint(0); // cursor empty
+        let n = Native774::new();
+        n.set_reading(State::Play);
+        let (id, body) = n
+            .clientbound(ids::play::clientbound::CONTAINER_SET_CONTENT, &w.data)
+            .unwrap()
+            .unwrap();
+        assert_eq!(id, ids::play::clientbound::CONTAINER_SET_CONTENT);
+        assert_eq!(body, w.data, "a content packet passes through unchanged");
+        let _native = crate::adapter::ids::renumbering(
+            VERSION.ids().unwrap(),
+            crate::adapter::ids::Way::Native,
+        );
+        let packet = ContainerSetContent::read(&mut Reader::new(&body)).unwrap();
+        assert_eq!(packet.items[0].as_ref().unwrap().item, 300);
+    }
+
     #[test]
     fn a_1_21_11_time_becomes_the_overworld_clock() {
         let mut w = Writer::new();
@@ -1421,14 +1512,14 @@ mod tests {
         use crate::adapter::ids::{self, Way};
         let ids = VERSION.ids().unwrap();
         let _native = ids::renumbering(ids, Way::Native);
-        assert_eq!(ids::item(26), 26);
+        assert_eq!(crate::adapter::ids::item(26), 26);
         assert_eq!(ids::block_state(100), 100);
-        assert_eq!(ids::slot_display(4), 6);
-        assert_eq!(ids::component(41), 45);
+        assert_eq!(crate::adapter::ids::slot_display(4), 6);
+        assert_eq!(crate::adapter::ids::component(41), 45);
         assert!(ids::quirks().stacks_in_components);
         let _write = ids::renumbering(ids, Way::NativeWrite);
-        assert_eq!(ids::component(45), 41);
-        assert_eq!(ids::item(26), 26);
+        assert_eq!(crate::adapter::ids::component(45), 41);
+        assert_eq!(crate::adapter::ids::item(26), 26);
     }
 
     #[test]

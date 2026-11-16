@@ -1010,6 +1010,44 @@ esources loaded in 2.2s; 29671
   rustc падал 0xC0000409 на линковке). `cargo test -p horizon-protocol --lib` —
   497 passed, 1 ignored. Код трёх веток совместим, 26.3 не сломан.
 
+- Прогон 12 (этап 9, пункт 5 — книга рецептов). Слияния: master (fast-forward
+  до `9aea3d0`), lane-qa (уже влит), lane-codex (влит). План снова пришёл
+  битым от master (UTF-8 файл записан в UTF-16: содержимое с NUL, поиск
+  кириллицы не находит «Этап»), но прогресс этой ветки цел; раздел «Этап 9»
+  в файле пока никто не писал — пункты взяты из задания пользователя.
+- **Ключевое открытие (пункты 4 и 5).** Клиент в нативном режиме читает
+  пакет 1.21.11 **как есть** под `Way::Native`: id контента (предметы,
+  состояния блоков) остаются 1.21.11-ми (ресурсы клиента — из профиля
+  1.21.11), а enum-регистры кодек переводит на лету (`apply_up`). Поэтому
+  пакеты контейнеров и книги рецептов **не требуют перевода** — только
+  верного чтения. Единственный настоящий дефект был в квирке:
+  1.21.11 шлёт tag-slot-display голым именем (`tag_slot_display_is_id`),
+  пин — через HolderSet, а в `adapter/v1_21_11_ids.rs` стояло
+  `Quirks::NONE`. Поставил `tag_slot_display_is_id: true` — и весь захват
+  (`.local/1.21.11-capture-5m/play.jsonl`, 57774 пакета от настоящего сервера
+  1.21.11) читается клиентом: `recorded_play_packets_decode_as_the_pinned_client_reads_them`
+  проходит на всех пакетах, включая `recipe_book_add`, `update_recipes`,
+  `container_set_content`, `set_equipment`.
+- **Что выкинул.** Ранние попытки «пересобрать» рецепты/контейнеры
+  (`update_recipes_to_client`, `recipe_book_add_to_client`, `content_to_client`)
+  удалил: они были не нужны и разошлись бы с реальным чтением. Для обратного
+  направления (LAN-хост 1.21.11 раздаёт пин-мир, этап 8) оставил
+  `content_to_server` (пин → id 1.21.11) в `clientbound_to_client`. Убрал
+  мёртвую константу `RECIPE_TYPE_STONECUTTING`.
+- Тесты: `cargo test -p horizon-protocol --lib` — 503 passed, 1 ignored
+  (native: 19/19, включая `a_tag_slot_display_reads_as_its_bare_name`,
+  `a_container_set_content_keeps_the_1_21_11_item_ids`). `cargo clippy
+  -p horizon-protocol --lib` чисто. `cargo check -p horizon-client --lib
+  --no-default-features -j 2` (RUST_MIN_STACK=64М) — ok (4м34с); полный
+  default-features чек падает на `zerocopy` (STATUS_STACK_BUFFER_OVERRUN,
+  память машины, не мой код — как в плане).
+- Дальше по этапу 9 в моей зоне: пункт 3 (пакеты ломания). Serverbound
+  `PLAYER_ACTION` (start/stop/abort) уже пересылается и проверен на сервере
+  1.21.11 (run 8/9: `horizon-break-ok`, `Mismatch in destroy block pos`
+  исчез). Остаётся прогнать игру на 1.21.11-сервере ещё раз и снять
+  скриншот открытого контейнера/книги рецептов (нужны ресурсы 1.21.11, пункт
+  main).
+
 
 ## Прогресс qa
 
@@ -1838,6 +1876,110 @@ esources loaded in 2.2s; 29671
   реестров зелёные; окно и `ВСЁ ГОТОВО` ждут этапа 2 (SyncData 1.21.11) и
   свободной памяти.
 
+- Регрессия под слияние net (`e29b0b7`): добавлен тест
+  `lan::tests::the_status_names_the_profile_the_server_speaks` — статус
+  сервера профиля 1.21.11 объявляет протокол 774 и имя «1.21.11», пин 26.3
+  по-прежнему 777/«26.3». Чтобы задать профиль без правки окружения, у
+  `NetConfig` появилось поле `profile: Option<GameProfile>` (по умолчанию
+  `None` = `GameProfile::selected()`); заполнено в `NetConfig::lan` и в
+  `game/dedicated.rs`. `cargo check -p horizon-client --lib -j 1` — зелёный
+  (41 с). Сам тест не слинкован на этой машине: тестовый бинарь
+  `horizon-client` требует разовой аллокации 114 МБ при линковке и падает
+  `memory allocation ... failed` / 0xC0000409 даже при 5 ГБ свободной
+  фиксации (нет файла подкачки); прогон оставлен CI. Коммит `f8b2714`.
+- Сборка `--bin horizon-client` (для окна) по-прежнему упирается в
+  `horizon-client` (lib) на памяти: другие две lane держат rustc почти без
+  перерыва. Окно пункта 3 и снимки этапа 7 не сняты.
+- Вывод прогона 12: всё, что в моей зоне можно проверить без окна, зелёное
+  (протокол 501, core 165, items 128, world 504+20, генератор 19, render
+  2265 при одном машинном HDR-тесте). Незакрытое: этап 8 п.3 требует
+  `SyncData` 1.21.11 из этапа 2 (main) и ванильного клиента 1.21.11 в окне;
+  `ВСЁ ГОТОВО` не ставлю.
+
+- **Найден блокер этапа 8 п.1 в окне (зона net, `net.rs`).** Окно
+  `--bin horizon-client` (`f8b2714`-дерево + этот тест) с профилем 1.21.11
+  (ресурсы `.local/horizon-client/1.21.11`) открывает мир и **тут же
+  отключается**: `[Render thread/INFO]: Horizon: disconnected: Incompatible
+  client! Please use 1.21.11`. То есть одиночная игра на профиле 1.21.11 не
+  входит в свой же встроенный сервер (немигающая причина — этап 8 п.1/п.3).
+  Причина в коде: клиентский `net.rs::run` (`crates/horizon-client/src/net.rs`
+  ~линия 786) переключает кодек на 774 только для сетевого сервера
+  (`if !address.starts_with(FRIEND) && let Some(version) = server_profile(address)`),
+  а для `local` (singleplayer) и LAN-входа профиль не определяется и
+  `c.native_774()` не вызывается; handshake всегда шлёт
+  `protocol: PROTOCOL_VERSION` (777). Сервер профиля 1.21.11 в
+  `lan/conn.rs::serve_connection` принимает только `intention.protocol ==
+  protocol 774`, иначе `multiplayer.disconnect.incompatible`
+  (`... Please use 1.21.11`) — ровно ответ в логе.
+  Починка (net): на профиле 1.21.11 вызывать `c.native_774()` и слать
+  `protocol: 774` в handshake и для `local`/LAN-соединения; проверить, что
+  серверный `serve_native_774` тогда проводит вход. После этого qa снимает
+  окно п.3 (ванильный клиент 1.21.11 входит на LAN-хост).
+- Попутно из лога того же окна (заметки, не мой код):
+  - встроенный сервер пишет `Starting integrated minecraft server version
+    26.3` на профиле 1.21.11 (main — косметика из пина);
+  - `Horizon: 120 placed features cannot run and will be skipped`
+    (`invalid world generation field: exclusive state or provider` /
+    `basic feature type` / `missing fluid identifier`) на 1.21.11
+    worldgen-бандле — руды/озёра/диски/грибы (main);
+  - `skipped undecodable packet set_entity_data: packet 101 (Clientbound)
+    was larger than expected: 4 extra bytes` — net, клиентский кодек 774;
+  - звуков в `.local/horizon-client/1.21.11/assets` нет (индекс ассетов 29
+    ещё не распакован) — ожидаемо.
+- Процессы закрыты (`horizon-ctl quit`, process count 0, 25568 не слушает),
+  чужие java/horizon-client не трогал.
+
+- Догон: master (`9aea3d0`, main run 13) и lane-net (`613c1af`, net run 12:
+  recipe book на 774, сохранения 1.21.11 через `save/storage.rs`, chunk
+  storage oracle) влиты, конфликтов в коде нет. `cargo check -p
+  horizon-client --lib -j 1` — зелёный (1м56с). `cargo test -p
+  horizon-protocol -p horizon-core --lib` — 504 и 165 passed.
+- Блокер этапа 8 п.1 из прошлой записи (`net.rs::run` шлёт 777 в handshake
+  на `local`/LAN-входе) в lane-net `613c1af` ещё не закрыт — та же строка
+  `protocol: PROTOCOL_VERSION` без `native_774()` для `local`. Дерево
+  собирается, но одиночная игра профиля 1.21.11 по-прежнему отключается
+  своим сервером; окно п.3 снимать рано. Жду net.
+
+- Прогон 13 (этап 9, пункт 6 - физика рядом с ванилью). Слияния в начале
+  прогона: master (`9aea3d0`), lane-net (`613c1af`), lane-codex (`68b4b4b`) уже
+  предки lane-qa - вливать нечего. План - UTF-8, раздел «Этап 9» в нём ещё
+  никто не писал (пункты беру из задания пользователя, как net в прогоне 12).
+- **Ванильный клиент 1.21.11 поднят рядом с Horizon.** Отдельная папка
+  `.local/vanilla-client-1.21.11-qh` (в git не попадает): classpath из 76 jar
+  официального лаунчера (`%APPDATA%\.minecraft\libraries`; отсутствуют только
+  чужие платформенные natives - linux/macos), 9 windows-DLL распакованы из
+  `natives-windows` в `natives\`, `-Djava.library.path`, Java 21 (Temurin:
+  у 1.21.11 `java_version` 21, не 25), свой `APPDATA` и `--gameDir` (свежие
+  логи/опции, реальные данные игрока не тронуты), `--assetsDir` - только
+  чтение индекса 29. Запуск - `python launch.py` (subprocess, stdin NUL) через
+  `Win32_Process Create`; окно рисуется (OpenGL, атласы построены), вход
+  `QAVanilla`. Снимок рабочего стола
+  `.local/qa-9-vanilla-1.21.11-title.png` (заголовок, 1280x720).
+  Упор: `cmd /c run.bat > out.txt` на этой машине не даёт лога вообще и обрезает
+  `-cp` (длинная строка + перенаправление); рабочий способ - питон-лаунчер с
+  массивом аргументов. Процесс закрыт по PID, чужие java не трогал.
+- **Заметка main (этап 7 п.4, ресурсы):** это не баг кода, а данные. В jar
+  профиля 1.21.11 (`1.21.11/1.21.11.jar`) `assets/minecraft/lang` содержит
+  только `en_us.json` и `deprecated.json`; остальные 140 языков в официальном
+  клиенте лежат **вне** jar и приходят из индекса ассетов 29
+  (`assets/minecraft/lang/<code>.json`). В `.local/horizon-client/1.21.11/assets`
+  лежал только `en_us.json`. Локально (не в git) положил `en_us.json`
+  (7767 ключей) и `deprecated.json` из jar; `ru_ru.json` и другие коды - из
+  индекса 29. Также: в `en_us.json` 1.21.11 **нет** ключа `menu.worldOptions`
+  (main добавил свой `horizon.pause.world_options` в en_us профиля - это
+  нормально, но у ванилы 1.21.11 такой подписи нет вовсе).
+- **Машинный упор (важно для всех веток):** `cargo check -p horizon-client
+  --lib -j 2` падает `memory allocation of 2097152 bytes failed` / 0xC0000409
+  при 5,8 ГБ свободной физической памяти. Журнал самого Java-клиента:
+  `Failed to update counter. Error code: 0x800007D5. Disabling further attempts
+  to query Paging File` - на машине **нет файла подкачки** (`PagingFiles {}`),
+  коммит-лимит равен физической памяти (32 ГБ) минус занятое. Правка
+  `SetSystemFileCacheSize` требует SeIncreaseQuota (err 5) без администратора.
+  Обход прежний: `-j 1`, `CARGO_INCREMENTAL=0`, `RUST_MIN_STACK=67108864`,
+  проверка, когда чужие lane не держат rustc. Чужие `cargo`/`rustc` не трогаю.
+- Осталось в этом прогоне: сборка из слитого дерева и прогоны физики в окне
+  против ванильного клиента (этап 9 п.6), снимки пунктов этапа 9.
+
 ## Этап 7 - играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
 
 Пользователь зашёл окном (Horizon-1.21.11.bat: сервер 25566, HORIZON_GAME_VERSION=1.21.11) и нашёл:
@@ -1862,6 +2004,8 @@ esources loaded in 2.2s; 29671
 3. Проверка в ОКНЕ: Horizon 1.21.11 открывает мир для LAN, ванильный клиент 1.21.11 заходит и играет; скриншоты обоих окон. 26.3 одиночная игра не ломается (регрессия).
 Разделение: net - пункт 1 (LAN/протокол), main - пункт 2 (мир/сохранения), qa - пункт 3.
 
+## Прогресс lane-codex
+
 - Прогон 1 (17.11.2026): `git merge --no-edit master lane-net lane-qa` - fast-forward до `e230c47`, конфликтов нет. План, CONTRIBUTING и последние 15 коммитов прочитаны. Работа только локально, порт 25569.
 - Этап 8 п.2, сохранения: отдельный writer 1.21.11 (4671), WorldGenSettings/generate_features, встроенные погода, время, сложность, game_rules и Player; каталоги region, DIM-1, DIM1, playerdata. Палитры Name/Properties, чтение обеих схем. Обновление мира и перенос каталогов в 26.3 для 1.21.11 отключены; другая DataVersion отвергается до изменения файлов. Схема сверена с настоящим level.dat локального vanilla-1.21.11, включая spawn и типизированный game_rules.
 - Проверка `cargo +stable-x86_64-pc-windows-gnu check -p horizon-client --lib --no-default-features --target x86_64-pc-windows-gnu --config profile.dev.package.syn.opt-level=0 --config profile.dev.package.proc-macro2.opt-level=0` прошла (4м22с); CARGO_BUILD_JOBS=6, RUST_MIN_STACK=67108864. Обычная команда выбирает MSVC без link.exe; GNU с оптимизацией сборочных syn/proc-macro2 падал 0xC0000409. Обход - opt-level=0 только для двух сборочных зависимостей, без изменения Cargo.toml.
@@ -1869,3 +2013,19 @@ esources loaded in 2.2s; 29671
 - Генерация: убрана подмена shifted_noise/weird_scaled_sampler константой 0; shifted_noise использует смещённый шум, добавлен sampler редкости для туннелей/пещер. Коэффициенты и формула сверены через javap с собственным server-inner.jar 1.21.11: euk$aa и eux$a (ledger в этой копии ещё не построен). Конфигурации configured_feature разворачиваются из config в формат бандла: ранее пропускались руды с ошибкой targets.
 - Приватные ресурсы .local/horizon-client/1.21.11 пересобраны (29671 состояний, 1166 блоков), общая папка main не менялась. Python tests.test_gen_1211_tables: 19/19; cargo test -p horizon-core --lib (GNU, debug=0, --test-threads=1): 165 passed, 4 ignored, включая sampler редкости.
 - Release и совместный прогон core/world при шести заданиях упёрлись в commit limit Windows: LLVM out of memory, os error 1455 (нет достаточного файла подкачки). Обход: отдельные проверки, для тяжёлой release-сборки -j 1 поверх CARGO_BUILD_JOBS=6; RUST_MIN_STACK=67108864; opt-level=0 только у сборочных syn/proc-macro2, release lto=false/codegen-units=16. Игровой код остаётся opt-level=3. Проверка TNT на release ещё не выполнена, этап 7 п.9 не закрыт.
+- Дополнение к сохранениям: proto-чанки 1.21.11 пишут carvers вместо terrain и читают carvers обратно; cutoff для old chunks = 4295 (javap ert/IOWorker 1.21.11), у 26.3 остаётся 4997. Генераторные настройки, записанные до первого полного level.dat, сразу помечены 4671.
+- horizon-world --lib: 513 passed, 3 ignored (GNU, debug=0, -j 1, --test-threads=1), включая старые палитры и оба новых density codec. Проверка загрузки GeneratorData/OverworldGenerator a_pack_level_stem_names_taller_noise_which_clamps_to_the_build_height отдельно с настоящими ресурсами 1.21.11 и 26.3 — обе прошли.
+- Ещё один локальный упор release: WinLibs dlltool завис при импортах Windows. Проверка минимального .def подтвердила обход: dlltool из rustlib/self-contained с явно заданным WinLibs as.exe. Локальная обёртка .local/toolchain/dlltool.exe стоит первой в PATH только этой сборки; системные настройки и чужие процессы не менялись. Зависшее собственное дерево cargo (PID 5020, rustc 18440, dlltool 28632) закрыто taskkill /T /F; сборка возобновлена.
+- Дополнение к NBT TNT: сохранённое состояние по умолчанию у PrimedTnt в 1.21.11 теперь compound {Name: minecraft:tnt}; вариант 26.3 остаётся строкой. Проверено по codec в czm (PrimedTnt) своего server-inner.jar. Живой тест с сохранённым TNT ещё впереди.
+- Полная release-сборка дошла до gameplay, но horizon-client lib упал LLVM out of memory даже с -j 1. Для очередного обхода только gameplay разбит на 256 codegen units; opt-level=3 сохранён. wgpu-core ранее потребовал opt-level=1 для сборки в доступном commit limit. Все эти настройки переданы через CLI, Cargo.toml не изменялся.
+- Общие check_public_tree/check_layers красные на унаследованных Android Java-файлах и отсутствующих layer-записях horizon-android, horizon-mod-sdk, horizon-native-abi; собственных game jar/assets/.local в коммитах нет.
+
+- Прямая проверка production save library: нативная генерация и сохранение чанка (рельеф, вода, oak_log[axis=x], TNT), повторное чтение уровня без миграции прошли для 1.21.11 и 26.3. Отдельный Java oracle вызвал настоящий BlockState.CODEC сервера 1.21.11: 8 состояний палитры приняты; строковый формат 26.3 отвергнут контрольной проверкой.
+- Обратное чтение копии ванильного мира 1.21.11: все 98304 блока чанка (имена и свойства), seed и Time совпали с независимой распаковкой NBT; level.dat не изменился. Это проверка библиотеки, не запуск встроенного сервера.
+- Попытка живого обмена: свой Java PID 34564 завершился до загрузки чанков, поскольку 25569 уже занят чужим java.exe PID 7836. Чужой процесс не останавливался. При чтении level.dat ваниль сообщила об отсутствующем обязательном DragonFight; добавлено начальное состояние по esk$a.CODEC, существующее состояние сохраняется.
+- Release gameplay не собрался и с 256 codegen units при opt-level=3, затем opt-level=2: LLVM out of memory/0xC0000409, os error 1455. FPS и профиль массового TNT ещё не измерены; исправление производительности не заявляется. Подготовлены приватные сценарии взрывов и разбора hzperf, этап 7 п.9 остаётся открытым.
+
+- Прогон 2 (17.11.2026): master/lane-net/lane-qa слиты без конфликтов ; начата проверка слитой сборки. Порт 25569 по-прежнему занят чужим java PID 7836; процесс не трогаем. Для release проверяется последовательный LLVM backend, чтобы не держать одновременно 256 codegen units в commit limit без файла подкачки.
+- Проверка слитого дерева: cargo check -p horizon-client --lib --no-default-features (GNU, CARGO_BUILD_JOBS=6) прошла за 53 с; три прежних dead_code предупреждения в touch.rs. Имеющийся debug-бинарник main старее sampler ресурсов. Его прогоны TNT не засчитываются: /summon tnt отклоняется реестром 1.21.11; 26.3 не загрузил ресурсы из-за commit limit.
+- Сохранения: добавлена воспроизводимая проверка tools/check_1211_world.py и отдельный oracle SerializableChunkData.parse/write из локального jar 1.21.11, без сетевого сокета. На чанке Horizon подтверждено совпадение 98304 блоков, 1536 ячеек биомов, карт высот, координат, DataVersion 4671, статуса и очередей тиков после перекодирования ванилью. Контрольная подмена oak_log на неизвестный bad_log корректно даёт красный результат. Это проверка дискового формата; полный обмен со встроенным сервером и генерационная parity ещё не закрыты.
+- Обход сборки: rustc 1.100 требует -Z unstable-options --jobs-backend=1. Приватная RUSTC_WRAPPER применяет это к компилируемым crate, не меняя Cargo.toml и оптимизацию gameplay (opt-level=3). horizon-world успешно собран; полная release-сборка продолжается.

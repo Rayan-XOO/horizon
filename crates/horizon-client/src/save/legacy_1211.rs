@@ -90,6 +90,17 @@ pub(super) fn write_level(level: &mut Level, dir: &Path, player: bool, upload: b
         (JavaString::from(format!("minecraft:{name}").as_str()), tag)
     }));
     put(&mut data, "game_rules", rules);
+    if data.get("DragonFight").is_none() {
+        put(
+            &mut data,
+            "DragonFight",
+            Tag::compound([
+                ("NeedsStateScanning", Tag::Byte(1)),
+                ("DragonKilled", Tag::Byte(0)),
+                ("PreviouslyKilled", Tag::Byte(0)),
+            ]),
+        );
+    }
     if data.get("DataPacks").is_none() {
         put(
             &mut data,
@@ -180,6 +191,7 @@ mod tests {
             bonus_chest: true,
         };
         write_world_gen_settings(&dir, level.seed, options).unwrap();
+        upgrade_older_world(&dir).unwrap();
         level.write(&dir).unwrap();
         let before = fs::read(dir.join("level.dat")).unwrap();
         upgrade_older_world(&dir).unwrap();
@@ -194,6 +206,11 @@ mod tests {
             assert_eq!(data.get("Difficulty"), Some(&Tag::Byte(3)));
             assert!(data.get("game_rules").is_some());
             assert!(data.get("Player").is_some());
+            assert_eq!(
+                data.get("DragonFight")
+                    .and_then(|t| t.get("NeedsStateScanning")),
+                Some(&Tag::Byte(1))
+            );
             assert!(!dir.join("data/minecraft/world_gen_settings.dat").exists());
             assert_eq!(dimension_dir(&dir, "minecraft:overworld"), dir);
             assert_eq!(
@@ -218,6 +235,11 @@ mod tests {
         assert_eq!(back.game_rule("keep_inventory"), 1);
         assert_eq!(back.inventory, vec![(0, "minecraft:diamond".into(), 7, 0)]);
         assert_eq!(WorldGen::read(&dir), Some(options));
+        let current_chunk = NamedTag {
+            name: "".into(),
+            tag: Tag::compound([("DataVersion", Tag::Int(expected_version))]),
+        };
+        assert!(!record_is_old(&current_chunk));
         fs::remove_dir_all(dir).unwrap();
     }
 }

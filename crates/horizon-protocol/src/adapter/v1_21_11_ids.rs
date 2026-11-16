@@ -223,7 +223,11 @@ pub const DROPPED_COMPONENTS: &[(u16, &str)] = &[
 pub const IDS: super::ids::Ids = super::ids::Ids {
     dropped_components: DROPPED_COMPONENTS,
     substitutes: super::ids::Substitutes::NONE,
-    quirks: super::ids::Quirks::NONE,
+    // 1.21.11's tag slot display is the tag's bare name; the pinned release wraps it in a HolderSet.
+    quirks: super::ids::Quirks {
+        tag_slot_display_is_id: true,
+        ..super::ids::Quirks::NONE
+    },
     states: (OLD_STATES, PINNED_STATES),
     block_state: super::ids::Remap::Runs {
         up: BLOCK_STATE_UP,

@@ -812,7 +812,10 @@ mod tests {
         use super::*;
         let legacy = Tag::compound([
             ("Name", Tag::String("minecraft:oak_log".into())),
-            ("Properties", Tag::compound([("axis", Tag::String("x".into()))])),
+            (
+                "Properties",
+                Tag::compound([("axis", Tag::String("x".into()))]),
+            ),
         ]);
         let state = BlockState::from_nbt(&legacy).unwrap();
         assert_eq!(state.name, "minecraft:oak_log");
@@ -822,7 +825,10 @@ mod tests {
         assert!(modern.get("id").is_some());
         assert_eq!(BlockState::from_nbt(&modern).unwrap(), state);
         let air = BlockState::from_nbt(&Tag::String("minecraft:air".into())).unwrap();
-        assert_eq!(air.to_legacy_nbt(), Tag::compound([("Name", Tag::String("minecraft:air".into()))]));
+        assert_eq!(
+            air.to_legacy_nbt(),
+            Tag::compound([("Name", Tag::String("minecraft:air".into()))])
+        );
     }
     use super::*;
     fn saved(palette: &PalettedContainer) -> (usize, Option<usize>) {

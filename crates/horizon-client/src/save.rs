@@ -18,6 +18,11 @@ mod block_entity_order;
 mod far_regions;
 mod legacy_1211;
 mod respawn;
+mod storage;
+use storage::{
+    data_version, legacy_profile, read_saved_data, saved_data_path, write_dat_as, write_saved_data,
+};
+pub use storage::{dimension_dir, world_gen_settings};
 mod writes;
 use writes::{Outstanding, Writer};
 
@@ -61,13 +66,6 @@ use std::{
 use horizon_world::DATA_VERSION;
 
 pub const VERSION_NAME: &str = horizon_core::VANILLA_VERSION;
-
-fn data_version() -> i32 {
-    horizon_core::profile::GameProfile::selected().data_version()
-}
-fn legacy_profile() -> bool {
-    horizon_core::profile::GameProfile::selected() == horizon_core::profile::GameProfile::V1_21_11
-}
 
 #[cfg(test)]
 mod compression_bench;
@@ -149,21 +147,6 @@ fn compound_or_empty(tag: Option<Tag>) -> Tag {
     }
 }
 
-/// `dimensions/<namespace>/<path>` inside a world folder.
-pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
-    if legacy_profile() {
-        match dimension {
-            "minecraft:overworld" => return world.to_owned(),
-            "minecraft:the_nether" => return world.join("DIM-1"),
-            "minecraft:the_end" => return world.join("DIM1"),
-            _ => {}
-        }
-    }
-    let (namespace, path) = dimension
-        .split_once(':')
-        .unwrap_or(("minecraft", dimension));
-    world.join("dimensions").join(namespace).join(path)
-}
 /// `DirectoryLock`: `session.lock` holds "\u{2603}" (UTF-16BE) under an exclusive
 /// file lock for as long as the world is open, so two instances cannot share it.
 pub struct SessionLock(fs::File);
@@ -1983,7 +1966,14 @@ pub fn encode_proto(
         }
     }
     for (key, value) in [
-        ("Status", string(status.name())),
+        (
+            "Status",
+            string(if legacy_profile() && status == ChunkStatus::Terrain {
+                "minecraft:carvers"
+            } else {
+                status.name()
+            }),
+        ),
         ("isLightOn", Tag::Byte(0)),
         ("block_entities", Tag::List(proto.block_entities.clone())),
         ("entities", Tag::List(proto.entities.clone())),
@@ -2006,7 +1996,12 @@ pub fn decode_proto(
     tables: Option<&SaveTables>,
     layout: ColumnLayout,
 ) -> Option<SavedProto> {
-    let status = ChunkStatus::parse(&text(root.tag.get("Status"))?).ok()?;
+    let name = text(root.tag.get("Status"))?;
+    let status = if legacy_profile() && matches!(name.as_str(), "minecraft:carvers" | "carvers") {
+        ChunkStatus::Terrain
+    } else {
+        ChunkStatus::parse(&name).ok()?
+    };
     if !(ChunkStatus::Terrain..ChunkStatus::Full).contains(&status) {
         return None;
     }
@@ -3218,96 +3213,6 @@ fn sync_folder(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn write_dat_as(path: &Path, tag: Tag, durable: bool) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let bytes = nbt::write_named(
-        &NamedTag {
-            name: "".into(),
-            tag,
-        },
-        Limits::saved(),
-    )
-    .map_err(|e| e.to_string())?;
-    let compressed = Compression::Gzip.encode(&bytes)?;
-    let file = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("data.dat");
-    let temporary = path.with_file_name(format!("{file}_new"));
-    if durable {
-        write_synced(&temporary, &compressed)?;
-    } else {
-        fs::write(&temporary, compressed)?;
-    }
-    if path.exists() {
-        let old = match file.strip_suffix(".dat") {
-            Some(stem) => path.with_file_name(format!("{stem}.dat_old")),
-            None => path.with_file_name(format!("{file}_old")),
-        };
-        // Util.safeReplaceFile: no backup, no replacement.
-        fs::rename(path, old).map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    fs::rename(temporary, path)?;
-    if durable {
-        sync_folder(path)?;
-    }
-    Ok(())
-}
-/// `SavedDataStorage`: `{data: ..., DataVersion}` under `data/minecraft/`.
-fn saved_data_path(world: &Path, name: &str) -> PathBuf {
-    world
-        .join("data")
-        .join("minecraft")
-        .join(format!("{name}.dat"))
-}
-fn read_saved_data(world: &Path, name: &str) -> Option<Tag> {
-    read_dat(&saved_data_path(world, name))?
-        .get("data")
-        .cloned()
-}
-/// The world's generator settings: world_gen_settings.dat (26.3) or
-/// level.dat's Data.WorldGenSettings.
-pub fn world_gen_settings(world: &Path) -> Option<Tag> {
-    // A world still to be file-fixed has them in level.dat in an older shape: they are read as
-    // the fixes would leave them, so the questions on opening it are the same ones.
-    if legacy_profile() {
-        return read_dat(&world.join("level.dat"))?
-            .get("Data")?
-            .get("WorldGenSettings")
-            .cloned();
-    }
-    if let Ok(Some(settings)) = horizon_world::datafix::files::current_world_gen_settings(world) {
-        return Some(settings);
-    }
-    read_saved_data(world, "world_gen_settings").or_else(|| {
-        read_dat(&world.join("level.dat"))?
-            .get("Data")?
-            .get("WorldGenSettings")
-            .cloned()
-    })
-}
-fn write_saved_data(world: &Path, name: &str, data: Tag) -> Result<()> {
-    if legacy_profile() && name == "world_gen_settings" {
-        let mut root = read_dat(&world.join("level.dat"))
-            .unwrap_or_else(|| Tag::compound([("Data", Tag::Compound(Compound::new()))]));
-        let mut data = data;
-        if let Tag::Compound(map) = &mut data {
-            if let Some(value) = map.remove(&"generate_structures".into()) {
-                map.insert("generate_features".into(), value);
-            }
-        }
-        if let Some(level) = root.get_mut("Data") {
-            put(level, "WorldGenSettings", data);
-        }
-        return write_dat(&world.join("level.dat"), root);
-    }
-    write_dat(
-        &saved_data_path(world, name),
-        Tag::compound([("data", data), ("DataVersion", Tag::Int(data_version()))]),
-    )
-}
 pub use horizon_client_core::uuid::{uuid_from_text, uuid_text};
 /// A random (version 4) UUID as vanilla's four-int form.
 ///
@@ -5298,8 +5203,10 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
 /// `IOWorker.createOldDataForRegion`'s test of one record: saved before DataVersion 4997, or
 /// with `blending_data`.
 fn record_is_old(root: &NamedTag) -> bool {
+    // IOWorker.isOldChunk: 1.21.11's cutoff predates the 26.3 terrain change.
+    let cutoff = if legacy_profile() { 4295 } else { 4997 };
     let before_blending = match root.tag.get("DataVersion") {
-        Some(Tag::Int(version)) => *version < 4997,
+        Some(Tag::Int(version)) => *version < cutoff,
         _ => true,
     };
     before_blending || root.tag.get("blending_data").is_some()
