@@ -868,35 +868,85 @@ def state_collision_cells(models, assets, name, properties):
     return cells
 
 
-def _cell_extent(cells):
-    low = [16, 16, 16]
-    high = [-1, -1, -1]
-    for x in range(16):
-        for y in range(16):
-            for z in range(16):
-                if cells[x][y][z]:
-                    low = [min(low[0], x), min(low[1], y), min(low[2], z)]
-                    high = [max(high[0], x), max(high[1], y), max(high[2], z)]
-    return low, high
-
-
 def _bits(value):
     return struct.unpack(">q", struct.pack(">d", value))[0]
 
 
-def grid_shape(cells):
-    """A non-canonical mixed-grid shape for a 1/16 occupancy grid, trimmed to
-    the cells it fills (the loader rejects discrete bounds that disagree)."""
-    low, high = _cell_extent(cells)
-    sizes = [high[i] - low[i] + 1 for i in range(3)]
-    coords = [
-        [(low[i] + step) / 16.0 for step in range(sizes[i] + 1)] for i in range(3)
-    ]
+def _change_planes(cells, axis):
+    """The 1/16 planes along `axis` where the occupancy changes on some line."""
+    others = [a for a in range(3) if a != axis]
+    planes = {0, 16}
+    for a in range(16):
+        for b in range(16):
+            previous = None
+            for k in range(16):
+                index = [0, 0, 0]
+                index[axis] = k
+                index[others[0]] = a
+                index[others[1]] = b
+                current = cells[index[0]][index[1]][index[2]]
+                if previous is not None and current != previous:
+                    planes.add(k)
+                previous = current
+    return sorted(planes)
+
+
+def compressed_grid(cells):
+    """Collapse a 1/16 grid to the planes where its occupancy changes.
+
+    The geometry stays identical, but Y only holds the block's own step
+    planes (a slab is 0 and 0.5, not sixteen 1/16 steps).  Movement's step-up
+    search reads those planes as candidate heights, so a fine uniform grid
+    made it climb by a sliver, clip the slab and slide back."""
+    boundaries = [_change_planes(cells, axis) for axis in range(3)]
+    sizes = [len(boundaries[axis]) - 1 for axis in range(3)]
     occupied = []
-    for x in range(low[0], high[0] + 1):
-        for y in range(low[1], high[1] + 1):
-            for z in range(low[2], high[2] + 1):
-                occupied.append(1 if cells[x][y][z] else 0)
+    for x in range(sizes[0]):
+        for y in range(sizes[1]):
+            for z in range(sizes[2]):
+                indexes = [boundaries[0][x], boundaries[1][y], boundaries[2][z]]
+                occupied.append(1 if cells[indexes[0]][indexes[1]][indexes[2]] else 0)
+    # Trim empty intervals at both ends; discrete bounds must match occupancy.
+    extents = []
+    for axis in range(3):
+        other = [a for a in range(3) if a != axis]
+        filled = []
+        for step in range(sizes[axis]):
+            hit = False
+            for a in range(sizes[other[0]]):
+                for b in range(sizes[other[1]]):
+                    index = [0, 0, 0]
+                    index[axis] = step
+                    index[other[0]] = a
+                    index[other[1]] = b
+                    position = (
+                        index[0] * sizes[1] * sizes[2] + index[1] * sizes[2] + index[2]
+                    )
+                    if occupied[position]:
+                        hit = True
+                        break
+                if hit:
+                    break
+            filled.append(hit)
+        if not any(filled):
+            return None
+        low = filled.index(True)
+        high = len(filled) - 1 - filled[::-1].index(True)
+        extents.append((low, high))
+    coords = [
+        [value / 16.0 for value in boundaries[axis][extents[axis][0] : extents[axis][1] + 2]]
+        for axis in range(3)
+    ]
+    trimmed = []
+    for x in range(extents[0][0], extents[0][1] + 1):
+        for y in range(extents[1][0], extents[1][1] + 1):
+            for z in range(extents[2][0], extents[2][1] + 1):
+                trimmed.append(occupied[x * sizes[1] * sizes[2] + y * sizes[2] + z])
+    return coords, trimmed
+
+
+def grid_shape(coords, occupied):
+    sizes = [len(coords[axis]) - 1 for axis in range(3)]
     return (
         TAG_COMPOUND,
         [
@@ -933,28 +983,26 @@ def collision_shapes(states, full, kinds, models, assets, empty_shape, block_sha
         if kind in NO_COLLISION_TYPES or cells is None:
             cached.append(1 if cells is None and full[name] else 0)
             continue
-        low, high = _cell_extent(cells)
-        if high[0] < 0:
+        grid = compressed_grid(cells)
+        if grid is None:
             cached.append(0)
             continue
-        if all(cell for plane in cells for row in plane for cell in row):
+        coords, occupied = grid
+        if (
+            coords == [[0.0, 1.0], [0.0, 1.0], [0.0, 1.0]]
+            and all(occupied)
+        ):
             cached.append(1)
             continue
         key = (
-            tuple(low),
-            tuple(high),
-            bytes(
-                1 if cells[x][y][z] else 0
-                for x in range(low[0], high[0] + 1)
-                for y in range(low[1], high[1] + 1)
-                for z in range(low[2], high[2] + 1)
-            ),
+            tuple(_bits(v) for axis in coords for v in axis),
+            bytes(occupied),
         )
         index = keys.get(key)
         if index is None:
             index = len(shapes)
             keys[key] = index
-            shapes.append(grid_shape(cells))
+            shapes.append(grid_shape(coords, occupied))
         cached.append(index)
     return shapes, cached
 
