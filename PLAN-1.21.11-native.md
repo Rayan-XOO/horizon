@@ -957,3 +957,53 @@ jar 1.21.11 не компилировать: модели и язык берут
   STATUS_STACK_BUFFER_OVERRUN на lib при свободных ~7,5 ГБ commit — посреди
   сборки чужой `rustc` занял ~2 ГБ (свободно осталось 2 ГБ). Повторить, когда
   машина свободна.
+- Живая проверка нативного 774-входа этой ветки, порт 25568: сервер 1.21.11
+  (Zulu 25 в `.local\1.21.11-qa-25568`, offline, ops QAProbe; classpath из 39
+  jar libraries + versions/1.21.11/server-1.21.11.jar, поднят через
+  `Win32_Process Create`, `Done (0.617s)`, закрыт по PID) принял пробник
+  этой ветки: `logged_in:true registries:24 chunks:9 keep_alives:1
+  teleports:1 chats:7 acks:2 block_updates:16 steps:13 decode_errors:0`; в
+  логе `horizon-item-ok`, `horizon-component-ok` (dyed_color на сервере),
+  `horizon-click-ok`, `horizon-place-ok`, `horizon-break-ok`.
+- **«Mismatch in destroy block pos» объяснён — это не перевод, а нумерация в
+  самом пробнике.** Перечитал enum через `javap` по нетройскому jar 26.3:
+  26.3 нумерует действия `0=START, 1=CHANGE_DESTROY_DIRECTION, 2=ABORT,
+  3=STOP, 4=DROP_ALL, 5=DROP_ITEM, 6=RELEASE, 7=SWAP, 8=STAB`, а 1.21.11 —
+  классически `0=START, 1=ABORT, 2=STOP, …`. Перевод в `Native774::serverbound`
+  (`0→0, 1|8→отбросить, n→n-1`) корректен: 26.3 ABORT(2)→774 ABORT(1),
+  26.3 STOP(3)→774 STOP(2). А пробник в шаге break шлёт 26.3 action **2**,
+  считая его STOP (старая нумерация), — реально это ABORT. В creative START
+  ломает блок мгновенно и не пишет `destroyPos` (остаётся `BlockPos.ZERO`),
+  поэтому последующий ABORT по другой позиции логирует
+  `Mismatch in destroy block pos: is{0,0,0} is{…}` из `abortDestroyBlock`.
+  Harmless, но заметка lane-net: в `native_774_join.rs` шаг break должен слать
+  start(0) и **stop(3)**, чтобы действительно закрыть STOP-ветку; STOP в
+  creative никаких предупреждений не даёт (проверено по байткоду
+  `ServerPlayerGameMode`: `isDestroyingBlock` в creative не выставляется).
+  Тест `a_player_action_loses_the_destroy_direction_of_26_3` закрепляет
+  правильное соответствие, менять его не нужно.
+- Своя сборка клиента прошла: `cargo build -p horizon-client -j 1` — 3м19с
+  (5 предупреждений в `game/touch.rs`/`window_handler.rs`, не наши). Сборка
+  `horizon-client-lib --bin horizon-ctl` с тем же флагом упала машинно на
+  `horizon-client-render` (STATUS_STACK_BUFFER_OVERRUN при работе чужих
+  lane-сборок); для прогона использован ctl прошлой сборки этой копии —
+  контрольный протокол не менялся.
+- Регрессия 26.3 (этап 6) — пройдена на **своей сборке этой ветки** (после
+  слияний, коммит `1e301f6`-base), порт 25568:
+  - сервер 26.3 из `.local/vanilla-26.3-qa` (Zulu 25, `-cp` 39 jar +
+    `server-26.3.jar`, `Win32_Process Create`), `Done (0.731s)`, `*:25568`;
+  - клиент `target/debug/horizon-client.exe` (без `HORIZON_GAME_VERSION`),
+    свежие `HORIZON_HOME`/`game-dir` в `%TEMP%\opencode\qa-reg6`,
+    `--server 127.0.0.1:25568 --name HorizonQA --offscreen
+    --resources ...\horizon-client\26.3 --render-distance 6 --control`;
+  - сервер: `HorizonQA logged in … joined the game`; `horizon-ctl state` —
+    `screen playing`, overworld, survival, игрок (-16.5,66,7.5), тики идут;
+  - `horizon-ctl screenshot` 1280x720: лес — дубы, берёзы, трава, подкоренная
+    земля, HUD (сердца, еда, хотбар, подсказка управления), рука от первого
+    лица; соответствует `client26.png`. Пин и prepare 26.3 не тронуты.
+  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+    слушателя на 25568 не осталось, чужие процессы не тронуты.
+- Итог прогона: этап 6 подтверждён ещё раз на своей сборке; тесты кодеков
+  (496), carver-форм 1.21.11 (+5), регрессия 26.3 и ревью двух новых
+  коммитов — зелёные. Следующее: ревью этапа 4 (меш из моделей 1.21.11) по
+  мере появления коммитов main, финальный fmt при сведении в master.
