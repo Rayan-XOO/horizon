@@ -1565,6 +1565,27 @@ jar 1.21.11 не компилировать: модели и язык берут
   (`RUST_MIN_STACK=67108864`, `CARGO_INCREMENTAL=0`) — 3м34с, отладочные
   логи `SCAN`/`COLLIDE` из `motion.rs`/`block_collision_scan.rs` откатаны
   перед сборкой.
+- Тесты после слияний и правки: `cargo check -p horizon-client --lib` — ok
+  (2м06с, со `RUST_MIN_STACK`); `cargo test -p horizon-core --lib
+  --test-threads=1` — 164 passed, 4 ignored; `cargo test -p horizon-protocol
+  --lib` — 496 passed, 1 ignored; `python -m unittest
+  tests.test_gen_1211_tables` — 18/18.
+- `python tools/pr_ready.py --quick --base master`: scope 3 файла (+158/−7),
+  Cargo.lock не менялся; rustfmt/clippy/тесты крейтов — «нет Rust-правок»;
+  label `skip-release`. Красные, но не наши: **public tree** (в git лежат
+  `packaging/android/.../*.java` — скрипт запрещает Java в дереве; так на
+  базе) и **layers** (у `horizon-android`/`horizon-mod-sdk`/
+  `horizon-native-abi` нет записи в `tools/layers.json`; так на базе);
+  **Python tests** 980 run, 6 failures + 6 errors — на этой машине нет
+  MSVC `link.exe` (launcher fixture), а часть скриптов ждёт `/bin/bash`
+  (под Windows путь превращается в `C:Users...`). Наш тест генератора в
+  этом прогоне зелёный.
+- Итог прогона 11: пункт 8 закрыт в окне — плита (падение/проход, факты
+  пер-состояние) и забор/стена/калитка (1.5, не залезть), панель как в
+  ваниле (1.0). Этап 6 (26.3) зелёный в окне. `ВСЁ ГОТОВО` не ставить:
+  пункты 1–7 и 9 этапа 7 — за main/net (у main незакоммиченный рендер
+  кроватей, у net — creative/native), скриншоты этих пунктов делает qa
+  после их коммитов.
 
 
 ## Этап 7 — играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
