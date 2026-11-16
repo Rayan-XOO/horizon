@@ -28,6 +28,32 @@ fn a_mods_tint_source_is_untinted_and_an_unknown_vanilla_one_fails() {
         TintSource::Constant(-1)
     );
     assert!(tint(r#"{"type":"minecraft:nonsense"}"#).is_err());
+    assert!(matches!(
+        tint(r#"{"type":"minecraft:map_color","default":4603950}"#).unwrap(),
+        TintSource::MapColor(_)
+    ));
+}
+
+#[test]
+fn a_1_21_11_bed_draws_its_head_and_foot_block_models() {
+    let item = ClientItem::from_json(
+        r#"{"model":{"type":"minecraft:special","base":"minecraft:item/red_bed",
+        "model":{"type":"minecraft:bed","texture":"minecraft:red"}}}"#,
+    )
+    .unwrap();
+    let ItemModelNode::Composite { models, .. } = &item.model else {
+        panic!("a bed is not a composite: {:?}", item.model);
+    };
+    assert_eq!(models.len(), 2);
+    let ItemModelNode::Model(head) = &models[0] else {
+        panic!("no head");
+    };
+    assert_eq!(head.model, "minecraft:block/red_bed_head");
+    let ItemModelNode::Model(foot) = &models[1] else {
+        panic!("no foot");
+    };
+    assert_eq!(foot.model, "minecraft:block/red_bed_foot");
+    assert!(foot.transformation.is_some());
 }
 
 #[test]

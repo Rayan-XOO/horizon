@@ -324,6 +324,7 @@ pub(super) fn extents(renderer: &ItemRenderer, model: &SpecialModel) -> Vec<Vec3
     };
     match &model.kind {
         SpecialKind::Bell => add("bell", &none),
+        SpecialKind::Bed { .. } => {}
         SpecialKind::Banner { .. } => {
             // `BannerRenderer.getExtents`: the standing models only.
             add("standing_banner", &none);
@@ -491,6 +492,7 @@ pub(super) fn submit(
     };
     match &model.kind {
         SpecialKind::Bell => part("bell", &none, "entity/bell/bell_body", white, Foil::None),
+        SpecialKind::Bed { .. } => {}
         SpecialKind::Book {
             open_angle,
             page1,

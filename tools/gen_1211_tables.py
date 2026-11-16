@@ -159,6 +159,40 @@ NON_FULL_TYPES = {
     "minecraft:lightning_rod",
 }
 
+# non-full definition types that vanilla gives a random `OffsetType` (plants
+# and the like). Structural non-full shapes (slabs, stairs, fences, walls,
+# doors, ...) must not move: a random offset on them tears gaps into them and
+# into the blocks around them. `minecraft:grass` is GrassBlock's type and is
+# left out for the same reason (`PLANT_TYPES` also holds it via
+# `NON_FULL_TYPES`).
+OFFSET_TYPES = {
+    "minecraft:flower",
+    "minecraft:tall_flower",
+    "minecraft:flower_bed",
+    "minecraft:sapling",
+    "minecraft:tall_grass",
+    "minecraft:double_plant",
+    "minecraft:mushroom",
+    "minecraft:fungus",
+    "minecraft:roots",
+    "minecraft:nether_sprouts",
+    "minecraft:coral_plant",
+    "minecraft:coral_fan",
+    "minecraft:base_coral_plant",
+    "minecraft:base_coral_fan",
+    "minecraft:sea_pickle",
+    "minecraft:mangrove_propagule",
+    "minecraft:azalea",
+    "minecraft:bush",
+    "minecraft:cactus_flower",
+    "minecraft:eyeblossom",
+    "minecraft:short_dry_grass",
+    "minecraft:tall_dry_grass",
+    "minecraft:dry_vegetation",
+    "minecraft:firefly_bush",
+    "minecraft:waterlily",
+}
+
 # definition type -> Horizon's recognised Java class (`level::classes`)
 TYPE_CLASSES = {
     "minecraft:air": ["AirBlock", "Block"],
@@ -1084,6 +1118,10 @@ def main():
     for state_id, (name, properties) in enumerate(states):
         kind = kinds[name]
         is_full = full[name]
+        # `minecraft:grass` is both GrassBlock's type and the plant family's
+        # name in `NON_FULL_TYPES`: a full cube is never a plant, whatever its
+        # type says.
+        plant = kind in PLANT_TYPES and not is_full
         invisible = kind in INVISIBLE_TYPES and kind != "minecraft:light"
         air = kind == "minecraft:air"
         liquid = kind == "minecraft:liquid"
@@ -1103,16 +1141,16 @@ def main():
                 "shape_occlusion": is_full,
                 "can_occlude": is_full,
                 "solid_render": is_full,
-                "hardness": HARDNESS.get(name, 0.0 if kind in PLANT_TYPES else 0.6),
+                "hardness": HARDNESS.get(name, 0.0 if plant else 0.6),
                 "requires_tool": False,
-                "replaceable": kind in PLANT_TYPES or air or liquid,
-                "random_ticks": leaves or kind in PLANT_TYPES,
+                "replaceable": plant or air or liquid,
+                "random_ticks": leaves or plant,
                 "block_entity": False,
                 "render_shape": "INVISIBLE" if invisible else "MODEL",
                 "liquid": liquid,
                 "ignited_by_lava": False,
                 "push": "NORMAL",
-                "offset": kind in PLANT_TYPES,
+                "offset": kind in OFFSET_TYPES and not is_full,
                 "full_collision": is_full,
                 "friction": FRICTION.get(name, 0.6),
                 "explosion_resistance": 0.0,
@@ -1468,7 +1506,7 @@ def main():
         value = 0
         if full[name]:
             value |= 16
-        if kind in PLANT_TYPES or kind in ("minecraft:air", "minecraft:liquid"):
+        if (kind in PLANT_TYPES and not full[name]) or kind in ("minecraft:air", "minecraft:liquid"):
             value |= 4
         if kind == "minecraft:liquid":
             value |= 8

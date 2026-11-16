@@ -8,7 +8,7 @@ impl Game<'_> {
     /// other players' (`renderBlockDestroyAnimation`: within 32 blocks of the camera, the
     /// furthest progress on each block).
     pub(super) fn cracks(&self, camera: glam::DVec3) -> Vec<([i32; 3], [f32; 2])> {
-        let names = crack_stage_names(self.settings.improved_transparency);
+        let names = crack_stage_names(&self.gui.atlas.sprites, self.settings.improved_transparency);
         let mut stages: Vec<([i32; 3], u32)> = Vec::new();
         let mut add = |pos: [i32; 3], stage: u32| match stages.iter_mut().find(|c| c.0 == pos) {
             Some(c) => c.1 = c.1.max(stage),
@@ -572,9 +572,13 @@ const DESTROY_STAGES_OIT: [&str; 10] = [
     "block/destroy_oit_stage_9",
 ];
 
-/// The crack sprites drawn: with improved transparency vanilla's own OIT set.
-fn crack_stage_names(improved_transparency: bool) -> &'static [&'static str; 10] {
-    if improved_transparency {
+/// The crack sprites drawn: with improved transparency vanilla's own OIT set,
+/// when the pack has it (a 1.21.11 profile has only the plain set).
+fn crack_stage_names(
+    sprites: &std::collections::HashMap<String, horizon_client::hud::Rect>,
+    improved_transparency: bool,
+) -> &'static [&'static str; 10] {
+    if improved_transparency && sprites.contains_key(DESTROY_STAGES_OIT[0]) {
         &DESTROY_STAGES_OIT
     } else {
         &DESTROY_STAGES
@@ -589,7 +593,7 @@ pub(super) fn crumbling_sprite(
     improved_transparency: bool,
 ) -> [f32; 4] {
     sprites
-        .get(crack_stage_names(improved_transparency)[0])
+        .get(crack_stage_names(sprites, improved_transparency)[0])
         .map_or([0.0; 4], |r| [r.u0, r.v0, r.u1 - r.u0, r.v1 - r.v0])
 }
 
@@ -622,6 +626,28 @@ mod crumbling_sprite_tests {
         assert_eq!(
             crumbling_sprite(&sprites, true),
             [0.5, 0.0, 16.0 / 1024.0, 16.0 / 1024.0]
+        );
+    }
+
+    #[test]
+    fn a_pack_without_the_oit_set_cracks_with_the_plain_one() {
+        // A 1.21.11 profile has only `destroy_stage_*`, so improved
+        // transparency asks for the plain set instead of the missing texture.
+        let sprites = std::collections::HashMap::from([(
+            "block/destroy_stage_0".to_owned(),
+            horizon_client::hud::Rect {
+                u0: 0.0,
+                v0: 0.0,
+                u1: 16.0 / 1024.0,
+                v1: 16.0 / 1024.0,
+                w: 16,
+                h: 16,
+            },
+        )]);
+        assert_eq!(crack_stage_names(&sprites, true), &DESTROY_STAGES);
+        assert_eq!(
+            crumbling_sprite(&sprites, true),
+            [0.0, 0.0, 16.0 / 1024.0, 16.0 / 1024.0]
         );
     }
 }
