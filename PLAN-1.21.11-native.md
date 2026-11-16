@@ -184,13 +184,19 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Второй прогон: слиты master `1bccb83` (кодек 774 — `v1_21_11/native.rs`,
   `connection.rs`, `net.rs`) и lane-net `d545466` (правка serverbound и теста
   секции). `cargo check -p horizon-client` проходит; конфликтов не было.
+- Третий прогон: слит master `ebeab0d` (вывод `model-states.json` из реестра,
+  каталог моделей, свет из фактов). После слияния проходят
+  `cargo check -p horizon-client`, `cargo check -p horizon-client-render`.
+  Запрошенный main тест
+  `models::catalog::tests::a_missing_model_state_document_is_read_back_from_the_registry`
+  прогнан и проходит, как и `assets::tests::resources_of_another_data_version_are_rejected`.
 - Тесты 1.21.11, добавлено в lane-qa:
   - `assets::tests::resources_of_another_data_version_are_rejected` — манифест
     с `data_version` 4671 не проходит загрузчик профиля 26.3.
   - `registry_counts` — непрерывные protocol_id и отказ при дыре/отсутствующем
     реестре; `load_reports` — сумма состояний и сверка числа предметов с
     `registries.json`. Данные синтетические, `.local` не нужен.
-  - `cargo test -p horizon-protocol --lib`: 487 passed (включая native.rs).
+  - `cargo test -p horizon-protocol --lib`: 488 passed (включая native.rs).
   - `cargo test -p horizon-core --lib`: 162 passed.
   - `worldgen::generator::tests` — 20 passed при `--test-threads=1`; при
     параллельном запуске часть тестов падала не по логике, а по нехватке
@@ -205,9 +211,12 @@ jar 1.21.11 не компилировать: модели и язык берут
   коммит до вендорного патча): своя сборка `naga` в этой копии падает по
   памяти, пока на машине одновременно компилируют другие ветки.
 - Упор: `cargo build -p horizon-client` (dev и fast) упирается в
-  `rustc-LLVM ERROR: out of memory` на `naga` — свободной фиксации памяти
-  ~3,6 ГБ при 31,7 ГБ без страничного файла. Обход для прогона: готовая
-  сборка общей базы; после освобождения памяти повторить свою сборку.
+  `rustc-LLVM ERROR: out of memory` — на `naga`, а после освобождения памяти
+  на `horizon-world`; свободной фиксации ~4,7 ГБ при 31,7 ГБ без страничного
+  файла. Обход для прогона: готовая сборка общей базы; после освобождения
+  памяти повторить свою сборку. `CARGO_PROFILE_TEST_DEBUG=0` позволяет
+  слинковать тестовый бинарник `horizon-client-render` (так и прогнан тест
+  каталога моделей).
 - Ревью коммита `5234547` (native 774):
   - `connection::tests::native_774_spans_login_configuration_and_play` —
     новый сквозной тест `Connection::native_774`: handshake 774, login
