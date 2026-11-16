@@ -340,6 +340,89 @@ jar 1.21.11 не компилировать: модели и язык берут
   (правки main выше сохранены); `cargo check -p horizon-world -p
   horizon-protocol --lib --tests --examples -j 1` — зелёный.
 
+- Прогон 6 (этап 7, пункты 1–4). Слияния: `lane-net` (`7c542af`) и `lane-qa`
+  (`24801f8`) влиты в master fast-forward'ом, конфликтов нет (lane-qa уже
+  содержал lane-net); в плане осталась версия lane-qa.
+- Окно 1.21.11 на сервере 25566 (Java 21, offline, creative, `.local/vanilla-1.21.11`,
+  `HORIZON_GAME_VERSION=1.21.11`, `--resources .local/horizon-client/1.21.11`,
+  dev-сборка `--no-default-features`, `-j 1`, `debug=0`) грузит ресурсы и входит.
+- **Пункт 2 (дыры в рельефе) — причина найдена и исправлена.** `gen_1211_tables.py`
+  брал `PLANT_TYPES = NON_FULL_TYPES`, поэтому случайный `OffsetType` получали все
+  неполные типы: `minecraft:grass` — это тип GrassBlock, а ещё `slab`, `stair`,
+  `wall`, `fence`, `door`, `rail`, даже `air` (20813 состояний). Блоки сдвигались
+  до ±0.25 по X/Z, и между ними оставались щели до неба (на плоской площадке
+  травы видны полосы, на камне/земле их нет — у тех offset false).
+  - В скрипт добавлен `OFFSET_TYPES` — только настоящие растения с offset
+    (flower, tall_flower, flower_bed, sapling, tall_grass, double_plant, mushroom,
+    fungus, roots, nether_sprouts, coral*, sea_pickle, mangrove_propagule, azalea,
+    bush, cactus_flower, eyeblossom, dry_grass, dry_vegetation, firefly_bush,
+    waterlily), и `offset = kind in OFFSET_TYPES and not is_full`.
+  - `plant = kind in PLANT_TYPES and not is_full` теперь задаёт `replaceable`,
+    `random_ticks`, default hardness и survival-флаг: полный куб (grass_block)
+    больше не «растение».
+  - После регенерации: grass_block offset=false, стены/ступени/air false,
+    короткая трава/саженец/цветок true. Окно на плоской площадке травы: щелей нет
+    (`%TEMP%\opencode\main-s7c\grass_fixed4.png`); камень и земля сплошные.
+- **Внимание по `.local` (для всех веток):** таблицы `.local/horizon-client/1.21.11`
+  общие. Пока шёл прогон, другая ветка перегенерировала `gameplay-facts.json`
+  (18:31) **старым** скриптом, вернув offset=true, и щели вернулись до регенерации
+  моим скриптом. После слияния этапа каждый, кто строит 1.21.11, должен прогнать
+  `python tools/gen_1211_tables.py --reports .local/1.21.11-datagen/server-reports/reports --root .local/horizon-client/1.21.11`
+  (и не запускать старую версию из другой ветки). `horizon-data.bin`, если есть,
+  удалять: игра собирает его из JSON.
+- **Пункт 3 (блоки без текстур).** В логе были одни и те же «missing texture»:
+  `block/destroy_oit_stage_*` (набор 26.3 для improved transparency; у 1.21.11
+  только `destroy_stage_*`) и не грузились определения предметов `*_bed`
+  (`unknown special model type`) и `filled_map` (`unknown item tint source`).
+  - `assets.rs` вставляет OIT-стадии через `try_insert` (нет текстуры — нет
+    missing-texture), `crack_stage_names`/`crumbling_sprite` берут OIT только если
+    атлас его содержит, иначе обычные `destroy_stage_*`.
+  - 1.21.11 `minecraft:special`/`minecraft:bed` — это 3D-модель с пустым
+    display-шаблоном в `base`; декодер теперь собирает композит из block-моделей
+    `<цвет>_bed_head`/`_foot` (как 26.3 `items/<цвет>_bed.json`), поэтому кровать
+    рисуется и в инвентаре.
+  - Добавлен tint `minecraft:map_color` (берётся `default`), `filled_map`
+    грузится и рисуется (проверено в хотбаре).
+  - Новых предупреждений о текстурах/определениях в окне нет; атлас 1112 слоёв
+    (1122 − 10 OIT-стадий).
+- **Пункт 4 (меню паузы).** 1.21.11 не содержит ни `options.worldOptions.button`,
+  ни спрайтов `gui/sprites/pause_menu/*` и `friends/friends`.
+  - Кнопка «World Options...» теперь берёт Horizon-ключ
+    `horizon.pause.world_options` (добавлен в `assets/horizon/lang/en_us.json`),
+    сырой ключ больше не показывается (на 26.3 текст тот же).
+  - Ряд из четырёх иконок рисуется только если атлас содержит
+    `gui/sprites/pause_menu/bug`; на 1.21.11 его нет, поэтому пустых кнопок нет
+    (мышь, Tab/стрелки и фокус контроллера их тоже не видят).
+  - Проверка в окне: меню паузы — «Back to Game / Advancements / Statistics /
+    Options… / World Options… / Disconnect», без пустых иконок.
+- **Пункт 1 (окраска биомов) — проверено, что работает.** На площадке в plains
+  трава зелёная `#91BD59` (colormap 1.21.11), в savanna — оливковая `#BFB755`;
+  листва — foliage-colormap (`#77AB2F` для plains). Серых/бесцветных поверхностей
+  в окне нет; прежние «серые» пятна были теми же щелями от offset. Скриншоты:
+  `%TEMP%\opencode\main-s7c\grass_fixed4.png`, `...\bed_icon.png`.
+- Файлы: `tools/gen_1211_tables.py`, `crates/horizon-client-render/src/assets.rs`,
+  `crates/horizon-client/src/game/frame_geometry.rs`,
+  `crates/horizon-client/src/game/screens.rs`,
+  `crates/horizon-client/assets/horizon/lang/en_us.json`,
+  `crates/horizon-assets/src/item_model.rs`, `.../item_model/special.rs`,
+  `.../item_model/tests.rs`, `crates/horizon-client/src/item_render/special.rs`.
+  Коммит `4ae214c`.
+- Сборка: `horizon-assets`/`horizon-client-render` check — зелёные; полный
+  `cargo build -p horizon-client --no-default-features --bin horizon-client -j 1`
+  (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_INCREMENTAL=0`, `RUSTFLAGS=-C debuginfo=0`)
+  собрался за 15м и проверен в окне. Повторная сборка после добавления композита
+  кровати не линкуется: у машины нет страничного файла, свободный коммит падал до
+  2.7 ГБ, пока другие lane держали ~29 ГБ (`Allocation failed`).
+  `cargo check -p horizon-assets --lib` для этого изменения — зелёный; прогон
+  клиента со старым exe не видит обновлённого композита кровати (пустой слот,
+  не missing texture).
+- **Пункт 9 (TNT, производительность) — упор в машину.** Нужен
+  `cargo build --release` и замер массовых взрывов; при свободном коммите 2–3 ГБ
+  release-сборка (тяжелее dev) невозможна, а чужие сборки/серверы держат память.
+  Обход: как освободится машина — release-сборка, сцена с N TNT
+  (прайминг/физика/частицы/пересборка чанков), `horizon-ctl bench`/`stats`; цель —
+  как 26.3. Код взрывов пока не менял, чтобы не гадать без замера.
+
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
