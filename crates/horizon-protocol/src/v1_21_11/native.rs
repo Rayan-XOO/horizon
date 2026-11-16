@@ -229,11 +229,29 @@ impl Native774 {
             }
             (State::Play, cb::UPDATE_ADVANCEMENTS) => advancements_to_client(payload)?,
             (State::Play, cb::ANIMATE) => animate_to_client(payload)?,
-            // 1.21.11 groups each recipe by its type and lists the stonecutter's separably; the
-            // pinned release sends one map from recipe type to display.
-            (State::Play, cb::UPDATE_RECIPES) => update_recipes_to_client(payload)?,
-            (State::Play, cb::RECIPE_BOOK_ADD) => recipe_book_add_to_client(payload)?,
+            // Item stacks carry the pinned ids: the 1.21.11 client gets its own back.
+            (State::Play, id @ (cb::CONTAINER_SET_CONTENT
+            | cb::CONTAINER_SET_SLOT
+            | cb::SET_EQUIPMENT
+            | cb::MERCHANT_OFFERS)) => self.content_to_server(id, payload)?,
             _ => payload.to_vec(),
+        };
+        Ok(body)
+    }
+
+    /// A pinned packet whose item stacks are the pinned ones, written with the client's ids.
+    fn content_to_server(&self, id: i32, payload: &[u8]) -> Result<Vec<u8>> {
+        let packet = {
+            let _pinned = crate::adapter::ids::pinned();
+            play::Clientbound::decode(id, payload)?
+        };
+        let body = {
+            let _down =
+                crate::adapter::ids::renumbering(VERSION.ids().unwrap(), crate::adapter::ids::Way::Down);
+            let encoded = packet.encode();
+            let mut r = Reader::new(&encoded);
+            r.varint()?;
+            r.rest().to_vec()
         };
         Ok(body)
     }
@@ -1304,106 +1322,6 @@ fn animate_to_client(payload: &[u8]) -> Result<Vec<u8>> {
     Ok(w.data)
 }
 
-/// 1.21.11's `update_recipes` in the pinned release's layout, which is the same: the property sets
-/// name the items that start a recipe, then the stonecutter lists each recipe's input and result.
-/// Only the item ids move, from 1.21.11's table to the pinned one. The `update_recipes` the pinned
-/// writer sends on a LAN host is laid out the same way (`lan::recipes::update_recipes`).
-fn update_recipes_to_client(payload: &[u8]) -> Result<Vec<u8>> {
-    use crate::packets::recipes::SlotDisplay;
-    // Property set: its name, then the item ids starting a recipe of its type.
-    struct Set {
-        name: String,
-        items: Vec<i32>,
-    }
-    // One stonecutter recipe: the input (a tag's name, or the input items) and the result display.
-    struct Cut {
-        tag: Option<String>,
-        items: Vec<i32>,
-        result: SlotDisplay,
-    }
-    let (sets, cuts) = {
-        let _up =
-            crate::adapter::ids::renumbering(VERSION.ids().unwrap(), crate::adapter::ids::Way::Up);
-        let mut r = Reader::new(payload);
-        let n = r.count(r.remaining())?;
-        let mut sets = Vec::with_capacity(n.min(64));
-        for _ in 0..n {
-            let name = r.string(32767)?;
-            let k = r.count(r.remaining())?;
-            let items = (0..k)
-                .map(|_| r.varint().map(crate::adapter::ids::item))
-                .collect::<Result<Vec<_>>>()?;
-            sets.push(Set { name, items });
-        }
-        let n = r.count(r.remaining())?;
-        let mut cuts = Vec::with_capacity(n.min(4096));
-        for _ in 0..n {
-            // The input: a tag's name, or the input items counted one past their number. The codec
-            // keeps it as a `HolderSet` when the server sends one past the number.
-            let head = r.varint()?;
-            let (tag, items) = if head == 0 {
-                (Some(r.string(32767)?), Vec::new())
-            } else {
-                let items = (1..head)
-                    .map(|_| r.varint().map(crate::adapter::ids::item))
-                    .collect::<Result<Vec<_>>>()?;
-                (None, items)
-            };
-            let result = SlotDisplay::read(&mut r)?;
-            cuts.push(Cut { tag, items, result });
-        }
-        (sets, cuts)
-    };
-    // The client reads the output with its own layout and quirks.
-    let mut w = Writer::new();
-    {
-        let _pinned = crate::adapter::ids::pinned();
-        w.varint(sets.len() as i32);
-        for set in &sets {
-            w.string(&set.name);
-            w.varint(set.items.len() as i32);
-            for &id in &set.items {
-                w.varint(id);
-            }
-        }
-        w.varint(cuts.len() as i32);
-        for cut in &cuts {
-            match &cut.tag {
-                Some(tag) => {
-                    w.varint(0);
-                    w.string(tag);
-                }
-                None => {
-                    w.varint(cut.items.len() as i32 + 1);
-                    for &id in &cut.items {
-                        w.varint(id);
-                    }
-                }
-            }
-            cut.result.write(&mut w);
-        }
-    }
-    Ok(w.data)
-}
-
-/// 1.21.11's `recipe_book_add` in the pinned release's layout, which is the same entry for entry:
-/// the recipe's id, its display, its group and category, its requirements and its flags. The display
-/// and requirements carry item and slot display ids that move from 1.21.11's tables to the pinned
-/// ones; the group and category ids are the same in both.
-fn recipe_book_add_to_client(payload: &[u8]) -> Result<Vec<u8>> {
-    let packet = {
-        let _up = crate::adapter::ids::renumbering(VERSION.ids().unwrap(), crate::adapter::ids::Way::Up);
-        crate::packets::recipes::RecipeBookAdd::read(&mut Reader::new(payload))?
-    };
-    // The client reads the output with its own layout: pinned ids, and the pinned quirks (a tag slot
-    // display wrapped in its HolderSet, which 1.21.11 wrote as the bare name).
-    let mut w = Writer::new();
-    {
-        let _pinned = crate::adapter::ids::pinned();
-        crate::packets::recipes::RecipeBookAdd::write(&packet, &mut w);
-    }
-    Ok(w.data)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1446,133 +1364,12 @@ mod tests {
         assert_eq!(n.reading(), State::Configuration);
     }
 
-    /// 1.21.11's `update_recipes` is laid out as the pinned release's own: the property sets name
-    /// the items that start a recipe, then the stonecutter lists each recipe's input and result.
-    /// Only the item ids are 1.21.11's and move to the pinned table.
+    /// 1.21.11 writes a tag slot display as the tag's bare name; with its quirk set, the client's
+    /// own reader parses the recipe book's packets as sent, without translating them.
     #[test]
-    fn a_served_recipe_list_moves_the_item_ids_to_the_pinned_table() {
-        use crate::adapter::ids;
-        let item_up = |id: i32| {
-            let _up = ids::renumbering(VERSION.ids().unwrap(), ids::Way::Up);
-            ids::item(id)
-        };
-        // One property set naming item 5, then one stonecutter recipe inputting item 6 for item 300.
-        use crate::packets::recipes::SlotDisplay;
-        let mut w = Writer::new();
-        w.varint(1);
-        w.string("minecraft:smithing_addition");
-        w.varint(1);
-        w.varint(5);
-        w.varint(1);
-        w.varint(2); // one input item, counted one past
-        w.varint(6);
-        // The result as 1.21.11 sends it: its item_stack display type (3 in its own table), the item
-        // and the count, then no components added or removed.
-        w.varint(3);
-        w.varint(300);
-        w.varint(1);
-        w.varint(0);
-        w.varint(0);
-
-        let out = update_recipes_to_client(&w.data).unwrap();
-        let mut r = Reader::new(&out);
-        assert_eq!(r.varint().unwrap(), 1);
-        assert_eq!(r.string(32767).unwrap(), "minecraft:smithing_addition");
-        assert_eq!(r.varint().unwrap(), 1);
-        assert_eq!(r.varint().unwrap(), item_up(5));
-        assert_eq!(r.varint().unwrap(), 1);
-        assert_eq!(r.varint().unwrap(), 2);
-        assert_eq!(r.varint().unwrap(), item_up(6));
-        let _pinned = crate::adapter::ids::pinned();
-        let display = SlotDisplay::read(&mut r).unwrap();
-        assert_eq!(
-            display,
-            SlotDisplay::ItemStack(crate::item::Stack::new(item_up(300), 1))
-        );
-        assert_eq!(r.remaining(), 0);
-    }
-
-    /// 1.21.11's `recipe_book_add` has the pinned release's entry layout field for field; its
-    /// display's item ids move from 1.21.11's table to the pinned one, its group and category stay.
-    #[test]
-    fn a_served_book_entry_moves_the_display_items_to_the_pinned_table() {
-        use crate::adapter::ids;
-        let item_up = |id: i32| {
-            let _up = ids::renumbering(VERSION.ids().unwrap(), ids::Way::Up);
-            ids::item(id)
-        };
-        use crate::packets::recipes::{RecipeBookAdd, RecipeBookEntry, RecipeDisplay, SlotDisplay};
-        // The pinned entry: recipe 7, a shapeless [item 4] -> item 300, category 3, no requirements,
-        // no flags.
-        let pinned = RecipeBookAdd {
-            entries: vec![RecipeBookEntry {
-                id: 7,
-                display: RecipeDisplay::Shapeless {
-                    ingredients: vec![SlotDisplay::Item(4)],
-                    result: SlotDisplay::Item(300),
-                    station: SlotDisplay::Item(0),
-                },
-                group: 0,
-                category: 3,
-                requirements: None,
-                flags: 0,
-            }],
-            replace: false,
-        };
-        // The bytes 1.21.11 would send: one entry, recipe 7, a shapeless recipe whose ingredient,
-        // result and station are `item` slot displays (2 in 1.21.11's table) naming 1.21.11's items
-        // (item 4 and 300 above are the pinned ids, which the down direction turns into its own).
-        let down = |id: i32| {
-            let _down = ids::renumbering(VERSION.ids().unwrap(), ids::Way::Down);
-            ids::item(id)
-        };
-        let mut w = Writer::new();
-        w.varint(1);
-        w.varint(7);
-        w.varint(0); // shapeless
-        w.varint(1); // one ingredient
-        w.varint(2); // item slot display, 1.21.11's number
-        w.varint(down(4));
-        w.varint(2); // result: an item slot display
-        w.varint(down(300));
-        w.varint(2); // station: an item slot display
-        w.varint(down(0));
-        w.varint(0); // no group
-        w.varint(3); // category
-        w.bool(false); // no requirements
-        w.i8(0); // no flags
-        w.bool(false); // does not replace
-        let sent = w.data;
-        let out = recipe_book_add_to_client(&sent).unwrap();
-        // The client reads the output with its own (pinned) tables.
-        let _pinned = ids::pinned();
-        let packet = RecipeBookAdd::read(&mut Reader::new(&out)).unwrap();
-        assert_eq!(packet, pinned);
-    }
-
-    /// 1.21.11 writes a tag slot display as the tag's bare name; the pinned release wraps it in a
-    /// HolderSet, and the client reads the output that way.
-    #[test]
-    fn a_served_tag_display_gets_its_holder_set_back() {
-        use crate::packets::recipes::{RecipeBookAdd, RecipeBookEntry, RecipeDisplay, SlotDisplay};
-        let pinned = RecipeBookAdd {
-            entries: vec![RecipeBookEntry {
-                id: 7,
-                display: RecipeDisplay::Shapeless {
-                    ingredients: vec![SlotDisplay::Tag(crate::packets::recipes::HolderSet::Tag(
-                        "minecraft:planks".into(),
-                    ))],
-                    result: SlotDisplay::Empty,
-                    station: SlotDisplay::Empty,
-                },
-                group: 0,
-                category: 0,
-                requirements: None,
-                flags: 0,
-            }],
-            replace: false,
-        };
-        // 1.21.11's bytes: the ingredient is the tag slot display (type 4) as its bare name.
+    fn a_tag_slot_display_reads_as_its_bare_name() {
+        use crate::packets::recipes::{RecipeBookAdd, SlotDisplay};
+        // One shapeless entry whose ingredient is the tag slot display (type 4) as its bare name.
         let mut w = Writer::new();
         w.varint(1);
         w.varint(7);
@@ -1587,10 +1384,53 @@ mod tests {
         w.bool(false); // no requirements
         w.i8(0); // no flags
         w.bool(false); // does not replace
-        let out = recipe_book_add_to_client(&w.data).unwrap();
-        let _pinned = crate::adapter::ids::pinned();
-        let packet = RecipeBookAdd::read(&mut Reader::new(&out)).unwrap();
-        assert_eq!(packet, pinned);
+        // The client reads the payload as the server sent it, in the version's own numbers.
+        let _native = crate::adapter::ids::renumbering(
+            VERSION.ids().unwrap(),
+            crate::adapter::ids::Way::Native,
+        );
+        let packet = RecipeBookAdd::read(&mut Reader::new(&w.data)).unwrap();
+        assert_eq!(
+            packet.entries[0].display,
+            crate::packets::recipes::RecipeDisplay::Shapeless {
+                ingredients: vec![SlotDisplay::Tag(crate::packets::recipes::HolderSet::Tag(
+                    "minecraft:planks".into()
+                ))],
+                result: SlotDisplay::Empty,
+                station: SlotDisplay::Empty,
+            }
+        );
+    }
+
+    /// A container packet's item ids are 1.21.11's, and the client reads them as they are.
+    #[test]
+    fn a_container_set_content_keeps_the_1_21_11_item_ids() {
+        use crate::packets::play::ContainerSetContent;
+        let mut w = Writer::new();
+        w.varint(0); // container
+        w.varint(1); // state
+        w.varint(2); // two slots
+        // A slot: the count, the item, then its component patch (no added, no removed).
+        w.varint(1);
+        w.varint(300); // 1.21.11's item id
+        w.varint(0); // no components added
+        w.varint(0); // nor removed
+        w.varint(0); // slot 1 empty
+        w.varint(0); // cursor empty
+        let n = Native774::new();
+        n.set_reading(State::Play);
+        let (id, body) = n
+            .clientbound(ids::play::clientbound::CONTAINER_SET_CONTENT, &w.data)
+            .unwrap()
+            .unwrap();
+        assert_eq!(id, ids::play::clientbound::CONTAINER_SET_CONTENT);
+        assert_eq!(body, w.data, "a content packet passes through unchanged");
+        let _native = crate::adapter::ids::renumbering(
+            VERSION.ids().unwrap(),
+            crate::adapter::ids::Way::Native,
+        );
+        let packet = ContainerSetContent::read(&mut Reader::new(&body)).unwrap();
+        assert_eq!(packet.items[0].as_ref().unwrap().item, 300);
     }
 
     #[test]

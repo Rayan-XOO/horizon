@@ -987,29 +987,38 @@ esources loaded in 2.2s; 29671
   битым от master (UTF-8 файл записан в UTF-16: содержимое с NUL, поиск
   кириллицы не находит «Этап»), но прогресс этой ветки цел; раздел «Этап 9»
   в файле пока никто не писал — пункты взяты из задания пользователя.
-- **Что сделано.** `recipe_book_add` и `update_recipes` для 774 в
-  `crates/horizon-protocol/src/v1_21_11/native.rs` — оба пересылаются кодеками
-  под `Way::Up` (1.21.11 → пин) и пишутся под `pinned()` (пин + пин-квирки).
-  Найдено и исправлено на реальных захватах (`.local/1.21.11-capture-5m`,
-  сервер 1.21.11): раскладка этих пакетов в 1.21.11 **та же**, что у пина
-  (`update_recipes` = property sets + список камнереза; `recipe_book_add` =
-  запись за записью), а расходятся только id предметов и **tag-slot-display**:
-  1.21.11 шлёт тег голым именем (`tag_slot_display_is_id`), пин — через
-  HolderSet. Поставил `tag_slot_display_is_id: true` в
-  `adapter/v1_21_11_ids.rs` (раньше ошибочно `Quirks::NONE`). Проверка на
-  захваченных пакетах: `update_recipes` 2819→2843 байт, все 7 наборов и 254
-  рецепта читаются пиновым кодеком; `recipe_book_add` читается пиновым
-  кодеком в запись. Убрал мёртвую константу `RECIPE_TYPE_STONECUTTING`.
+- **Ключевое открытие (пункты 4 и 5).** Клиент в нативном режиме читает
+  пакет 1.21.11 **как есть** под `Way::Native`: id контента (предметы,
+  состояния блоков) остаются 1.21.11-ми (ресурсы клиента — из профиля
+  1.21.11), а enum-регистры кодек переводит на лету (`apply_up`). Поэтому
+  пакеты контейнеров и книги рецептов **не требуют перевода** — только
+  верного чтения. Единственный настоящий дефект был в квирке:
+  1.21.11 шлёт tag-slot-display голым именем (`tag_slot_display_is_id`),
+  пин — через HolderSet, а в `adapter/v1_21_11_ids.rs` стояло
+  `Quirks::NONE`. Поставил `tag_slot_display_is_id: true` — и весь захват
+  (`.local/1.21.11-capture-5m/play.jsonl`, 57774 пакета от настоящего сервера
+  1.21.11) читается клиентом: `recorded_play_packets_decode_as_the_pinned_client_reads_them`
+  проходит на всех пакетах, включая `recipe_book_add`, `update_recipes`,
+  `container_set_content`, `set_equipment`.
+- **Что выкинул.** Ранние попытки «пересобрать» рецепты/контейнеры
+  (`update_recipes_to_client`, `recipe_book_add_to_client`, `content_to_client`)
+  удалил: они были не нужны и разошлись бы с реальным чтением. Для обратного
+  направления (LAN-хост 1.21.11 раздаёт пин-мир, этап 8) оставил
+  `content_to_server` (пин → id 1.21.11) в `clientbound_to_client`. Убрал
+  мёртвую константу `RECIPE_TYPE_STONECUTTING`.
 - Тесты: `cargo test -p horizon-protocol --lib` — 503 passed, 1 ignored
-  (native: 20/20, включая новые `a_served_recipe_list_moves_the_item_ids_to_the_pinned_table`,
-  `a_served_book_entry_moves_the_display_items_to_the_pinned_table`,
-  `a_served_tag_display_gets_its_holder_set_back`).
-- Дальше по этапу 9 в моей зоне: пункт 3 (пакеты ломания) и пункт 4
-  (полный инвентарь и все контейнеры). Serverbound `PLAYER_ACTION`,
-  `CONTAINER_CLICK`, `SET_CREATIVE_MODE_SLOT` уже пересылаются; остаётся
-  свериться с захватами по clientbound `container_set_content`/`_slot`,
-  `set_carried_item`, `set_equipment`, `merchant_offers`, экранами
-  `open_screen`/`container_close` и подключить окна без `adapt()`.
+  (native: 19/19, включая `a_tag_slot_display_reads_as_its_bare_name`,
+  `a_container_set_content_keeps_the_1_21_11_item_ids`). `cargo clippy
+  -p horizon-protocol --lib` чисто. `cargo check -p horizon-client --lib
+  --no-default-features -j 2` (RUST_MIN_STACK=64М) — ok (4м34с); полный
+  default-features чек падает на `zerocopy` (STATUS_STACK_BUFFER_OVERRUN,
+  память машины, не мой код — как в плане).
+- Дальше по этапу 9 в моей зоне: пункт 3 (пакеты ломания). Serverbound
+  `PLAYER_ACTION` (start/stop/abort) уже пересылается и проверен на сервере
+  1.21.11 (run 8/9: `horizon-break-ok`, `Mismatch in destroy block pos`
+  исчез). Остаётся прогнать игру на 1.21.11-сервере ещё раз и снять
+  скриншот открытого контейнера/книги рецептов (нужны ресурсы 1.21.11, пункт
+  main).
 
 
 ## Прогресс qa
