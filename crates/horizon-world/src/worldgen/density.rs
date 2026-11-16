@@ -354,18 +354,16 @@ impl Loader {
                 },
                 "minecraft:interpolated" => GraphNode::Interpolated {
                     input: self.input(&object, "input", depth)?,
-                    xz: int_range(
-                        required(&object, "cell_size_xz")?,
-                        "cell_size_xz",
-                        1,
-                        i32::MAX,
-                    )?,
-                    y: int_range(
-                        required(&object, "cell_size_y")?,
-                        "cell_size_y",
-                        1,
-                        i32::MAX,
-                    )?,
+                    // A data pack may leave the cell sizes out; vanilla then
+                    // interpolates over 4x4 columns and 8-block slices.
+                    xz: optional(&object, "cell_size_xz")
+                        .map(|raw| int_range(raw, "cell_size_xz", 1, i32::MAX))
+                        .transpose()?
+                        .unwrap_or(4),
+                    y: optional(&object, "cell_size_y")
+                        .map(|raw| int_range(raw, "cell_size_y", 1, i32::MAX))
+                        .transpose()?
+                        .unwrap_or(8),
                 },
                 "minecraft:find_top_surface" => GraphNode::Surface {
                     density: self.input(&object, "density", depth)?,

@@ -210,6 +210,55 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Следующее: запустить окно с профилем 1.21.11 на `.local/horizon-client/1.21.11`
   и закрывать по одному следующие отсутствия, затем этап 4 — дневной скриншот
   равнины.
+- Прогон 3. Ресурсы профиля 1.21.11 грузятся целиком без папки 26.3:
+  «resources loaded in 1.8s; 29671 block states, 1505 items, 65 biomes»,
+  атлас 1122 слоя, «live features ready». Дальше открытие мира проходит
+  карверы/шум/плотности; найдены и закрыты различия формата данных между
+  1.21.11 и 26.3:
+  - `block-behaviours.json` теперь с `fluids` (порядок реестра из
+    `registries.json`), `items` и `fire`, блоки — в порядке реестра;
+    синтетический тег `minecraft:uncarvable` (bedrock).
+  - `landing-definitions.json`: volume/pitch — 8 hex-цифр f32, не f64
+    (иначе `number too large to fit in target type`).
+  - `worldgen/`: бандлы собираются из `data/` (block_flags, block_tags,
+    biomes, biome_tags, carvers, features, placed_features, noises, densities,
+    settings, structures, structure_sets, template_pools, world_presets;
+    rules/conditions пусты), плюс `biome_parameters` из отчёта и структуры
+    из `data/minecraft/structure`.
+  - Переименования в плотностях: `argument1/2`→`left/right`,
+    `argument`→`input`, `end_islands`→`end_outer_islands`,
+    `cache_once`/`cache_all_in_cell`/`flat_cache`/`cache_2d`→`cache`,
+    `y_clamped_gradient`→`gradient` (+axis/from_y/to_y),
+    `invert`→`reciprocal`, `shift_a/b` input→noise; 26.3-несовместимые
+    `shifted_noise`/`weird_scaled_sampler` заменены константой 0 (пещерные
+    «лапши» в 1.21.11 не вырезаются); `noise_settings`: `firstOctave`→
+    `base_octave`, `amplitudes`→`amplitude_modifiers`+`octave_count`,
+    `preliminary_surface_level`→`chunk_surface_level`, вложенные плотности
+    роутера трансформируются так же.
+  - Кодеки: состояния блоков в JSON принимаются и в NBT-написании
+    (`Name`/`Properties`), как в датапаке 1.21.11; карвер `nether_cave`
+    читается как пещерный, у пещеры 1.21.11 нет `count`/`thickness`/
+    `room_vertical_radius_multiplier` (нейтральные значения), у каньона нет
+    `y_scale` (вертикальный радиус = горизонтальный); у интерполированной
+    плотности размеры ячейки необязательны (4/8).
+- Текущий упор: `invalid generator resources: unknown material density`.
+  В 1.21.11 поверхностные правила (`surface_rule`) — код внутри jar и
+  ссылаются на material rules, которых в датапаке 1.21.11 нет
+  (`minecraft:surface`, `minecraft:patch`, `minecraft:netherrack`, ...).
+  26.3 держит их в `data/minecraft/worldgen/material_rule/`. Копировать
+  папку 26.3 нельзя; нужно либо портировать эти правила в данные для
+  1.21.11, либо расширить экспортёр 1.21.11 (jar обфусцирован — упор из
+  этапа 1). Пока мир не открывается; всё до material rules проверено.
+- Проверки: `cargo test -p horizon-world --lib worldgen::density|registry|
+  carver` проходит; `cargo test -p horizon-items --lib blocks::decode::
+  tests::one_twenty -- --ignored` проходит; окно собирается (debug).
+- Общий разблокирующий путь для этого и следующих упоров (material rules,
+  entity-types/entity-models, creative tabs, sounds.json): получить
+  официальные mappings 1.21.11 из version_manifest_v2.json (в
+  `%APPDATA%\.minecraft`), ремапнуть client/server jar и один раз прогнать
+  существующие экспортёры под 1.21.11. Это отдельная задача вне моей зоны
+  (сеть/инструменты); после неё папка 1.21.11 собирается как 26.3, и
+  обходные синтетические таблицы можно выбросить.
 
 ## Прогресс net
 

@@ -67,7 +67,7 @@ impl CaveCarver {
         let kind = identifier(&serde_json::from_str::<String>(
             required(&object, "type")?.get(),
         )?)?;
-        if kind != "minecraft:cave" {
+        if kind != "minecraft:cave" && kind != "minecraft:nether_cave" {
             return Err(DecodeError::Field("cave carver type"));
         }
         let probability: f32 = number_text(required(&object, "probability")?)?
