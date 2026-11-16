@@ -404,6 +404,8 @@ jar 1.21.11 не компилировать: модели и язык берут
   `rustfmt --check motion.rs` чист; `cargo build` клиента и `horizon-ctl`
   проходит. `cargo fmt -p horizon-client --check` красный на чужом
   `game/android_ime.rs` — это старый долг, не мой файл.
+- После коммита догнал lane-qa (`f7933fd`, в нём `c36ef3d` и `2f24c62`):
+  изменения только в этом плане, конфликтов нет.
 
 ## Прогресс qa
 
