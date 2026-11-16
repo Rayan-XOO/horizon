@@ -104,6 +104,20 @@ class CompressedGridTests(unittest.TestCase):
         self.assertIsNone(tables.compressed_grid(empty_cells()))
 
 
+class PerStateFactsTests(unittest.TestCase):
+    def test_a_slabs_half_state_is_not_full_though_the_block_has_a_full_variant(self):
+        bottom = empty_cells()
+        fill(bottom, [0, 0, 0], [16, 8, 16])
+        self.assertFalse(tables.state_is_full(bottom, True))
+        double = empty_cells()
+        fill(double, [0, 0, 0], [16, 16, 16])
+        self.assertTrue(tables.state_is_full(double, False))
+
+    def test_a_state_without_a_blockstate_file_keeps_the_blocks_answer(self):
+        self.assertTrue(tables.state_is_full(None, True))
+        self.assertFalse(tables.state_is_full(None, False))
+
+
 class FamilyTests(unittest.TestCase):
     def test_plants_are_walked_through(self):
         for kind in [
