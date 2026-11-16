@@ -315,3 +315,31 @@ jar 1.21.11 не компилировать: модели и язык берут
   `adapter.rs`) от прошлых прогонов. Массовый `cargo fmt` сейчас даст
   конфликты с master/lane-net, поэтому оставляю финальный fmt-прогон на
   момент, когда все этапы сойдутся в master.
+- Живая регрессия 26.3 (этап 6) — пройдена снова в этом прогоне, порт 25568:
+  - Сервер 26.3 поднят из `.local/vanilla-26.3-qa` (Java 25) через
+    `Win32_Process Create`: `-cp` из 39 jar `libraries/` +
+    `versions/26.3/server-26.3.jar net.minecraft.server.Main --nogui`
+    (`java -jar` не годится: это не bundler, без classpath падает на
+    `joptsimple`). `Done (0.330s)`, `*:25568`.
+  - Клиент — debug-сборка lane-net `1.21.11-net/target/debug/horizon-client.exe`
+    (своя сборка в этой копии по памяти не линкуется, см. ниже), свежие
+    `HORIZON_HOME`/`game-dir`/`player-dir` в `%TEMP%\opencode\qa26`,
+    `--server 127.0.0.1:25568 --name HorizonQA --offscreen
+    --resources ...\horizon-client\26.3 --world-frames 240 --render-distance 6`.
+  - Итог: сервер `HorizonQA logged in … joined the game`; smoke-report
+    `chunks 213, meshed_sections 3772, frames 241, player (-16.5,66,7.5),
+    error null`; ресурсы `35723 block states, 1658 items, 67 biomes` — это
+    26.3 (пин цел). Сервер закрыт по PID, слушателя на 25568 не осталось;
+    чужие `horizon-client`/`java` не трогал.
+  - Оговорка: профиль 26.3 моим слиянием не менялся (добавлены только тесты
+    774 и заметки), поэтому нормальный вход достаточно проверен этим
+    прогоном на готовом бинаре; ссылку на «свою» сборку дам, когда она
+    соберётся.
+- Найден ещё один машинный упор: под `RUSTFLAGS=-C debuginfo=0`/`-C
+  strip=debuginfo` mingw `ld` 16.1.0 не линкует cdylib `horizon-perf`
+  (`bfd_close ... error reading horizon_perf_dll_*.o: invalid operation`),
+  тогда как без strip `cargo build -p horizon-perf` проходит. Т.е.
+  `CARGO_PROFILE_*_DEBUG=0` спасает от размера, но ломает линковку cdylib на
+  этой машине. `horizon-client-render` lib test при этом всё равно упирается
+  в память (аллокация 9,4 МБ не удалась) даже когда чужих `rustc` нет
+  (свободной фиксации ~4,9 ГБ, страничного файла нет).
