@@ -816,11 +816,17 @@ fn run(
             && let Some(version) = server_profile(address)
         {
             log::info!("Joining {address} as a {} server", version.name());
-            if version == horizon_protocol::adapter::ServerVersion::V1_21_11 {
-                // 1.21.11 speaks its own codec: ids and layouts are its own, with
-                // no translation to the pinned release.
+            if version == horizon_protocol::adapter::ServerVersion::V1_21_11
+                && horizon_core::profile::GameProfile::selected()
+                    == horizon_core::profile::GameProfile::V1_21_11
+            {
+                // The 1.21.11 profile draws from 1.21.11's own tables, so it
+                // speaks 1.21.11's codec: ids and layouts are its own, with no
+                // translation to the pinned release.
                 c.native_774();
             } else {
+                // The pin keeps the older-server adapter: its tables are 26.3's,
+                // so a 1.21.11 server's ids are mapped into them.
                 c.adapt(version);
             }
         }
