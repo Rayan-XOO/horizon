@@ -4,7 +4,6 @@
 //! The overload taking CollisionContext always calls block behavior instead.
 //! This module covers the cached branch only; uncached states remain explicit.
 use crate::{
-    DATA_VERSION,
     chunk::BlockSection,
     collision_context::EntityContextKind,
     compression::invalid,
@@ -74,7 +73,12 @@ impl<'r> CachedCollisionRegistry<'r> {
     }
     pub fn from_table(table: BlockTable<'_, 'r>) -> io::Result<Self> {
         let (tag, registry) = (table.tag(), table.registry());
-        if tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
+        let accepted = matches!(
+            tag.get("DataVersion"),
+            Some(&Tag::Int(version))
+                if horizon_core::profile::GameProfile::selected().accepts_data_version(version)
+        );
+        if !accepted {
             return Err(invalid("collision DataVersion mismatch"));
         }
         let Some(Tag::List(entries)) = tag.get("shapes") else {

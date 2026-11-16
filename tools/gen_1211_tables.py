@@ -1,0 +1,942 @@
+"""Write the 1.21.11 per-version tables the client loads, from local vanilla data.
+
+The 26.3 tables come out of Horizon's Java exporters run against the pinned
+server jar. That jar is deobfuscated; the 1.21.11 server jar is not, and the
+26.3 exporters are not compiled against it (PLAN-1.21.11-native.md). This dev
+tool reads what the 1.21.11 data generator already reported (`--reports`) and
+the block models in the prepared resource root's `assets/`, and writes the
+same file names the loader expects:
+
+  gameplay-facts.json      per-state facts, in registry order
+  block-behaviours.json    block class chains and per-state support flags
+  movement-properties.nbt  per-block friction/speed/jump/bounce
+  cached-collision.nbt     full-cube or empty collision per state
+  attributes.json          the entity attribute registry and player bases
+
+Geometry and gameplay values are approximated from the reports and models:
+only the values needed to load a world and draw it are derived, and the
+output says so in its own way (no invented registry ids). It never reads the
+26.3 folder. Nothing here is committed (writes under .local/).
+
+Usage:
+  python tools/gen_1211_tables.py \
+      --reports .local/1.21.11-datagen/server-reports/reports \
+      --root .local/horizon-client/1.21.11
+"""
+
+import argparse
+import json
+import struct
+from pathlib import Path
+
+DATA_VERSION = 4671
+
+# block states with no render geometry at all
+INVISIBLE_TYPES = {
+    "minecraft:air",
+    "minecraft:liquid",
+    "minecraft:light",
+    "minecraft:structure_void",
+}
+
+# definitions whose model is not a full cube (used only when model lookup fails)
+NON_FULL_TYPES = {
+    "minecraft:slab",
+    "minecraft:stair",
+    "minecraft:fence",
+    "minecraft:fence_gate",
+    "minecraft:wall",
+    "minecraft:door",
+    "minecraft:trapdoor",
+    "minecraft:button",
+    "minecraft:pressure_plate",
+    "minecraft:weighted_pressure_plate",
+    "minecraft:torch",
+    "minecraft:wall_torch",
+    "minecraft:redstone_torch",
+    "minecraft:redstone_wall_torch",
+    "minecraft:flower",
+    "minecraft:tall_flower",
+    "minecraft:flower_bed",
+    "minecraft:sapling",
+    "minecraft:grass",
+    "minecraft:tall_grass",
+    "minecraft:double_plant",
+    "minecraft:coral_plant",
+    "minecraft:coral_fan",
+    "minecraft:coral_wall_fan",
+    "minecraft:base_coral_plant",
+    "minecraft:base_coral_fan",
+    "minecraft:base_coral_wall_fan",
+    "minecraft:roots",
+    "minecraft:nether_sprouts",
+    "minecraft:mushroom",
+    "minecraft:fungus",
+    "minecraft:vine",
+    "minecraft:ladder",
+    "minecraft:rail",
+    "minecraft:powered_rail",
+    "minecraft:detector_rail",
+    "minecraft:redstone_wire",
+    "minecraft:tripwire",
+    "minecraft:trip_wire_hook",
+    "minecraft:lever",
+    "minecraft:iron_bars",
+    "minecraft:stained_glass_pane",
+    "minecraft:chain",
+    "minecraft:lantern",
+    "minecraft:weathering_lantern",
+    "minecraft:amethyst_cluster",
+    "minecraft:amethyst",
+    "minecraft:budding_amethyst",
+    "minecraft:crop",
+    "minecraft:beetroot",
+    "minecraft:carrot",
+    "minecraft:potato",
+    "minecraft:nether_wart",
+    "minecraft:stem",
+    "minecraft:attached_stem",
+    "minecraft:sugar_cane",
+    "minecraft:kelp",
+    "minecraft:kelp_plant",
+    "minecraft:seagrass",
+    "minecraft:tall_seagrass",
+    "minecraft:waterlily",
+    "minecraft:lily_pad",
+    "minecraft:scaffolding",
+    "minecraft:spore_blossom",
+    "minecraft:hanging_roots",
+    "minecraft:hanging_moss",
+    "minecraft:cave_vines",
+    "minecraft:cave_vines_plant",
+    "minecraft:twisting_vines",
+    "minecraft:twisting_vines_plant",
+    "minecraft:weeping_vines",
+    "minecraft:weeping_vines_plant",
+    "minecraft:glow_lichen",
+    "minecraft:multiface",
+    "minecraft:sculk_vein",
+    "minecraft:leaf_litter",
+    "minecraft:mossy_carpet",
+    "minecraft:short_dry_grass",
+    "minecraft:tall_dry_grass",
+    "minecraft:dry_vegetation",
+    "minecraft:bush",
+    "minecraft:firefly_bush",
+    "minecraft:eyeblossom",
+    "minecraft:wither_rose",
+    "minecraft:small_dripleaf",
+    "minecraft:big_dripleaf",
+    "minecraft:big_dripleaf_stem",
+    "minecraft:pointed_dripstone",
+    "minecraft:skull",
+    "minecraft:wall_skull",
+    "minecraft:candle",
+    "minecraft:sea_pickle",
+    "minecraft:turtle_egg",
+    "minecraft:sniffer_egg",
+    "minecraft:brewing_stand",
+    "minecraft:cauldron",
+    "minecraft:layered_cauldron",
+    "minecraft:lava_cauldron",
+    "minecraft:farm",
+    "minecraft:dirt_path",
+    "minecraft:snow_layer",
+    "minecraft:cocoa",
+    "minecraft:azalea",
+    "minecraft:mangrove_propagule",
+    "minecraft:mangrove_roots",
+    "minecraft:cactus",
+    "minecraft:cactus_flower",
+    "minecraft:bamboo_sapling",
+    "minecraft:decorated_pot",
+    "minecraft:conduit",
+    "minecraft:hopper",
+    "minecraft:comparator",
+    "minecraft:repeater",
+    "minecraft:end_rod",
+    "minecraft:lightning_rod",
+}
+
+# definition type -> Horizon's recognised Java class (`level::classes`)
+TYPE_CLASSES = {
+    "minecraft:air": ["AirBlock", "Block"],
+    "minecraft:liquid": ["LiquidBlock", "Block"],
+    "minecraft:slab": ["SlabBlock", "Block"],
+    "minecraft:stair": ["StairBlock", "Block"],
+    "minecraft:fence": ["FenceBlock", "Block"],
+    "minecraft:fence_gate": ["FenceGateBlock", "Block"],
+    "minecraft:wall": ["WallBlock", "Block"],
+    "minecraft:door": ["DoorBlock", "Block"],
+    "minecraft:trapdoor": ["TrapDoorBlock", "Block"],
+    "minecraft:button": ["ButtonBlock", "Block"],
+    "minecraft:pressure_plate": ["PressurePlateBlock", "Block"],
+    "minecraft:weighted_pressure_plate": ["WeightedPressurePlateBlock", "Block"],
+    "minecraft:torch": ["TorchBlock", "Block"],
+    "minecraft:wall_torch": ["WallTorchBlock", "Block"],
+    "minecraft:redstone_torch": ["RedstoneTorchBlock", "Block"],
+    "minecraft:redstone_wall_torch": ["RedstoneWallTorchBlock", "Block"],
+    "minecraft:flower": ["FlowerBlock", "Block"],
+    "minecraft:tall_flower": ["DoublePlantBlock", "Block"],
+    "minecraft:double_plant": ["DoublePlantBlock", "Block"],
+    "minecraft:sapling": ["SaplingBlock", "Block"],
+    "minecraft:grass": ["BushBlock", "Block"],
+    "minecraft:tall_grass": ["DoublePlantBlock", "Block"],
+    "minecraft:tinted_particle_leaves": ["LeavesBlock", "Block"],
+    "minecraft:untinted_particle_leaves": ["LeavesBlock", "Block"],
+    "minecraft:mangrove_leaves": ["MangroveLeavesBlock", "LeavesBlock", "Block"],
+    "minecraft:rotated_pillar": ["RotatedPillarBlock", "Block"],
+    "minecraft:carpet": ["CarpetBlock", "Block"],
+    "minecraft:wool_carpet": ["WoolCarpetBlock", "Block"],
+    "minecraft:standing_sign": ["StandingSignBlock", "SignBlock", "Block"],
+    "minecraft:wall_sign": ["WallSignBlock", "SignBlock", "Block"],
+    "minecraft:ceiling_hanging_sign": [
+        "CeilingHangingSignBlock", "SignBlock", "Block",
+    ],
+    "minecraft:wall_hanging_sign": ["WallHangingSignBlock", "SignBlock", "Block"],
+    "minecraft:crop": ["CropBlock", "Block"],
+    "minecraft:beetroot": ["BeetrootBlock", "Block"],
+    "minecraft:carrot": ["CarrotBlock", "Block"],
+    "minecraft:potato": ["PotatoBlock", "Block"],
+    "minecraft:nether_wart": ["NetherWartBlock", "Block"],
+    "minecraft:stem": ["StemBlock", "Block"],
+    "minecraft:attached_stem": ["AttachedStemBlock", "Block"],
+    "minecraft:ladder": ["LadderBlock", "Block"],
+    "minecraft:rail": ["RailBlock", "Block"],
+    "minecraft:powered_rail": ["PoweredRailBlock", "Block"],
+    "minecraft:detector_rail": ["DetectorRailBlock", "Block"],
+    "minecraft:redstone_wire": ["RedstoneWireBlock", "Block"],
+    "minecraft:tripwire": ["TripWireBlock", "Block"],
+    "minecraft:trip_wire_hook": ["TripWireHookBlock", "Block"],
+    "minecraft:lever": ["LeverBlock", "Block"],
+    "minecraft:iron_bars": ["IronBarsBlock", "Block"],
+    "minecraft:stained_glass_pane": ["StainedGlassPaneBlock", "Block"],
+    "minecraft:chain": ["ChainBlock", "Block"],
+    "minecraft:lantern": ["LanternBlock", "Block"],
+    "minecraft:weathering_lantern": ["LanternBlock", "Block"],
+    "minecraft:sea_pickle": ["SeaPickleBlock", "Block"],
+    "minecraft:flower_pot": ["FlowerPotBlock", "Block"],
+    "minecraft:anvil": ["AnvilBlock", "Block"],
+    "minecraft:piston_base": ["PistonBaseBlock", "Block"],
+    "minecraft:piston_head": ["PistonHeadBlock", "Block"],
+    "minecraft:fire": ["FireBlock", "Block"],
+    "minecraft:soul_fire": ["SoulFireBlock", "Block"],
+    "minecraft:pumpkin": ["PumpkinBlock", "Block"],
+    "minecraft:jack_o_lantern": ["CarvedPumpkinBlock", "Block"],
+    "minecraft:redstone_ore": ["RedStoneOreBlock", "Block"],
+    "minecraft:redstone_lamp": ["RedstoneLampBlock", "Block"],
+    "minecraft:magma": ["MagmaBlock", "Block"],
+    "minecraft:soul_sand": ["SoulSandBlock", "Block"],
+    "minecraft:hay": ["HayBlock", "Block"],
+    "minecraft:slime": ["SlimeBlock", "Block"],
+    "minecraft:honey": ["HoneyBlock", "Block"],
+    "minecraft:ice": ["IceBlock", "Block"],
+    "minecraft:frosted_ice": ["FrostedIceBlock", "Block"],
+    "minecraft:snowy_dirt": ["SnowyBlock", "Block"],
+    "minecraft:mycelium": ["MyceliumBlock", "Block"],
+    "minecraft:nylium": ["NyliumBlock", "Block"],
+    "minecraft:rooted_dirt": ["RootedDirtBlock", "Block"],
+    "minecraft:mud": ["MudBlock", "Block"],
+    "minecraft:sand": ["SandBlock", "Block"],
+    "minecraft:colored_falling": ["ColoredFallingBlock", "Block"],
+    "minecraft:concrete_powder": ["ConcretePowderBlock", "Block"],
+    "minecraft:infested": ["InfestedBlock", "Block"],
+    "minecraft:infested_rotated_pillar": ["InfestedRotatedPillarBlock", "Block"],
+    "minecraft:huge_mushroom": ["HugeMushroomBlock", "Block"],
+    "minecraft:mushroom": ["MushroomBlock", "Block"],
+    "minecraft:note": ["NoteBlock", "Block"],
+    "minecraft:jukebox": ["JukeboxBlock", "Block"],
+    "minecraft:azalea": ["AzaleaBlock", "BushBlock", "Block"],
+    "minecraft:mangrove_propagule": ["MangrovePropaguleBlock", "Block"],
+    "minecraft:mangrove_roots": ["MangroveRootsBlock", "Block"],
+    "minecraft:amethyst": ["AmethystClusterBlock", "Block"],
+    "minecraft:amethyst_cluster": ["AmethystClusterBlock", "Block"],
+    "minecraft:budding_amethyst": ["BuddingAmethystBlock", "Block"],
+    "minecraft:beehive": ["BeehiveBlock", "Block"],
+    "minecraft:campfire": ["CampfireBlock", "Block"],
+    "minecraft:bell": ["BellBlock", "Block"],
+    "minecraft:big_dripleaf": ["BigDripleafBlock", "Block"],
+    "minecraft:big_dripleaf_stem": ["BigDripleafStemBlock", "Block"],
+    "minecraft:bamboo_stalk": ["BambooStalkBlock", "Block"],
+    "minecraft:bamboo_sapling": ["BambooSaplingBlock", "Block"],
+    "minecraft:barrel": ["BarrelBlock", "Block"],
+    "minecraft:beacon": ["BeaconBlock", "Block"],
+    "minecraft:bed": ["BedBlock", "Block"],
+    "minecraft:banner": ["BannerBlock", "Block"],
+    "minecraft:wall_banner": ["WallBannerBlock", "Block"],
+    "minecraft:blast_furnace": ["AbstractFurnaceBlock", "Block"],
+    "minecraft:furnace": ["AbstractFurnaceBlock", "Block"],
+    "minecraft:smoker": ["AbstractFurnaceBlock", "Block"],
+    "minecraft:brewing_stand": ["BrewingStandBlock", "Block"],
+    "minecraft:cake": ["CakeBlock", "Block"],
+    "minecraft:candle": ["CandleBlock", "Block"],
+    "minecraft:candle_cake": ["CandleCakeBlock", "Block"],
+    "minecraft:cartography_table": ["CartographyTableBlock", "Block"],
+    "minecraft:cauldron": ["CauldronBlock", "Block"],
+    "minecraft:layered_cauldron": ["LayeredCauldronBlock", "Block"],
+    "minecraft:lava_cauldron": ["LavaCauldronBlock", "Block"],
+    "minecraft:cave_vines": ["CaveVinesBlock", "Block"],
+    "minecraft:cave_vines_plant": ["CaveVinesPlantBlock", "Block"],
+    "minecraft:chest": ["ChestBlock", "Block"],
+    "minecraft:trapped_chest": ["TrappedChestBlock", "Block"],
+    "minecraft:copper_chest": ["CopperChestBlock", "Block"],
+    "minecraft:ender_chest": ["EnderChestBlock", "Block"],
+    "minecraft:chiseled_book_shelf": ["ChiseledBookShelfBlock", "Block"],
+    "minecraft:shelf": ["ShelfBlock", "Block"],
+    "minecraft:chorus_flower": ["ChorusFlowerBlock", "Block"],
+    "minecraft:chorus_plant": ["ChorusPlantBlock", "Block"],
+    "minecraft:web": ["WebBlock", "Block"],
+    "minecraft:cocoa": ["CocoaBlock", "Block"],
+    "minecraft:comparator": ["ComparatorBlock", "Block"],
+    "minecraft:repeater": ["RepeaterBlock", "Block"],
+    "minecraft:composter": ["ComposterBlock", "Block"],
+    "minecraft:conduit": ["ConduitBlock", "Block"],
+    "minecraft:crafter": ["CrafterBlock", "Block"],
+    "minecraft:crafting_table": ["CraftingTableBlock", "Block"],
+    "minecraft:creaking_heart": ["CreakingHeartBlock", "Block"],
+    "minecraft:crying_obsidian": ["CryingObsidianBlock", "Block"],
+    "minecraft:daylight_detector": ["DaylightDetectorBlock", "Block"],
+    "minecraft:decorated_pot": ["DecoratedPotBlock", "Block"],
+    "minecraft:dispenser": ["DispenserBlock", "Block"],
+    "minecraft:dropper": ["DropperBlock", "Block"],
+    "minecraft:dragon_egg": ["DragonEggBlock", "Block"],
+    "minecraft:dried_ghast": ["DriedGhastBlock", "Block"],
+    "minecraft:enchantment_table": ["EnchantmentTableBlock", "Block"],
+    "minecraft:end_gateway": ["EndGatewayBlock", "Block"],
+    "minecraft:end_portal": ["EndPortalBlock", "Block"],
+    "minecraft:end_portal_frame": ["EndPortalFrameBlock", "Block"],
+    "minecraft:end_rod": ["EndRodBlock", "Block"],
+    "minecraft:lightning_rod": ["LightningRodBlock", "Block"],
+    "minecraft:farm": ["FarmBlock", "Block"],
+    "minecraft:glazed_terracotta": ["GlazedTerracottaBlock", "Block"],
+    "minecraft:glow_lichen": ["GlowLichenBlock", "Block"],
+    "minecraft:multiface": ["MultifaceBlock", "Block"],
+    "minecraft:sculk_vein": ["SculkVeinBlock", "Block"],
+    "minecraft:grindstone": ["GrindstoneBlock", "Block"],
+    "minecraft:hanging_roots": ["HangingRootsBlock", "Block"],
+    "minecraft:hanging_moss": ["HangingMossBlock", "Block"],
+    "minecraft:hopper": ["HopperBlock", "Block"],
+    "minecraft:kelp": ["KelpBlock", "Block"],
+    "minecraft:kelp_plant": ["KelpPlantBlock", "Block"],
+    "minecraft:seagrass": ["SeagrassBlock", "Block"],
+    "minecraft:tall_seagrass": ["TallSeagrassBlock", "Block"],
+    "minecraft:lectern": ["LecternBlock", "Block"],
+    "minecraft:lily_pad": ["LilyPadBlock", "Block"],
+    "minecraft:waterlily": ["LilyPadBlock", "Block"],
+    "minecraft:loom": ["LoomBlock", "Block"],
+    "minecraft:moving_piston": ["MovingPistonBlock", "Block"],
+    "minecraft:nether_portal": ["NetherPortalBlock", "Block"],
+    "minecraft:nether_sprouts": ["NetherSproutsBlock", "Block"],
+    "minecraft:netherrack": ["NetherrackBlock", "Block"],
+    "minecraft:observer": ["ObserverBlock", "Block"],
+    "minecraft:piglinwallskull": ["WallSkullBlock", "Block"],
+    "minecraft:player_head": ["SkullBlock", "Block"],
+    "minecraft:player_wall_head": ["WallSkullBlock", "Block"],
+    "minecraft:skull": ["SkullBlock", "Block"],
+    "minecraft:wall_skull": ["WallSkullBlock", "Block"],
+    "minecraft:pointed_dripstone": ["PointedDripstoneBlock", "Block"],
+    "minecraft:powder_snow": ["PowderSnowBlock", "Block"],
+    "minecraft:respawn_anchor": ["RespawnAnchorBlock", "Block"],
+    "minecraft:scaffolding": ["ScaffoldingBlock", "Block"],
+    "minecraft:sculk": ["SculkBlock", "Block"],
+    "minecraft:sculk_catalyst": ["SculkCatalystBlock", "Block"],
+    "minecraft:sculk_sensor": ["SculkSensorBlock", "Block"],
+    "minecraft:sculk_shrieker": ["SculkShriekerBlock", "Block"],
+    "minecraft:small_dripleaf": ["SmallDripleafBlock", "Block"],
+    "minecraft:smithing_table": ["SmithingTableBlock", "Block"],
+    "minecraft:sniffer_egg": ["SnifferEggBlock", "Block"],
+    "minecraft:snow_layer": ["SnowLayerBlock", "Block"],
+    "minecraft:spawner": ["SpawnerBlock", "Block"],
+    "minecraft:sponge": ["SpongeBlock", "Block"],
+    "minecraft:spore_blossom": ["SporeBlossomBlock", "Block"],
+    "minecraft:stonecutter": ["StonecutterBlock", "Block"],
+    "minecraft:structure": ["StructureBlock", "Block"],
+    "minecraft:structure_void": ["StructureVoidBlock", "Block"],
+    "minecraft:sugar_cane": ["SugarCaneBlock", "Block"],
+    "minecraft:sweet_berry_bush": ["SweetBerryBushBlock", "Block"],
+    "minecraft:tall_dry_grass": ["TallDryGrassBlock", "Block"],
+    "minecraft:short_dry_grass": ["ShortDryGrassBlock", "Block"],
+    "minecraft:dry_vegetation": ["DryVegetationBlock", "Block"],
+    "minecraft:target": ["TargetBlock", "Block"],
+    "minecraft:tinted_glass": ["TintedGlassBlock", "Block"],
+    "minecraft:tnt": ["TntBlock", "Block"],
+    "minecraft:torchflower_crop": ["CropBlock", "Block"],
+    "minecraft:trial_spawner": ["TrialSpawnerBlock", "Block"],
+    "minecraft:turtle_egg": ["TurtleEggBlock", "Block"],
+    "minecraft:twisting_vines": ["TwistingVinesBlock", "Block"],
+    "minecraft:twisting_vines_plant": ["TwistingVinesPlantBlock", "Block"],
+    "minecraft:vault": ["VaultBlock", "Block"],
+    "minecraft:vine": ["VineBlock", "Block"],
+    "minecraft:weeping_vines": ["WeepingVinesBlock", "Block"],
+    "minecraft:weeping_vines_plant": ["WeepingVinesPlantBlock", "Block"],
+    "minecraft:wet_sponge": ["SpongeBlock", "Block"],
+    "minecraft:wither_rose": ["WitherRoseBlock", "Block"],
+    "minecraft:wither_skull": ["SkullBlock", "Block"],
+    "minecraft:wither_wall_skull": ["WallSkullBlock", "Block"],
+    "minecraft:weathering_copper_full": ["WeatheringCopperFullBlock", "Block"],
+    "minecraft:weathering_copper_bar": ["IronBarsBlock", "Block"],
+    "minecraft:weathering_copper_bulb": ["CopperBulbBlock", "Block"],
+    "minecraft:weathering_copper_chain": ["ChainBlock", "Block"],
+    "minecraft:weathering_copper_chest": ["CopperChestBlock", "Block"],
+    "minecraft:weathering_copper_door": ["DoorBlock", "Block"],
+    "minecraft:weathering_copper_golem_statue": ["CopperGolemStatueBlock", "Block"],
+    "minecraft:weathering_copper_grate": ["WaterloggedTransparentBlock", "Block"],
+    "minecraft:weathering_copper_trap_door": ["TrapDoorBlock", "Block"],
+    "minecraft:weathering_copper_slab": ["SlabBlock", "Block"],
+    "minecraft:weathering_copper_stair": ["StairBlock", "Block"],
+    "minecraft:weathering_lightning_rod": ["LightningRodBlock", "Block"],
+    "minecraft:copper_bulb_block": ["CopperBulbBlock", "Block"],
+    "minecraft:copper_chest": ["CopperChestBlock", "Block"],
+    "minecraft:copper_golem_statue": ["CopperGolemStatueBlock", "Block"],
+    "minecraft:transparent": ["TransparentBlock", "Block"],
+    "minecraft:half_transparent": ["HalfTransparentBlock", "Block"],
+    "minecraft:waterlogged_transparent": ["WaterloggedTransparentBlock", "Block"],
+    "minecraft:barrier": ["BarrierBlock", "Block"],
+    "minecraft:brushable": ["BrushableBlock", "Block"],
+    "minecraft:bubble_column": ["BubbleColumnBlock", "Block"],
+    "minecraft:frogspawn": ["FrogspawnBlock", "Block"],
+    "minecraft:polished_amethyst": ["AmethystBlock", "Block"],
+    "minecraft:test": ["TestBlock", "Block"],
+    "minecraft:test_instance": ["TestInstanceBlock", "Block"],
+    "minecraft:jigsaw": ["JigsawBlock", "Block"],
+}
+
+# blocks whose vanilla light emission is not 0, by name (the report has none)
+EMISSION = {
+    "minecraft:lava": 15,
+    "minecraft:flowing_lava": 15,
+    "minecraft:glowstone": 15,
+    "minecraft:sea_lantern": 15,
+    "minecraft:shroomlight": 15,
+    "minecraft:jack_o_lantern": 15,
+    "minecraft:beacon": 15,
+    "minecraft:redstone_lamp": 0,
+    "minecraft:campfire": 15,
+    "minecraft:soul_campfire": 10,
+    "minecraft:torch": 14,
+    "minecraft:wall_torch": 14,
+    "minecraft:fire": 15,
+    "minecraft:soul_fire": 10,
+    "minecraft:magma_block": 3,
+    "minecraft:crying_obsidian": 10,
+    "minecraft:respawn_anchor": 0,
+    "minecraft:amethyst_block": 0,
+    "minecraft:glow_lichen": 7,
+    "minecraft:froglight": 15,
+    "minecraft:end_rod": 14,
+    "minecraft:lantern": 15,
+}
+
+HARDNESS = {
+    "minecraft:grass_block": 0.6,
+    "minecraft:dirt": 0.5,
+    "minecraft:stone": 1.5,
+    "minecraft:cobblestone": 2.0,
+    "minecraft:sand": 0.5,
+    "minecraft:gravel": 0.6,
+    "minecraft:oak_log": 2.0,
+    "minecraft:oak_leaves": 0.2,
+    "minecraft:water": 100.0,
+    "minecraft:lava": 100.0,
+    "minecraft:bedrock": -1.0,
+}
+
+FRICTION = {
+    "minecraft:ice": 0.98,
+    "minecraft:packed_ice": 0.98,
+    "minecraft:blue_ice": 0.989,
+    "minecraft:slime_block": 0.8,
+}
+
+# blocks that let sky light straight through (LeavesBlock.propagatesSkylightDown)
+SKYLIGHT_DOWN = {"minecraft:tinted_particle_leaves", "minecraft:untinted_particle_leaves"}
+
+PLANT_TYPES = NON_FULL_TYPES
+
+TAG_END = 0
+TAG_BYTE = 1
+TAG_INT = 3
+TAG_FLOAT = 5
+TAG_LONG = 4
+TAG_DOUBLE = 6
+TAG_BYTE_ARRAY = 7
+TAG_STRING = 8
+TAG_LIST = 9
+TAG_COMPOUND = 10
+TAG_INT_ARRAY = 11
+TAG_LONG_ARRAY = 12
+
+
+def nbt_string(text):
+    data = text.encode("utf-8")
+    return struct.pack(">H", len(data)) + data
+
+
+def nbt_payload(tag):
+    kind, value = tag
+    if kind == TAG_BYTE:
+        return struct.pack(">b", value)
+    if kind == TAG_INT:
+        return struct.pack(">i", value)
+    if kind == TAG_LONG:
+        return struct.pack(">q", value)
+    if kind == TAG_FLOAT:
+        return struct.pack(">I", struct.unpack(">I", struct.pack(">f", value))[0])
+    if kind == TAG_DOUBLE:
+        return struct.pack(">d", value)
+    if kind == TAG_STRING:
+        return nbt_string(value)
+    if kind == TAG_BYTE_ARRAY:
+        return struct.pack(">i", len(value)) + bytes(value)
+    if kind == TAG_INT_ARRAY:
+        return struct.pack(">i", len(value)) + struct.pack(">%di" % len(value), *value)
+    if kind == TAG_LONG_ARRAY:
+        return struct.pack(">i", len(value)) + struct.pack(">%dq" % len(value), *value)
+    if kind == TAG_LIST:
+        element, items = value
+        return struct.pack(">bi", element, len(items)) + b"".join(nbt_payload(i) for i in items)
+    if kind == TAG_COMPOUND:
+        out = b""
+        for name, child in value:
+            out += struct.pack(">b", child[0]) + nbt_string(name) + nbt_payload(child)
+        return out + b"\x00"
+    raise ValueError(f"unsupported tag {kind}")
+
+
+def write_nbt(path, tag):
+    # A named root: TAG_Compound, empty name, then the payload.
+    path.write_bytes(b"\x0a\x00\x00" + nbt_payload(tag))
+
+
+def state_tag(name, properties):
+    fields = [("id", (TAG_STRING, name))]
+    if properties:
+        fields.append(
+            ("properties", (TAG_COMPOUND, [(k, (TAG_STRING, str(v))) for k, v in properties.items()]))
+        )
+    return (TAG_COMPOUND, fields)
+
+
+def model_name(value):
+    return value.split(":", 1)[1] if ":" in value else value
+
+
+class Models:
+    def __init__(self, assets):
+        self.assets = assets
+        self.cache = {}
+
+    def load(self, name):
+        name = model_name(name)
+        if name in self.cache:
+            return self.cache[name]
+        path = self.assets / "models" / (name + ".json")
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        self.cache[name] = data
+        return data
+
+    def elements(self, name):
+        seen = set()
+        while name:
+            name = model_name(name)
+            if name in seen:
+                return None
+            seen.add(name)
+            model = self.load(name)
+            if model is None:
+                return None
+            if model.get("elements"):
+                return model["elements"]
+            name = model.get("parent")
+        return None
+
+
+def full_cube(elements):
+    if not elements:
+        return False
+    filled = [[[False] * 16 for _ in range(16)] for _ in range(16)]
+    for element in elements:
+        if element.get("rotation"):
+            return False
+        start = element.get("from")
+        end = element.get("to")
+        if not start or not end:
+            continue
+        low = [max(0, min(16, int(round(v)))) for v in start]
+        high = [max(0, min(16, int(round(v)))) for v in end]
+        for x in range(low[0], high[0]):
+            for y in range(low[1], high[1]):
+                for z in range(low[2], high[2]):
+                    filled[x][y][z] = True
+    return all(cell for plane in filled for row in plane for cell in row)
+
+
+def outline_boxes(elements):
+    boxes = []
+    for element in elements or []:
+        start = element.get("from")
+        end = element.get("to")
+        if not start or not end or element.get("rotation"):
+            continue
+        boxes.append([v / 16.0 for v in start] + [v / 16.0 for v in end])
+    return boxes
+
+
+def block_models(assets, name):
+    short = name.split(":", 1)[1]
+    path = assets / "blockstates" / (short + ".json")
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    names = []
+    for variant in (data.get("variants") or {}).values():
+        entries = variant if isinstance(variant, list) else [variant]
+        names.extend(e.get("model") for e in entries if e.get("model"))
+    for part in data.get("multipart") or []:
+        apply = part.get("apply") or {}
+        for entry in apply if isinstance(apply, list) else [apply]:
+            if entry.get("model"):
+                names.append(entry["model"])
+    return names
+
+
+def classify(models, assets, name, definition):
+    kind = definition.get("type", "minecraft:block")
+    if kind in INVISIBLE_TYPES:
+        return False, [], 0
+    refs = block_models(assets, name)
+    shapes = []
+    for ref in dict.fromkeys(refs):
+        elements = models.elements(ref)
+        if elements is None:
+            continue
+        if full_cube(elements):
+            return True, [], len(refs)
+        shapes.extend(outline_boxes(elements))
+    if not shapes and kind not in NON_FULL_TYPES:
+        return True, [], len(refs)
+    return False, shapes, len(refs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--reports", type=Path, required=True)
+    parser.add_argument("--root", type=Path, required=True)
+    args = parser.parse_args()
+
+    root = args.root
+    assets = root / "assets" / "minecraft"
+    blocks = json.loads((args.reports / "blocks.json").read_text(encoding="utf-8"))
+    items = json.loads((args.reports / "items.json").read_text(encoding="utf-8"))
+    registries = json.loads((args.reports / "registries.json").read_text(encoding="utf-8"))
+    item_names = set(items)
+
+    # Registry order: state id -> everything else.
+    state_count = 0
+    for block in blocks.values():
+        for state in block.get("states", []):
+            state_count = max(state_count, state["id"] + 1)
+    states = [None] * state_count
+    blocks_by_name = {}
+    for name, block in blocks.items():
+        blocks_by_name[name] = block
+        for state in block.get("states", []):
+            states[state["id"]] = (name, state.get("properties") or {})
+
+    models = Models(assets)
+    kinds = {}
+    full = {}
+    outlines = {}
+    for name, block in blocks.items():
+        definition = block.get("definition") or {}
+        kinds[name] = definition.get("type", "minecraft:block")
+        is_full, boxes, _ = classify(models, assets, name, definition)
+        full[name] = is_full
+        outlines[name] = boxes or ([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]] if is_full else [])
+
+    facts = []
+    behaviour_states = []
+    for state_id, (name, properties) in enumerate(states):
+        kind = kinds[name]
+        is_full = full[name]
+        invisible = kind in INVISIBLE_TYPES and kind != "minecraft:light"
+        air = kind == "minecraft:air"
+        liquid = kind == "minecraft:liquid"
+        leaves = kind in SKYLIGHT_DOWN
+        boxes = outlines[name]
+        emission = 0
+        for suffix, value in EMISSION.items():
+            if name == suffix or name.endswith(":" + suffix.split(":", 1)[1]):
+                emission = value
+                break
+        facts.append(
+            {
+                "id": state_id,
+                "emission": emission,
+                "dampening": 15 if is_full else (1 if liquid else 0),
+                "skylight_down": (not is_full) or leaves,
+                "shape_occlusion": is_full,
+                "can_occlude": is_full,
+                "solid_render": is_full,
+                "hardness": HARDNESS.get(name, 0.0 if kind in PLANT_TYPES else 0.6),
+                "requires_tool": False,
+                "replaceable": kind in PLANT_TYPES or air or liquid,
+                "random_ticks": leaves or kind in PLANT_TYPES,
+                "block_entity": False,
+                "render_shape": "INVISIBLE" if invisible else "MODEL",
+                "liquid": liquid,
+                "ignited_by_lava": False,
+                "push": "NORMAL",
+                "offset": kind in PLANT_TYPES,
+                "full_collision": is_full,
+                "friction": FRICTION.get(name, 0.6),
+                "explosion_resistance": 0.0,
+                "item": name if name in item_names else "minecraft:air",
+                "sound": {
+                    "volume": 1.0,
+                    "pitch": 1.0,
+                    "break": {"id": "minecraft:block.grass.break"},
+                    "step": {"id": "minecraft:block.grass.step"},
+                    "place": {"id": "minecraft:block.grass.place"},
+                    "hit": {"id": "minecraft:block.grass.hit"},
+                    "fall": {"id": "minecraft:block.grass.fall"},
+                },
+                "outline": boxes,
+                "outline_edges": [],
+                "map_color": None,
+            }
+        )
+        flags = 0 if (air or liquid) else 1
+        behaviour_states.append([63 if is_full else 0, flags])
+
+    gameplay = {"states": facts}
+    with (root / "gameplay-facts.json").open("w", encoding="utf-8") as stream:
+        json.dump(gameplay, stream, separators=(",", ":"))
+
+    behaviour_blocks = []
+    for name, block in blocks.items():
+        kind = kinds[name]
+        classes = TYPE_CLASSES.get(kind, ["Block"])
+        entry = {"name": name, "class": classes, "fields": {}}
+        if any("SignBlock" in cls for cls in classes):
+            wood = name.split(":", 1)[1]
+            for suffix in (
+                "_wall_hanging_sign",
+                "_hanging_sign",
+                "_wall_sign",
+                "_sign",
+            ):
+                if wood.endswith(suffix):
+                    wood = wood[: -len(suffix)]
+                    break
+            entry["fields"]["type"] = {"name": wood}
+        if any(cls in ("LeavesBlock", "MangroveLeavesBlock") for cls in classes):
+            entry["fields"]["leaves"] = {"persistent": False}
+        behaviour_blocks.append(entry)
+    behaviours = {"blocks": behaviour_blocks, "states": behaviour_states}
+    with (root / "block-behaviours.json").open("w", encoding="utf-8") as stream:
+        json.dump(behaviours, stream, separators=(",", ":"))
+
+    # movement-properties.nbt
+    names = list(blocks)
+    movement_blocks = []
+    for name in names:
+        movement_blocks.append(
+            (
+                name,
+                (
+                    TAG_COMPOUND,
+                    [
+                        ("friction", (TAG_FLOAT, FRICTION.get(name, 0.6))),
+                        ("speedFactor", (TAG_FLOAT, 1.0)),
+                        ("jumpFactor", (TAG_FLOAT, 1.0)),
+                        (
+                            "bounceRestitution",
+                            (TAG_FLOAT, 0.8 if name == "minecraft:slime_block" else 0.0),
+                        ),
+                        ("fallDistanceReduction", (TAG_FLOAT, 0.0)),
+                        ("fenceGate", (TAG_BYTE, 1 if kinds[name] == "minecraft:fence_gate" else 0)),
+                    ],
+                ),
+            )
+        )
+    movement = (
+        TAG_COMPOUND,
+        [
+            ("DataVersion", (TAG_INT, DATA_VERSION)),
+            (
+                "states",
+                (TAG_LIST, (TAG_COMPOUND, [state_tag(n, p) for n, p in states])),
+            ),
+            ("blocks", (TAG_COMPOUND, movement_blocks)),
+        ],
+    )
+    write_nbt(root / "movement-properties.nbt", movement)
+
+    # cached-collision.nbt: two canonical shapes (empty, unit cube) and a
+    # per-state index into them.
+    empty_shape = (
+        TAG_COMPOUND,
+        [
+            ("canonical", (TAG_BYTE, 1)),
+            ("cube", (TAG_BYTE, 0)),
+            ("cube_axes", (TAG_BYTE, 0)),
+            ("occupied", (TAG_BYTE_ARRAY, [])),
+            ("x", (TAG_LONG_ARRAY, [0])),
+            ("y", (TAG_LONG_ARRAY, [0])),
+            ("z", (TAG_LONG_ARRAY, [0])),
+            ("discrete_min", (TAG_INT_ARRAY, [0, 0, 0])),
+            ("discrete_max", (TAG_INT_ARRAY, [0, 0, 0])),
+        ],
+    )
+    one = struct.unpack(">q", struct.pack(">d", 1.0))[0]
+    block_shape = (
+        TAG_COMPOUND,
+        [
+            ("canonical", (TAG_BYTE, 2)),
+            ("cube", (TAG_BYTE, 1)),
+            ("cube_axes", (TAG_BYTE, 7)),
+            ("occupied", (TAG_BYTE_ARRAY, [1])),
+            ("x", (TAG_LONG_ARRAY, [0, one])),
+            ("y", (TAG_LONG_ARRAY, [0, one])),
+            ("z", (TAG_LONG_ARRAY, [0, one])),
+            ("discrete_min", (TAG_INT_ARRAY, [0, 0, 0])),
+            ("discrete_max", (TAG_INT_ARRAY, [1, 1, 1])),
+        ],
+    )
+    cached = [1 if full[name] else 0 for name, _ in states]
+    collision = (
+        TAG_COMPOUND,
+        [
+            ("DataVersion", (TAG_INT, DATA_VERSION)),
+            (
+                "states",
+                (TAG_LIST, (TAG_COMPOUND, [state_tag(n, p) for n, p in states])),
+            ),
+            ("shapes", (TAG_LIST, (TAG_COMPOUND, [empty_shape, block_shape]))),
+            ("cached_shapes", (TAG_INT_ARRAY, cached)),
+        ],
+    )
+    write_nbt(root / "cached-collision.nbt", collision)
+
+    # items.json: the loader reads the flattened default components.
+    defaults = {name: doc.get("components", {}) for name, doc in items.items()}
+    with (root / "items.json").open("w", encoding="utf-8") as stream:
+        json.dump(defaults, stream, separators=(",", ":"))
+
+    landing = {}
+    for name in blocks:
+        short = name.split(":", 1)[1]
+        landing[name] = {"fall": "Block", "bounce": False}
+        if short in ("hay_block",):
+            landing[name]["fall"] = "HayBlock"
+        elif short in ("slime_block",):
+            landing[name]["fall"] = "SlimeBlock"
+        elif short in ("honey_block",):
+            landing[name]["fall"] = "HoneyBlock"
+            landing[name]["volume"] = bits(1.0)
+            landing[name]["pitch"] = bits(0.5)
+        elif short in ("powder_snow",):
+            landing[name]["fall"] = "PowderSnowBlock"
+        elif short in ("pointed_dripstone", "stalactite"):
+            landing[name]["fall"] = "PointedDripstoneBlock"
+        elif short in ("farmland",):
+            landing[name]["fall"] = "FarmlandBlock"
+            landing[name]["base"] = "minecraft:dirt"
+        elif short in ("turtle_egg",):
+            landing[name]["fall"] = "TurtleEggBlock"
+        elif short in ("shelf_mushroom", "brown_mushroom_block"):
+            landing[name]["bounce"] = True
+    with (root / "landing-definitions.json").open("w", encoding="utf-8") as stream:
+        json.dump(landing, stream, separators=(",", ":"))
+
+    damage = []
+    damage_dir = root / "data/minecraft/damage_type"
+    if damage_dir.is_dir():
+        for path in sorted(damage_dir.glob("*.json")):
+            definition = json.loads(path.read_text(encoding="utf-8"))
+            damage.append(
+                {
+                    "id": f"minecraft:{path.stem}",
+                    "message_id": definition.get("message_id", path.stem),
+                    "exhaustion": float_bits(definition.get("exhaustion", 0.1)),
+                    "scaling": definition.get(
+                        "scaling", "when_caused_by_living_non_player"
+                    ),
+                    "effects": definition.get("effects", "hurt"),
+                    "death_message_type": definition.get("death_message_type", "default"),
+                }
+            )
+    catalog = {"data_version": DATA_VERSION, "types": damage}
+    with (root / "damage-catalog.json").open("w", encoding="utf-8") as stream:
+        json.dump(catalog, stream, separators=(",", ":"))
+    with (root / "player-float-ids.json").open("w", encoding="utf-8") as stream:
+        json.dump({"health": 9, "absorption": 17}, stream, separators=(",", ":"))
+
+    # attributes.json: the registered attributes and the player's bases. Mob
+    # bases are left absent; they are not needed to open a world and fight.
+    attributes = []
+    attribute_ids = []
+    for name, entry in registries.get("minecraft:attribute", {}).get("entries", {}).items():
+        attributes.append({"id": name, "default": bits(0.0), "syncable": False})
+        attribute_ids.append(name)
+    player = {}
+    for name, value in PLAYER_ATTRIBUTES.items():
+        if name in attribute_ids:
+            player[name] = bits(value)
+    catalog = {
+        "data_version": DATA_VERSION,
+        "attributes": attributes,
+        "entities": {"minecraft:player": player},
+    }
+    with (root / "attributes.json").open("w", encoding="utf-8") as stream:
+        json.dump(catalog, stream, separators=(",", ":"))
+
+    print(
+        f"states {len(states)}, blocks {len(blocks)}, full cubes "
+        f"{sum(1 for v in full.values() if v)}, items {len(defaults)}, "
+        f"attributes {len(attributes)}"
+    )
+
+
+def bits(value):
+    return f"{struct.unpack('>Q', struct.pack('>d', float(value)))[0]:016x}"
+
+
+def float_bits(value):
+    return f"{struct.unpack('>I', struct.pack('>f', float(value)))[0]:08x}"
+
+
+PLAYER_ATTRIBUTES = {
+    "minecraft:max_health": 20.0,
+    "minecraft:movement_speed": 0.1,
+    "minecraft:flying_speed": 0.05,
+    "minecraft:attack_damage": 1.0,
+    "minecraft:attack_speed": 4.0,
+    "minecraft:armor": 0.0,
+    "minecraft:armor_toughness": 0.0,
+    "minecraft:knockback_resistance": 0.0,
+    "minecraft:luck": 0.0,
+    "minecraft:scale": 1.0,
+    "minecraft:step_height": 0.6,
+    "minecraft:gravity": 0.08,
+    "minecraft:jump_strength": 0.42,
+    "minecraft:safe_fall_distance": 3.0,
+    "minecraft:fall_damage_multiplier": 1.0,
+    "minecraft:burning_time": 1.0,
+    "minecraft:explosion_knockback_resistance": 0.0,
+    "minecraft:mining_efficiency": 0.0,
+    "minecraft:movement_efficiency": 0.0,
+    "minecraft:sneaking_speed": 0.3,
+    "minecraft:water_movement_efficiency": 0.0,
+    "minecraft:block_interaction_range": 4.5,
+    "minecraft:entity_interaction_range": 3.0,
+    "minecraft:block_break_speed": 1.0,
+    "minecraft:camera_distance": 1.0,
+    "minecraft:oxygen_bonus": 0.0,
+    "minecraft:submerged_mining_speed": 0.2,
+}
+
+
+if __name__ == "__main__":
+    main()
