@@ -536,6 +536,34 @@ esources loaded in 2.2s; 29671
   `cargo check`/тесты зелёные. Порт 25566 на этой машине принадлежит чужому
   серверу (PID 6408, `GetTcpTable2`; netstat его не показывает) - свои
   прогоны кладу на 25571+, когда решу сборку.
+- **Живая проверка слитого дерева (fast-сборка) - зелёная.** Порт 25566 на
+  машине чужой (PID 6408), 25568/25569/25571/25572 тоже, поэтому свои
+  серверы подняты на 25601/25602/25603 (`GetTcpTable2` показывает и
+  системные сокеты, которых нет в `netstat`). Сервер 1.21.11 (Java 21,
+  offline, `.local/vanilla-1.21.11` скопирован в `%TEMP%\opencode\main-srv13`),
+  клиент `target/fast/horizon-client.exe` с `HORIZON_GAME_VERSION=1.21.11` и
+  `--resources .local/horizon-client/1.21.11`:
+  `resources loaded in 0.5s; 29671 block states, 1505 items, 65 biomes`,
+  `block sprites: 1112 layers at 32 px`, `Joining 127.0.0.1:25601 as a
+  1.21.11 server`, сервер: `MainWin joined the game`; `--screenshot-after 30`
+  дал кадр 1280x720 (`%TEMP%\opencode\main-run13\screenshots`), в нём
+  небо/мир/HUD, а не меню. Второй вход `MainWin2` на 25602 - тоже `joined`.
+  Ни `adapt()`, ни папки 26.3 в прогоне нет.
+- Регрессия 26.3 (этап 6) на том же бинаре: сервер 26.3 (Zulu 25,
+  `.local/vanilla-26.3` копия в `main-srv26-13`, порт 25603), клиент без
+  `HORIZON_GAME_VERSION` и с `--resources .local/horizon-client/26.3`:
+  `resources loaded in 1.6s; 35723 block states, 1658 items, 67 biomes`,
+  `Main263 joined the game`; после первого кадра клиент упал на хосте
+  (`memory allocation of 110729649 bytes failed`) - свободной фиксации
+  было ~520 МБ, снимок 26.3 не снят. Профиль по умолчанию не менялся.
+- Своя сборка: `cargo build --profile fast -p horizon-client --bin
+  horizon-client -j 1` прошла за 14м34с (`RUST_MIN_STACK=67108864`,
+  `CARGO_PROFILE_FAST_DEBUG=0`, `CARGO_INCREMENTAL=0`), exe 149 МБ.
+  `horizon-ctl` в fast-профиле этой копии не линкуется (0xC0000409);
+  управление окном не понадобилось - снимок берёт `--screenshot-after`.
+- Свои процессы закрыты по PID (`taskkill /T /F`); чужие java (6408, 7836)
+  и чужой `horizon-client` (QA, 32812) не тронуты. Порт 25566 остаётся за
+  чужим сервером, свои 25601-25603 освобождены.
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
