@@ -1178,4 +1178,56 @@ jar 1.21.11 не компилировать: модели и язык берут
   и `lane-net` (`746e5b0`) и поставил `ВСЁ ГОТОВО`. Ниже — проверка этого
   дерева своей сборкой (порт 25568).
 
+- Прогон 8 (финальный). Слияния: `lane-net` (`152bee5`, в нём `746e5b0`) и
+  `master` (`6ea211e`, в нём main `0b328a8` и слияния обеих веток) — конфликт
+  только в этом плане; разделы main/net/qa сохранены, `ВСЁ ГОТОВО` оставлено
+  в конце. Код слит без конфликтов.
+- Ревью `746e5b0`: пробник `native_774_join` в шаге break теперь шлёт 26.3
+  STOP (3), который `Native774::serverbound` переводит в 774 STOP (2), а не
+  ABORT — ровно замечание qa из прогона 6; тест соответствия действий не
+  менялся.
+- Ревью `0b328a8` (main): `accepts_data_version` теперь принимает только
+  версию играющего профиля (26.3-таблица под 1.21.11 и наоборот отвергается;
+  тест обновлён — это моя заметка прогона 5). `--screenshot-after N`
+  дореализован: один снимок через N секунд после первого кадра мира, путь в
+  лог; опция в `--help`.
+- Сборка слитого дерева: `cargo build -p horizon-client -j 1`
+  (`CARGO_PROFILE_DEV_DEBUG=0`) — `Finished` за 1м50с.
+- **Этап 4 проверен на этом дереве своей сборкой** (порт 25568, сервер
+  1.21.11 из `.local/1.21.11-qa-25568`, Java 21, offline, creative, `QAProbe`
+  op; RCON 25577 занят чужой lane — только предупреждение):
+  - клиент с `HORIZON_GAME_VERSION=1.21.11` и
+    `--resources .local/horizon-client/1.21.11`: «resources loaded in 27.3s;
+    29671 block states, 1505 items, 65 biomes», «block sprites: 1122 layers
+    at 32 px», «Joining 127.0.0.1:25568 as a 1.21.11 server»; ни `adapt()`,
+    ни папки 26.3;
+  - `horizon-ctl state` — `screen playing`, creative, 213 чанков,
+    `decode_errors:0`; `status.server.entities` — 15 видов (armadillo, bat,
+    chest_minecart, chicken, creeper, enderman, glow_squid, item, nautilus,
+    pig, sheep, skeleton, spider, squid, zombie);
+  - этап 5 на этом же соединении: чат `<QAProbe> qa 774 window ok`, `/list`,
+    `/give @s diamond 2` — сервер дал «Diamonds!», предметы в инвентаре
+    (2 алмаза + 64 камня); `place` не нашёл видимой грани в траве — это
+    геометрия площадки, не кодек (установка/ломание проверены net в окне);
+  - `--screenshot-after 15` сработал: `Horizon: screenshot after 15 s:
+    …game\screenshots\2026-11-16_15.04.16.png`; кадр 1280x720 — трава,
+    высокий дуб, камень в руке из ресурсов 1.21.11 (не 26.3);
+  - закрыто: `quit`, сервер `taskkill /PID … /T /F`, слушателя на 25568 нет.
+- **Этап 6 перепроверен на этом же бинаре**: сервер 26.3
+  (`.local/vanilla-26.3-qa`, Zulu 25, 25568), клиент без
+  `HORIZON_GAME_VERSION`: «resources loaded in 3.3s; 35723 block states,
+  1658 items, 67 biomes», `screen playing`, survival, `HorizonQA joined`;
+  `--screenshot-after 12` дал кадр леса (дубы, трава, HUD, рука) — как
+  `client26.png`; пин/prepare 26.3 не тронуты. Сервер и клиент закрыты,
+  чужие java (26344, 7836) и чужой `horizon-client` (11588) не трогал.
+- Тесты после финальных слияний: `horizon-protocol --lib` — 496 passed,
+  1 ignored; `horizon-core --lib` — 163 passed, 4 ignored (включая
+  `profile::…only_the_playing_profile_versions_are_accepted`); пример
+  `native_774_join` собирается; прогоны `world` (510 passed, 3 ignored) и
+  `items` (128 passed, 2 ignored) — того же дерева выше; `rustfmt --check`
+  на затронутых файлах чист (у `game.rs` — только старый `android_ime.rs`).
+- Итог: этапы 1–6 закрыты и проверены; master `6ea211e` уже несёт
+  `ВСЁ ГОТОВО`. Хвост lane-qa (этот коммит — тесты и финальная проверка)
+  готов к последнему слиянию в master.
+
 ВСЁ ГОТОВО
