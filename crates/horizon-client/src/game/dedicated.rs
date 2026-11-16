@@ -1315,6 +1315,7 @@ impl Game<'_> {
             },
             owner_profile: None,
             singleplayer_profile: None,
+            profile: None,
         };
         let config = HubConfig {
             allow_flight: props.allow_flight,
