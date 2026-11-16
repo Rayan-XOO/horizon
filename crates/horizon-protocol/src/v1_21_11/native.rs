@@ -976,7 +976,13 @@ mod tests {
     fn a_player_action_loses_the_destroy_direction_of_26_3() {
         // 26.3 inserted CHANGE_DESTROY_DIRECTION at 1, so 1.21.11's actions shift
         // down by one after it and 26.3's 1 and 8 have no 1.21.11 counterpart.
-        for (pinned, native) in [(0, Some(0)), (2, Some(1)), (5, Some(4)), (1, None), (8, None)] {
+        for (pinned, native) in [
+            (0, Some(0)),
+            (2, Some(1)),
+            (5, Some(4)),
+            (1, None),
+            (8, None),
+        ] {
             let n = Native774::new();
             n.set_writing(State::Play);
             let mut w = Writer::new();
@@ -994,7 +1000,10 @@ mod tests {
                     expected.i64(0x0102_0304_0506_0708);
                     assert_eq!(out, expected.data, "pinned action {pinned}");
                 }
-                None => assert!(out.is_none(), "pinned action {pinned} has no 1.21.11 packet"),
+                None => assert!(
+                    out.is_none(),
+                    "pinned action {pinned} has no 1.21.11 packet"
+                ),
             }
         }
     }
