@@ -177,8 +177,8 @@ jar 1.21.11 не компилировать: модели и язык берут
     `finished` с дописанным id сессии, `login_acknowledged` и
     `finish_configuration` в 774-id, вставка world clocks перед финальным
     пакетом конфигурации, keep-alive в обе стороны (pinned 28 ↔ 774 27,
-    774 43 → pinned 45). Ждёт компиляции: тестовый бинарник
-    `horizon-protocol` падает по памяти, пока на машине идёт чужая сборка.
+    774 43 → pinned 45). Проходит; полный `horizon-protocol --lib` —
+    488 passed.
   - `Native774` уже говорит на проводе 774, но id пакетов всё ещё
     переводятся через таблицы `ServerVersion` (`VERSION.clientbound_id` /
     `serverbound_id`) в pinned-id: это переходное состояние, пока этап 2
