@@ -627,3 +627,69 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Дальше: следить за сборкой клиента на 1.21.11 (упор этапа 1, зона main),
   затем ревью этапа 4 (модели/меш) и повторная проверка fmt перед сведением
   в master.
+- Шестой прогон. Слияния: master (`1e301f6`, мир 1.21.11 без выходов
+  экспортёров 26.3) и lane-net (`8b7d1f8`, `24c3fd7`, `d488df2`) — конфликтов
+  нет. `cargo check -p horizon-protocol|horizon-client|horizon-client-render
+  --lib` — ok.
+- Тесты после слияний:
+  - `cargo test -p horizon-protocol --lib` — 496 passed, 1 ignored (+2 к
+    прошлому прогону, за счёт слияний lane-net).
+  - `cargo test -p horizon-core --lib` — 163 passed, 4 ignored.
+  - `cargo test -p horizon-items --lib` — 128 passed, 2 ignored.
+  - `cargo test -p horizon-world --lib -- --test-threads=1` — 506 passed
+    (503 прежних + 5 новых carver-тестов; в сумме 508, но два фильтруются
+    при обычном прогоне как ignored... фактически: 506 passed, 3 ignored),
+    225 с.
+  - `cargo test -p horizon-client-render --lib -- --test-threads=1`
+    (`CARGO_PROFILE_TEST_DEBUG=0`) — 2274 passed, 3 failed, 69 ignored:
+    те же три машинных (`crash::tests::*` без debuginfo, HDR-размытие 3.988
+    на Intel UHD/Vulkan). Не наши файлы.
+  - `cargo clippy -p horizon-protocol --lib -- -D warnings` — чисто.
+  - `cargo fmt -p horizon-protocol -- --check` — расхождения по-прежнему
+    только в старых файлах 1.21.11 (`v1_21_11.rs`, `v1_21_11_ids.rs`,
+    `adapter.rs`, два старых примера). Новый код lane-net
+    (`connection.rs`, `native.rs`, `ids.rs`, пример) отформатирован.
+    Финальный fmt — при сведении этапов в master.
+- Ревью `1e301f6` (master, мир 1.21.11 без выходов экспортёров):
+  - Фолбэк сущностей профильно-защищён (`native_profile_without_mobs()`):
+    без `entity-types.json`/`entity-models.json` у 1.21.11 мир открывается
+    без мобов; остальные профили оба файла требуют, как раньше.
+  - Ошибки загрузки ресурсов теперь называют шаг (`light:`, `motion:`,
+    `ui:`, `mesh tables:`, …) — раньше был голый `os error 2` без имени
+    файла, ровно то, на чём вязла ветка net.
+  - Проверено по живому `carvers.json` 1.21.11: у cave действительно нет
+    `count`/`thickness`/`room_vertical_radius_multiplier`, дефолты нейтральны.
+    В `worldgen::carver::tests` добавлено 5 тестов: 1.21.11-форма (нейтральные
+    константы), форма с полями (читаются как написаны), проверка probability,
+    каньон без `y_scale` (нейтраль), каньон с `y_scale` (читается).
+  - **Найдено: заметка «у каньона 1.21.11 нет y scale» не соответствует
+    данным.** В `carvers.json` 1.21.11 у каньона есть `yScale: 3.0` — на
+    верхнем уровне и в camelCase, а декодер читает `shape.y_scale` (запись
+    подготовленного 26.3). Реальные данные уходят в фолбэк 1.0 вместо 3.0.
+    Заметка main: нормализовать `yScale` в `shape.y_scale` в
+    `tools/gen_1211_tables.py` (одно место, скрипт уже переписывает бандл)
+    или принять алиас в `CanyonCarver::from_json`. Не блокер: математика
+    высекания ещё не перенесена.
+  - Также: cave 1.21.11 несёт `yScale` (uniform 0.1–0.9), поля для которого
+    в `CaveCarver` нет вовсе; у подготовленного 26.3 его тоже нет — это
+    прежний разрыв паритета, не эта ветка.
+- Ревью `bf0abde`/`24c3fd7` (lane-net, serverbound-перенумерация): оба
+  замечания из моего пятого прогона закрыты.
+  - `Native774::serverbound` перекодирует `SET_CREATIVE_MODE_SLOT` и
+    `CONTAINER_CLICK`: чтение под `pinned()`, запись под
+    `Way::NativeWrite` (гвард scoped, не `keep()`), наружу — 774-id
+    (`VERSION.serverbound_id`). Тест `a_creative_slot_carries_its_components
+    _in_the_1_21_11_numbers` закрепляет dyed_color 47 → 42 и обратное чтение.
+  - `ids::reset()` + вызов в `Connection::over`: контекст прошлой связи на
+    потоке больше не течёт в новую; тест `a_new_connection_clears_the_version
+    _an_earlier_one_left`. Пробник сбрасывает контекст перед каждым send.
+  - `net.rs::ping` объявляет протокол выбранного профиля (774 у 1.21.11),
+    как и было замечено.
+  - Пробник доказывает компоненты на живом сервере:
+    `execute if data entity @s Inventory[...].components."minecraft:dyed_color"`
+    → `horizon-component-ok`; клик курсором с hashed-стеком →
+    `horizon-click-ok`.
+- Своя сборка `horizon-client` (dev, `-j 1`) опять упала
+  STATUS_STACK_BUFFER_OVERRUN на lib при свободных ~7,5 ГБ commit — посреди
+  сборки чужой `rustc` занял ~2 ГБ (свободно осталось 2 ГБ). Повторить, когда
+  машина свободна.
