@@ -883,23 +883,44 @@ def _fill_cells(cells, box):
                 cells[x][y][z] = True
 
 
-def state_collision_cells(models, assets, name, properties):
-    """Occupancy at 1/16 of the state's model geometry, before the family rules
-    that make a plant empty or a full cube canonical.  None without a
-    blockstate file (the caller then keeps the block's full/empty answer)."""
+def state_geometry(models, assets, name, properties):
+    """Occupancy cells and outline boxes of the state's own selected models.
+    None without a blockstate file (the caller then keeps the block's answer).
+    `full_cube` over the whole block also counts a block with a full variant
+    (`type=double` slabs, for one), so per-state answers cannot come from it."""
     path = assets / "blockstates" / (name.split(":", 1)[1] + ".json")
     if not path.is_file():
-        return None
+        return None, None
     blockstates = json.loads(path.read_text(encoding="utf-8"))
     cells = [[[False] * 16 for _ in range(16)] for _ in range(16)]
+    boxes = []
     for entry in state_entries(blockstates, properties):
         ref = entry.get("model")
         if not ref:
             continue
         elements = models.elements(ref)
         for box in outline_boxes(elements):
-            _fill_cells(cells, _rotated_box(box, entry.get("x", 0), entry.get("y", 0)))
+            rotated = _rotated_box(box, entry.get("x", 0), entry.get("y", 0))
+            boxes.append(rotated)
+            _fill_cells(cells, rotated)
+    return cells, boxes
+
+
+def state_collision_cells(models, assets, name, properties):
+    """Occupancy at 1/16 of the state's model geometry, before the family rules
+    that make a plant empty or a full cube canonical.  None without a
+    blockstate file (the caller then keeps the block's full/empty answer)."""
+    cells, _ = state_geometry(models, assets, name, properties)
     return cells
+
+
+def state_is_full(cells, block_fallback):
+    """Whether one state is a full collision cube. A block's `full` is true
+    when any variant is a full cube (`type=double` slabs, for one), so a
+    state's own geometry decides whenever the blockstate file gives it."""
+    if cells is None:
+        return block_fallback
+    return all(cell for plane in cells for row in plane for cell in row)
 
 
 def _bits(value):
@@ -1127,6 +1148,18 @@ def main():
         liquid = kind == "minecraft:liquid"
         leaves = kind in SKYLIGHT_DOWN
         boxes = outlines[name]
+        if not invisible:
+            # The block's `full` is true when any variant is a full cube (a
+            # slab's double variant), so a state's facts come from its own
+            # model: otherwise a bottom slab reads as a full, suffocating cube
+            # and LocalPlayer's closest-space nudge pushes the player off it.
+            cells, state_boxes = state_geometry(models, assets, name, properties)
+            if cells is not None:
+                is_full = state_is_full(cells, is_full)
+                if is_full:
+                    boxes = []
+                elif state_boxes:
+                    boxes = state_boxes
         emission = 0
         for suffix, value in EMISSION.items():
             if name == suffix or name.endswith(":" + suffix.split(":", 1)[1]):
