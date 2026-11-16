@@ -132,6 +132,14 @@ use horizon_world::block_collision::BlockCollisionRegistry;
 use serde_json::Value;
 use std::{collections::HashMap, fs, path::Path, sync::Arc};
 
+/// The 1.21.11 profile has no entity export yet: its jar is obfuscated, so
+/// `entity-types.json` and `entity-models.json` cannot be produced from the
+/// reports (PLAN-1.21.11-native.md). A world still opens and draws without
+/// mobs; every other profile needs both files.
+fn native_profile_without_mobs() -> bool {
+    horizon_core::profile::GameProfile::selected() == horizon_core::profile::GameProfile::V1_21_11
+}
+
 mod model;
 use model::ModelNormals;
 pub use model::{Part, Polygon};
@@ -334,7 +342,16 @@ impl MobTypes {
         document: Option<&EntityModelDocument>,
         item_defaults: Option<&horizon_world::item_defaults::Defaults>,
     ) -> crate::Result<Self> {
-        let bytes = fs::read(root.join("entity-types.json"))?;
+        let bytes = match fs::read(root.join("entity-types.json")) {
+            Ok(bytes) => bytes,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && native_profile_without_mobs() =>
+            {
+                b"{}".to_vec()
+            }
+            Err(error) => return Err(error.into()),
+        };
         let types: Value = serde_json::from_slice(&bytes)?;
         let exact = exact_attributes(&bytes);
         let models = models_needed
@@ -4375,9 +4392,11 @@ pub struct EntityModelDocument(Arc<Value>);
 
 impl EntityModelDocument {
     pub fn load(root: &Path) -> crate::Result<Self> {
-        Ok(Self(Arc::new(serde_json::from_slice(&fs::read(
-            root.join("entity-models.json"),
-        )?)?)))
+        let path = root.join("entity-models.json");
+        if !path.exists() && native_profile_without_mobs() {
+            return Ok(Self(Arc::new(Value::Object(serde_json::Map::new()))));
+        }
+        Ok(Self(Arc::new(serde_json::from_slice(&fs::read(path)?)?)))
     }
 
     pub fn model(&self, key: &str) -> Option<Part> {
