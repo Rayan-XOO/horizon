@@ -268,3 +268,35 @@ jar 1.21.11 не компилировать: модели и язык берут
     возвращается (`return`), т.е. это dev-проверка, а не тест с сигналом без
     данных; для CI такой файл недоступен. Не блокер (файл есть локально),
     но по правилам «тестов с сигналом» это ближе к harness.
+- Тесты кодеков 774, добавлено в lane-qa (`v1_21_11/native.rs`):
+  - `a_player_action_loses_the_destroy_direction_of_26_3` — 26.3 action 0→0,
+    2→1, 5→4, а 1 и 8 не отправляются вовсе; хвост payload сохраняется.
+  - `a_teleport_acknowledgement_drops_the_position_26_3_echoes` — нативный
+    `accept_teleportation` несёт только id телепорта.
+  - `the_intention_states_774_and_moves_both_directions_on` — handshake
+    пишет 774, тот же хост/порт/intent, и оба состояния уходят в Login.
+  Все 10 тестов `v1_21_11::native` проходят.
+- Проверки после слияний в этом прогоне:
+  - `cargo test -p horizon-protocol --lib` — 490 passed, 1 ignored.
+  - `cargo test -p horizon-core --lib` — 162 passed, 4 ignored.
+  - `cargo test -p horizon-world --lib -- --test-threads=1` — снова
+    `memory allocation ... failed`/STATUS_STACK_BUFFER_OVERRUN на сборке
+    lib test: в это время на машине шли чужие `rustc` (~2,4 ГБ) и пять
+    `opencode`; свободной фиксации было ~2,8 ГБ. Не код.
+  - `cargo check -p horizon-client-render --lib --tests` — то же (OOM на
+    самой `horizon-client-render`), `cargo check -p horizon-client` доходит
+    до `horizon-client-lib` и падает по памяти там. Код до этого места
+    (включая `horizon-client-render`, `horizon-protocol`, `horizon-world`)
+    компилируется.
+- Ревью `309e2f2` (main, модели из реестра):
+  - `models/catalog.rs::derive_model_states` строит схему из собранных
+    доменов: подряд идущие числа → `integer [min,max]`, иначе сортированные
+    `named`; состояния — в порядке реестра. Тест на синтетике проверяет
+    integer/named/пустое.
+  - `light.rs` при профиле 1.21.11 без `occlusion.nbt` берёт `LightTables::new`
+    (полные грани), без паники; для 26.3 файл есть — путь не меняется.
+  - `models.rs` теперь всегда идёт через `load_model_states`: для 26.3
+    `model-states.json` есть, поведение прежнее.
+- Дальше: как освободится память — `horizon-client-render`/`horizon-world`
+  lib tests и своя сборка клиента; затем живой вход на 26.3 (порт 25568).
+  Блокер по-прежнему машинный (нет страничного файла + чужие сборки), не код.
