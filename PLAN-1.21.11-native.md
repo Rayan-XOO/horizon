@@ -193,11 +193,23 @@ jar 1.21.11 не компилировать: модели и язык берут
   movement/collision/attributes/damage/landing (удалён после прогона).
 - Упор: сборка `horizon-client-render` падает по памяти (`STATUS_STACK_BUFFER_OVERRUN`,
   LLVM OOM) при трёх параллельных lane-сборках; `cargo check` проходит.
-  Обход: сборка с `CARGO_PROFILE_DEV_DEBUG=0`, `-j 1`; окно 1.21.11 ещё не
-  запущено в этом прогоне.
+  Причина точнее: на машине нет файла подкачки (`commit limit` = 32 ГБ, без
+  pagefile), а три lane одновременно держат коммит; `memory allocation of
+  50855952 bytes failed` при свободных ~7 ГБ RAM. Обход: сборка с
+  `CARGO_PROFILE_DEV_DEBUG=0`, `-j 1` в момент, когда другие lane не собирают.
+- Теги: `block-tags.json` теперь собирается скриптом из `data/*/tags/block`
+  (207 тегов) плюс недостающие в 1.21.11 `blocks_motion*`,
+  `blocks_fluid_flow`, `causes_suffocation`, `suppresses_bounce`. Из client jar
+  добраны `atlases`, `items`, `particles`, `equipment`, `texts`,
+  `waypoint_style`, `post_effect` и `textures/item`, чтобы атлас и модели
+  предметов читались; `sounds.json` и звуки в jar нет — они в индексе 29,
+  без них звук молчит, загрузка не падает.
+- Следующие упоры (по коду загрузки): `entity-types.json` (обязателен для
+  `MobData::load`, нужны размеры/категории/атрибуты сущностей 1.21.11 —
+  из отчётов не выводятся), затем звуки из индекса 29.
 - Следующее: запустить окно с профилем 1.21.11 на `.local/horizon-client/1.21.11`
-  и закрывать по одному следующие отсутствия (звуки, панорама, entity-models),
-  затем этап 4 — дневной скриншот равнины.
+  и закрывать по одному следующие отсутствия, затем этап 4 — дневной скриншот
+  равнины.
 
 ## Прогресс net
 
