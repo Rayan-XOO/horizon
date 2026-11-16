@@ -503,6 +503,18 @@ esources loaded in 2.2s; 29671
   этапу 7 (5-7) - зона net; пункты 1-4 этапа 7 закрыты и проверены в окне.
 
 
+- Живой прогон окна на этом дереве не удался по машине: порты 25566/25569
+  держит чужая lane (connect отвечает, bind - 10013/используется),
+  `cargo build --profile fast -p horizon-client` падает на `horizon-perf-format`
+  (LLVM OOM) и `horizon-client-render`/`horizon-world` (0xC0000409), пока
+  другие lane компилируют (свободной фиксации 2,5-4,6 ГБ, страничного файла
+  нет). `cargo check -p horizon-client --lib` и тесты выше - зелёные;
+  окно 1.21.11 проверено прошлым прогоном на 25596. Повторю сборку/прогон,
+  когда лanes освободят коммит и 25566 будет свободен.
+- `.local/horizon-client/1.21.11` перегенерирован слитым `gen_1211_tables.py`:
+  states 29671, blocks 1166, full cubes 631, items 1505, attributes 35;
+  `python -m unittest tests.test_gen_1211_tables` - 19/19. Старые
+  `horizon-data.bin`/кеши спрайтов этой папки не пересобирались.
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
