@@ -196,3 +196,47 @@ fn a_state_past_the_registry_has_airs_facts() {
     assert_eq!(&*facts.get(id(2)).name, "minecraft:air");
     assert!(facts.is_air(id(2)));
 }
+
+/// The tables a 1.21.11 root prepared from the data generator reports holds
+/// decode in registry order, and the plains blocks carry the facts the mesher
+/// and light tables read. Reads `.local/`; ignored like the other content
+/// tests, so a machine without the reports skips it.
+#[test]
+#[ignore]
+fn one_twenty_one_eleven_tables_decode_in_registry_order() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/horizon-client/1.21.11");
+    if !root.join("gameplay-facts.json").exists() {
+        return;
+    }
+    let facts_json = std::fs::read(root.join("facts.json")).unwrap();
+    let (registry, _) =
+        horizon_world::registry::BlockRegistry::from_facts_json_with_flags(&facts_json[..])
+            .unwrap();
+    assert_eq!(registry.len(), 29671);
+    let behaviours: Value =
+        serde_json::from_slice(&std::fs::read(root.join("block-behaviours.json")).unwrap())
+            .unwrap();
+    let facts =
+        super::super::BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    assert_eq!(facts.states.len(), registry.len());
+
+    let state = |name: &str| {
+        let id = registry.default_state(name).expect("state");
+        facts.get(id)
+    };
+    assert_eq!(
+        state("minecraft:grass_block").render_shape,
+        super::super::RenderShape::Model
+    );
+    assert!(state("minecraft:grass_block").solid_render);
+    assert_eq!(
+        state("minecraft:water").render_shape,
+        super::super::RenderShape::Invisible
+    );
+    assert_eq!(state("minecraft:water").fluid, super::super::Fluid::Water);
+    assert!(!state("minecraft:water").full_collision);
+    assert!(state("minecraft:oak_leaves").can_occlude);
+    assert!(state("minecraft:short_grass").skylight_down);
+    assert!(!state("minecraft:short_grass").solid_render);
+}
