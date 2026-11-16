@@ -199,6 +199,12 @@ pub fn pinned() -> Guard {
     Guard(ACTIVE.replace(None), false)
 }
 
+/// Clears the version left on this thread: a new connection reads and writes the pinned numbering
+/// until its own release sets a context ([`renumbering`]).
+pub fn reset() {
+    ACTIVE.set(None);
+}
+
 /// The older version's quirks while its packets are decoded on this thread; none otherwise.
 pub fn quirks() -> Quirks {
     match ACTIVE.get() {

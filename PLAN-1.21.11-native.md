@@ -285,6 +285,66 @@ jar 1.21.11 не компилировать: модели и язык берут
   `cargo clippy` на пример падает машинно (STATUS_STACK_BUFFER_OVERRUN на
   `horizon-world`), как и записано у main; это не код.
 
+- Прогон 4. Слияния: master (a95b2c8) и lane-qa (c0e1611) уже предки
+  `lane-net`, сливать было нечего.
+- Закрыты три заметки ревью qa по кодекам 774:
+  1. Serverbound-стеки предметов. `SET_CREATIVE_MODE_SLOT` и
+     `CONTAINER_CLICK` теперь декодируются как пиновые (под `ids::pinned()`,
+     чтобы оставшийся на потоке контекст не перечитал присланные клиентом
+     байты) и пишутся под `native_write()` (`Way::NativeWrite`): enum-регистры
+     (компоненты, slot display) уходят в номера 1.21.11, контентные id
+     (предметы, block states) остаются как есть. Раньше компоненты в стеке
+     уходили пиновыми номерами (например, dyed_color 47 вместо 42).
+  2. `net.rs::ping` объявляет протокол профиля: 774 при
+     `HORIZON_GAME_VERSION=1.21.11`, иначе 777. Порт не входит в перевод в 777.
+  3. `adapter::ids::reset()` очищает контекст версии на потоке создания
+     соединения (`Connection::over`), так что Native, оставленный `keep()`
+     предыдущим соединением, не перечитывает 26.3-пакеты чужой нумерацией.
+- Тесты: `a_creative_slot_carries_its_components_in_the_1_21_11_numbers`
+  (dyed_color 47 → 42 на проводе и обратно) и
+  `a_new_connection_clears_the_version_an_earlier_one_left`. Полный
+  `cargo test -p horizon-protocol --lib` — 496 passed, 1 ignored;
+  `cargo clippy -p horizon-protocol --lib --examples -D warnings` чист;
+  `rustfmt --check` на затронутых файлах чист.
+- Живьём (сервер 1.21.11, offline, creative): пробник
+  `native_774_join` теперь проходит gamemode creative, кладёт в слот 36
+  filled_map (id 1104 в 1.21.11, 1238 в 26.3) с `minecraft:dyed_color`
+  (-6265536), проверяет предмет (`execute if items`) и компонент
+  (`execute if data`), делает настоящий pickup `CONTAINER_CLICK` с
+  hashed-стеком, ставит/ломает блок и шлёт чат. В логе сервера:
+  `horizon-item-ok`, `horizon-component-ok` (предмет прошёл без
+  перенумерации, компонент принят под id 1.21.11 — 42),
+  `horizon-click-ok` (щелчок с hashed-стеком принят, слот очистился),
+  `horizon-place-ok`, `horizon-break-ok`, чат `[Not Secure]`; 0 ошибок
+  декодирования, нет `moved wrongly`. Сервер закрыт по PID, слушателя
+  не осталось.
+- Контракт нумерации для стеков (записан, чтобы не потерялся): в памяти
+  Horizon держит `Stack` с пиновыми id компонентов (как
+  `guest::network_stack`) и контентными id профиля (предметы, block
+  states, зачарования из реестра сервера); поэтому `Way::NativeWrite`
+  (пиновые компоненты → 1.21.11, контент без изменений) — верное
+  направление для `SET_CREATIVE_MODE_SLOT`/`CONTAINER_CLICK`. Кастомные
+  компоненты из `d.other` берут id из динамического реестра сервера
+  (`synced_id`), т.е. уже 1.21.11; на нативном профиле их бы стоило
+  исключить из перенумерации — проверять, когда окно профиля 1.21.11
+  начнёт входить (сейчас нет `registries.json` в
+  `.local/horizon-client/1.21.11`, зона main).
+- Заметка для main (не правил, чужая зона): по тому же контракту
+  `builtin` (`registries.json` профиля) для enum-реестров
+  (`particle_type`, `data_component_type`, `slot_display`,
+  `entity_data_serializer`, `command_argument_type`) должен отдавать
+  пиновые id — иначе `lan_particles::received_particle` ищет имя частицы
+  по пиновому `p.id` в реестре 1.21.11 и промахивается. Контентные
+  реестры (item, block, menu, sound, attribute, entity_type) наоборот —
+  1.21.11-ные.
+- Порт: 25567 держит сокет `CLOSED` чужого java (pid 26344) — bind падает
+  с `Address already in use`; 25569/25570 тоже заняты чужими прогонами,
+  поэтому свой сервер поднят на 25571 (`.local/1.21.11-net-25567`).
+  Вернуть 25567, когда чужой сокет уйдёт.
+- Окно всё ещё упирается в загрузку ресурсов 1.21.11 (зона main, этап 1):
+  нет `entity-models.json`, `entity-types.json` и звуков из индекса 29.
+  Сеть от этого не зависит.
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.

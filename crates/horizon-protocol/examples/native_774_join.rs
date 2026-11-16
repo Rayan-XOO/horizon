@@ -12,7 +12,7 @@ use horizon_protocol::{
     connection::Connection,
     crypto::offline_uuid,
     ids,
-    item::Stack,
+    item::{self, Stack},
     packets::{
         Empty,
         configuration::{self as cfg, KeepAlive as KeepAlivePacket, Ping as PingPacket},
@@ -27,6 +27,10 @@ fn brand() -> Vec<u8> {
 }
 
 fn send(c: &mut Connection, packet: play::Serverbound) {
+    // The window's game thread encodes with its own (pinned) tables; this probe
+    // reads on the thread it sends from, which may still carry the version the
+    // last packet was read under.
+    horizon_protocol::adapter::ids::reset();
     if let Err(e) = c.send(&packet.encode()) {
         eprintln!("send failed: {e}");
     }
@@ -148,14 +152,22 @@ fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::
     let mut step = 0u8;
     let mut step_at = Instant::now();
     let mut decode_errors = 0;
+    // The player's own menu, as the server last sent it: a click names this state.
+    let mut menu_state = 0;
+    // The stack the probe puts in hotbar slot 0: a filled map, whose 1.21.11
+    // id differs from the pin's, with a component the pin numbers differently.
+    let mut stack = Stack::new(1104, 64);
+    stack
+        .added
+        .push((item::component::DYED_COLOR, item::Component::Int(-6265536)));
     while Instant::now() < end {
         if position.is_some() && step == 0 && chunks > 0 {
             step = 1;
             step_at = Instant::now();
         }
-        if step > 0 && step < 10 && step_at.elapsed() >= Duration::from_millis(600) {
+        if step > 0 && step < 14 && step_at.elapsed() >= Duration::from_millis(600) {
             if let Some(pos) = position {
-                act(&mut c, step, pos);
+                act(&mut c, step, pos, menu_state, &stack);
             }
             step += 1;
             step_at = Instant::now();
@@ -231,6 +243,20 @@ fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::
             "player_chat" | "disguised_chat" => chats += 1,
             "block_changed_ack" => acks += 1,
             "block_update" => block_updates += 1,
+            "container_set_content" => {
+                if let Ok(p) = play::ContainerSetContent::read(&mut Reader::new(&payload))
+                    && p.container == 0
+                {
+                    menu_state = p.state;
+                }
+            }
+            "container_set_slot" => {
+                if let Ok(p) = play::ContainerSetSlot::read(&mut Reader::new(&payload))
+                    && p.container == 0
+                {
+                    menu_state = p.state;
+                }
+            }
             "disconnect" => {
                 println!("disconnected in play");
                 break;
@@ -255,9 +281,10 @@ fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::
     Ok(())
 }
 
-/// What the client does once it stands in a loaded world: the hotbar, a chat
-/// command, a block placed and broken, a step and an unsigned chat line.
-fn act(c: &mut Connection, step: u8, at: [f64; 3]) {
+/// What the client does once it stands in a loaded world: creative mode, a
+/// stone with a component, a chat command, a block placed and broken, a step,
+/// an unsigned chat line and a container click carrying a hashed stack.
+fn act(c: &mut Connection, step: u8, at: [f64; 3], menu_state: i32, stack: &Stack) {
     let (x, y, z) = (
         at[0].floor() as i32,
         at[1].floor() as i32,
@@ -268,21 +295,64 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3]) {
         1 => send(
             c,
             play::Serverbound::ChatCommand(play::ChatCommand {
-                command: "list".into(),
+                command: "gamemode creative".into(),
             }),
         ),
         2 => send(
             c,
             play::Serverbound::SetCreativeModeSlot(play::SetCreativeModeSlot {
                 slot: 36,
+                item: Some(stack.clone()),
+            }),
+        ),
+        3 => {
+            send(
+                c,
+                play::Serverbound::ChatCommand(play::ChatCommand {
+                    command: "execute if items entity @s hotbar.0 minecraft:filled_map run say horizon-item-ok".into(),
+                }),
+            );
+            send(
+                c,
+                play::Serverbound::ChatCommand(play::ChatCommand {
+                    command: "execute if data entity @s Inventory[{Slot:0b}].components.\"minecraft:dyed_color\" run say horizon-component-ok".into(),
+                }),
+            );
+        }
+        // A real pickup: the slot empties, the cursor takes the stack. Its
+        // hashed form names the item and the component in 1.21.11's numbers.
+        4 => send(
+            c,
+            play::Serverbound::ContainerClick(play::ContainerClick {
+                container: 0,
+                state: menu_state,
+                slot: 36,
+                button: 0,
+                input: 0,
+                changed: vec![(36, None)],
+                carried: Some(item::Hashed::of(stack)),
+            }),
+        ),
+        5 => send(
+            c,
+            play::Serverbound::ChatCommand(play::ChatCommand {
+                command:
+                    "execute unless data entity @s Inventory[{Slot:0b}] run say horizon-click-ok"
+                        .into(),
+            }),
+        ),
+        6 => send(
+            c,
+            play::Serverbound::SetCreativeModeSlot(play::SetCreativeModeSlot {
+                slot: 36,
                 item: Some(Stack::new(1, 64)),
             }),
         ),
-        3 => send(
+        7 => send(
             c,
             play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 0 }),
         ),
-        4 => {
+        8 => {
             send(
                 c,
                 play::Serverbound::ChatCommand(play::ChatCommand {
@@ -307,7 +377,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3]) {
                 }),
             );
         }
-        5 => send(
+        9 => send(
             c,
             play::Serverbound::ChatCommand(play::ChatCommand {
                 command: format!(
@@ -318,7 +388,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3]) {
                 ),
             }),
         ),
-        6 => {
+        10 => {
             for (sequence, action) in [(2, 0), (3, 2)] {
                 send(
                     c,
@@ -331,7 +401,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3]) {
                 );
             }
         }
-        7 => send(
+        11 => send(
             c,
             play::Serverbound::ChatCommand(play::ChatCommand {
                 command: format!(
@@ -342,7 +412,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3]) {
                 ),
             }),
         ),
-        8 => send(
+        12 => send(
             c,
             play::Serverbound::MovePlayerPos(play::MovePlayerPos {
                 x: at[0] + 0.5,
@@ -351,7 +421,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3]) {
                 flags: 1,
             }),
         ),
-        9 => send(
+        13 => send(
             c,
             play::Serverbound::Chat(play::Chat {
                 message: "horizon native 774".into(),
