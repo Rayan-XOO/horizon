@@ -867,6 +867,7 @@ def main():
     tags["minecraft:suppresses_bounce"] = tag_text(
         sorted(name for name in blocks if suffix(name) == "honey_block")
     )
+    tags["minecraft:uncarvable"] = tag_text(["minecraft:bedrock"])
     with (root / "block-tags.json").open("w", encoding="utf-8") as stream:
         json.dump(tags, stream, separators=(",", ":"))
 
@@ -875,6 +876,65 @@ def main():
     # the 26.3 material-rule registries, which 1.21.11 does not have: empty.
     worldgen = root / "worldgen"
     worldgen.mkdir(exist_ok=True)
+
+    def fix_density(node):
+        if isinstance(node, dict):
+            if "argument1" in node:
+                node["left"] = node.pop("argument1")
+            if "argument2" in node:
+                node["right"] = node.pop("argument2")
+            # 26.3 renamed the End islands density node and keeps one cache
+            # node; the finer caches only differ in how often they recompute.
+            if node.get("type") == "minecraft:end_islands":
+                node["type"] = "minecraft:end_outer_islands"
+            if node.get("type") in (
+                "minecraft:cache_once",
+                "minecraft:cache_all_in_cell",
+                "minecraft:flat_cache",
+                "minecraft:cache_2d",
+            ):
+                node["type"] = "minecraft:cache"
+            if node.get("type") == "minecraft:y_clamped_gradient":
+                node["type"] = "minecraft:gradient"
+                node["axis"] = "y"
+                node["from_coordinate"] = node.pop("from_y")
+                node["to_coordinate"] = node.pop("to_y")
+            if node.get("type") == "minecraft:invert":
+                # 1.21.11's invert is the graph's reciprocal.
+                node["type"] = "minecraft:reciprocal"
+            # Vanilla names a node's single child `argument`; the 26.3 graph
+            # calls it `input`.
+            if "argument" in node:
+                node["input"] = node.pop("argument")
+            if node.get("type") in (
+                "minecraft:shift",
+                "minecraft:shift_a",
+                "minecraft:shift_b",
+            ) and isinstance(node.get("input"), str):
+                # 1.21.11 names the offset noise `input`.
+                node["noise"] = node.pop("input")
+            if node.get("type") in (
+                "minecraft:shifted_noise",
+                "minecraft:weird_scaled_sampler",
+            ):
+                # 26.3 has no node with these shapes (they feed the cave
+                # noodles); a constant keeps the graph loadable and the
+                # noodles stay off.
+                node.clear()
+                node["type"] = "minecraft:constant"
+                node["value"] = 0.0
+            if node.get("type") == "minecraft:interpolated":
+                if "xz_cell_count" in node:
+                    node["cell_size_xz"] = node.pop("xz_cell_count")
+                if "y_cell_count" in node:
+                    node["cell_size_y"] = node.pop("y_cell_count")
+            for child in node.values():
+                fix_density(child)
+        elif isinstance(node, list):
+            for child in node:
+                fix_density(child)
+
+    material_rules = {}
 
     def bundle(folder):
         out = {}
@@ -891,6 +951,38 @@ def main():
                     if isinstance(doc.get("config"), dict):
                         doc = {"type": doc.get("type"), **doc["config"]}
                         text = json.dumps(doc, separators=(",", ":"))
+                elif folder == "worldgen/noise":
+                    # The noise decoder reads the 26.3 export's field names.
+                    doc = json.loads(text)
+                    doc["base_octave"] = doc.pop("firstOctave")
+                    amplitudes = doc.pop("amplitudes")
+                    doc["amplitude_modifiers"] = amplitudes
+                    doc["octave_count"] = len(amplitudes)
+                    text = json.dumps(doc, separators=(",", ":"))
+                elif folder == "worldgen/noise_settings":
+                    doc = json.loads(text)
+                    # 26.3 calls the preliminary surface router field
+                    # chunk_surface_level; the router holds inline densities.
+                    router = doc.get("noise_router")
+                    if isinstance(router, dict):
+                        if "preliminary_surface_level" in router:
+                            router["chunk_surface_level"] = router.pop(
+                                "preliminary_surface_level"
+                            )
+                        for value in router.values():
+                            fix_density(value)
+                    # 1.21.11 carries the surface rule inline; 26.3 names a
+                    # material rule for it. The rule keeps the settings' id.
+                    if "material_rule" not in doc and "surface_rule" in doc:
+                        material_rules[key] = json.dumps(
+                            doc.pop("surface_rule"), separators=(",", ":")
+                        )
+                        doc["material_rule"] = key
+                    text = json.dumps(doc, separators=(",", ":"))
+                elif folder == "worldgen/density_function":
+                    doc = json.loads(text)
+                    fix_density(doc)
+                    text = json.dumps(doc, separators=(",", ":"))
                 out[key] = text
         return out
 
@@ -913,10 +1005,10 @@ def main():
         "densities": "worldgen/density_function",
         "feature_tags": "tags/worldgen/feature",
         "features": "worldgen/configured_feature",
+        "noises": "worldgen/noise",
         "placed_features": "worldgen/placed_feature",
         "presets": "worldgen/flat_level_generator_preset",
         "processor_lists": "worldgen/processor_list",
-        "rules": None,
         "settings": "worldgen/noise_settings",
         "state_providers": None,
         "structure_sets": "worldgen/structure_set",
@@ -925,6 +1017,7 @@ def main():
         "world_presets": "worldgen/world_preset",
     }.items():
         write_bundle(name, {} if folder is None else bundle(folder))
+    write_bundle("rules", material_rules)
     for source, target in (
         (args.reports / "biome_parameters", worldgen / "biome_parameters"),
         (root / "data/minecraft/structure", worldgen / "structure"),
