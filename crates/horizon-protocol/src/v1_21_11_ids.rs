@@ -1,4 +1,4 @@
-//! Packet ids of protocol 774 (1.21.11).
+﻿//! Packet ids of protocol 774 (1.21.11).
 //! Generated from the official data generator packets report; do not edit by hand.
 #![allow(missing_docs)]
 use crate::{Direction, State};
