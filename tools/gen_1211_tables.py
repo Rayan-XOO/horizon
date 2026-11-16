@@ -30,6 +30,12 @@ import shutil
 import struct
 from pathlib import Path
 
+
+def feature_definition(doc):
+    """The engine's configured-feature bundle stores config fields beside type."""
+    config = doc.get("config")
+    return {"type": doc["type"], **config} if isinstance(config, dict) else doc
+
 DATA_VERSION = 4671
 
 # block states with no render geometry at all
@@ -1483,16 +1489,6 @@ def main():
             ) and isinstance(node.get("input"), str):
                 # 1.21.11 names the offset noise `input`.
                 node["noise"] = node.pop("input")
-            if node.get("type") in (
-                "minecraft:shifted_noise",
-                "minecraft:weird_scaled_sampler",
-            ):
-                # 26.3 has no node with these shapes (they feed the cave
-                # noodles); a constant keeps the graph loadable and the
-                # noodles stay off.
-                node.clear()
-                node["type"] = "minecraft:constant"
-                node["value"] = 0.0
             if node.get("type") == "minecraft:interpolated":
                 if "xz_cell_count" in node:
                     node["cell_size_xz"] = node.pop("xz_cell_count")
@@ -1529,6 +1525,8 @@ def main():
                             else:
                                 doc["y_scale"] = scale
                         text = json.dumps(doc, separators=(",", ":"))
+                elif folder == "worldgen/configured_feature":
+                    text = json.dumps(feature_definition(json.loads(text)), separators=(",", ":"))
                 elif folder == "worldgen/noise":
                     # The noise decoder reads the 26.3 export's field names.
                     doc = json.loads(text)

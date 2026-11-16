@@ -3,8 +3,8 @@
 use super::*;
 use horizon_core::{
     density::{
-        BlendedNoise, CubicSpline, DistanceMetric, RoundMode, ShiftNoiseKind, SplinePoint,
-        TilingMode, WorldField,
+        BlendedNoise, CubicSpline, DistanceMetric, RarityMapper, RoundMode, ShiftNoiseKind,
+        SplinePoint, TilingMode, WorldField,
         graph::{DensityGraph, FunctionId, GraphBinary, GraphNode, GraphUnary, NoiseId},
     },
     geometry::Axis,
@@ -302,7 +302,16 @@ impl Loader {
                         high: noise_value(required(&object, "to_value")?)?,
                     }
                 }
-                "minecraft:noise" => GraphNode::Noise {
+                "minecraft:weird_scaled_sampler" => GraphNode::RarityNoise {
+                    noise: self.noise(&object)?,
+                    input: self.input(&object, "input", depth)?,
+                    mapper: match string(required(&object, "rarity_value_mapper")?)?.as_str() {
+                        "type_1" => RarityMapper::Tunnels,
+                        "type_2" => RarityMapper::Caves,
+                        _ => return Err(DecodeError::Field("rarity_value_mapper")),
+                    },
+                },
+                "minecraft:noise" | "minecraft:shifted_noise" => GraphNode::Noise {
                     noise: self.noise(&object)?,
                     xz_scale: double(required(&object, "xz_scale")?)?,
                     y_scale: double(required(&object, "y_scale")?)?,
@@ -496,6 +505,27 @@ impl Loader {
 mod tests {
     use super::*;
     use horizon_core::density::{SamplerContext, graph::DensityCompiler};
+    #[test]
+    fn legacy_shifted_and_rarity_noise_are_sampled_instead_of_dropped() {
+        let noises = BTreeMap::from([("minecraft:test".into(), r#"{"base_octave":-3}"#.into())]);
+        let densities = BTreeMap::from([
+            ("minecraft:shifted".into(), r#"{"type":"shifted_noise","noise":"test","xz_scale":1,"y_scale":1,"shift_x":0,"shift_y":0,"shift_z":0}"#.into()),
+            ("minecraft:rarity".into(), r#"{"type":"weird_scaled_sampler","noise":"test","input":0.25,"rarity_value_mapper":"type_2"}"#.into()),
+        ]);
+        let registry = DensityRegistry::from_json(&noises, &densities).unwrap();
+        let shifted = registry.value("minecraft:shifted").unwrap();
+        let rarity = registry.value("minecraft:rarity").unwrap();
+        let compiler = DensityCompiler::new_seeded(registry.into_graph(), 123, false);
+        let shifted = compiler.compile_raw(shifted).unwrap();
+        let rarity = compiler.compile_raw(rarity).unwrap();
+        let mut context = SamplerContext::default();
+        for pos in [[0, 0, 0], [17, -32, 9], [-500, 80, 200]] {
+            let value = shifted.sample_value(&mut context, pos).unwrap();
+            assert_ne!(value, 0.0);
+            // type_2 at input=0.25 selects scale 1: the same noise, absolute.
+            assert_eq!(rarity.sample_value(&mut context, pos).unwrap(), value.abs());
+        }
+    }
     #[test]
     fn numeric_tokens_keep_negative_zero_and_avoid_double_rounding() {
         let densities = BTreeMap::from([
