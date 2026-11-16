@@ -1065,6 +1065,14 @@ def main():
                     doc = json.loads(text)
                     if isinstance(doc.get("config"), dict):
                         doc = {"type": doc.get("type"), **doc["config"]}
+                        # 1.21.11 spells the canyon's vertical scale `yScale`
+                        # beside the shape; the decoder reads it inside.
+                        if "yScale" in doc:
+                            scale = doc.pop("yScale")
+                            if isinstance(doc.get("shape"), dict):
+                                doc["shape"]["y_scale"] = scale
+                            else:
+                                doc["y_scale"] = scale
                         text = json.dumps(doc, separators=(",", ":"))
                 elif folder == "worldgen/noise":
                     # The noise decoder reads the 26.3 export's field names.
