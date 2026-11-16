@@ -1840,6 +1840,70 @@ esources loaded in 2.2s; 29671
   реестров зелёные; окно и `ВСЁ ГОТОВО` ждут этапа 2 (SyncData 1.21.11) и
   свободной памяти.
 
+- Регрессия под слияние net (`e29b0b7`): добавлен тест
+  `lan::tests::the_status_names_the_profile_the_server_speaks` — статус
+  сервера профиля 1.21.11 объявляет протокол 774 и имя «1.21.11», пин 26.3
+  по-прежнему 777/«26.3». Чтобы задать профиль без правки окружения, у
+  `NetConfig` появилось поле `profile: Option<GameProfile>` (по умолчанию
+  `None` = `GameProfile::selected()`); заполнено в `NetConfig::lan` и в
+  `game/dedicated.rs`. `cargo check -p horizon-client --lib -j 1` — зелёный
+  (41 с). Сам тест не слинкован на этой машине: тестовый бинарь
+  `horizon-client` требует разовой аллокации 114 МБ при линковке и падает
+  `memory allocation ... failed` / 0xC0000409 даже при 5 ГБ свободной
+  фиксации (нет файла подкачки); прогон оставлен CI. Коммит `f8b2714`.
+- Сборка `--bin horizon-client` (для окна) по-прежнему упирается в
+  `horizon-client` (lib) на памяти: другие две lane держат rustc почти без
+  перерыва. Окно пункта 3 и снимки этапа 7 не сняты.
+- Вывод прогона 12: всё, что в моей зоне можно проверить без окна, зелёное
+  (протокол 501, core 165, items 128, world 504+20, генератор 19, render
+  2265 при одном машинном HDR-тесте). Незакрытое: этап 8 п.3 требует
+  `SyncData` 1.21.11 из этапа 2 (main) и ванильного клиента 1.21.11 в окне;
+  `ВСЁ ГОТОВО` не ставлю.
+
+- **Найден блокер этапа 8 п.1 в окне (зона net, `net.rs`).** Окно
+  `--bin horizon-client` (`f8b2714`-дерево + этот тест) с профилем 1.21.11
+  (ресурсы `.local/horizon-client/1.21.11`) открывает мир и **тут же
+  отключается**: `[Render thread/INFO]: Horizon: disconnected: Incompatible
+  client! Please use 1.21.11`. То есть одиночная игра на профиле 1.21.11 не
+  входит в свой же встроенный сервер (немигающая причина — этап 8 п.1/п.3).
+  Причина в коде: клиентский `net.rs::run` (`crates/horizon-client/src/net.rs`
+  ~линия 786) переключает кодек на 774 только для сетевого сервера
+  (`if !address.starts_with(FRIEND) && let Some(version) = server_profile(address)`),
+  а для `local` (singleplayer) и LAN-входа профиль не определяется и
+  `c.native_774()` не вызывается; handshake всегда шлёт
+  `protocol: PROTOCOL_VERSION` (777). Сервер профиля 1.21.11 в
+  `lan/conn.rs::serve_connection` принимает только `intention.protocol ==
+  protocol 774`, иначе `multiplayer.disconnect.incompatible`
+  (`... Please use 1.21.11`) — ровно ответ в логе.
+  Починка (net): на профиле 1.21.11 вызывать `c.native_774()` и слать
+  `protocol: 774` в handshake и для `local`/LAN-соединения; проверить, что
+  серверный `serve_native_774` тогда проводит вход. После этого qa снимает
+  окно п.3 (ванильный клиент 1.21.11 входит на LAN-хост).
+- Попутно из лога того же окна (заметки, не мой код):
+  - встроенный сервер пишет `Starting integrated minecraft server version
+    26.3` на профиле 1.21.11 (main — косметика из пина);
+  - `Horizon: 120 placed features cannot run and will be skipped`
+    (`invalid world generation field: exclusive state or provider` /
+    `basic feature type` / `missing fluid identifier`) на 1.21.11
+    worldgen-бандле — руды/озёра/диски/грибы (main);
+  - `skipped undecodable packet set_entity_data: packet 101 (Clientbound)
+    was larger than expected: 4 extra bytes` — net, клиентский кодек 774;
+  - звуков в `.local/horizon-client/1.21.11/assets` нет (индекс ассетов 29
+    ещё не распакован) — ожидаемо.
+- Процессы закрыты (`horizon-ctl quit`, process count 0, 25568 не слушает),
+  чужие java/horizon-client не трогал.
+
+- Догон: master (`9aea3d0`, main run 13) и lane-net (`613c1af`, net run 12:
+  recipe book на 774, сохранения 1.21.11 через `save/storage.rs`, chunk
+  storage oracle) влиты, конфликтов в коде нет. `cargo check -p
+  horizon-client --lib -j 1` — зелёный (1м56с). `cargo test -p
+  horizon-protocol -p horizon-core --lib` — 504 и 165 passed.
+- Блокер этапа 8 п.1 из прошлой записи (`net.rs::run` шлёт 777 в handshake
+  на `local`/LAN-входе) в lane-net `613c1af` ещё не закрыт — та же строка
+  `protocol: PROTOCOL_VERSION` без `native_774()` для `local`. Дерево
+  собирается, но одиночная игра профиля 1.21.11 по-прежнему отключается
+  своим сервером; окно п.3 снимать рано. Жду net.
+
 ## Этап 7 - играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
 
 Пользователь зашёл окном (Horizon-1.21.11.bat: сервер 25566, HORIZON_GAME_VERSION=1.21.11) и нашёл:
