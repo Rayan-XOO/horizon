@@ -334,6 +334,11 @@ jar 1.21.11 не компилировать: модели и язык берут
   `crates/horizon-client/src/game.rs`,
   `crates/horizon-client/src/game/launch_options.rs`,
   `tools/gen_1211_tables.py`, этот план.
+- После коммита обе ветки ушли вперёд: `lane-qa` (`899328e` — тесты датапак-форм
+  состояния блока и интерполированной плотности) и `lane-net` (`746e5b0` —
+  настоящий stop в пробнике break) влиты в master. Конфликтов в коде нет
+  (правки main выше сохранены); `cargo check -p horizon-world -p
+  horizon-protocol --lib --tests --examples -j 1` — зелёный.
 
 ## Прогресс net
 
@@ -1079,3 +1084,5 @@ jar 1.21.11 не компилировать: модели и язык берут
     `cell_size_xz: 0` по-прежнему отвергается прежним тестом.
   - Оба прошли (`cargo test -p horizon-world --lib -j 1 ... --test-threads=1`,
     `CARGO_PROFILE_TEST_DEBUG=0`); `rustfmt --check` на файлах чист.
+
+ВСЁ ГОТОВО
