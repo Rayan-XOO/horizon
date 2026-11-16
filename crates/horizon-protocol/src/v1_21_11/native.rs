@@ -713,13 +713,21 @@ fn animate(payload: &[u8]) -> Result<(i32, Vec<u8>)> {
 
 /// 1.21.11 keeps an advancement's tab position in its display (two floats after
 /// the background); the pinned release sends it after the whole advancement,
-/// displayed or not. What follows the added advancements is unchanged.
+/// displayed or not. What follows the added advancements is unchanged. The
+/// display's text and icon are copied as they came: 1.21.11's own structures,
+/// which is what the client reads them with, and re-encoding an icon's
+/// components would not keep their length.
 fn advancements(payload: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let mut w = Writer::new();
     w.bool(r.bool()?);
     let n = r.count(r.remaining())?;
     w.varint(n as i32);
+    // The bytes just read, for a part the rewrite only moves around.
+    let taken = |r: &Reader, from: usize| -> Vec<u8> {
+        let to = payload.len() - r.remaining();
+        payload[from..to].to_vec()
+    };
     for _ in 0..n {
         w.string(&r.string(32767)?);
         let parent = r.bool()?;
@@ -731,13 +739,15 @@ fn advancements(payload: &[u8]) -> Result<Vec<u8>> {
         let display = r.bool()?;
         w.bool(display);
         if display {
-            w.nbt(&r.nbt()?);
-            w.nbt(&r.nbt()?);
-            let icon = crate::item::Template::read(&mut r)?;
-            {
-                let _write = native_write();
-                crate::item::Template::write(&icon, &mut w);
-            }
+            let start = payload.len() - r.remaining();
+            r.nbt()?;
+            w.bytes(&taken(&r, start));
+            let start = payload.len() - r.remaining();
+            r.nbt()?;
+            w.bytes(&taken(&r, start));
+            let start = payload.len() - r.remaining();
+            crate::item::Template::read(&mut r)?;
+            w.bytes(&taken(&r, start));
             w.varint(r.varint()?);
             let flags = r.i32()?;
             w.i32(flags);
@@ -1137,6 +1147,69 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// 1.21.11 puts a displayed advancement's tab position inside its display;
+    /// the pinned release reads it after the whole entry, and every entry has
+    /// one. The display's text and icon are 1.21.11's own structures and must
+    /// come through byte for byte (re-encoding an icon's components can change
+    /// their length and shift everything after it).
+    #[test]
+    fn advancement_tab_positions_move_out_of_the_display() {
+        use horizon_world::nbt::{JavaString, Tag};
+        let text = || Tag::String(JavaString::from("test"));
+        let mut w = Writer::new();
+        w.bool(false);
+        w.varint(2);
+        // A displayed advancement with a position in its display.
+        w.string("test:a");
+        w.bool(false);
+        w.bool(true);
+        w.nbt(&text());
+        w.nbt(&text());
+        w.varint(1); // item
+        w.varint(1); // count
+        w.varint(0); // no components added
+        w.varint(0); // none removed
+        w.varint(0); // frame
+        w.i32(0); // flags
+        w.f32(1.5);
+        w.f32(-2.0);
+        w.varint(1);
+        w.varint(1);
+        w.string("crit");
+        w.bool(true); // telemetry
+        // One with no display and so no position of its own.
+        w.string("test:b");
+        w.bool(false);
+        w.bool(false);
+        w.varint(0);
+        w.bool(false);
+        // What follows the added advancements.
+        w.varint(0);
+        w.varint(0);
+        w.bool(false);
+        let input = w.data;
+        let rewritten = advancements(&input).unwrap();
+        assert_eq!(
+            rewritten.len(),
+            input.len() + 8,
+            "two floats for the entry without a display"
+        );
+        let _native = crate::adapter::ids::renumbering(
+            VERSION.ids().unwrap(),
+            crate::adapter::ids::Way::Native,
+        );
+        let mut r = Reader::new(&rewritten);
+        let packet = crate::packets::play::UpdateAdvancements::read(&mut r).unwrap();
+        assert_eq!(r.remaining(), 0);
+        assert_eq!(packet.added.len(), 2);
+        assert_eq!((packet.added[0].x, packet.added[0].y), (1.5, -2.0));
+        assert_eq!((packet.added[1].x, packet.added[1].y), (0.0, 0.0));
+        assert!(packet.added[0].display.is_some());
+        assert_eq!(packet.added[0].requirements, vec![vec!["crit".to_string()]]);
+        assert!(packet.added[0].telemetry);
+        assert!(!packet.show);
     }
 
     #[test]
