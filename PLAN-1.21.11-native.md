@@ -1797,6 +1797,39 @@ esources loaded in 2.2s; 29671
   `SyncData` 1.21.11 из этапа 2 (main) и ванильного клиента 1.21.11 в окне;
   `ВСЁ ГОТОВО` не ставлю.
 
+- **Найден блокер этапа 8 п.1 в окне (зона net, `net.rs`).** Окно
+  `--bin horizon-client` (`f8b2714`-дерево + этот тест) с профилем 1.21.11
+  (ресурсы `.local/horizon-client/1.21.11`) открывает мир и **тут же
+  отключается**: `[Render thread/INFO]: Horizon: disconnected: Incompatible
+  client! Please use 1.21.11`. То есть одиночная игра на профиле 1.21.11 не
+  входит в свой же встроенный сервер (немигающая причина — этап 8 п.1/п.3).
+  Причина в коде: клиентский `net.rs::run` (`crates/horizon-client/src/net.rs`
+  ~линия 786) переключает кодек на 774 только для сетевого сервера
+  (`if !address.starts_with(FRIEND) && let Some(version) = server_profile(address)`),
+  а для `local` (singleplayer) и LAN-входа профиль не определяется и
+  `c.native_774()` не вызывается; handshake всегда шлёт
+  `protocol: PROTOCOL_VERSION` (777). Сервер профиля 1.21.11 в
+  `lan/conn.rs::serve_connection` принимает только `intention.protocol ==
+  protocol 774`, иначе `multiplayer.disconnect.incompatible`
+  (`... Please use 1.21.11`) — ровно ответ в логе.
+  Починка (net): на профиле 1.21.11 вызывать `c.native_774()` и слать
+  `protocol: 774` в handshake и для `local`/LAN-соединения; проверить, что
+  серверный `serve_native_774` тогда проводит вход. После этого qa снимает
+  окно п.3 (ванильный клиент 1.21.11 входит на LAN-хост).
+- Попутно из лога того же окна (заметки, не мой код):
+  - встроенный сервер пишет `Starting integrated minecraft server version
+    26.3` на профиле 1.21.11 (main — косметика из пина);
+  - `Horizon: 120 placed features cannot run and will be skipped`
+    (`invalid world generation field: exclusive state or provider` /
+    `basic feature type` / `missing fluid identifier`) на 1.21.11
+    worldgen-бандле — руды/озёра/диски/грибы (main);
+  - `skipped undecodable packet set_entity_data: packet 101 (Clientbound)
+    was larger than expected: 4 extra bytes` — net, клиентский кодек 774;
+  - звуков в `.local/horizon-client/1.21.11/assets` нет (индекс ассетов 29
+    ещё не распакован) — ожидаемо.
+- Процессы закрыты (`horizon-ctl quit`, process count 0, 25568 не слушает),
+  чужие java/horizon-client не трогал.
+
 ## Этап 7 - играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
 
 Пользователь зашёл окном (Horizon-1.21.11.bat: сервер 25566, HORIZON_GAME_VERSION=1.21.11) и нашёл:
