@@ -389,7 +389,7 @@ fn act(c: &mut Connection, step: u8, at: [f64; 3], menu_state: i32, stack: &Stac
             }),
         ),
         10 => {
-            for (sequence, action) in [(2, 0), (3, 2)] {
+            for (sequence, action) in [(2, 0), (3, 3)] {
                 send(
                     c,
                     play::Serverbound::PlayerAction(play::PlayerAction {
