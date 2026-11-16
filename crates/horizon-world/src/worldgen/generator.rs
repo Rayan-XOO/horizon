@@ -332,6 +332,19 @@ pub(crate) fn quantize_parameter_report(json: &str) -> Result<String, GeneratorE
     }
     Ok(Value::Array(entries).to_string())
 }
+/// 1.21.11's `spawn_target` names the climate parameters of its sampler;
+/// 26.3 registers those densities and names them by identifier instead.
+fn climate_router_field(name: &str) -> Option<RouterField> {
+    Some(match name {
+        "temperature" => RouterField::Temperature,
+        "humidity" | "vegetation" => RouterField::Vegetation,
+        "continentalness" | "continents" => RouterField::Continents,
+        "erosion" => RouterField::Erosion,
+        "depth" => RouterField::Depth,
+        "weirdness" | "ridges" => RouterField::Ridges,
+        _ => return None,
+    })
+}
 /// `load` on a thread of its own ("Worldgen loader").
 fn loading<T: Send + 'static>(
     load: impl FnOnce() -> T + Send + 'static,
@@ -1147,11 +1160,13 @@ where
                     };
                     let parameters = fields
                         .iter()
+                        .filter(|(name, _)| name.as_str() != "offset")
                         .map(|(name, interval)| {
-                            Ok((
-                                library.named_density(name)?,
-                                decode_parameter(&interval.to_string())?,
-                            ))
+                            let density = match climate_router_field(name) {
+                                Some(field) => router.get(field).clone(),
+                                None => library.named_density(name)?,
+                            };
+                            Ok((density, decode_parameter(&interval.to_string())?))
                         })
                         .collect::<Result<_, GeneratorError>>()?;
                     Ok(SpawnTargetPoint { parameters })
