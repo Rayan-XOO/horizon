@@ -608,6 +608,57 @@ jar 1.21.11 не компилировать: модели и язык берут
   java (`26344`, `7836`) и чужой `horizon-client` (11588) не трогал.
 - Открытых задач net нет: этапы 3 и 5 закрыты и после слияний проверены и в
   пробнике, и в окне.
+- Замечание qa про `Mismatch in destroy block pos` закрыто: пробник в шаге
+  break слал 26.3 action 2 (это ABORT, а не STOP), поэтому сервер писал
+  расхождение. Теперь пара `(2, 0), (3, 3)` — start и настоящий stop;
+  кодек 774 по-прежнему переводит 3→2. Пересобранный пробник на живом сервере
+  (порт 25572): `horizon-break-ok`, в логе сервера больше нет
+  `Mismatch in destroy block pos`, `decode_errors:0`. Процесс сервера закрыт
+  по PID, порт освобождён.
+
+- Прогон 9. Слияния: master (`ed80c8a`) и lane-qa (`b11ccb3`) уже предки
+  `lane-net`, сливать нечего; код ветки с прошлого прогона не менялся.
+- Сборка после слияний: `cargo check -p horizon-client --lib -j 1` с
+  `CARGO_PROFILE_DEV_DEBUG=0` — ok (4м21с; 5 предупреждений в
+  `game/touch.rs`/`window_handler.rs`, не наши). Без `DEBUG=0` первый прогон
+  снова упал на `wgpu-core` (`STATUS_STACK_BUFFER_OVERRUN`, аллокации) при
+  ~4,4 ГБ свободной фиксации — машинный упор (нет страничного файла), не код.
+- Тесты: `cargo test -p horizon-protocol --lib` — 496 passed, 1 ignored;
+  отдельно `... native::` — 12/12 (запись play-потока, serverbound,
+  компоненты в стеках, нумерация action, handshake 774).
+- **Этапы 3 и 5 перепроверены на живом сервере 1.21.11.** Порт 25567 опять
+  занят чужим сокетом (java pid 26344 без слушателя: bind падает
+  `Address already in use`), 25569 держит чужой java pid 7836, поэтому свой
+  сервер (Java 21, `.local/1.21.11-net-25567`, offline, creative) поднят на
+  **25572** той же командой classpath (39 jar + `versions/1.21.11`).
+  - Пробник `native_774_join 127.0.0.1 25572 NetProbe 30`:
+    `logged_in:true registries:24 chunks:9 keep_alives:1 teleports:2 chats:7
+    acks:2 block_updates:7 steps:13 decode_errors:0`; в логе сервера
+    `horizon-item-ok`, `horizon-component-ok`, `horizon-click-ok`,
+    `horizon-place-ok`, `horizon-break-ok`, чат `[Not Secure]`; ни
+    `Mismatch in destroy block pos`, ни `moved wrongly`, ни ошибок пакетов.
+  - Окно (`HORIZON_GAME_VERSION=1.21.11`,
+    `--resources .local/horizon-client/1.21.11`, свежие
+    `HORIZON_HOME`/`game-dir`/`XDG_*`): ресурсы 1.21.11 загружены
+    (`29671 block states, 1505 items, 65 biomes`), `NetWin` вошёл
+    (`screen playing`, 213 чанков, `decode_errors:0`), keep-alive держится.
+  - Этап 5 в окне: `move forward 2` (+1.2 блока, `MovePlayerPos`), `place`
+    камня на видимую грань и `break` (`UseItemOn`/`PlayerAction`, блок
+    менялся), `give filled_map 3` (id 1.21.11 лёг в инвентарь: filled_map 3 +
+    stone 16), `chat`, `/list` («There are 1 of a max of 5 players online:
+    NetWin»), `summon armor_stand` → `status.server.entities` даёт
+    `minecraft:armor_stand:1` и `status.objects` (AddEntity+metadata),
+    `kill` → запись исчезла.
+  - Снимок `%TEMP%\opencode\net-run9\net-run9.png` (1280×720): еловый лес,
+    трава, поставленный камень, хотбар (камень 16, карта 3), строки чата —
+    мир из ресурсов 1.21.11, а не заглушка.
+  - В логе клиента только отсутствующие в 1.21.11 текстуры
+    `block/destroy_oit_stage_*` (зона main); `disconnected`/ошибок
+    декодирования нет.
+  - Процессы закрыты по PID (`taskkill /T /F`), порт 25572 освобождён;
+    чужие java (`26344`, `7836`) и чужой `horizon-client` (11588) не трогал.
+- Замечание для main без изменений: `uses_adapter()` в `horizon-core`
+  остаётся мёртвым (только определение и тест), native-путь её не вызывает.
 
 ## Прогресс qa
 
