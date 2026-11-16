@@ -459,3 +459,94 @@ jar 1.21.11 не компилировать: модели и язык берут
   этой машине. `horizon-client-render` lib test при этом всё равно упирается
   в память (аллокация 9,4 МБ не удалась) даже когда чужих `rustc` нет
   (свободной фиксации ~4,9 ГБ, страничного файла нет).
+- Пятый прогон. Слияния: master (`a95b2c8`) уже был предком; lane-net
+  (`c0e1611`) влит fast-forward'ом — свои прежние тесты и заметки сохранены,
+  конфликтов нет.
+- Ревью `c0e1611` (профиль выбирает кодек): в `net.rs:819` `native_774()`
+  теперь только при `GameProfile::selected()==V1_21_11`, иначе `adapt(version)`.
+  Это сохраняет прежний автоподход пина к серверу 774 (его таблицы — 26.3,
+  адаптер переводит id) и не пускает 1.21.11-кодек на 26.3-ресурсы. Логика
+  согласуется с `server_profile`: профиль 1.21.11 возвращает V1_21_11 ещё до
+  пинга, пин — по статусу 774. Замечание: `net.rs::ping` (строка ~1402)
+  по-прежнему объявляет 777 при профиле 1.21.11 (для списка серверов); на вход
+  не влияет. `uses_adapter()` остаётся мёртвым (`false` для обоих профилей) —
+  либо убрать, либо вернуть в контракт (заметка main/net).
+- Ревью `f07242d` (пробник `native_774_join`): входит через
+  `Connection::native_774`, гоняет login/configuration/play, чанки, позицию,
+  keep-alive, creative-слот, hotbar, `UseItemOn`, `PlayerAction`,
+  `MovePlayerPos`, `ChatCommand`, `Chat`. Это dev-проба, не тест: дефолтный
+  порт 25567 (чужая зона) и запись только в консоль. Ошибок в разборе нет,
+  `cargo build -p horizon-protocol --example native_774_join` проходит.
+- Ревью main `8cf1bf8`/`def260c`/`a95b2c8` (таблицы 1.21.11):
+  - `GameProfile::accepts_data_version` под V1_21_11 принимает и 4671, и пин
+    5023 (`value == version::DATA_VERSION || value == self.data_version()`).
+    Сегодня это не смешивает версии: в `.local/horizon-client/1.21.11`
+    `cached-collision.nbt`/`movement-properties.nbt` имеют 4671, а 26.3-ные
+    лежат в своей папке. Но контракт разрешает читать 26.3-таблицу под
+    профилем 1.21.11 — если файл когда-нибудь окажется рядом, гибрид пройдёт
+    молча; стоит либо принимать строго `self.data_version()`, либо явно
+    ограничить исключением. Заметка main.
+  - `registry.rs:99` и `chunk.rs:282` всё ещё сверяют `DataVersion` с пином
+    5023 напрямую. Для 1.21.11 это пока не мешает (реестр берётся из
+    `facts.json`, сейвов 1.21.11 нет), но сохранение/загрузка мира 1.21.11
+    (этап 4+) на этом откажет. Заметка main.
+  - `gen_1211_tables.py` пишет только в `--root`, штампует 4671, 26.3 не
+    читает; теги 1.21.11 (207) плюс шесть синтезированных motion/fluid/
+    suffocation — проверены по файлу.
+  - Производные факты — приближение (так и написано): `hardness` по умолчанию
+    0.6 (у воздуха 0.6, у гранита/полированного гранита 0.6 вместо 1.5),
+    `requires_tool` всегда False. Для загрузки и отрисовки годится; если
+    клиент начнёт предсказывать время добычи, это будет расходиться с
+    сервером — заметка main.
+- Проверки после слияния (сборка в этой копии):
+  - `cargo check -p horizon-protocol --lib` — ok;
+    `cargo test -p horizon-protocol --lib` — 494 passed, 1 ignored (на прошлом
+    прогоне было 490); пример собирается.
+  - `cargo fmt -p horizon-core -- --check` — чисто. `-p horizon-protocol` —
+    28 расхождений, все в старых файлах 1.21.11 (`v1_21_11.rs`,
+    `v1_21_11_ids.rs`, `v1_21_11/native.rs`, `adapter.rs`, два старых
+    примера); новый пример отформатирован. Финальный fmt — при сведении всех
+    этапов в master.
+  - Машинный тупик сборки повторился: первый `cargo build -p horizon-client
+    --no-default-features -j 1` упал `rustc-LLVM ERROR: out of memory` на
+    `horizon-client` (lib) при свободной фиксации ~1,8 ГБ (остальные lane
+    собирали). Повтор, когда lane освободили commit, собрался за 2м06с;
+    `horizon-client.exe` 546 МБ. `horizon-ctl` собрался за 5м45с. 5
+    предупреждений — в `game/touch.rs` и `window_handler.rs`, не наши.
+- Регрессия 26.3 (этап 6) — пройдена вживую на своей сборке из этой ветки,
+  порт 25568:
+  - сервер 26.3 из `.local/vanilla-26.3-qa` (Java 25, `-cp` 39 jar +
+    `versions/26.3/server-26.3.jar net.minecraft.server.Main --nogui`) поднят
+    через `Win32_Process Create`, `Done (0.378s)`, `*:25568`;
+  - клиент `target/debug/horizon-client.exe` (эта ветка, профиль по умолчанию,
+    без `HORIZON_GAME_VERSION`), свежие `HORIZON_HOME`/`game-dir`/`player-dir`
+    в `%TEMP%\opencode\qa-reg5`, `--server 127.0.0.1:25568 --name HorizonQA
+    --offscreen --resources ...\horizon-client\26.3 --render-distance 6
+    --control --control-socket ...`; сервер: `HorizonQA ... joined the game`;
+  - `horizon-ctl state` — `screen playing`, позиция (-16.5,66,7.5); снимок
+    экрана 1280x720 через `horizon-ctl screenshot`: лес, трава, дубы, HUD —
+    как 26.3 (`client26.png`); smoke-report `chunks 213, meshed_sections 3981,
+    frames 2520, error null`;
+  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+    слушателя на 25568 не осталось, чужие java/horizon-client не трогал.
+- Проверка нативного 774-входа этой сборки (этапы 3 и 5), порт 25568:
+  сервер 1.21.11 (Java 21, `.local/1.21.11-qa-25568`, offline, ops QAProbe)
+  принял `native_774_join.exe 127.0.0.1 25568 QAProbe 30`:
+  `logged_in:true registries:24 chunks:9 keep_alives:1 teleports:1 chats:5
+  acks:2 block_updates:20 steps:9 decode_errors:0`; в логе сервера
+  `QAProbe joined`, `horizon-place-ok`, `horizon-break-ok`, `/list`.
+  Наблюдение для net: при паре `PlayerAction` (26.3 action 0 и 2) сервер
+  один раз пишет `Mismatch in destroy block pos: is{0,0,0} is{0,69,6}`, хотя
+  блок в creative ломается; похоже на creative-мгновенное разрушение плюс
+  abort/stop в пробнике, но стоит сверить, что проба шлёт stop (26.3 3 → 1.21.11 2),
+  а не abort, и откуда берётся 0,0,0.
+- Найдено по ходу: опция `--screenshot-after` (`launch_options.rs:317`)
+  разбирается, но нигде не используется (грепом по `crates/` — только
+  объявление/парсинг). Для этапа 4 снимок сейчас берётся через
+  `horizon-ctl screenshot`; опцию либо дореализовать (main), либо убрать.
+- Окружение этой копии: `RUSTUP_HOME`/`CARGO_HOME` не попадают в шелл
+  агента, cargo/rustc зовутся из `C:\Users\Rayan\scoop\persist\rustup\...`
+  с `stable-x86_64-pc-windows-gnu` (override на папку already set).
+- Дальше: следить за сборкой клиента на 1.21.11 (упор этапа 1, зона main),
+  затем ревью этапа 4 (модели/меш) и повторная проверка fmt перед сведением
+  в master.
