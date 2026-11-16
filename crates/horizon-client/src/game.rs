@@ -12436,7 +12436,8 @@ pub fn run_with() -> Result<()> {
         None,
         None,
         loaded.entity_models,
-    )?;
+    )
+    .map_err(|e| format!("start game: {e}"))?;
     if let Some(mut game) = game {
         // Minecraft.onGameLoadFinished: a start that made it this far is clean.
         if game.options.execution_role.is_client() {
@@ -12446,7 +12447,7 @@ pub fn run_with() -> Result<()> {
             );
             game.settings.save(&Game::options_path());
         }
-        run_event_loop(game)?;
+        run_event_loop(game).map_err(|e| format!("event loop: {e}"))?;
     }
     Ok(())
 }

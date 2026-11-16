@@ -26,6 +26,7 @@ Usage:
 
 import argparse
 import json
+import shutil
 import struct
 from pathlib import Path
 
@@ -713,8 +714,16 @@ def main():
     with (root / "gameplay-facts.json").open("w", encoding="utf-8") as stream:
         json.dump(gameplay, stream, separators=(",", ":"))
 
+    # The behaviour export lists blocks in registry order: the order their
+    # first state appears in the state ids.
+    registry_blocks = []
+    seen_blocks = set()
+    for name, _ in states:
+        if name not in seen_blocks:
+            seen_blocks.add(name)
+            registry_blocks.append(name)
     behaviour_blocks = []
-    for name, block in blocks.items():
+    for name in registry_blocks:
         kind = kinds[name]
         classes = TYPE_CLASSES.get(kind, ["Block"])
         entry = {"name": name, "class": classes, "fields": {}}
@@ -733,7 +742,20 @@ def main():
         if any(cls in ("LeavesBlock", "MangroveLeavesBlock") for cls in classes):
             entry["fields"]["leaves"] = {"persistent": False}
         behaviour_blocks.append(entry)
-    behaviours = {"blocks": behaviour_blocks, "states": behaviour_states}
+    fluid_registry = registries.get("minecraft:fluid", {}).get("entries", {})
+    fluids = [
+        name
+        for name, _ in sorted(
+            fluid_registry.items(), key=lambda item: item[1].get("protocol_id", 0)
+        )
+    ]
+    behaviours = {
+        "blocks": behaviour_blocks,
+        "states": behaviour_states,
+        "fluids": fluids,
+        "items": {},
+        "fire": {},
+    }
     with (root / "block-behaviours.json").open("w", encoding="utf-8") as stream:
         json.dump(behaviours, stream, separators=(",", ":"))
 
@@ -819,7 +841,7 @@ def main():
     )
     write_nbt(root / "cached-collision.nbt", collision)
 
-    # block-tags.json: every block tag the data pack carries, as its own
+
     # JSON text, plus the heightmap motion and suffocation tags 1.21.11 does
     # not have yet (26.3's generator adds them).
     tags = {}
@@ -848,6 +870,67 @@ def main():
     with (root / "block-tags.json").open("w", encoding="utf-8") as stream:
         json.dump(tags, stream, separators=(",", ":"))
 
+    # The world generator's bundle. 26.3's prepare builds it from the same
+    # data folders; 1.21.11 has no prepare yet. `rules` and `conditions` are
+    # the 26.3 material-rule registries, which 1.21.11 does not have: empty.
+    worldgen = root / "worldgen"
+    worldgen.mkdir(exist_ok=True)
+
+    def bundle(folder):
+        out = {}
+        for namespace in (root / "data").glob("*"):
+            path = namespace / folder
+            if not path.is_dir():
+                continue
+            for file in sorted(path.rglob("*.json")):
+                key = f"{namespace.name}:{file.relative_to(path).with_suffix('').as_posix()}"
+                text = file.read_text(encoding="utf-8")
+                if folder == "worldgen/configured_carver":
+                    # The carver decoders read type and config at the top level.
+                    doc = json.loads(text)
+                    if isinstance(doc.get("config"), dict):
+                        doc = {"type": doc.get("type"), **doc["config"]}
+                        text = json.dumps(doc, separators=(",", ":"))
+                out[key] = text
+        return out
+
+    def write_bundle(name, value):
+        with (worldgen / f"{name}.json").open("w", encoding="utf-8") as stream:
+            json.dump(value, stream, separators=(",", ":"))
+
+    air_names = {name for name in blocks if kinds[name] == "minecraft:air"}
+    fluid_names = {name for name in blocks if kinds[name] == "minecraft:liquid"}
+    write_bundle(
+        "block_flags", [[name in air_names, name in fluid_names] for name, _ in states]
+    )
+    write_bundle("block_tags", tags)
+    write_bundle("fluid_tags", bundle("tags/fluid"))
+    for name, folder in {
+        "biomes": "worldgen/biome",
+        "biome_tags": "tags/worldgen/biome",
+        "carvers": "worldgen/configured_carver",
+        "conditions": None,
+        "densities": "worldgen/density_function",
+        "feature_tags": "tags/worldgen/feature",
+        "features": "worldgen/configured_feature",
+        "placed_features": "worldgen/placed_feature",
+        "presets": "worldgen/flat_level_generator_preset",
+        "processor_lists": "worldgen/processor_list",
+        "rules": None,
+        "settings": "worldgen/noise_settings",
+        "state_providers": None,
+        "structure_sets": "worldgen/structure_set",
+        "structures": "worldgen/structure",
+        "template_pools": "worldgen/template_pool",
+        "world_presets": "worldgen/world_preset",
+    }.items():
+        write_bundle(name, {} if folder is None else bundle(folder))
+    for source, target in (
+        (args.reports / "biome_parameters", worldgen / "biome_parameters"),
+        (root / "data/minecraft/structure", worldgen / "structure"),
+    ):
+        if source.is_dir():
+            shutil.copytree(source, target, dirs_exist_ok=True)
 
     defaults = {name: doc.get("components", {}) for name, doc in items.items()}
     with (root / "items.json").open("w", encoding="utf-8") as stream:
@@ -863,8 +946,8 @@ def main():
             landing[name]["fall"] = "SlimeBlock"
         elif short in ("honey_block",):
             landing[name]["fall"] = "HoneyBlock"
-            landing[name]["volume"] = bits(1.0)
-            landing[name]["pitch"] = bits(0.5)
+            landing[name]["volume"] = float_bits(1.0)
+            landing[name]["pitch"] = float_bits(0.5)
         elif short in ("powder_snow",):
             landing[name]["fall"] = "PowderSnowBlock"
         elif short in ("pointed_dripstone", "stalactite"):
@@ -901,6 +984,14 @@ def main():
         json.dump(catalog, stream, separators=(",", ":"))
     with (root / "player-float-ids.json").open("w", encoding="utf-8") as stream:
         json.dump({"health": 9, "absorption": 17}, stream, separators=(",", ":"))
+
+    # The creative tabs are code, not data: 1.21.11 has no export for them yet
+    # (the server jar is obfuscated), so the tab list stays empty rather than
+    # inventing ids. Opening the creative inventory shows no tabs.
+    if not (root / "creative-inventory.json").exists() and not (
+        root / "creative-tabs.json"
+    ).exists():
+        (root / "creative-tabs.json").write_text("[]", encoding="utf-8")
 
     # attributes.json: the registered attributes and the player's bases. Mob
     # bases are left absent; they are not needed to open a world and fight.
