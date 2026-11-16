@@ -252,6 +252,13 @@ jar 1.21.11 не компилировать: модели и язык берут
 - Проверки: `cargo test -p horizon-world --lib worldgen::density|registry|
   carver` проходит; `cargo test -p horizon-items --lib blocks::decode::
   tests::one_twenty -- --ignored` проходит; окно собирается (debug).
+- Общий разблокирующий путь для этого и следующих упоров (material rules,
+  entity-types/entity-models, creative tabs, sounds.json): получить
+  официальные mappings 1.21.11 из version_manifest_v2.json (в
+  `%APPDATA%\.minecraft`), ремапнуть client/server jar и один раз прогнать
+  существующие экспортёры под 1.21.11. Это отдельная задача вне моей зоны
+  (сеть/инструменты); после неё папка 1.21.11 собирается как 26.3, и
+  обходные синтетические таблицы можно выбросить.
 
 ## Прогресс net
 
