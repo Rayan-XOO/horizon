@@ -452,6 +452,37 @@ jar 1.21.11 не компилировать: модели и язык берут
   держат коммит. Смена RUST_MIN_STACK/CARGO_INCREMENTAL/RUSTFLAGS не помогает.
   Код проверен ранее на этих же файлах (ssets.rs/item_render/special.rs
   только изменены), ждёт свободной машины.
+- **Кровати подключены целиком.** 1.21.11 рисует кровать BedRenderer-ом из
+  	extures/entity/bed/<цвет>.png; подключено и в мире (Kind::Bed, head/foot
+  по part), и в предмете (ed_head/ed_foot из ed_part). Скрипт
+  gen_1211_tables.py теперь ставит lock_entity: true для minecraft:bed
+  (BLOCK_ENTITY_TYPES), иначе в мире кровать рисовалась бы только
+  particle-заглушкой модели. cargo test -p horizon-assets --lib — 54/54
+  (включая _1_21_11_bed_is_a_special_model_with_its_item_base).
+- **Сборка (упор прогона 12 обойдён).** Без файла подкачки линковка/метаданные
+  horizon-client падали по стеку rustc: помогло поднять RUST_MIN_STACK до
+  **2 ГиБ** (2147483648) вместе с CARGO_PROFILE_DEV_DEBUG=0,
+  CARGO_INCREMENTAL=0, -j 1; cargo build -p horizon-client --bin
+  horizon-client — Finished за 2м19с (2 мин при занятом коммите).
+  Для тестов CARGO_PROFILE_TEST_DEBUG=0 (иначе метаданные horizon-core
+  падают с STATUS_STACK_BUFFER_OVERRUN). Записать в память для следующих прогонов.
+- **Окно проверено вживую** (не --offscreen, в смысле: реальный рендер Vulkan,
+  окно скрытое, но кадры идут): сервер 1.21.11 на **25596** (не 25566 —
+  там чужой java 7836 держит порт; конфиг .local/vanilla-1.21.11 не
+  трогал, запустил копию дерева в %TEMP%\opencode\main-srv), клиент
+  HORIZON_GAME_VERSION=1.21.11 --resources .local/horizon-client/1.21.11.
+  esources loaded in 2.2s; 29671 block states, 1505 items, 65 biomes,
+  lock sprites: 1112 layers at 32 px, Joining 127.0.0.1:25596 as a 1.21.11
+  server, MainWin joined the game; state — playing, creative, xp
+  0, on_ground true, тики идут; скриншоты окна сняты (%TEMP%\opencode\main-play).
+  Кровать в инвентаре: слот 900 (screen creative) держит minecraft:red_bed,
+  картинка слота снята. Сервер и клиент закрыты по PID (	askkill /T /F),
+  25596 свободен, чужие java (26344/7836/6408) не тронуты.
+- Порядок .local после прогона: python tools/gen_1211_tables.py НЕ
+  запускал — таблицы уже перегенерированы прошлым прогоном (19:27), а мой
+  BLOCK_ENTITY_TYPES влияет только на lock_entity в gameplay-facts.json;
+  перед следующим окном перегенерировать (иначе кровати в мире не рисуются).
+
 
 
 ## Прогресс net
