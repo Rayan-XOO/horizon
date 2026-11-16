@@ -167,3 +167,22 @@ pub fn large_feature_random(seed: i64, origin: ChunkPos) -> LegacyRandom {
         .set_seed(i64::from(origin.x).wrapping_mul(x) ^ i64::from(origin.z).wrapping_mul(z) ^ seed);
     random
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1.21.11 sends its nether carver under the `nether_cave` type; it has
+    /// the cave shape, so it decodes as one instead of failing the bundle.
+    #[test]
+    fn a_nether_cave_carver_decodes_as_the_cave_shape() {
+        let carver = WorldCarver::from_json(
+            r##"{"type":"minecraft:nether_cave","floor_level":-0.7,"horizontal_radius_multiplier":1.0,"probability":0.2,"replaceable":"#minecraft:nether_carver_replaceables","vertical_radius_multiplier":1.0,"y":{"type":"minecraft:uniform","max_inclusive":{"below_top":1},"min_inclusive":{"absolute":0}},"y_scale":0.5}"##,
+        )
+        .unwrap();
+        match carver {
+            WorldCarver::Cave(cave) => assert_eq!(cave.probability, 0.2),
+            WorldCarver::Canyon(_) => panic!("nether_cave decoded as a canyon"),
+        }
+    }
+}

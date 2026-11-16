@@ -1129,6 +1129,107 @@ jar 1.21.11 не компилировать: модели и язык берут
   - Оба прошли (`cargo test -p horizon-world --lib -j 1 ... --test-threads=1`,
     `CARGO_PROFILE_TEST_DEBUG=0`); `rustfmt --check` на файлах чист.
 
+  - `worldgen::carver::generation::tests::a_nether_cave_carver_decodes_as_
+    the_cave_shape`: `nether_cave` из 1.21.11 (реальная форма: floor_level -0.7,
+    множители числами, `y_scale` 0.5) проходит `WorldCarver::from_json` как
+    `Cave`, а не отвергается; 6/6 `worldgen::carver` зелёные.
+
+- Сборка этой ветки после слияний: `cargo build -p horizon-client -j 1`
+  с `CARGO_PROFILE_DEV_DEBUG=0` — `Finished` за 7м49с (339 МБ exe).
+  Первый заход упал не по коду: `naga` OOM/STATUS_STACK_BUFFER_OVERRUN, пока
+  чужая lane собирала; повтор на освободившейся памяти прошёл.
+- Полный тестовый прогон на этой сборке/дереве:
+  - `horizon-protocol --lib` — 496 passed, 1 ignored;
+  - `horizon-core --lib` — 163 passed, 4 ignored;
+  - `horizon-items --lib` — 128 passed, 2 ignored; ignored-тест
+    `one_twenty_one_eleven_tables_decode_in_registry_order` — ok;
+  - `horizon-world --lib -- --test-threads=1` — 510 passed, 3 ignored
+    (226 с; сюда входят три новых теста прогона 7);
+  - `worldgen::carver` — 6/6 (включая новый `nether_cave`).
+- Регрессия 26.3 (этап 6) — пройдена на **своей сборке этой ветки** (HEAD
+  `9c83d33`), порт 25568:
+  - сервер 26.3 из `.local/vanilla-26.3-qa` (Zulu 25, `-cp` 39 jar +
+    `server-26.3.jar`), поднят `Win32_Process Create` прямо `java.exe`
+    (через батник с `set /p CP=<файл` сервер не стартовал — длинный
+    classpath, учту на будущее), `Done (0.278s)`, `*:25568`;
+  - клиент `target/debug/horizon-client.exe` (без `HORIZON_GAME_VERSION`),
+    свежие `HORIZON_HOME`/`game-dir` в `%TEMP%\opencode\qa-reg7`,
+    `--server 127.0.0.1:25568 --name HorizonQA --offscreen
+    --resources ...\horizon-client\26.3 --render-distance 6 --control`;
+  - сервер: `HorizonQA logged in … joined the game`; `horizon-ctl state` —
+    `screen playing`, overworld, survival, игрок (-16.5,66,7.5), тики идут;
+  - `horizon-ctl screenshot` 1280x720: лес — дубы, трава, подкоренная земля,
+    HUD (сердца, еда, хотбар, подсказка управления), рука от первого лица;
+    соответствует `client26.png`. Пин и prepare 26.3 не тронуты;
+  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+    слушателя на 25568 не осталось, чужие java (26344, 7836) не трогал.
+- Ревью main `34f6e95` и `5d4a687`: кодеки `Name`/`Properties` и
+  `nether_cave`, необязательные `cell_size_*` (4/8) и перенос `yScale` в
+  `shape.y_scale` — по данным совпадают (canyon 3.0, cave uniform 0.1–0.9,
+  nether 0.5); в `carvers.json` 1.21.11 после скрипта `y_scale` внутри
+  `shape`, как читает декодер. Замечание: у `nether_cave` в самой игре
+  по-прежнему нет `y_scale`-поля в `CaveCarver` (прежний разрыв паритета,
+  не эта ветка).
+- main в `0b328a8` закрыл этапы 1, 2 и 4: окно 1.21.11 на 25566, скриншоты
+  `.local/main-plains-oak3.png` (равнина: трава/дуб/вода) и
+  `.local/main-forest1.png`; атлас 1122 слоя из client jar, не 26.3. Он же
+  ужесточил `accepts_data_version` до версии профиля и дореализовал
+  `--screenshot-after` (обе — заметки qa), затем влил `lane-qa` (`899328e`)
+  и `lane-net` (`746e5b0`) и поставил `ВСЁ ГОТОВО`. Ниже — проверка этого
+  дерева своей сборкой (порт 25568).
+
+- Прогон 8 (финальный). Слияния: `lane-net` (`152bee5`, в нём `746e5b0`) и
+  `master` (`6ea211e`, в нём main `0b328a8` и слияния обеих веток) — конфликт
+  только в этом плане; разделы main/net/qa сохранены, `ВСЁ ГОТОВО` оставлено
+  в конце. Код слит без конфликтов.
+- Ревью `746e5b0`: пробник `native_774_join` в шаге break теперь шлёт 26.3
+  STOP (3), который `Native774::serverbound` переводит в 774 STOP (2), а не
+  ABORT — ровно замечание qa из прогона 6; тест соответствия действий не
+  менялся.
+- Ревью `0b328a8` (main): `accepts_data_version` теперь принимает только
+  версию играющего профиля (26.3-таблица под 1.21.11 и наоборот отвергается;
+  тест обновлён — это моя заметка прогона 5). `--screenshot-after N`
+  дореализован: один снимок через N секунд после первого кадра мира, путь в
+  лог; опция в `--help`.
+- Сборка слитого дерева: `cargo build -p horizon-client -j 1`
+  (`CARGO_PROFILE_DEV_DEBUG=0`) — `Finished` за 1м50с.
+- **Этап 4 проверен на этом дереве своей сборкой** (порт 25568, сервер
+  1.21.11 из `.local/1.21.11-qa-25568`, Java 21, offline, creative, `QAProbe`
+  op; RCON 25577 занят чужой lane — только предупреждение):
+  - клиент с `HORIZON_GAME_VERSION=1.21.11` и
+    `--resources .local/horizon-client/1.21.11`: «resources loaded in 27.3s;
+    29671 block states, 1505 items, 65 biomes», «block sprites: 1122 layers
+    at 32 px», «Joining 127.0.0.1:25568 as a 1.21.11 server»; ни `adapt()`,
+    ни папки 26.3;
+  - `horizon-ctl state` — `screen playing`, creative, 213 чанков,
+    `decode_errors:0`; `status.server.entities` — 15 видов (armadillo, bat,
+    chest_minecart, chicken, creeper, enderman, glow_squid, item, nautilus,
+    pig, sheep, skeleton, spider, squid, zombie);
+  - этап 5 на этом же соединении: чат `<QAProbe> qa 774 window ok`, `/list`,
+    `/give @s diamond 2` — сервер дал «Diamonds!», предметы в инвентаре
+    (2 алмаза + 64 камня); `place` не нашёл видимой грани в траве — это
+    геометрия площадки, не кодек (установка/ломание проверены net в окне);
+  - `--screenshot-after 15` сработал: `Horizon: screenshot after 15 s:
+    …game\screenshots\2026-11-16_15.04.16.png`; кадр 1280x720 — трава,
+    высокий дуб, камень в руке из ресурсов 1.21.11 (не 26.3);
+  - закрыто: `quit`, сервер `taskkill /PID … /T /F`, слушателя на 25568 нет.
+- **Этап 6 перепроверен на этом же бинаре**: сервер 26.3
+  (`.local/vanilla-26.3-qa`, Zulu 25, 25568), клиент без
+  `HORIZON_GAME_VERSION`: «resources loaded in 3.3s; 35723 block states,
+  1658 items, 67 biomes», `screen playing`, survival, `HorizonQA joined`;
+  `--screenshot-after 12` дал кадр леса (дубы, трава, HUD, рука) — как
+  `client26.png`; пин/prepare 26.3 не тронуты. Сервер и клиент закрыты,
+  чужие java (26344, 7836) и чужой `horizon-client` (11588) не трогал.
+- Тесты после финальных слияний: `horizon-protocol --lib` — 496 passed,
+  1 ignored; `horizon-core --lib` — 163 passed, 4 ignored (включая
+  `profile::…only_the_playing_profile_versions_are_accepted`); пример
+  `native_774_join` собирается; прогоны `world` (510 passed, 3 ignored) и
+  `items` (128 passed, 2 ignored) — того же дерева выше; `rustfmt --check`
+  на затронутых файлах чист (у `game.rs` — только старый `android_ime.rs`).
+- Итог: этапы 1–6 закрыты и проверены; master `6ea211e` уже несёт
+  `ВСЁ ГОТОВО`. Хвост lane-qa (этот коммит — тесты и финальная проверка)
+  готов к последнему слиянию в master.
+
 ## Этап 7 — играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
 
 Пользователь зашёл окном (Horizon-1.21.11.bat: сервер 25566, HORIZON_GAME_VERSION=1.21.11) и нашёл:
