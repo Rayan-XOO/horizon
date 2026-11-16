@@ -511,6 +511,30 @@ jar 1.21.11 не компилировать: модели и язык берут
   Проверки после слияния: `cargo check -p horizon-world -p horizon-protocol
   --lib` и `cargo check -p horizon-client --lib -j 1` — зелёные (2м55с).
 
+- Прогон 7. Слияния: master (`265ea46`) уже предок `lane-net`; lane-qa
+  (`badfdfd`) влит — только `worldgen/carver.rs` и этот план, конфликтов нет.
+- Сборка после слияния: `cargo check -p horizon-protocol --lib -j 1` — ok;
+  `cargo check -p horizon-client --lib -j 1` — ok (4м42с, только чужие
+  предупреждения `game/touch.rs`/`window_handler.rs`).
+- Тесты: `cargo test -p horizon-protocol --lib` — 496 passed, 1 ignored;
+  отдельно `... native::` — 12/12, включая запись play-потока и serverbound.
+- **Этапы 3 и 5 перепроверены на живом сервере после слияний.** Сервер 1.21.11
+  (Java 21, `.local/1.21.11-net-25567`, offline, creative, порт **25572**:
+  25567 держит чужой java pid 26344 с закрытым сокетом, 25569 — чужой java
+  pid 7836). Пробник `native_774_join` (пересобран из текущей ветки):
+  `logged_in:true registries:24 chunks:9 keep_alives:1 teleports:2 chats:7
+  acks:2 block_updates:8 steps:13 decode_errors:0`. В логе сервера:
+  `NetProbe joined`, `horizon-item-ok`, `horizon-component-ok`,
+  `horizon-click-ok`, `horizon-place-ok`, `horizon-break-ok`, чат
+  `[Not Secure] <NetProbe> horizon native 774`; ни `moved wrongly`, ни ошибок
+  пакетов.
+- Процессы закрыты по PID (`taskkill /T /F`); чужие java (`26344`, `7836`) и
+  чужой `horizon-client` (pid 11588) не трогал. Порт 25572 освобождён;
+  25567 по-прежнему занят чужим сокетом.
+- Заметки без изменений: `uses_adapter()` в `horizon-core` остаётся мёртвым
+  (`false` для обоих профилей) — уберу/верну в контракт при сведении в master;
+  enum-реестры `Builtin` для профиля 1.21.11 — зона main (записано в прогоне 4).
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.
