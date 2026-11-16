@@ -386,6 +386,9 @@ impl Connection {
         Self::over(Stream::Memory(pipe)).expect("a pipe end clones")
     }
     fn over(stream: Stream) -> Result<Self> {
+        // A new connection starts from the pinned numbering on the thread that made it: a release's
+        // context left behind by an earlier connection on that thread must not leak into this one.
+        crate::adapter::ids::reset();
         let counters = Arc::new(Counters::default());
         let write = stream.try_clone()?;
         Ok(Self {
@@ -1391,5 +1394,23 @@ mod tests {
         let (id, payload) = client.recv().unwrap();
         assert_eq!(id, ids::play::clientbound::KEEP_ALIVE);
         assert_eq!(Reader::new(&payload).i64().unwrap(), 77);
+    }
+
+    /// A version's context left on a thread by an earlier connection (a
+    /// reconnect) would renumber the next connection's packets as that
+    /// release's: creating it clears what was left.
+    #[test]
+    fn a_new_connection_clears_the_version_an_earlier_one_left() {
+        use crate::adapter::ids::{self, Way};
+        let ids = crate::adapter::ServerVersion::V1_21_11.ids().unwrap();
+        ids::renumbering(ids, Way::Native).keep();
+        assert!(ids::reading_older());
+        let (client_pipe, _server_pipe) = Pipe::pair();
+        let _client = Connection::local(client_pipe);
+        assert!(!ids::reading_older());
+        assert_eq!(
+            ids::component(crate::item::component::DYED_COLOR),
+            crate::item::component::DYED_COLOR
+        );
     }
 }

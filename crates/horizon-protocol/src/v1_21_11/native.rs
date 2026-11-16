@@ -314,6 +314,31 @@ impl Native774 {
             (State::Play, ids::play::serverbound::SIGN_UPDATE) => {
                 Some((nids::play::serverbound::SIGN_UPDATE, sign_update(payload)?))
             }
+            // Item stacks carry the codecs' enum registries (data components), which the client
+            // numbers as the pin does: read them pinned, write them in 1.21.11's own numbers.
+            (
+                State::Play,
+                id @ (ids::play::serverbound::SET_CREATIVE_MODE_SLOT
+                | ids::play::serverbound::CONTAINER_CLICK),
+            ) => {
+                let packet = {
+                    // The client encodes with its own tables: pinned numbers, whatever context the
+                    // thread that handed the body over happens to carry.
+                    let _pinned = crate::adapter::ids::pinned();
+                    play::Serverbound::decode(id, payload)?
+                };
+                let body = {
+                    let _write = native_write();
+                    let encoded = packet.encode();
+                    let mut r = Reader::new(&encoded);
+                    r.varint()?;
+                    r.rest().to_vec()
+                };
+                let Some(old) = VERSION.serverbound_id(state, id) else {
+                    return Ok(None);
+                };
+                Some((old, body))
+            }
             _ => None,
         };
         let (old, payload) = match converted {
@@ -992,8 +1017,7 @@ mod tests {
                 continue;
             };
             checked += 1;
-            if VERSION.serverbound_id(State::Play, pinned).is_none()
-                && !rewritten.contains(&pinned)
+            if VERSION.serverbound_id(State::Play, pinned).is_none() && !rewritten.contains(&pinned)
             {
                 missing.push(name.to_owned());
             }
@@ -1066,6 +1090,53 @@ mod tests {
         expected.varint(nids::play::serverbound::ACCEPT_TELEPORTATION);
         expected.varint(42);
         assert_eq!(out, expected.data);
+    }
+
+    #[test]
+    fn a_creative_slot_carries_its_components_in_the_1_21_11_numbers() {
+        use crate::adapter::ids as context;
+        use crate::item::{Component, DelimitedSlot, Stack, component};
+        let n = Native774::new();
+        n.set_writing(State::Play);
+        // The client's stack: dyed_color is 47 in the pin, 42 in 1.21.11.
+        let mut stack = Stack::new(1, 1);
+        stack
+            .added
+            .push((component::DYED_COLOR, Component::Int(-6265536)));
+        let mut w = Writer::new();
+        w.i16(36);
+        DelimitedSlot::write(&Some(stack.clone()), &mut w);
+        let out = n
+            .serverbound(&body(
+                ids::play::serverbound::SET_CREATIVE_MODE_SLOT,
+                &w.data,
+            ))
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&out);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::serverbound::SET_CREATIVE_MODE_SLOT
+        );
+        let payload = r.rest();
+        let mut r = Reader::new(payload);
+        assert_eq!(r.i16().unwrap(), 36);
+        assert_eq!(r.varint().unwrap(), 1, "count");
+        assert_eq!(r.varint().unwrap(), 1, "item");
+        assert_eq!(r.varint().unwrap(), 1, "one added component");
+        assert_eq!(r.varint().unwrap(), 0, "none removed");
+        assert_eq!(r.varint().unwrap(), 42, "dyed_color as 1.21.11 numbers it");
+        // Read back the way the client reads 1.21.11: the same component under the pinned id.
+        let decoded = {
+            let _native = context::renumbering(VERSION.ids().unwrap(), context::Way::Native);
+            play::Serverbound::decode(ids::play::serverbound::SET_CREATIVE_MODE_SLOT, payload)
+        };
+        match decoded.unwrap() {
+            play::Serverbound::SetCreativeModeSlot(p) => {
+                assert_eq!(p.item.unwrap().added, stack.added);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

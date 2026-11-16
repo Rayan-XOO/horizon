@@ -1397,9 +1397,12 @@ pub fn ping(address: &str, timeout: Duration) -> Result<(serde_json::Value, u128
         .set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
     let e = |e: horizon_protocol::Error| e.to_string();
+    // The status handshake announces the profile being played: the pin states 777, a
+    // 1.21.11 setting states 774.
+    let protocol = horizon_core::profile::GameProfile::selected().wire_protocol(None);
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
-            protocol: PROTOCOL_VERSION,
+            protocol,
             host: host.clone(),
             port,
             intent: handshake::STATUS,

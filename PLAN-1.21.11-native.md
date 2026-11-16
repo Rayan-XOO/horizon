@@ -285,6 +285,44 @@ jar 1.21.11 не компилировать: модели и язык берут
   `cargo clippy` на пример падает машинно (STATUS_STACK_BUFFER_OVERRUN на
   `horizon-world`), как и записано у main; это не код.
 
+- Прогон 4. Слияния: master (a95b2c8) и lane-qa (c0e1611) уже предки
+  `lane-net`, сливать было нечего.
+- Закрыты три заметки ревью qa по кодекам 774:
+  1. Serverbound-стеки предметов. `SET_CREATIVE_MODE_SLOT` и
+     `CONTAINER_CLICK` теперь декодируются как пиновые (под `ids::pinned()`,
+     чтобы оставшийся на потоке контекст не перечитал присланные клиентом
+     байты) и пишутся под `native_write()` (`Way::NativeWrite`): enum-регистры
+     (компоненты, slot display) уходят в номера 1.21.11, контентные id
+     (предметы, block states) остаются как есть. Раньше компоненты в стеке
+     уходили пиновыми номерами (например, dyed_color 47 вместо 42).
+  2. `net.rs::ping` объявляет протокол профиля: 774 при
+     `HORIZON_GAME_VERSION=1.21.11`, иначе 777. Порт не входит в перевод в 777.
+  3. `adapter::ids::reset()` очищает контекст версии на потоке создания
+     соединения (`Connection::over`), так что Native, оставленный `keep()`
+     предыдущим соединением, не перечитывает 26.3-пакеты чужой нумерацией.
+- Тесты: `a_creative_slot_carries_its_components_in_the_1_21_11_numbers`
+  (dyed_color 47 → 42 на проводе и обратно) и
+  `a_new_connection_clears_the_version_an_earlier_one_left`. Полный
+  `cargo test -p horizon-protocol --lib` — 496 passed, 1 ignored;
+  `cargo clippy -p horizon-protocol --lib --examples -D warnings` чист;
+  `rustfmt --check` на затронутых файлах чист.
+- Живьём (сервер 1.21.11, offline, creative): пробник
+  `native_774_join` теперь проходит gamemode creative, кладёт в слот 36
+  камень с `minecraft:dyed_color` (-6265536), проверяет компонент
+  `execute if data`, ставит/ломает блок, шлёт чат и делает настоящий pickup
+  `CONTAINER_CLICK` с hashed-стеком. В логе сервера:
+  `horizon-component-ok` (компонент принят под id 1.21.11),
+  `horizon-place-ok`, `horizon-break-ok`, чат `[Not Secure]`,
+  `horizon-click-ok` (слот очистился); 0 ошибок декодирования, нет
+  `moved wrongly`. Сервер закрыт по PID, слушателя не осталось.
+- Порт: 25567 держит сокет `CLOSED` чужого java (pid 26344) — bind падает
+  с `Address already in use`; 25569/25570 тоже заняты чужими прогонами,
+  поэтому свой сервер поднят на 25571 (`.local/1.21.11-net-25567`).
+  Вернуть 25567, когда чужой сокет уйдёт.
+- Окно всё ещё упирается в загрузку ресурсов 1.21.11 (зона main, этап 1):
+  нет `entity-models.json`, `entity-types.json` и звуков из индекса 29.
+  Сеть от этого не зависит.
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.
