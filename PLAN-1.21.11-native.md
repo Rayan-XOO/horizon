@@ -974,6 +974,35 @@ esources loaded in 2.2s; 29671
   rustc падал 0xC0000409 на линковке). `cargo test -p horizon-protocol --lib` —
   497 passed, 1 ignored. Код трёх веток совместим, 26.3 не сломан.
 
+- Прогон 12 (этап 9, пункт 5 — книга рецептов). Слияния: master (fast-forward
+  до `9aea3d0`), lane-qa (уже влит), lane-codex (влит). План снова пришёл
+  битым от master (UTF-8 файл записан в UTF-16: содержимое с NUL, поиск
+  кириллицы не находит «Этап»), но прогресс этой ветки цел; раздел «Этап 9»
+  в файле пока никто не писал — пункты взяты из задания пользователя.
+- **Что сделано.** `recipe_book_add` и `update_recipes` для 774 в
+  `crates/horizon-protocol/src/v1_21_11/native.rs` — оба пересылаются кодеками
+  под `Way::Up` (1.21.11 → пин) и пишутся под `pinned()` (пин + пин-квирки).
+  Найдено и исправлено на реальных захватах (`.local/1.21.11-capture-5m`,
+  сервер 1.21.11): раскладка этих пакетов в 1.21.11 **та же**, что у пина
+  (`update_recipes` = property sets + список камнереза; `recipe_book_add` =
+  запись за записью), а расходятся только id предметов и **tag-slot-display**:
+  1.21.11 шлёт тег голым именем (`tag_slot_display_is_id`), пин — через
+  HolderSet. Поставил `tag_slot_display_is_id: true` в
+  `adapter/v1_21_11_ids.rs` (раньше ошибочно `Quirks::NONE`). Проверка на
+  захваченных пакетах: `update_recipes` 2819→2843 байт, все 7 наборов и 254
+  рецепта читаются пиновым кодеком; `recipe_book_add` читается пиновым
+  кодеком в запись. Убрал мёртвую константу `RECIPE_TYPE_STONECUTTING`.
+- Тесты: `cargo test -p horizon-protocol --lib` — 503 passed, 1 ignored
+  (native: 20/20, включая новые `a_served_recipe_list_moves_the_item_ids_to_the_pinned_table`,
+  `a_served_book_entry_moves_the_display_items_to_the_pinned_table`,
+  `a_served_tag_display_gets_its_holder_set_back`).
+- Дальше по этапу 9 в моей зоне: пункт 3 (пакеты ломания) и пункт 4
+  (полный инвентарь и все контейнеры). Serverbound `PLAYER_ACTION`,
+  `CONTAINER_CLICK`, `SET_CREATIVE_MODE_SLOT` уже пересылаются; остаётся
+  свериться с захватами по clientbound `container_set_content`/`_slot`,
+  `set_carried_item`, `set_equipment`, `merchant_offers`, экранами
+  `open_screen`/`container_close` и подключить окна без `adapt()`.
+
 
 ## Прогресс qa
 
