@@ -237,3 +237,34 @@ jar 1.21.11 не компилировать: модели и язык берут
     для lane-net: `ping` может взять `GameProfile::selected().wire_protocol(None)`.
 - Дальше: дожать свою сборку клиента, полный прогон `horizon-world` с
   `--test-threads=1`, затем ревью этапов 1–5 по мере появления коммитов.
+- Четвёртый прогон: master был уже влит (master содержит merge lane-qa),
+  слит lane-net `116eeb7` («Read 1.21.11 natively…») — конфликтов нет.
+  `cargo check -p horizon-protocol --lib` и `cargo test -p horizon-protocol
+  --lib` проходят: 490 passed, 1 ignored (было 488; +2 новых теста
+  lane-net). `recorded_play_packets_decode_as_the_pinned_client_reads_them`
+  проходит на записи `.local/1.21.11-capture-5m/play.jsonl` (>1000
+  clientbound-пакетов play декодируются pinned-клиентом через `Native`).
+- Ревью `116eeb7` (native `Native`/`NativeWrite`):
+  - Идея верная: при чтении 1.21.11 контентные таблицы (items, blocks, sound,
+    entity_type, attribute) идут без перенумерации (`Way::Native` → identity),
+    а enum-реестры кодеков (component, particle, slot_display, serializer,
+    argument parser) — в pinned через `apply_up`. Это требует, чтобы таблицы
+    клиента были уже 1.21.11 (этап 2 main); до этого контентные id будут
+    неверны.
+  - **Найдено: обратное направление (serverbound) не перенумеровывается.**
+    `Native774::serverbound` (`crates/horizon-protocol/src/v1_21_11/native.rs:261`)
+    меняет только id пакета и раскладку отдельных пакетов, а payload клиент
+    кодирует сам (`net.rs` `NetWriter::send`, строка ~402, `packet.encode()`)
+    без guard'а. Значит enum-реестры уходят на 1.21.11-сервер pinned-номерами:
+    для `NativeWrite` (`apply_up` → `.down()`) не выставлен контекст на пути
+    записи. `native_write()` применяется только внутри собственных
+    rewrite-функций native.rs (entity_data, particles, advancements), не вокруг
+    пользовательских serverbound-пакетов (инвентарь, компоненты предметов).
+    Заметка для lane-net: обернуть кодирование исходящего пакета в
+    `ids::renumbering(ids, Way::NativeWrite)`, когда соединение ведёт
+    `Native774` (нужен флаг «native» у `NetWriter`/`Connection::send`), либо
+    перенести пересчёт в отдельный явный путь `Way::Down` для serverbound.
+  - `recorded_play_packets_...` читает 26 МБ из `.local` и без файла молча
+    возвращается (`return`), т.е. это dev-проверка, а не тест с сигналом без
+    данных; для CI такой файл недоступен. Не блокер (файл есть локально),
+    но по правилам «тестов с сигналом» это ближе к harness.
