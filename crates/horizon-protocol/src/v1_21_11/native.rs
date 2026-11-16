@@ -806,11 +806,8 @@ mod tests {
     fn play_id(name: &str) -> i32 {
         (0..256)
             .find(|&id| {
-                crate::v1_21_11_ids::name(
-                    State::Play,
-                    crate::Direction::Clientbound,
-                    id,
-                ) == Some(name)
+                crate::v1_21_11_ids::name(State::Play, crate::Direction::Clientbound, id)
+                    == Some(name)
             })
             .unwrap()
     }
@@ -877,8 +874,10 @@ mod tests {
         }
         w.varint(0); // no sky layers
         w.varint(0); // no block layers
-        let (id, body) =
-            (ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT, chunk(&w.data).unwrap());
+        let (id, body) = (
+            ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT,
+            chunk(&w.data).unwrap(),
+        );
         let play::Clientbound::LevelChunkWithLight(c) =
             play::Clientbound::decode(id, &body).unwrap()
         else {
