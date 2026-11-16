@@ -285,6 +285,56 @@ jar 1.21.11 не компилировать: модели и язык берут
   рельеф, карверы и декорации без ошибок.
 - Дальше: окно на профиле 1.21.11 (этап 4) — сборка идёт, затем скриншот.
 
+- Прогон 5. Слияния: `lane-qa` (`3a11f52`) влит; `lane-net` (`ea383af`) уже был
+  предком master. Конфликтов нет (только этот план). `cargo check -p
+  horizon-client --lib` после слияний и правок ниже — зелёный.
+- **Этапы 1, 2 и 4 закрыты и проверены в окне.** Окно (dev-сборка 13:59,
+  `--no-default-features`, `debug=0`) с `HORIZON_GAME_VERSION=1.21.11` и
+  `--resources .local/horizon-client/1.21.11` вошло на настоящий сервер 1.21.11
+  (`.local/vanilla-1.21.11`, Java 21, offline, creative, порт 25566): клиент
+  пишет «resources loaded in 1.8s; 29671 block states, 1505 items, 65 biomes»,
+  «block sprites: 1122 layers at 32 px», «Joining 127.0.0.1:25566 as a 1.21.11
+  server»; сервер — «MainWin joined the game». Ни `adapt()`, ни папки ресурсов
+  26.3 в прогоне нет.
+- Этап 4, день: `/time set 6000`, `/weather clear`, затем `horizon-ctl
+  screenshot` (1280x720). `.local/main-plains-oak3.png` — равнина у воды:
+  трава, короткая трава, дуб (ствол и листва) и вода различимы;
+  `.local/main-forest1.png` — лес: дубы, трава и река. Модели и текстуры из
+  `.local/horizon-client/1.21.11/assets` (client jar), не из атласа 26.3
+  (атлас 1122 слоя, 29671 состояние).
+- Этап 2: `cargo test -j 1 -p horizon-items --lib
+  one_twenty_one_eleven_tables_decode_in_registry_order -- --ignored` проходит
+  на этом дереве: 29671 состояние, трава MODEL+полный куб, вода
+  INVISIBLE/fluid и без полной коллизии, листва окклюдирует, короткая трава
+  пропускает небо.
+- Правки прогона (зона main):
+  - `GameProfile::accepts_data_version` теперь принимает только версию
+    играющего профиля (`value == self.data_version()`). Раньше профиль
+    1.21.11 принимал и пин 5023, т.е. таблица 26.3 рядом с профилем прошла бы
+    молча (заметка qa). Для 26.3 поведение прежнее: Pinned и так принимал
+    только 5023. Тест `only_the_playing_profile_versions_are_accepted`
+    обновлён (1.21.11 больше не принимает 5023).
+  - `--screenshot-after N` дореализован (опция разбиралась и нигде не
+    использовалась, заметка qa): поля `Game::world_since` и
+    `screenshot_after_taken`, один снимок через N секунд после первого кадра
+    мира, путь в лог; строка в `--help`.
+  - `tools/gen_1211_tables.py`: `yScale` каньона 1.21.11 (camelCase на верхнем
+    уровне) переносится в `shape.y_scale`, который читает декодер (заметка qa
+    по carver).
+- Проверка кода: `cargo check -p horizon-client --lib -j 1` — зелёный;
+  `cargo test -p horizon-core --lib profile` — 2/2.
+- Упор: `cargo build -p horizon-client` (dev, `-j 1`, пробованы и
+  `--no-default-features`, и `CARGO_INCREMENTAL=0`) падает по памяти машины
+  (`memory allocation ... failed`, `rustc-LLVM ERROR: out of memory`): нет
+  страничного файла, коммит занят чужими окнами и сборками. Снимки этапа 4
+  сняты бинарником 13:59 (до этих правок), поэтому снимок новой опции
+  `--screenshot-after` остаётся на свободную машину; правки не трогают байты
+  пакетов и таблиц, `check` зелёный.
+- Файлы: `crates/horizon-core/src/profile.rs`,
+  `crates/horizon-client/src/game.rs`,
+  `crates/horizon-client/src/game/launch_options.rs`,
+  `tools/gen_1211_tables.py`, этот план.
+
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.

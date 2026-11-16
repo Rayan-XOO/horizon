@@ -54,10 +54,10 @@ impl GameProfile {
 
     /// Whether a per-version table ([`Self::data_version`]) written for this
     /// process's profile may be read. Tables are private, version-specific
-    /// data, so the pin's version stays accepted beside the selected
-    /// profile's; a 1.21.11 table is refused when the pin is playing.
+    /// data, so only the playing profile's version is accepted: a 26.3 table
+    /// is refused while 1.21.11 plays, and the other way round.
     pub fn accepts_data_version(self, value: i32) -> bool {
-        value == version::DATA_VERSION || value == self.data_version()
+        value == self.data_version()
     }
 
     /// Native packets, not the older-server adapter.
@@ -102,6 +102,6 @@ mod tests {
         assert!(GameProfile::Pinned.accepts_data_version(version::DATA_VERSION));
         assert!(!GameProfile::Pinned.accepts_data_version(4671));
         assert!(GameProfile::V1_21_11.accepts_data_version(4671));
-        assert!(GameProfile::V1_21_11.accepts_data_version(version::DATA_VERSION));
+        assert!(!GameProfile::V1_21_11.accepts_data_version(version::DATA_VERSION));
     }
 }
