@@ -2,6 +2,8 @@
 //! ([`crate::v1_21_11_ids`]), not a translation of protocol 777.
 //! Shared codecs are used only where the wire layout is the same.
 //! `login_finished` is the profile alone: 1.21.11 has no session id after it.
+pub mod native;
+
 use std::time::{Duration, Instant};
 
 use crate::{
