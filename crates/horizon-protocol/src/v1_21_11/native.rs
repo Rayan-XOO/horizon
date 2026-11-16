@@ -971,4 +971,67 @@ mod tests {
             .unwrap();
         assert_eq!(out, vec![nids::play::serverbound::SWING as u8, 0]);
     }
+
+    #[test]
+    fn a_player_action_loses_the_destroy_direction_of_26_3() {
+        // 26.3 inserted CHANGE_DESTROY_DIRECTION at 1, so 1.21.11's actions shift
+        // down by one after it and 26.3's 1 and 8 have no 1.21.11 counterpart.
+        for (pinned, native) in [(0, Some(0)), (2, Some(1)), (5, Some(4)), (1, None), (8, None)] {
+            let n = Native774::new();
+            n.set_writing(State::Play);
+            let mut w = Writer::new();
+            w.varint(pinned);
+            w.i64(0x0102_0304_0506_0708);
+            let out = n
+                .serverbound(&body(ids::play::serverbound::PLAYER_ACTION, &w.data))
+                .unwrap();
+            match native {
+                Some(native) => {
+                    let out = out.unwrap();
+                    let mut expected = Writer::new();
+                    expected.varint(nids::play::serverbound::PLAYER_ACTION);
+                    expected.varint(native);
+                    expected.i64(0x0102_0304_0506_0708);
+                    assert_eq!(out, expected.data, "pinned action {pinned}");
+                }
+                None => assert!(out.is_none(), "pinned action {pinned} has no 1.21.11 packet"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_teleport_acknowledgement_drops_the_position_26_3_echoes() {
+        let n = Native774::new();
+        n.set_writing(State::Play);
+        let mut w = Writer::new();
+        w.varint(42);
+        w.f64(1.5);
+        let out = n
+            .serverbound(&body(ids::play::serverbound::ACCEPT_TELEPORTATION, &w.data))
+            .unwrap()
+            .unwrap();
+        let mut expected = Writer::new();
+        expected.varint(nids::play::serverbound::ACCEPT_TELEPORTATION);
+        expected.varint(42);
+        assert_eq!(out, expected.data);
+    }
+
+    #[test]
+    fn the_intention_states_774_and_moves_both_directions_on() {
+        let n = Native774::new();
+        let mut w = Writer::new();
+        w.varint(crate::PROTOCOL_VERSION);
+        w.string("example.org");
+        w.u16(25565);
+        w.varint(crate::packets::handshake::LOGIN);
+        let out = n.intention(&w.data).unwrap();
+        let mut r = Reader::new(&out);
+        assert_eq!(r.varint().unwrap(), nids::handshake::serverbound::INTENTION);
+        assert_eq!(r.varint().unwrap(), 774);
+        assert_eq!(r.string(255).unwrap(), "example.org");
+        assert_eq!(r.u16().unwrap(), 25565);
+        assert_eq!(r.varint().unwrap(), crate::packets::handshake::LOGIN);
+        assert_eq!(r.remaining(), 0);
+        assert_eq!((n.reading(), n.writing()), (State::Login, State::Login));
+    }
 }
