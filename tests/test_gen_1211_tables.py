@@ -1,0 +1,135 @@
+import unittest
+
+from tools import gen_1211_tables as tables
+
+
+def empty_cells():
+    return [[[False] * 16 for _ in range(16)] for _ in range(16)]
+
+
+def fill(cells, low, high):
+    for x in range(low[0], high[0]):
+        for y in range(low[1], high[1]):
+            for z in range(low[2], high[2]):
+                cells[x][y][z] = True
+
+
+class StateSelectionTests(unittest.TestCase):
+    def test_a_variant_is_selected_by_every_property_it_names(self):
+        blockstates = {
+            "variants": {
+                "facing=east,half=bottom": {"model": "east_bottom"},
+                "facing=west,half=bottom": {"model": "west_bottom"},
+                "facing=east,half=top": {"model": "east_top"},
+            }
+        }
+        entries = tables.state_entries(
+            blockstates, {"facing": "east", "half": "bottom", "waterlogged": "false"}
+        )
+        self.assertEqual(entries, [{"model": "east_bottom"}])
+
+    def test_multipart_parts_follow_their_conditions(self):
+        blockstates = {
+            "multipart": [
+                {"apply": {"model": "post"}},
+                {
+                    "when": {"north": "true"},
+                    "apply": [{"model": "north", "y": 0}, {"model": "north2", "y": 180}],
+                },
+                {"when": {"OR": [{"north": "true"}, {"south": "true"}]}, "apply": {"model": "side"}},
+            ]
+        }
+        entries = tables.state_entries(blockstates, {"north": "true", "south": "false"})
+        self.assertEqual(
+            entries,
+            [{"model": "post"}, {"model": "north", "y": 0}, {"model": "north2", "y": 180},
+             {"model": "side"}],
+        )
+        entries = tables.state_entries(blockstates, {"north": "false", "south": "false"})
+        self.assertEqual(entries, [{"model": "post"}])
+
+    def test_an_unmatched_variant_and_condition_select_nothing(self):
+        blockstates = {
+            "variants": {"facing=north": {"model": "north"}},
+            "multipart": [{"when": {"east": "true"}, "apply": {"model": "east"}}],
+        }
+        self.assertEqual(tables.state_entries(blockstates, {"facing": "south"}), [])
+
+
+class RotationTests(unittest.TestCase):
+    def test_a_quarter_turn_moves_the_west_half_to_the_north_half(self):
+        self.assertEqual(
+            tables._rotated_box([0.0, 0.0, 0.0, 0.5, 1.0, 1.0], 0, 90),
+            [0.0, 0.0, 0.0, 1.0, 1.0, 0.5],
+        )
+
+    def test_two_quarter_turns_are_a_half_turn(self):
+        box = [0.25, 0.0, 0.0, 0.75, 1.0, 1.0]
+        turned = tables._rotated_box(box, 0, 180)
+        self.assertEqual(turned, [0.25, 0.0, 0.0, 0.75, 1.0, 1.0])
+        self.assertEqual(tables._rotated_box(box, 0, 360), box)
+
+
+class CompressedGridTests(unittest.TestCase):
+    def test_a_bottom_slab_keeps_only_its_own_step_planes(self):
+        cells = empty_cells()
+        fill(cells, [0, 0, 0], [16, 8, 16])
+        coords, occupied = tables.compressed_grid(cells)
+        self.assertEqual(coords, [[0.0, 1.0], [0.0, 0.5], [0.0, 1.0]])
+        self.assertEqual(occupied, [1])
+
+    def test_a_full_cube_is_one_cell(self):
+        cells = empty_cells()
+        fill(cells, [0, 0, 0], [16, 16, 16])
+        coords, occupied = tables.compressed_grid(cells)
+        self.assertEqual(coords, [[0.0, 1.0]] * 3)
+        self.assertEqual(occupied, [1])
+
+    def test_empty_borders_are_trimmed_and_the_geometry_is_kept(self):
+        cells = empty_cells()
+        fill(cells, [2, 0, 0], [6, 4, 16])
+        coords, occupied = tables.compressed_grid(cells)
+        self.assertEqual(coords, [[0.125, 0.375], [0.0, 0.25], [0.0, 1.0]])
+        self.assertEqual(occupied, [1])
+
+    def test_a_stair_keeps_its_lower_and_upper_planes(self):
+        cells = empty_cells()
+        fill(cells, [0, 0, 0], [16, 8, 16])
+        fill(cells, [0, 8, 8], [16, 16, 16])
+        coords, occupied = tables.compressed_grid(cells)
+        self.assertEqual(coords, [[0.0, 1.0], [0.0, 0.5, 1.0], [0.0, 0.5, 1.0]])
+        self.assertEqual(occupied, [1, 1, 0, 1])
+
+    def test_an_empty_grid_has_no_shape(self):
+        self.assertIsNone(tables.compressed_grid(empty_cells()))
+
+
+class FamilyTests(unittest.TestCase):
+    def test_plants_are_walked_through(self):
+        for kind in [
+            "minecraft:flower",
+            "minecraft:sapling",
+            "minecraft:grass",
+            "minecraft:torch",
+            "minecraft:crop",
+            "minecraft:mushroom",
+            "minecraft:vine",
+        ]:
+            with self.subTest(kind=kind):
+                self.assertIn(kind, tables.NO_COLLISION_TYPES)
+
+    def test_furniture_keeps_its_model_shape(self):
+        for kind in [
+            "minecraft:slab",
+            "minecraft:stair",
+            "minecraft:fence",
+            "minecraft:wall",
+            "minecraft:door",
+            "minecraft:trapdoor",
+        ]:
+            with self.subTest(kind=kind):
+                self.assertNotIn(kind, tables.NO_COLLISION_TYPES)
+
+
+if __name__ == "__main__":
+    unittest.main()
