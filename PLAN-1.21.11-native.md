@@ -407,6 +407,57 @@ jar 1.21.11 не компилировать: модели и язык берут
 - После коммита догнал lane-qa (`f7933fd`, в нём `c36ef3d` и `2f24c62`):
   изменения только в этом плане, конфликтов нет.
 
+- Прогон 6. Слияния: master (`1e301f6`) и lane-qa (`f7933fd`) уже предки
+  `lane-net`, сливать было нечего; код ветки не менялся, сборка из прогона 5
+  (546 МБ `horizon-client.exe`, 389 МБ `horizon-ctl.exe`) годна.
+- Проверка кодеков: `cargo test -p horizon-protocol --lib native::` — 12/12,
+  включая запись play-потока.
+- **Этап 3 в окне повторён, теперь с сущностями.** Сервер 1.21.11 (Java 21,
+  `.local/1.21.11-net-25567`, offline, creative, `--port 25572`: 25567 держит
+  чужой java pid 26344; 25577 занят чужим RCON, поэтому RCON сервера не
+  поднялся — предупреждение, на вход не влияет). Окно с
+  `HORIZON_GAME_VERSION=1.21.11` и `--resources .local/horizon-client/1.21.11`
+  вошло как NetWin (`screen playing`, 213 чанков, `decode_errors:0`).
+  `status.server.entities` после входа: 15 видов сущностей одним пакетным
+  потоком (axolotl, bat, chest_minecart, cod, creeper, drowned, glow_squid,
+  item, salmon, skeleton, spider, squid, zombie, zombie_villager), т.е. спавн,
+  метаданные и движение сущностей 774 читаются. Проверка add/remove:
+  `/summon minecraft:armor_stand` → счётчик `minecraft:armor_stand` стал 1,
+  `/kill @e[tag=net774,type=minecraft:armor_stand]` → запись исчезла.
+- Этап 5 в окне, всё serverbound через кодеки 774:
+  - ходьба: `move back 2` — `MovePlayerPos` принят, 7.85 блока (первый
+    `move forward 2` дал 0.0 — игрок стоял в щели между mossy cobblestone,
+    не баг кодека);
+  - установка: `/give` камня и стола, `place 314 65 -681` — `UseItemOn`
+    принят, блок стал `crafting_table`; ломание `break 319 64 -684` —
+    `PlayerAction` принят, блок стал воздухом;
+  - инвентарь: `/give` (clientbound `ContainerSetContent`) — предметы
+    1.21.11-ных id (diamond/stone/crafting_table) легли в слоты; `interact`
+    по столу открыл меню «Crafting» (3×3), `click-slot` 0→100→0 провёл
+    `CONTAINER_CLICK` с hashed-стеком: сервер принял, 5 алмазов вернулись в
+    хотбар, ошибок в логе сервера нет;
+  - чат: `/data get`, `/summon`, `/kill`, `/tp`, `/give` — `ChatCommand`
+    принят; ответы сервера (translatable-компоненты с hover-событиями)
+    прочитаны как `SystemChat` («Zombie has the following entity data…»,
+    «Summoned new Zombie», «Killed Zombie»).
+- Снимок `horizon-ctl screenshot` (1280×720) показывает поставленный стол,
+  хотбар с алмазом/камнем/столом, подзол, мшистый булыжник и листву из
+  ресурсов 1.21.11 и строки чата — окно рисует мир, а не заглушку. Атлас
+  жалуется только на отсутствующие в 1.21.11 `block/destroy_oit_stage_*`
+  (зона main: текстуры), сеть от этого не зависит.
+- В логе сервера: ни `moved wrongly`, ни ошибок пакетов; единственное
+  `moved too quickly` — от `horizon-ctl tp`, который шлёт клиентскую позицию
+  без серверного `/tp` (тест-артефакт, не кодек). В логе клиента нет
+  `disconnected`/ошибок декодирования.
+- Заметка (не моя зона): `horizon-ctl entities` возвращает `tracked.mobs: 0`
+  на любом удалённом сервере — `agent.rs::entities_value` читает
+  `self.mobs`, а у клиента сервера сущности живут в remote-трекинге (это же
+  было бы и на 26.3, не связано с 774). Проверять этап 3 пришлось через
+  `status.server.entities` и счётчик armor_stand.
+- Процессы закрыты: клиент `horizon-ctl quit`, сервер `taskkill /PID … /T /F`;
+  чужие java (`26344`) не трогал. Порт 25572 освобождён.
+- Этапы 3 и 5 в моей зоне закрыты и проверены в окне; открытых задач net нет.
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.
