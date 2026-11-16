@@ -329,6 +329,14 @@ jar 1.21.11 не компилировать: модели и язык берут
   исключить из перенумерации — проверять, когда окно профиля 1.21.11
   начнёт входить (сейчас нет `registries.json` в
   `.local/horizon-client/1.21.11`, зона main).
+- Заметка для main (не правил, чужая зона): по тому же контракту
+  `builtin` (`registries.json` профиля) для enum-реестров
+  (`particle_type`, `data_component_type`, `slot_display`,
+  `entity_data_serializer`, `command_argument_type`) должен отдавать
+  пиновые id — иначе `lan_particles::received_particle` ищет имя частицы
+  по пиновому `p.id` в реестре 1.21.11 и промахивается. Контентные
+  реестры (item, block, menu, sound, attribute, entity_type) наоборот —
+  1.21.11-ные.
 - Порт: 25567 держит сокет `CLOSED` чужого java (pid 26344) — bind падает
   с `Address already in use`; 25569/25570 тоже заняты чужими прогонами,
   поэтому свой сервер поднят на 25571 (`.local/1.21.11-net-25567`).
