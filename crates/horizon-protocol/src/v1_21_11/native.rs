@@ -18,7 +18,7 @@ use crate::{
     buf::{Codec, Opt, Reader, Writer},
     chunk::{Heightmaps, Layers, LightData, Paletted, Strategy},
     ids,
-    packets::{configuration, play},
+    packets::play,
     v1_21_11_ids as nids,
 };
 
@@ -302,11 +302,14 @@ impl Native774 {
             }
             _ => None,
         };
-        let Some((old, payload)) = converted else {
-            let Some(old) = VERSION.serverbound_id(state, id) else {
-                return Ok(None);
-            };
-            (old, payload.to_vec())
+        let (old, payload) = match converted {
+            Some(converted) => converted,
+            None => {
+                let Some(old) = VERSION.serverbound_id(state, id) else {
+                    return Ok(None);
+                };
+                (old, payload.to_vec())
+            }
         };
         let mut w = Writer::new();
         w.varint(old);

@@ -134,6 +134,14 @@ impl LightTables {
     /// Full tables with the vanilla occlusion shapes from `occlusion.nbt`.
     pub fn load(root: &Path, registry: &BlockRegistry, facts: &BlockFacts) -> crate::Result<Self> {
         use horizon_world::{collision::CachedCollisionRegistry, registry::BlockTableFile};
+        // A native 1.21.11 folder has no prepared occlusion table: every
+        // occluding face stays full, so solid blocks still darken as they do
+        // in vanilla while a shape the table would hollow out does not.
+        if horizon_core::profile::GameProfile::selected().resources_name() == "1.21.11"
+            && !root.join("occlusion.nbt").is_file()
+        {
+            return Ok(Self::new(facts));
+        }
         let file = BlockTableFile::open(&root.join("occlusion.nbt"), registry)?;
         let occlusion = CachedCollisionRegistry::from_table(file.table("occlusion")?)?;
         let mut tables = Self::new(facts);

@@ -92,8 +92,7 @@ pub(crate) fn prepare_with_models(
     sprites: &mut Sprites,
     models: &crate::model_library::ParsedModels,
 ) -> Result<PreparedModels> {
-    let facts: std::collections::BTreeMap<String, Value> =
-        horizon_world::json_file::read(&root.join("model-states.json"))?;
+    let facts = catalog::load_model_states(root, registry)?;
     let blocks: Vec<&str> = facts
         .keys()
         .filter(|name| registry.default_state(name).is_some())
