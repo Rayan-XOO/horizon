@@ -1027,3 +1027,42 @@ jar 1.21.11 не компилировать: модели и язык берут
     the_cave_shape`: `nether_cave` из 1.21.11 (реальная форма: floor_level -0.7,
     множители числами, `y_scale` 0.5) проходит `WorldCarver::from_json` как
     `Cave`, а не отвергается; 6/6 `worldgen::carver` зелёные.
+
+- Сборка этой ветки после слияний: `cargo build -p horizon-client -j 1`
+  с `CARGO_PROFILE_DEV_DEBUG=0` — `Finished` за 7м49с (339 МБ exe).
+  Первый заход упал не по коду: `naga` OOM/STATUS_STACK_BUFFER_OVERRUN, пока
+  чужая lane собирала; повтор на освободившейся памяти прошёл.
+- Полный тестовый прогон на этой сборке/дереве:
+  - `horizon-protocol --lib` — 496 passed, 1 ignored;
+  - `horizon-core --lib` — 163 passed, 4 ignored;
+  - `horizon-items --lib` — 128 passed, 2 ignored; ignored-тест
+    `one_twenty_one_eleven_tables_decode_in_registry_order` — ok;
+  - `horizon-world --lib -- --test-threads=1` — 510 passed, 3 ignored
+    (226 с; сюда входят три новых теста прогона 7);
+  - `worldgen::carver` — 6/6 (включая новый `nether_cave`).
+- Регрессия 26.3 (этап 6) — пройдена на **своей сборке этой ветки** (HEAD
+  `9c83d33`), порт 25568:
+  - сервер 26.3 из `.local/vanilla-26.3-qa` (Zulu 25, `-cp` 39 jar +
+    `server-26.3.jar`), поднят `Win32_Process Create` прямо `java.exe`
+    (через батник с `set /p CP=<файл` сервер не стартовал — длинный
+    classpath, учту на будущее), `Done (0.278s)`, `*:25568`;
+  - клиент `target/debug/horizon-client.exe` (без `HORIZON_GAME_VERSION`),
+    свежие `HORIZON_HOME`/`game-dir` в `%TEMP%\opencode\qa-reg7`,
+    `--server 127.0.0.1:25568 --name HorizonQA --offscreen
+    --resources ...\horizon-client\26.3 --render-distance 6 --control`;
+  - сервер: `HorizonQA logged in … joined the game`; `horizon-ctl state` —
+    `screen playing`, overworld, survival, игрок (-16.5,66,7.5), тики идут;
+  - `horizon-ctl screenshot` 1280x720: лес — дубы, трава, подкоренная земля,
+    HUD (сердца, еда, хотбар, подсказка управления), рука от первого лица;
+    соответствует `client26.png`. Пин и prepare 26.3 не тронуты;
+  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+    слушателя на 25568 не осталось, чужие java (26344, 7836) не трогал.
+- Ревью main `34f6e95` и `5d4a687`: кодеки `Name`/`Properties` и
+  `nether_cave`, необязательные `cell_size_*` (4/8) и перенос `yScale` в
+  `shape.y_scale` — по данным совпадают (canyon 3.0, cave uniform 0.1–0.9,
+  nether 0.5); в `carvers.json` 1.21.11 после скрипта `y_scale` внутри
+  `shape`, как читает декодер. Замечание: у `nether_cave` в самой игре
+  по-прежнему нет `y_scale`-поля в `CaveCarver` (прежний разрыв паритета,
+  не эта ветка).
+- Остаётся этап 4 (меш/дневной кадр 1.21.11) за main; как появится — ревью.
+  `ВСЁ ГОТОВО` не ставится: этап 4 ещё не закрыт, main не влил этот прогон.
