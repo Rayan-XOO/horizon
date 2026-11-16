@@ -118,6 +118,38 @@ class PerStateFactsTests(unittest.TestCase):
         self.assertFalse(tables.state_is_full(None, False))
 
 
+class FamilyCollisionTests(unittest.TestCase):
+    def test_a_fence_post_and_its_arm_are_one_and_a_half_blocks_tall(self):
+        cells = tables.fence_collision(
+            {"north": "true", "south": "false", "east": "false", "west": "false"}
+        )
+        coords, occupied = tables.compressed_grid(cells)
+        self.assertEqual(coords, [[0.375, 0.625], [0.0, 1.5], [0.0, 0.625]])
+        self.assertEqual(occupied, [1])
+
+    def test_a_wall_post_is_one_and_a_half_blocks_tall(self):
+        cells = tables.wall_collision(
+            {"north": "none", "south": "none", "east": "none", "west": "none"}
+        )
+        coords, occupied = tables.compressed_grid(cells)
+        self.assertEqual(coords, [[0.25, 0.75], [0.0, 1.5], [0.25, 0.75]])
+        self.assertEqual(occupied, [1])
+
+    def test_a_closed_gate_blocks_its_whole_width_and_an_open_one_not(self):
+        closed = tables.gate_collision({"open": "false", "facing": "north"})
+        coords, occupied = tables.compressed_grid(closed)
+        self.assertEqual(coords, [[0.0, 1.0], [0.0, 1.5], [0.375, 0.625]])
+        self.assertEqual(occupied, [1])
+        self.assertIsNone(
+            tables.compressed_grid(tables.gate_collision({"open": "true"}))
+        )
+
+    def test_a_gate_along_the_other_axis_is_thin_in_x(self):
+        cells = tables.gate_collision({"open": "false", "facing": "east"})
+        coords, _ = tables.compressed_grid(cells)
+        self.assertEqual(coords, [[0.375, 0.625], [0.0, 1.5], [0.0, 1.0]])
+
+
 class FamilyTests(unittest.TestCase):
     def test_plants_are_walked_through(self):
         for kind in [
