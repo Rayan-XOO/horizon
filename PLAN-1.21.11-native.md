@@ -158,6 +158,20 @@ jar 1.21.11 не компилировать: модели и язык берут
   собираю `--no-default-features`, `-j 1`, `debug=0` в фоне, затем вход окна
   на 25569 и проверка чанков/позиции/инвентаря/чата. `serverbound`-кодирование
   предметов на потоке игры квирки пина пока не переключает (только кодеки native).
+- Окно: `horizon-client.exe` (dev, `--no-default-features`, `debug=0`) собрался
+  (`target/debug`, 343 МБ). Запуск с профилем 1.21.11 падает **в загрузке
+  ресурсов**, до сети: в шаге `render` после «block sprites» и item definitions
+  отдаётся голый `os error 2` без имени файла. Это зона main (этап 1), не сети.
+  Что выяснено для main: `.local/horizon-client/1.21.11` сегодня без
+  `entity-models.json` (его читает `block_entity_render` через `?`, падение без
+  пути), а 26.3-ные `render-definitions.json`/`occlusion.nbt` не подходят —
+  `occlusion.nbt: table registry size mismatch`; если подложить только 26.3-ный
+  `entity-models.json`, шаг `render` всё равно падает на `os error 2` (вероятно,
+  текстуры моделей 26.3, которых нет в 1.21.11-атласе). Нужен экспорт
+  entity-models/видимости из jar 1.21.11. Сеть проверена отдельно (ниже) и от
+  этого не зависит.
+- Сборка `horizon-ctl` в той же копии падает по памяти (`rustc-LLVM ERROR: out
+  of memory`); повторю, когда другие агенты освободят commit.
 
 
 ## Прогресс qa
