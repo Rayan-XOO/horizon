@@ -610,6 +610,55 @@ jar 1.21.11 не компилировать: модели и язык берут
   (`false` для обоих профилей) — уберу/верну в контракт при сведении в master;
   enum-реестры `Builtin` для профиля 1.21.11 — зона main (записано в прогоне 4).
 
+- Прогон 8. Слияния: master (`24b65cb`: генератор мира 1.21.11 без выходов
+  экспортёров) влит; lane-qa (`badfdfd`) уже предок. Конфликт только в этом
+  файле, разделы main/net/qa сохранены. Протокольный код слияние не меняло.
+- Проверки после слияния: `cargo test -p horizon-protocol --lib` — 496 passed,
+  1 ignored.
+- Сборка клиента в этой копии после слияния снова упирается в память:
+  `cargo build -p horizon-client --no-default-features -j 1` — OOM на
+  `horizon-client-lib`; с `CARGO_PROFILE_DEV_DEBUG=0` доходит до
+  `horizon-client` и падает `STATUS_STACK_BUFFER_OVERRUN`/`Allocation failed`
+  при свободной фиксации ~6–10 ГБ (страничного файла нет). Для прогона взята
+  dev-сборка от 13:20 из прогона 6 (кодек 774 с тех пор не менялся; слияние
+  master затронуло только `horizon-world/worldgen`).
+- **Этапы 3 и 5 перепроверены после слияний, в пробнике и в настоящем окне.**
+  Сервер 1.21.11 (Java 21, `.local/1.21.11-net-25567`, offline, creative, порт
+  **25572**: 25567 держит чужой java pid 26344).
+  - Пробник `native_774_join 127.0.0.1 25572 NetProbe 30`:
+    `logged_in:true registries:24 chunks:9 keep_alives:1 teleports:2 chats:7
+    acks:2 block_updates:7 steps:13 decode_errors:0`; в логе сервера
+    `horizon-item-ok`, `horizon-component-ok`, `horizon-click-ok`,
+    `horizon-place-ok`, `horizon-break-ok`, чат `[Not Secure]`.
+  - Окно (`HORIZON_GAME_VERSION=1.21.11` и
+    `--resources .local/horizon-client/1.21.11`, свежие `HORIZON_HOME`,
+    `game-dir`, `XDG_*`): ресурсы 1.21.11 загружены (`29671 block states,
+    1505 items, 65 biomes`), окно вошло как NetWin (`screen playing`,
+    213 чанков, `decode_errors:0`), keep-alive держится.
+  - Этап 5 в окне: `move forward 2` (+3.15 блока, `MovePlayerPos`),
+    `break`/`place` листвы и поставленного камня (`PlayerAction`/`UseItemOn`,
+    блок менялся), `give filled_map 3` (clientbound контент 1.21.11 читается),
+    `chat` и `/list` (ответы — translatable с hover-событиями),
+    `/summon armor_stand` (AddEntity+metadata) и `/kill` (RemoveEntities).
+  - **Новое: смена измерения и смерть/респавн нативным кодеком.**
+    `/execute in minecraft:the_nether run tp NetWin 0 70 0` → `dimension:
+    the_nether`, чанк ада декодирован (netherrack/lava), `decode_errors:0`;
+    возврат в overworld; `/kill NetWin` → экран `dead` с кнопкой Respawn;
+    `horizon-ctl respawn` → `screen playing`, здоровье 20, мировая точка
+    спавна (-10.5, 72, 20.5), `decode_errors:0`. Значит 774-ные
+    `respawn`/`game event`/респавн клиента проходят в обе стороны.
+  - В логе сервера: ни `moved wrongly`, ни ошибок пакетов; в логе клиента —
+    только отсутствующие в 1.21.11 текстуры `block/destroy_oit_stage_*`
+    (зона main).
+  - Снимок `.local/net-run8.png` (1280×720): листва, земля, вода и хотбар с
+    камнем и картой из ресурсов 1.21.11.
+- `horizon-ctl entities` по-прежнему отдаёт `tracked.mobs: 0` (объекты видны
+  в `status.objects`); это прежнее замечание, не связано с 774.
+- Процессы закрыты по PID (`taskkill /T /F`), порт 25572 освобождён; чужие
+  java (`26344`, `7836`) и чужой `horizon-client` (11588) не трогал.
+- Открытых задач net нет: этапы 3 и 5 закрыты и после слияний проверены и в
+  пробнике, и в окне.
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.
@@ -983,3 +1032,43 @@ jar 1.21.11 не компилировать: модели и язык берут
   `ServerPlayerGameMode`: `isDestroyingBlock` в creative не выставляется).
   Тест `a_player_action_loses_the_destroy_direction_of_26_3` закрепляет
   правильное соответствие, менять его не нужно.
+- Своя сборка клиента прошла: `cargo build -p horizon-client -j 1` — 3м19с
+  (5 предупреждений в `game/touch.rs`/`window_handler.rs`, не наши). Сборка
+  `horizon-client-lib --bin horizon-ctl` с тем же флагом упала машинно на
+  `horizon-client-render` (STATUS_STACK_BUFFER_OVERRUN при работе чужих
+  lane-сборок); для прогона использован ctl прошлой сборки этой копии —
+  контрольный протокол не менялся.
+- Регрессия 26.3 (этап 6) — пройдена на **своей сборке этой ветки** (после
+  слияний, коммит `1e301f6`-base), порт 25568:
+  - сервер 26.3 из `.local/vanilla-26.3-qa` (Zulu 25, `-cp` 39 jar +
+    `server-26.3.jar`, `Win32_Process Create`), `Done (0.731s)`, `*:25568`;
+  - клиент `target/debug/horizon-client.exe` (без `HORIZON_GAME_VERSION`),
+    свежие `HORIZON_HOME`/`game-dir` в `%TEMP%\opencode\qa-reg6`,
+    `--server 127.0.0.1:25568 --name HorizonQA --offscreen
+    --resources ...\horizon-client\26.3 --render-distance 6 --control`;
+  - сервер: `HorizonQA logged in … joined the game`; `horizon-ctl state` —
+    `screen playing`, overworld, survival, игрок (-16.5,66,7.5), тики идут;
+  - `horizon-ctl screenshot` 1280x720: лес — дубы, берёзы, трава, подкоренная
+    земля, HUD (сердца, еда, хотбар, подсказка управления), рука от первого
+    лица; соответствует `client26.png`. Пин и prepare 26.3 не тронуты.
+  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+    слушателя на 25568 не осталось, чужие процессы не тронуты.
+- Итог прогона: этап 6 подтверждён ещё раз на своей сборке; тесты кодеков
+  (496), carver-форм 1.21.11 (+5), регрессия 26.3 и ревью двух новых
+  коммитов — зелёные. Следующее: ревью этапа 4 (меш из моделей 1.21.11) по
+  мере появления коммитов main, финальный fmt при сведении в master.
+
+- Прогон 7. Слияния: `lane-net` (`b11ccb3`, в нём master `ed80c8a`) влит
+  fast-forward'ом, `master` уже был предком; конфликтов нет.
+- Добавлены тесты под изменения этапов 1–2 из main `34f6e95`, которых у main
+  не было (зона qa — тесты реестров/ресурсов):
+  - `registry::json::tests::a_data_pack_block_state_uses_name_and_properties`:
+    датапак-написание `Name`/`Properties` и подготовленное `id`/`properties`
+    дают одно состояние (cave_vines berries=true → id 1); строка без `full`
+    даёт default-состояние. Синтетический реестр из NBT, `.local` не нужен.
+  - `worldgen::density::tests::a_data_pack_interpolated_node_keeps_vanillas_
+    default_cell_sizes`: `interpolated` без `cell_size_xz`/`cell_size_y`
+    компилируется с ванильными дефолтами 4/8, с явными размерами — тоже;
+    `cell_size_xz: 0` по-прежнему отвергается прежним тестом.
+  - Оба прошли (`cargo test -p horizon-world --lib -j 1 ... --test-threads=1`,
+    `CARGO_PROFILE_TEST_DEBUG=0`); `rustfmt --check` на файлах чист.

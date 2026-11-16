@@ -573,4 +573,26 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_data_pack_interpolated_node_keeps_vanillas_default_cell_sizes() {
+        let densities = BTreeMap::from([
+            (
+                "minecraft:a".into(),
+                r#"{"type":"interpolated","input":0}"#.into(),
+            ),
+            (
+                "minecraft:b".into(),
+                r#"{"type":"interpolated","input":0,"cell_size_xz":4,"cell_size_y":8}"#.into(),
+            ),
+        ]);
+        let registry = DensityRegistry::from_json(&BTreeMap::new(), &densities).unwrap();
+        let roots: Vec<_> = ["minecraft:a", "minecraft:b"]
+            .iter()
+            .map(|name| registry.value(name).unwrap())
+            .collect();
+        let compiler = DensityCompiler::new(registry.into_graph());
+        for root in roots {
+            compiler.compile_raw(root).unwrap();
+        }
+    }
 }
