@@ -345,6 +345,66 @@ jar 1.21.11 не компилировать: модели и язык берут
   нет `entity-models.json`, `entity-types.json` и звуков из индекса 29.
   Сеть от этого не зависит.
 
+- Прогон 5. Слияния: master (`1e301f6`) и lane-qa (`7c47e89`) уже предки
+  `lane-net`, сливать было нечего.
+- **Этапы 3 и 5 теперь работают в настоящем окне, не только в пробнике.**
+  Сборка `horizon-client.exe` + `horizon-ctl.exe` (`--no-default-features -j 1`,
+  dev) прошла; окно с `HORIZON_GAME_VERSION=1.21.11` и
+  `--resources .local/horizon-client/1.21.11` грузит ресурсы 1.21.11
+  (29671 состояние, 1505 предметов, 65 биомов) и входит на живой сервер
+  через `native_774()`.
+- Два пробела в локальных ресурсах 1.21.11 всплыли только на входе окна
+  (заметки для main, сам чужие таблицы не переписывал):
+  1. Нет `registries.json` — `remote.rs::builtin_registries` отказывал в входе
+     ещё до сети. Обход: положил отчёт
+     `.local/1.21.11-datagen/out/reports/registries.json` в
+     `.local/horizon-client/1.21.11/registries.json` (локально, не в git).
+     Формат отчёта `--reports` и есть тот, что читает `Builtin::parse`, так что
+     main может просто писать его из `gen_1211_tables.py`/prepare.
+  2. `attributes.json` профиля — это реестр атрибутов 1.21.11 (35), а в нём нет
+     четырёх атрибутов, которые movement/физика 26.3 требует безусловно:
+     `minecraft:air_drag_modifier`, `minecraft:bounciness`,
+     `minecraft:friction_modifier` (и ещё `below_name_distance`,
+     `name_tag_distance` для табличек). Окно падало
+     `missing movement attribute ...` в event loop. Ваниль 1.21.11 этих
+     атрибутов не знает, поэтому их вклад — единичный/нулевой.
+     Исправлено в `motion.rs` (три места, `MotionWorld`): при отсутствии
+     атрибута `air_drag_modifier`/`friction_modifier` берётся 1.0, у
+     `bounciness` — 0.0 (это и есть поведение 1.21.11). Для 26.3 атрибуты
+     есть, значения те же, что раньше.
+- Этап 3 в окне (сервер 1.21.11, offline, creative, порт 25572 — 25567 держит
+  чужой java pid 26344, 25569–25575 заняты другими lane): сервер
+  `NetWin joined the game`; `horizon-ctl state` — `screen playing`, позиция
+  (-25.5, 75.0, 8.5), creative, чанки загружены (crosshair по
+  `spruce_leaves`/`flowering_azalea_leaves`), keep-alive держится минутами.
+  В логе клиента нет ошибок перевода пакетов, декодирования или
+  `disconnected`; в логе сервера — ни `moved wrongly`, ни ошибок пакетов.
+- Этап 5 в окне через `horizon-ctl` на том же соединении:
+  - ходьба: `move forward 2` — `MovePlayerPos` принят, прошёл 9.26 блока;
+  - ломание: `break` по листве и по поставленному камню — `PlayerAction`
+    принят, блок стал воздухом;
+  - установка: `place` камня на видимую грань — `UseItemOn` принят, сервер
+    подтвердил `minecraft:stone` (серверных ошибок нет);
+  - инвентарь: `give minecraft:filled_map 3` (id 1104 в 1.21.11, не пиновый) —
+    `SET_CREATIVE_MODE_SLOT` с компонентами/ид 1.21.11 принят и сохранился в
+    инвентаре;
+  - чат: `<NetWin> hello native 774 from NetWin`; `/list` вернул
+    «There are 1 of a max of 5 players online: NetWin».
+- По замечанию qa о `Mismatch in destroy block pos: is{0,0,0} is{...}`:
+  это не баг кодека. В creative `START_DESTROY_BLOCK` ломает блок сразу и не
+  оставляет `destroyPos`, а следующий `STOP` в пробнике приходит на другую
+  позицию, и ваниль логирует расхождение с нулевой старой позицией
+  (`isDestroyingBlock` уже сброшен). Проба шлёт корректную пару start/stop
+  (26.3 0→0, 2→1), ломание подтверждается (`horizon-break-ok`). Оставил как
+  есть.
+- Процессы после прогона закрыты по PID (`taskkill /T /F`): сервер и клиент
+  этого lane; чужие java/horizon-client не трогал. Порт 25567 всё ещё занят
+  чужим java pid 26344.
+- Файлы: `crates/horizon-client/src/motion.rs` (три фолбэка атрибутов).
+  `rustfmt --check motion.rs` чист; `cargo build` клиента и `horizon-ctl`
+  проходит. `cargo fmt -p horizon-client --check` красный на чужом
+  `game/android_ime.rs` — это старый долг, не мой файл.
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.
