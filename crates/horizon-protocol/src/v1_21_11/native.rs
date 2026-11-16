@@ -46,6 +46,14 @@ fn from_u8(v: u8) -> State {
     }
 }
 
+/// Writes what was read under the version's own structures back in its own numbers: the enum registries
+/// (components, particles, serializers) go down again, the client's content tables untouched.
+fn native_write() -> Option<crate::adapter::ids::Guard> {
+    VERSION
+        .ids()
+        .map(|ids| crate::adapter::ids::renumbering(ids, crate::adapter::ids::Way::NativeWrite))
+}
+
 /// One connection's 1.21.11 states and layout conversions. Shared by a
 /// connection's reader and writer.
 pub struct Native774 {
@@ -113,6 +121,11 @@ impl Native774 {
     /// A packet body from the server (VarInt id + 1.21.11 payload), as the
     /// pinned client reads it. `None`: the pinned client has no such packet.
     pub fn clientbound(&self, id: i32, payload: &[u8]) -> Result<Option<(i32, Vec<u8>)>> {
+        // The client reads 1.21.11's structures with its own tables: the version's quirks, items and
+        // other content tables numbered as it sent them, the codecs' own enum registries pinned.
+        if let Some(ids) = VERSION.ids() {
+            crate::adapter::ids::renumbering(ids, crate::adapter::ids::Way::Native).keep();
+        }
         let state = self.reading();
         let Some(pinned) = VERSION.clientbound_id(state, id) else {
             return Ok(None);
@@ -236,6 +249,7 @@ impl Native774 {
                 }
             }
         }
+        let _write = native_write();
         let mut w = Writer::new();
         play::SetEntityData::write(&p, &mut w);
         Ok(w.data)
@@ -299,6 +313,31 @@ impl Native774 {
             }
             (State::Play, ids::play::serverbound::SIGN_UPDATE) => {
                 Some((nids::play::serverbound::SIGN_UPDATE, sign_update(payload)?))
+            }
+            // Item stacks carry the codecs' enum registries (data components), which the client
+            // numbers as the pin does: read them pinned, write them in 1.21.11's own numbers.
+            (
+                State::Play,
+                id @ (ids::play::serverbound::SET_CREATIVE_MODE_SLOT
+                | ids::play::serverbound::CONTAINER_CLICK),
+            ) => {
+                let packet = {
+                    // The client encodes with its own tables: pinned numbers, whatever context the
+                    // thread that handed the body over happens to carry.
+                    let _pinned = crate::adapter::ids::pinned();
+                    play::Serverbound::decode(id, payload)?
+                };
+                let body = {
+                    let _write = native_write();
+                    let encoded = packet.encode();
+                    let mut r = Reader::new(&encoded);
+                    r.varint()?;
+                    r.rest().to_vec()
+                };
+                let Some(old) = VERSION.serverbound_id(state, id) else {
+                    return Ok(None);
+                };
+                Some((old, body))
             }
             _ => None,
         };
@@ -621,6 +660,7 @@ fn particles(payload: &[u8]) -> Result<Vec<u8>> {
     let speed = r.f32()?;
     let count = r.i32()?;
     let particle = crate::entity_data::Particle::read(&mut r)?;
+    let _write = native_write();
     let mut w = Writer::new();
     play::LevelParticles::write(
         &play::LevelParticles {
@@ -694,7 +734,10 @@ fn advancements(payload: &[u8]) -> Result<Vec<u8>> {
             w.nbt(&r.nbt()?);
             w.nbt(&r.nbt()?);
             let icon = crate::item::Template::read(&mut r)?;
-            crate::item::Template::write(&icon, &mut w);
+            {
+                let _write = native_write();
+                crate::item::Template::write(&icon, &mut w);
+            }
             w.varint(r.varint()?);
             let flags = r.i32()?;
             w.i32(flags);
@@ -788,11 +831,8 @@ mod tests {
     fn play_id(name: &str) -> i32 {
         (0..256)
             .find(|&id| {
-                crate::v1_21_11_ids::name(
-                    State::Play,
-                    crate::Direction::Clientbound,
-                    id,
-                ) == Some(name)
+                crate::v1_21_11_ids::name(State::Play, crate::Direction::Clientbound, id)
+                    == Some(name)
             })
             .unwrap()
     }
@@ -859,8 +899,10 @@ mod tests {
         }
         w.varint(0); // no sky layers
         w.varint(0); // no block layers
-        let (id, body) =
-            (ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT, chunk(&w.data).unwrap());
+        let (id, body) = (
+            ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT,
+            chunk(&w.data).unwrap(),
+        );
         let play::Clientbound::LevelChunkWithLight(c) =
             play::Clientbound::decode(id, &body).unwrap()
         else {
@@ -883,6 +925,109 @@ mod tests {
         );
     }
 
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_native_read_keeps_content_ids_and_pins_the_enum_ones() {
+        use crate::adapter::ids::{self, Way};
+        let ids = VERSION.ids().unwrap();
+        let _native = ids::renumbering(ids, Way::Native);
+        assert_eq!(ids::item(26), 26);
+        assert_eq!(ids::block_state(100), 100);
+        assert_eq!(ids::slot_display(4), 6);
+        assert_eq!(ids::component(41), 45);
+        assert!(ids::quirks().stacks_in_components);
+        let _write = ids::renumbering(ids, Way::NativeWrite);
+        assert_eq!(ids::component(45), 41);
+        assert_eq!(ids::item(26), 26);
+    }
+
+    #[test]
+    fn recorded_play_packets_decode_as_the_pinned_client_reads_them() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/1.21.11-capture-5m/play.jsonl");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let n = Native774::new();
+        n.set_reading(State::Play);
+        let mut decoded = 0;
+        let mut failures = Vec::new();
+        for line in text.lines() {
+            let Ok(packet) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if packet["dir"] != "clientbound" {
+                continue;
+            }
+            let id = packet["id"].as_i64().unwrap() as i32;
+            let payload = unhex(packet["payload_hex"].as_str().unwrap());
+            let name = packet["name"].as_str().unwrap_or("?");
+            let Some((pinned, body)) = n.clientbound(id, &payload).unwrap() else {
+                continue;
+            };
+            decoded += 1;
+            if let Err(e) = play::Clientbound::decode(pinned, &body) {
+                failures.push(format!("{name}: {e}"));
+            }
+        }
+        assert!(decoded > 1000, "{decoded} clientbound packets decoded");
+        assert!(
+            failures.is_empty(),
+            "{} of {decoded}: {:?}",
+            failures.len(),
+            &failures[..failures.len().min(20)]
+        );
+    }
+
+    #[test]
+    fn recorded_serverbound_packets_have_a_1_21_11_id_or_a_rewrite() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/1.21.11-capture-5m/play.jsonl");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        use ids::play::serverbound as sb;
+        let rewritten = [
+            sb::ACCEPT_TELEPORTATION,
+            sb::PLAYER_ACTION,
+            sb::INTERACT,
+            sb::ATTACK,
+            sb::PUNCH,
+            sb::SIGN_UPDATE,
+        ];
+        let mut checked = 0;
+        let mut missing = Vec::new();
+        for line in text.lines() {
+            let Ok(packet) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if packet["dir"] != "serverbound" {
+                continue;
+            }
+            let name = packet["name"].as_str().unwrap_or("?");
+            let Some(pinned) = (0..256).find(|&id| {
+                ids::name(State::Play, crate::Direction::Serverbound, id) == Some(name)
+            }) else {
+                continue;
+            };
+            checked += 1;
+            if VERSION.serverbound_id(State::Play, pinned).is_none() && !rewritten.contains(&pinned)
+            {
+                missing.push(name.to_owned());
+            }
+        }
+        assert!(checked > 100, "{checked} serverbound packets checked");
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "no 1.21.11 id: {missing:?}");
+    }
+
     #[test]
     fn a_punch_is_the_main_hand_swing() {
         let n = Native774::new();
@@ -892,5 +1037,124 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(out, vec![nids::play::serverbound::SWING as u8, 0]);
+    }
+
+    #[test]
+    fn a_player_action_loses_the_destroy_direction_of_26_3() {
+        // 26.3 inserted CHANGE_DESTROY_DIRECTION at 1, so 1.21.11's actions shift
+        // down by one after it and 26.3's 1 and 8 have no 1.21.11 counterpart.
+        for (pinned, native) in [
+            (0, Some(0)),
+            (2, Some(1)),
+            (5, Some(4)),
+            (1, None),
+            (8, None),
+        ] {
+            let n = Native774::new();
+            n.set_writing(State::Play);
+            let mut w = Writer::new();
+            w.varint(pinned);
+            w.i64(0x0102_0304_0506_0708);
+            let out = n
+                .serverbound(&body(ids::play::serverbound::PLAYER_ACTION, &w.data))
+                .unwrap();
+            match native {
+                Some(native) => {
+                    let out = out.unwrap();
+                    let mut expected = Writer::new();
+                    expected.varint(nids::play::serverbound::PLAYER_ACTION);
+                    expected.varint(native);
+                    expected.i64(0x0102_0304_0506_0708);
+                    assert_eq!(out, expected.data, "pinned action {pinned}");
+                }
+                None => assert!(
+                    out.is_none(),
+                    "pinned action {pinned} has no 1.21.11 packet"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn a_teleport_acknowledgement_drops_the_position_26_3_echoes() {
+        let n = Native774::new();
+        n.set_writing(State::Play);
+        let mut w = Writer::new();
+        w.varint(42);
+        w.f64(1.5);
+        let out = n
+            .serverbound(&body(ids::play::serverbound::ACCEPT_TELEPORTATION, &w.data))
+            .unwrap()
+            .unwrap();
+        let mut expected = Writer::new();
+        expected.varint(nids::play::serverbound::ACCEPT_TELEPORTATION);
+        expected.varint(42);
+        assert_eq!(out, expected.data);
+    }
+
+    #[test]
+    fn a_creative_slot_carries_its_components_in_the_1_21_11_numbers() {
+        use crate::adapter::ids as context;
+        use crate::item::{Component, DelimitedSlot, Stack, component};
+        let n = Native774::new();
+        n.set_writing(State::Play);
+        // The client's stack: dyed_color is 47 in the pin, 42 in 1.21.11.
+        let mut stack = Stack::new(1, 1);
+        stack
+            .added
+            .push((component::DYED_COLOR, Component::Int(-6265536)));
+        let mut w = Writer::new();
+        w.i16(36);
+        DelimitedSlot::write(&Some(stack.clone()), &mut w);
+        let out = n
+            .serverbound(&body(
+                ids::play::serverbound::SET_CREATIVE_MODE_SLOT,
+                &w.data,
+            ))
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&out);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::serverbound::SET_CREATIVE_MODE_SLOT
+        );
+        let payload = r.rest();
+        let mut r = Reader::new(payload);
+        assert_eq!(r.i16().unwrap(), 36);
+        assert_eq!(r.varint().unwrap(), 1, "count");
+        assert_eq!(r.varint().unwrap(), 1, "item");
+        assert_eq!(r.varint().unwrap(), 1, "one added component");
+        assert_eq!(r.varint().unwrap(), 0, "none removed");
+        assert_eq!(r.varint().unwrap(), 42, "dyed_color as 1.21.11 numbers it");
+        // Read back the way the client reads 1.21.11: the same component under the pinned id.
+        let decoded = {
+            let _native = context::renumbering(VERSION.ids().unwrap(), context::Way::Native);
+            play::Serverbound::decode(ids::play::serverbound::SET_CREATIVE_MODE_SLOT, payload)
+        };
+        match decoded.unwrap() {
+            play::Serverbound::SetCreativeModeSlot(p) => {
+                assert_eq!(p.item.unwrap().added, stack.added);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_intention_states_774_and_moves_both_directions_on() {
+        let n = Native774::new();
+        let mut w = Writer::new();
+        w.varint(crate::PROTOCOL_VERSION);
+        w.string("example.org");
+        w.u16(25565);
+        w.varint(crate::packets::handshake::LOGIN);
+        let out = n.intention(&w.data).unwrap();
+        let mut r = Reader::new(&out);
+        assert_eq!(r.varint().unwrap(), nids::handshake::serverbound::INTENTION);
+        assert_eq!(r.varint().unwrap(), 774);
+        assert_eq!(r.string(255).unwrap(), "example.org");
+        assert_eq!(r.u16().unwrap(), 25565);
+        assert_eq!(r.varint().unwrap(), crate::packets::handshake::LOGIN);
+        assert_eq!(r.remaining(), 0);
+        assert_eq!((n.reading(), n.writing()), (State::Login, State::Login));
     }
 }

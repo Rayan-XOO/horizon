@@ -262,6 +262,200 @@ jar 1.21.11 не компилировать: модели и язык берут
 
 ## Прогресс net
 
+- Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
+- Ветка уже содержит прошлый слой `crates/horizon-protocol/src/v1_21_11/native.rs`
+  (id 774, перевод только тех раскладок, что отличаются от пина) и вход окна
+  через `c.native_774()` в `net.rs`, не через `adapt()`. Доведено до сборки:
+  серверный перевод (`serverbound`) и тест секции чанка не компилировались/падали
+  (ошибка: `let-else` с непустым else и лишние 8192 байта в тесте секции).
+- Живой сервер 1.21.11: `v1_21_11_login` входит по протоколу 774, 30689 пакетов,
+  чанки, keep-alive, batch — всё принимается. Порт 25567 занят чужим java
+  (`26344`, другой worktree) в момент прогона, поэтому локальный сервер поднят
+  на 25569 (`.local/1.21.11-net-server`, свой мир).
+- Раскладки: добавлен тест «записанный play-поток декодируется так, как его читает
+  пин» на `.local/1.21.11-capture-5m/play.jsonl` — 57 774 клиентских пакетов,
+  0 ошибок. Он же нашёл настоящую дыру: 1.21.11 присылает типы `slot_display`
+  в своей нумерации (tag=4), и без правки `recipe_book_add` не читался.
+- Нумерация: у `adapter::ids` появился режим `Way::Native` — квирки 1.21.11
+  включены, id контента (предметы, block states, звуки, атрибуты, типы сущностей)
+  остаются 1.21.11-ными (таблицы клиента из отчёта), а enum-регистры кодека
+  (компоненты, частицы, slot display, сериализаторы entity data, парсеры команд)
+  переводятся в номера пина; `Way::NativeWrite` возвращает их обратно для
+  собственных переписываний native-слоя (entity data, частицы, advancement-иконки).
+  Контекст ставится в `Native774::clientbound` и живёт на потоке сети.
+- Дальше: сборка окна в этой копии упирается в общий лимит памяти машины
+  (нет pagefile: commit limit ~32 ГБ, три агента собирают одновременно);
+  собираю `--no-default-features`, `-j 1`, `debug=0` в фоне, затем вход окна
+  на 25569 и проверка чанков/позиции/инвентаря/чата. `serverbound`-кодирование
+  предметов на потоке игры квирки пина пока не переключает (только кодеки native).
+- Окно: `horizon-client.exe` (dev, `--no-default-features`, `debug=0`) собрался
+  (`target/debug`, 343 МБ). Запуск с профилем 1.21.11 падает **в загрузке
+  ресурсов**, до сети: в шаге `render` после «block sprites» и item definitions
+  отдаётся голый `os error 2` без имени файла. Это зона main (этап 1), не сети.
+  Что выяснено для main: `.local/horizon-client/1.21.11` сегодня без
+  `entity-models.json` (его читает `block_entity_render` через `?`, падение без
+  пути), а 26.3-ные `render-definitions.json`/`occlusion.nbt` не подходят —
+  `occlusion.nbt: table registry size mismatch`; если подложить только 26.3-ный
+  `entity-models.json`, шаг `render` всё равно падает на `os error 2` (вероятно,
+  текстуры моделей 26.3, которых нет в 1.21.11-атласе). Нужен экспорт
+  entity-models/видимости из jar 1.21.11. Сеть проверена отдельно (ниже) и от
+  этого не зависит.
+- Сборка `horizon-ctl` в той же копии падает по памяти (`rustc-LLVM ERROR: out
+  of memory`); повторю, когда другие агенты освободят commit.
+
+- Прогон 3. Слияния: master (a95b2c8: таблицы и теги 1.21.11 из отчётов,
+  `tools/gen_1211_tables.py`) и lane-qa (c2abb37); конфликт был только в этом
+  файле, разделы main/net/qa сохранены целиком.
+- Этапы 3 и 5 проверены сквозь тот же слой, что и окно: новый пробник
+  `crates/horizon-protocol/examples/native_774_join.rs` входит через
+  `Connection::native_774()` (а не `hold_play` напрямую) и повторяет путь
+  `net.rs`: handshake → login → configuration → play. Живой сервер 1.21.11
+  принял вход по 774, 24 реестра, 9 чанков, keep-alive и 2 телепорта, 0 ошибок
+  декодирования пакетов.
+- Действия тем же пробником: creative-слот 36 (камень, id 1) и hotbar,
+  `UseItemOn` (сервер подтвердил `horizon-place-ok`), `PlayerAction` start/stop
+  (`horizon-break-ok`), `MovePlayerPos`, `/list` (команда без ведущего слеша),
+  `Chat` без подписи (`[Not Secure] <NetProbe> horizon native 774`). В логе
+  сервера нет `moved wrongly` и ошибок пакетов.
+- Порт: 25567 снова держит чужой java (pid 26344), 25569 — чужой java
+  (pid 7836), поэтому свой сервер поднят на 25570
+  (`.local/1.21.11-net-25567`, offline, ops NetProbe) и после прогона закрыт.
+  Вернуть 25567, когда чужие сокеты уйдут.
+- Окно всё ещё упирается в загрузку ресурсов (зона main, этап 1):
+  `.local/horizon-client/1.21.11` без `entity-models.json`,
+  `entity-types.json` и звуков из индекса 29. Сеть от этого не зависит.
+- Профиль выбирает кодек: `net.rs` зовёт `native_774()` только когда выбран
+  профиль 1.21.11; пин, поймавший пинг 774, остаётся на адаптере (его таблицы —
+  26.3, адаптер переводит id). Так 1.21.11-сеть не смешивается с 26.3-ресурсами,
+  а прежний автоподход пина сохранён.
+- Проверка: `cargo test -p horizon-protocol --lib native::tests` — 11/11,
+  включая запись 5 минут (57 774 клиентских пакета) и 328 серверных;
+  `cargo build -p horizon-protocol --example native_774_join` проходит.
+  `cargo clippy` на пример падает машинно (STATUS_STACK_BUFFER_OVERRUN на
+  `horizon-world`), как и записано у main; это не код.
+
+- Прогон 4. Слияния: master (a95b2c8) и lane-qa (c0e1611) уже предки
+  `lane-net`, сливать было нечего.
+- Закрыты три заметки ревью qa по кодекам 774:
+  1. Serverbound-стеки предметов. `SET_CREATIVE_MODE_SLOT` и
+     `CONTAINER_CLICK` теперь декодируются как пиновые (под `ids::pinned()`,
+     чтобы оставшийся на потоке контекст не перечитал присланные клиентом
+     байты) и пишутся под `native_write()` (`Way::NativeWrite`): enum-регистры
+     (компоненты, slot display) уходят в номера 1.21.11, контентные id
+     (предметы, block states) остаются как есть. Раньше компоненты в стеке
+     уходили пиновыми номерами (например, dyed_color 47 вместо 42).
+  2. `net.rs::ping` объявляет протокол профиля: 774 при
+     `HORIZON_GAME_VERSION=1.21.11`, иначе 777. Порт не входит в перевод в 777.
+  3. `adapter::ids::reset()` очищает контекст версии на потоке создания
+     соединения (`Connection::over`), так что Native, оставленный `keep()`
+     предыдущим соединением, не перечитывает 26.3-пакеты чужой нумерацией.
+- Тесты: `a_creative_slot_carries_its_components_in_the_1_21_11_numbers`
+  (dyed_color 47 → 42 на проводе и обратно) и
+  `a_new_connection_clears_the_version_an_earlier_one_left`. Полный
+  `cargo test -p horizon-protocol --lib` — 496 passed, 1 ignored;
+  `cargo clippy -p horizon-protocol --lib --examples -D warnings` чист;
+  `rustfmt --check` на затронутых файлах чист.
+- Живьём (сервер 1.21.11, offline, creative): пробник
+  `native_774_join` теперь проходит gamemode creative, кладёт в слот 36
+  filled_map (id 1104 в 1.21.11, 1238 в 26.3) с `minecraft:dyed_color`
+  (-6265536), проверяет предмет (`execute if items`) и компонент
+  (`execute if data`), делает настоящий pickup `CONTAINER_CLICK` с
+  hashed-стеком, ставит/ломает блок и шлёт чат. В логе сервера:
+  `horizon-item-ok`, `horizon-component-ok` (предмет прошёл без
+  перенумерации, компонент принят под id 1.21.11 — 42),
+  `horizon-click-ok` (щелчок с hashed-стеком принят, слот очистился),
+  `horizon-place-ok`, `horizon-break-ok`, чат `[Not Secure]`; 0 ошибок
+  декодирования, нет `moved wrongly`. Сервер закрыт по PID, слушателя
+  не осталось.
+- Контракт нумерации для стеков (записан, чтобы не потерялся): в памяти
+  Horizon держит `Stack` с пиновыми id компонентов (как
+  `guest::network_stack`) и контентными id профиля (предметы, block
+  states, зачарования из реестра сервера); поэтому `Way::NativeWrite`
+  (пиновые компоненты → 1.21.11, контент без изменений) — верное
+  направление для `SET_CREATIVE_MODE_SLOT`/`CONTAINER_CLICK`. Кастомные
+  компоненты из `d.other` берут id из динамического реестра сервера
+  (`synced_id`), т.е. уже 1.21.11; на нативном профиле их бы стоило
+  исключить из перенумерации — проверять, когда окно профиля 1.21.11
+  начнёт входить (сейчас нет `registries.json` в
+  `.local/horizon-client/1.21.11`, зона main).
+- Заметка для main (не правил, чужая зона): по тому же контракту
+  `builtin` (`registries.json` профиля) для enum-реестров
+  (`particle_type`, `data_component_type`, `slot_display`,
+  `entity_data_serializer`, `command_argument_type`) должен отдавать
+  пиновые id — иначе `lan_particles::received_particle` ищет имя частицы
+  по пиновому `p.id` в реестре 1.21.11 и промахивается. Контентные
+  реестры (item, block, menu, sound, attribute, entity_type) наоборот —
+  1.21.11-ные.
+- Порт: 25567 держит сокет `CLOSED` чужого java (pid 26344) — bind падает
+  с `Address already in use`; 25569/25570 тоже заняты чужими прогонами,
+  поэтому свой сервер поднят на 25571 (`.local/1.21.11-net-25567`).
+  Вернуть 25567, когда чужой сокет уйдёт.
+- Окно всё ещё упирается в загрузку ресурсов 1.21.11 (зона main, этап 1):
+  нет `entity-models.json`, `entity-types.json` и звуков из индекса 29.
+  Сеть от этого не зависит.
+
+- Прогон 5. Слияния: master (`1e301f6`) и lane-qa (`7c47e89`) уже предки
+  `lane-net`, сливать было нечего.
+- **Этапы 3 и 5 теперь работают в настоящем окне, не только в пробнике.**
+  Сборка `horizon-client.exe` + `horizon-ctl.exe` (`--no-default-features -j 1`,
+  dev) прошла; окно с `HORIZON_GAME_VERSION=1.21.11` и
+  `--resources .local/horizon-client/1.21.11` грузит ресурсы 1.21.11
+  (29671 состояние, 1505 предметов, 65 биомов) и входит на живой сервер
+  через `native_774()`.
+- Два пробела в локальных ресурсах 1.21.11 всплыли только на входе окна
+  (заметки для main, сам чужие таблицы не переписывал):
+  1. Нет `registries.json` — `remote.rs::builtin_registries` отказывал в входе
+     ещё до сети. Обход: положил отчёт
+     `.local/1.21.11-datagen/out/reports/registries.json` в
+     `.local/horizon-client/1.21.11/registries.json` (локально, не в git).
+     Формат отчёта `--reports` и есть тот, что читает `Builtin::parse`, так что
+     main может просто писать его из `gen_1211_tables.py`/prepare.
+  2. `attributes.json` профиля — это реестр атрибутов 1.21.11 (35), а в нём нет
+     четырёх атрибутов, которые movement/физика 26.3 требует безусловно:
+     `minecraft:air_drag_modifier`, `minecraft:bounciness`,
+     `minecraft:friction_modifier` (и ещё `below_name_distance`,
+     `name_tag_distance` для табличек). Окно падало
+     `missing movement attribute ...` в event loop. Ваниль 1.21.11 этих
+     атрибутов не знает, поэтому их вклад — единичный/нулевой.
+     Исправлено в `motion.rs` (три места, `MotionWorld`): при отсутствии
+     атрибута `air_drag_modifier`/`friction_modifier` берётся 1.0, у
+     `bounciness` — 0.0 (это и есть поведение 1.21.11). Для 26.3 атрибуты
+     есть, значения те же, что раньше.
+- Этап 3 в окне (сервер 1.21.11, offline, creative, порт 25572 — 25567 держит
+  чужой java pid 26344, 25569–25575 заняты другими lane): сервер
+  `NetWin joined the game`; `horizon-ctl state` — `screen playing`, позиция
+  (-25.5, 75.0, 8.5), creative, чанки загружены (crosshair по
+  `spruce_leaves`/`flowering_azalea_leaves`), keep-alive держится минутами.
+  В логе клиента нет ошибок перевода пакетов, декодирования или
+  `disconnected`; в логе сервера — ни `moved wrongly`, ни ошибок пакетов.
+- Этап 5 в окне через `horizon-ctl` на том же соединении:
+  - ходьба: `move forward 2` — `MovePlayerPos` принят, прошёл 9.26 блока;
+  - ломание: `break` по листве и по поставленному камню — `PlayerAction`
+    принят, блок стал воздухом;
+  - установка: `place` камня на видимую грань — `UseItemOn` принят, сервер
+    подтвердил `minecraft:stone` (серверных ошибок нет);
+  - инвентарь: `give minecraft:filled_map 3` (id 1104 в 1.21.11, не пиновый) —
+    `SET_CREATIVE_MODE_SLOT` с компонентами/ид 1.21.11 принят и сохранился в
+    инвентаре;
+  - чат: `<NetWin> hello native 774 from NetWin`; `/list` вернул
+    «There are 1 of a max of 5 players online: NetWin».
+- По замечанию qa о `Mismatch in destroy block pos: is{0,0,0} is{...}`:
+  это не баг кодека. В creative `START_DESTROY_BLOCK` ломает блок сразу и не
+  оставляет `destroyPos`, а следующий `STOP` в пробнике приходит на другую
+  позицию, и ваниль логирует расхождение с нулевой старой позицией
+  (`isDestroyingBlock` уже сброшен). Проба шлёт корректную пару start/stop
+  (26.3 0→0, 2→1), ломание подтверждается (`horizon-break-ok`). Оставил как
+  есть.
+- Процессы после прогона закрыты по PID (`taskkill /T /F`): сервер и клиент
+  этого lane; чужие java/horizon-client не трогал. Порт 25567 всё ещё занят
+  чужим java pid 26344.
+- Файлы: `crates/horizon-client/src/motion.rs` (три фолбэка атрибутов).
+  `rustfmt --check motion.rs` чист; `cargo build` клиента и `horizon-ctl`
+  проходит. `cargo fmt -p horizon-client --check` красный на чужом
+  `game/android_ime.rs` — это старый долг, не мой файл.
+- После коммита догнал lane-qa (`f7933fd`, в нём `c36ef3d` и `2f24c62`):
+  изменения только в этом плане, конфликтов нет.
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.
@@ -274,4 +468,273 @@ jar 1.21.11 не компилировать: модели и язык берут
   мал: полный `cargo check --workspace` падает по памяти (os error 1455).
   Собирать с `-j 2` и только нужные крейты; полная проверка workspace заняла
   >2 ч и не дожила до конца.
-- Дальше: юнит-тесты кодеков/реестров 1.21.11 и регрессия 26.3 (этап 6).
+- Второй прогон: слиты master `1bccb83` (кодек 774 — `v1_21_11/native.rs`,
+  `connection.rs`, `net.rs`) и lane-net `d545466` (правка serverbound и теста
+  секции). `cargo check -p horizon-client` проходит; конфликтов не было.
+- Третий прогон: слит master `ebeab0d` (вывод `model-states.json` из реестра,
+  каталог моделей, свет из фактов). После слияния проходят
+  `cargo check -p horizon-client`, `cargo check -p horizon-client-render`.
+  Запрошенный main тест
+  `models::catalog::tests::a_missing_model_state_document_is_read_back_from_the_registry`
+  прогнан и проходит, как и `assets::tests::resources_of_another_data_version_are_rejected`.
+- Тесты 1.21.11, добавлено в lane-qa:
+  - `assets::tests::resources_of_another_data_version_are_rejected` — манифест
+    с `data_version` 4671 не проходит загрузчик профиля 26.3.
+  - `registry_counts` — непрерывные protocol_id и отказ при дыре/отсутствующем
+    реестре; `load_reports` — сумма состояний и сверка числа предметов с
+    `registries.json`. Данные синтетические, `.local` не нужен.
+  - `cargo test -p horizon-protocol --lib`: 488 passed (включая native.rs).
+  - `cargo test -p horizon-core --lib`: 162 passed.
+  - `worldgen::generator::tests` — 20 passed при `--test-threads=1`; при
+    параллельном запуске часть тестов падала не по логике, а по нехватке
+    памяти (`memory allocation ... failed`, STATUS_STACK_BUFFER_OVERRUN).
+- Регрессия 26.3 (этап 6) пройдена вживую на порту 25568:
+  `.local/vanilla-26.3-qa` (свой `server.properties`, junction на libraries и
+  versions, Java 25), клиент вошёл как HorizonQA, 9 чанков, 36 мобов, статус
+  `playing`; PNG 1280x720 показывает лес, траву и дубы. Сервер и клиент
+  подняты через `Win32_Process Create`, после снятия кадра клиент закрыт
+  командой `quit`, сервер — `taskkill /PID ... /T /F`.
+  Клиент запускался debug-сборкой из общей базы (`1.21.11/target/debug`,
+  коммит до вендорного патча): своя сборка `naga` в этой копии падает по
+  памяти, пока на машине одновременно компилируют другие ветки.
+- Упор: `cargo build -p horizon-client` (dev и fast) упирается в
+  `rustc-LLVM ERROR: out of memory` — на `naga`, а после освобождения памяти
+  на `horizon-world`; свободной фиксации ~4,7 ГБ при 31,7 ГБ без страничного
+  файла. Обход для прогона: готовая сборка общей базы; после освобождения
+  памяти повторить свою сборку. `CARGO_PROFILE_TEST_DEBUG=0` позволяет
+  слинковать тестовый бинарник `horizon-client-render` (так и прогнан тест
+  каталога моделей).
+- Ревью коммита `5234547` (native 774):
+  - `connection::tests::native_774_spans_login_configuration_and_play` —
+    новый сквозной тест `Connection::native_774`: handshake 774, login
+    `finished` с дописанным id сессии, `login_acknowledged` и
+    `finish_configuration` в 774-id, вставка world clocks перед финальным
+    пакетом конфигурации, keep-alive в обе стороны (pinned 28 ↔ 774 27,
+    774 43 → pinned 45). Проходит; полный `horizon-protocol --lib` —
+    488 passed.
+  - `Native774` уже говорит на проводе 774, но id пакетов всё ещё
+    переводятся через таблицы `ServerVersion` (`VERSION.clientbound_id` /
+    `serverbound_id`) в pinned-id: это переходное состояние, пока этап 2
+    не заменит таблицы клиента на 1.21.11. Для этапа 3 это достаточно, для
+    «нативности» без pinned-таблиц — нет.
+  - `net.rs::ping` (список серверов) всегда отправляет
+    `PROTOCOL_VERSION` 777, даже когда выбран профиль 1.21.11. Vanilla
+    отвечает на status независимо от заявленного протокола, поэтому вход
+    не ломается, но по плану пинг профиля должен объявлять 774. Заметка
+    для lane-net: `ping` может взять `GameProfile::selected().wire_protocol(None)`.
+- Дальше: дожать свою сборку клиента, полный прогон `horizon-world` с
+  `--test-threads=1`, затем ревью этапов 1–5 по мере появления коммитов.
+- Четвёртый прогон: master был уже влит (master содержит merge lane-qa),
+  слит lane-net `116eeb7` («Read 1.21.11 natively…») — конфликтов нет.
+  `cargo check -p horizon-protocol --lib` и `cargo test -p horizon-protocol
+  --lib` проходят: 490 passed, 1 ignored (было 488; +2 новых теста
+  lane-net). `recorded_play_packets_decode_as_the_pinned_client_reads_them`
+  проходит на записи `.local/1.21.11-capture-5m/play.jsonl` (>1000
+  clientbound-пакетов play декодируются pinned-клиентом через `Native`).
+- Ревью `116eeb7` (native `Native`/`NativeWrite`):
+  - Идея верная: при чтении 1.21.11 контентные таблицы (items, blocks, sound,
+    entity_type, attribute) идут без перенумерации (`Way::Native` → identity),
+    а enum-реестры кодеков (component, particle, slot_display, serializer,
+    argument parser) — в pinned через `apply_up`. Это требует, чтобы таблицы
+    клиента были уже 1.21.11 (этап 2 main); до этого контентные id будут
+    неверны.
+  - **Найдено: обратное направление (serverbound) не перенумеровывает
+    компоненты в стеках предметов.** `Native774::serverbound`
+    (`crates/horizon-protocol/src/v1_21_11/native.rs:261`) меняет только id
+    пакета и раскладку отдельных пакетов, а payload клиент кодирует сам
+    (`net.rs` `NetWriter::send`, строка ~402, `packet.encode()`) без guard'а.
+    Адаптер закрывает ровно этот случай конкретными ветками: `SET_CREATIVE_MODE_SLOT
+    | CONTAINER_CLICK` декодируются и перекодируются под `ids::renumbering(ids,
+    Way::Down)` (`adapter/translate.rs:547-554`); в нативном `serverbound`
+    таких веток нет. Значит компоненты в стеках (а без этапа 2 и id предметов)
+    уходят на 1.21.11-сервер pinned-номерами. Заметка для lane-net: добавить в
+    `Native774::serverbound` те же две ветки, декодируя pinned и кодируя под
+    `native_write()` (`Way::NativeWrite`), — это `.down()` для enum-реестров и
+    identity для контента, что для нативного профиля и нужно. Остальные
+    serverbound-пакеты несут либо чистые позиции/действия, либо id пакета, и
+    байт-в-байт проходят, как в адаптере.
+  - `recorded_play_packets_...` читает 26 МБ из `.local` и без файла молча
+    возвращается (`return`), т.е. это dev-проверка, а не тест с сигналом без
+    данных; для CI такой файл недоступен. Не блокер (файл есть локально),
+    но по правилам «тестов с сигналом» это ближе к harness.
+  - `clientbound` ставит `Way::Native` через `Guard::keep()`, т.е. потоковый
+    thread-local остаётся выставленным насовсем. Для отдельного сетевого
+    потока это и нужно, но если тот же поток потом откроет соединение 26.3
+    (переподключение из окна), `ACTIVE` останется `Native` и 26.3-пакеты
+    прочтутся с чужими enum-реестрами. Риск невелик (у play свой поток), но
+    стоит сбрасывать контекст в `Connection::native_774`-эквиваленте «выкл»
+    или при старте нового соединения — заметка lane-net.
+- Тесты кодеков 774, добавлено в lane-qa (`v1_21_11/native.rs`):
+  - `a_player_action_loses_the_destroy_direction_of_26_3` — 26.3 action 0→0,
+    2→1, 5→4, а 1 и 8 не отправляются вовсе; хвост payload сохраняется.
+  - `a_teleport_acknowledgement_drops_the_position_26_3_echoes` — нативный
+    `accept_teleportation` несёт только id телепорта.
+  - `the_intention_states_774_and_moves_both_directions_on` — handshake
+    пишет 774, тот же хост/порт/intent, и оба состояния уходят в Login.
+  Все 10 тестов `v1_21_11::native` проходят.
+- Проверки после слияний в этом прогоне:
+  - `cargo test -p horizon-protocol --lib` — 490 passed, 1 ignored.
+  - `cargo test -p horizon-core --lib` — 162 passed, 4 ignored.
+  - `cargo test -p horizon-world --lib -- --test-threads=1` — снова
+    `memory allocation ... failed`/STATUS_STACK_BUFFER_OVERRUN на сборке
+    lib test: в это время на машине шли чужие `rustc` (~2,4 ГБ) и пять
+    `opencode`; свободной фиксации было ~2,8 ГБ. Не код.
+  - `cargo check -p horizon-client-render --lib --tests` — то же (OOM на
+    самой `horizon-client-render`), `cargo check -p horizon-client` доходит
+    до `horizon-client-lib` и падает по памяти там. Код до этого места
+    (включая `horizon-client-render`, `horizon-protocol`, `horizon-world`)
+    компилируется.
+- Ревью `309e2f2` (main, модели из реестра):
+  - `models/catalog.rs::derive_model_states` строит схему из собранных
+    доменов: подряд идущие числа → `integer [min,max]`, иначе сортированные
+    `named`; состояния — в порядке реестра. Тест на синтетике проверяет
+    integer/named/пустое.
+  - `light.rs` при профиле 1.21.11 без `occlusion.nbt` берёт `LightTables::new`
+    (полные грани), без паники; для 26.3 файл есть — путь не меняется.
+  - `models.rs` теперь всегда идёт через `load_model_states`: для 26.3
+    `model-states.json` есть, поведение прежнее.
+- Дальше: как освободится память — `horizon-client-render`/`horizon-world`
+  lib tests и своя сборка клиента; затем живой вход на 26.3 (порт 25568).
+  Блокер по-прежнему машинный (нет страничного файла + чужие сборки), не код.
+- `cargo fmt -p horizon-protocol -- --check` красный ещё до нас: на master 29
+  расхождений, на lane-qa 31 (мои два добавленных куска в тестах я выровнял
+  руками). Это файлы 1.21.11 (`v1_21_11.rs`, `v1_21_11_ids.rs`, примеры,
+  `adapter.rs`) от прошлых прогонов. Массовый `cargo fmt` сейчас даст
+  конфликты с master/lane-net, поэтому оставляю финальный fmt-прогон на
+  момент, когда все этапы сойдутся в master.
+- Живая регрессия 26.3 (этап 6) — пройдена снова в этом прогоне, порт 25568:
+  - Сервер 26.3 поднят из `.local/vanilla-26.3-qa` (Java 25) через
+    `Win32_Process Create`: `-cp` из 39 jar `libraries/` +
+    `versions/26.3/server-26.3.jar net.minecraft.server.Main --nogui`
+    (`java -jar` не годится: это не bundler, без classpath падает на
+    `joptsimple`). `Done (0.330s)`, `*:25568`.
+  - Клиент — debug-сборка lane-net `1.21.11-net/target/debug/horizon-client.exe`
+    (своя сборка в этой копии по памяти не линкуется, см. ниже), свежие
+    `HORIZON_HOME`/`game-dir`/`player-dir` в `%TEMP%\opencode\qa26`,
+    `--server 127.0.0.1:25568 --name HorizonQA --offscreen
+    --resources ...\horizon-client\26.3 --world-frames 240 --render-distance 6`.
+  - Итог: сервер `HorizonQA logged in … joined the game`; smoke-report
+    `chunks 213, meshed_sections 3772, frames 241, player (-16.5,66,7.5),
+    error null`; ресурсы `35723 block states, 1658 items, 67 biomes` — это
+    26.3 (пин цел). Сервер закрыт по PID, слушателя на 25568 не осталось;
+    чужие `horizon-client`/`java` не трогал.
+  - Оговорка: профиль 26.3 моим слиянием не менялся (добавлены только тесты
+    774 и заметки), поэтому нормальный вход достаточно проверен этим
+    прогоном на готовом бинаре; ссылку на «свою» сборку дам, когда она
+    соберётся.
+- Найден ещё один машинный упор: под `RUSTFLAGS=-C debuginfo=0`/`-C
+  strip=debuginfo` mingw `ld` 16.1.0 не линкует cdylib `horizon-perf`
+  (`bfd_close ... error reading horizon_perf_dll_*.o: invalid operation`),
+  тогда как без strip `cargo build -p horizon-perf` проходит. Т.е.
+  `CARGO_PROFILE_*_DEBUG=0` спасает от размера, но ломает линковку cdylib на
+  этой машине. `horizon-client-render` lib test при этом всё равно упирается
+  в память (аллокация 9,4 МБ не удалась) даже когда чужих `rustc` нет
+  (свободной фиксации ~4,9 ГБ, страничного файла нет).
+- Пятый прогон. Слияния: master (`a95b2c8`) уже был предком; lane-net
+  (`c0e1611`) влит fast-forward'ом — свои прежние тесты и заметки сохранены,
+  конфликтов нет.
+- Ревью `c0e1611` (профиль выбирает кодек): в `net.rs:819` `native_774()`
+  теперь только при `GameProfile::selected()==V1_21_11`, иначе `adapt(version)`.
+  Это сохраняет прежний автоподход пина к серверу 774 (его таблицы — 26.3,
+  адаптер переводит id) и не пускает 1.21.11-кодек на 26.3-ресурсы. Логика
+  согласуется с `server_profile`: профиль 1.21.11 возвращает V1_21_11 ещё до
+  пинга, пин — по статусу 774. Замечание: `net.rs::ping` (строка ~1402)
+  по-прежнему объявляет 777 при профиле 1.21.11 (для списка серверов); на вход
+  не влияет. `uses_adapter()` остаётся мёртвым (`false` для обоих профилей) —
+  либо убрать, либо вернуть в контракт (заметка main/net).
+- Ревью `f07242d` (пробник `native_774_join`): входит через
+  `Connection::native_774`, гоняет login/configuration/play, чанки, позицию,
+  keep-alive, creative-слот, hotbar, `UseItemOn`, `PlayerAction`,
+  `MovePlayerPos`, `ChatCommand`, `Chat`. Это dev-проба, не тест: дефолтный
+  порт 25567 (чужая зона) и запись только в консоль. Ошибок в разборе нет,
+  `cargo build -p horizon-protocol --example native_774_join` проходит.
+- Ревью main `8cf1bf8`/`def260c`/`a95b2c8` (таблицы 1.21.11):
+  - `GameProfile::accepts_data_version` под V1_21_11 принимает и 4671, и пин
+    5023 (`value == version::DATA_VERSION || value == self.data_version()`).
+    Сегодня это не смешивает версии: в `.local/horizon-client/1.21.11`
+    `cached-collision.nbt`/`movement-properties.nbt` имеют 4671, а 26.3-ные
+    лежат в своей папке. Но контракт разрешает читать 26.3-таблицу под
+    профилем 1.21.11 — если файл когда-нибудь окажется рядом, гибрид пройдёт
+    молча; стоит либо принимать строго `self.data_version()`, либо явно
+    ограничить исключением. Заметка main.
+  - `registry.rs:99` и `chunk.rs:282` всё ещё сверяют `DataVersion` с пином
+    5023 напрямую. Для 1.21.11 это пока не мешает (реестр берётся из
+    `facts.json`, сейвов 1.21.11 нет), но сохранение/загрузка мира 1.21.11
+    (этап 4+) на этом откажет. Заметка main.
+  - `gen_1211_tables.py` пишет только в `--root`, штампует 4671, 26.3 не
+    читает; теги 1.21.11 (207) плюс шесть синтезированных motion/fluid/
+    suffocation — проверены по файлу.
+  - Производные факты — приближение (так и написано): `hardness` по умолчанию
+    0.6 (у воздуха 0.6, у гранита/полированного гранита 0.6 вместо 1.5),
+    `requires_tool` всегда False. Для загрузки и отрисовки годится; если
+    клиент начнёт предсказывать время добычи, это будет расходиться с
+    сервером — заметка main.
+- Проверки после слияния (сборка в этой копии):
+  - `cargo check -p horizon-protocol --lib` — ok;
+    `cargo test -p horizon-protocol --lib` — 494 passed, 1 ignored (на прошлом
+    прогоне было 490); пример собирается.
+  - `cargo fmt -p horizon-core -- --check` — чисто. `-p horizon-protocol` —
+    28 расхождений, все в старых файлах 1.21.11 (`v1_21_11.rs`,
+    `v1_21_11_ids.rs`, `v1_21_11/native.rs`, `adapter.rs`, два старых
+    примера); новый пример отформатирован. Финальный fmt — при сведении всех
+    этапов в master.
+  - Машинный тупик сборки повторился: первый `cargo build -p horizon-client
+    --no-default-features -j 1` упал `rustc-LLVM ERROR: out of memory` на
+    `horizon-client` (lib) при свободной фиксации ~1,8 ГБ (остальные lane
+    собирали). Повтор, когда lane освободили commit, собрался за 2м06с;
+    `horizon-client.exe` 546 МБ. `horizon-ctl` собрался за 5м45с. 5
+    предупреждений — в `game/touch.rs` и `window_handler.rs`, не наши.
+- Регрессия 26.3 (этап 6) — пройдена вживую на своей сборке из этой ветки,
+  порт 25568:
+  - сервер 26.3 из `.local/vanilla-26.3-qa` (Java 25, `-cp` 39 jar +
+    `versions/26.3/server-26.3.jar net.minecraft.server.Main --nogui`) поднят
+    через `Win32_Process Create`, `Done (0.378s)`, `*:25568`;
+  - клиент `target/debug/horizon-client.exe` (эта ветка, профиль по умолчанию,
+    без `HORIZON_GAME_VERSION`), свежие `HORIZON_HOME`/`game-dir`/`player-dir`
+    в `%TEMP%\opencode\qa-reg5`, `--server 127.0.0.1:25568 --name HorizonQA
+    --offscreen --resources ...\horizon-client\26.3 --render-distance 6
+    --control --control-socket ...`; сервер: `HorizonQA ... joined the game`;
+  - `horizon-ctl state` — `screen playing`, позиция (-16.5,66,7.5); снимок
+    экрана 1280x720 через `horizon-ctl screenshot`: лес, трава, дубы, HUD —
+    как 26.3 (`client26.png`); smoke-report `chunks 213, meshed_sections 3981,
+    frames 2520, error null`;
+  - клиент закрыт `horizon-ctl quit`, сервер — `taskkill /PID … /T /F`;
+    слушателя на 25568 не осталось, чужие java/horizon-client не трогал.
+- Проверка нативного 774-входа этой сборки (этапы 3 и 5), порт 25568:
+  сервер 1.21.11 (Java 21, `.local/1.21.11-qa-25568`, offline, ops QAProbe)
+  принял `native_774_join.exe 127.0.0.1 25568 QAProbe 30`:
+  `logged_in:true registries:24 chunks:9 keep_alives:1 teleports:1 chats:5
+  acks:2 block_updates:20 steps:9 decode_errors:0`; в логе сервера
+  `QAProbe joined`, `horizon-place-ok`, `horizon-break-ok`, `/list`.
+  Наблюдение для net: при паре `PlayerAction` (26.3 action 0 и 2) сервер
+  один раз пишет `Mismatch in destroy block pos: is{0,0,0} is{0,69,6}`, хотя
+  блок в creative ломается; похоже на creative-мгновенное разрушение плюс
+  abort/stop в пробнике, но стоит сверить, что проба шлёт stop (26.3 3 → 1.21.11 2),
+  а не abort, и откуда берётся 0,0,0.
+- Найдено по ходу: опция `--screenshot-after` (`launch_options.rs:317`)
+  разбирается, но нигде не используется (грепом по `crates/` — только
+  объявление/парсинг). Для этапа 4 снимок сейчас берётся через
+  `horizon-ctl screenshot`; опцию либо дореализовать (main), либо убрать.
+- Окружение этой копии: `RUSTUP_HOME`/`CARGO_HOME` не попадают в шелл
+  агента, cargo/rustc зовутся из `C:\Users\Rayan\scoop\persist\rustup\...`
+  с `stable-x86_64-pc-windows-gnu` (override на папку already set).
+- Полный тестовый прогон на освободившейся машине:
+  - `cargo test -p horizon-core --lib` — 163 passed, 4 ignored.
+  - `cargo test -p horizon-world --lib -- --test-threads=1` — 503 passed,
+    3 ignored за 218 с (прежние прогоны падали по памяти; теперь прошло).
+  - `cargo test -p horizon-items --lib` — 128 passed, 2 ignored; отдельно
+    `one_twenty_one_eleven_tables_decode_in_registry_order -- --ignored`
+    проходит и под профилем по умолчанию: `gameplay-facts.json` 29671
+    состояний, `facts.json` 1166 блоков, 1505 предметов, трава/вода/листва/
+    короткая трава дают ожидаемые факты. Проверка main засчитана.
+  - `cargo clippy -p horizon-protocol --lib -- -D warnings` — чисто.
+  - `cargo test -p horizon-client-render --lib -- --test-threads=1` (с
+    `CARGO_PROFILE_TEST_DEBUG=0`, иначе не линкуется по памяти) — 2274 passed,
+    3 failed, 69 ignored. Красные чужие: два `crash::tests::*` падают только
+    потому, что `DEBUG=0` убирает символы из отчёта (в обычной сборке им нужен
+    debuginfo), и `gfx::hdr::tests::the_menu_blur_keeps_the_light_it_blurs`
+    даёт 3.988 вместо 4.0 на Intel UHD/Vulkan. `crash.rs` и `gfx/hdr.rs` не
+    менялись ни в одной из трёх веток с базового коммита — это не наш код.
+- Дальше: следить за сборкой клиента на 1.21.11 (упор этапа 1, зона main),
+  затем ревью этапа 4 (модели/меш) и повторная проверка fmt перед сведением
+  в master.

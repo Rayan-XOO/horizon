@@ -30,7 +30,7 @@ fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Option<Vec<u8>>> {
                 let mapped = match ids::active() {
                     Some((ids, ids::Way::Up)) => ids.attribute.up(attribute),
                     Some((ids, ids::Way::Down)) => ids.attribute.down(attribute),
-                    None => Some(attribute),
+                    None | Some((_, ids::Way::Native | ids::Way::NativeWrite)) => Some(attribute),
                 }
                 .ok_or_else(|| Error::new("attribute absent from target registry"))?;
                 w.varint(mapped);

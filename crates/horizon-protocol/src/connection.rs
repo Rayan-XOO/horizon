@@ -386,6 +386,9 @@ impl Connection {
         Self::over(Stream::Memory(pipe)).expect("a pipe end clones")
     }
     fn over(stream: Stream) -> Result<Self> {
+        // A new connection starts from the pinned numbering on the thread that made it: a release's
+        // context left behind by an earlier connection on that thread must not leak into this one.
+        crate::adapter::ids::reset();
         let counters = Arc::new(Counters::default());
         let write = stream.try_clone()?;
         Ok(Self {
@@ -1279,6 +1282,135 @@ mod tests {
         assert_eq!(
             ServerVersion::V1_21_11.clientbound_id(crate::State::Configuration, 10),
             Some(11)
+        );
+    }
+
+    /// `Connection::native_774` without the adapter: the handshake states 774,
+    /// login gains the session id the pinned reader expects, the configuration's
+    /// finish arrives after the injected world clocks, and a play keep-alive
+    /// crosses both ways under the two releases' own ids.
+    #[test]
+    fn native_774_spans_login_configuration_and_play() {
+        use crate::buf::{Reader, Writer};
+        use crate::ids;
+        use crate::packets::{configuration, handshake, login, play};
+        use crate::v1_21_11_ids as nids;
+
+        let (client_pipe, server_pipe) = Pipe::pair();
+        let mut client = Connection::local(client_pipe);
+        let mut server = Connection::local(server_pipe);
+        client.native_774();
+
+        client
+            .send(
+                &handshake::Serverbound::Intention(handshake::Intention {
+                    protocol: crate::PROTOCOL_VERSION,
+                    host: "localhost".into(),
+                    port: 25565,
+                    intent: handshake::LOGIN,
+                })
+                .encode(),
+            )
+            .unwrap();
+        let (id, payload) = server.recv().unwrap();
+        assert_eq!(id, nids::handshake::serverbound::INTENTION);
+        let mut r = Reader::new(&payload);
+        assert_eq!(r.varint().unwrap(), 774);
+        assert_eq!(r.string(255).unwrap(), "localhost");
+        assert_eq!(r.u16().unwrap(), 25565);
+        assert_eq!(r.varint().unwrap(), handshake::LOGIN);
+
+        client
+            .send(
+                &login::Serverbound::Hello(login::ServerHello {
+                    name: "Horizon".into(),
+                    uuid: 7,
+                })
+                .encode(),
+            )
+            .unwrap();
+        let (id, payload) = server.recv().unwrap();
+        assert_eq!(id, nids::login::serverbound::HELLO);
+        let mut r = Reader::new(&payload);
+        assert_eq!(
+            (r.string(16).unwrap(), r.uuid().unwrap()),
+            ("Horizon".to_owned(), 7)
+        );
+
+        // 1.21.11 `login_finished` is the profile alone; the pinned packet also
+        // carries the session id, so the conversion appends 16 zero bytes.
+        let mut profile = Writer::new();
+        profile.uuid(0x1234);
+        profile.string("Horizon");
+        profile.varint(0);
+        let mut raw = Writer::new();
+        raw.varint(nids::login::clientbound::LOGIN_FINISHED);
+        raw.bytes(&profile.data);
+        server.send(&raw.data).unwrap();
+        let (id, payload) = client.recv().unwrap();
+        assert_eq!(id, ids::login::clientbound::LOGIN_FINISHED);
+        assert_eq!(payload.len(), profile.data.len() + 16);
+
+        client
+            .send(&login::Serverbound::LoginAcknowledged(crate::packets::Empty).encode())
+            .unwrap();
+        let (id, payload) = server.recv().unwrap();
+        assert_eq!(id, nids::login::serverbound::LOGIN_ACKNOWLEDGED);
+        assert!(payload.is_empty());
+
+        client
+            .send(&configuration::Serverbound::FinishConfiguration(crate::packets::Empty).encode())
+            .unwrap();
+        let (id, payload) = server.recv().unwrap();
+        assert_eq!(id, nids::configuration::serverbound::FINISH_CONFIGURATION);
+        assert!(payload.is_empty());
+
+        // 1.21.11 has no world-clock registry: the pinned reader must see one
+        // arrive before its own finish packet.
+        let mut raw = Writer::new();
+        raw.varint(nids::configuration::clientbound::FINISH_CONFIGURATION);
+        server.send(&raw.data).unwrap();
+        let (id, clocks) = client.recv().unwrap();
+        assert_eq!(id, ids::configuration::clientbound::REGISTRY_DATA);
+        assert!(!clocks.is_empty());
+        assert_eq!(
+            client.recv().unwrap().0,
+            ids::configuration::clientbound::FINISH_CONFIGURATION
+        );
+
+        // Pinned keep-alive id 28 becomes 1.21.11's 27 on the wire.
+        let reply = play::Serverbound::KeepAlive(configuration::KeepAlive { id: 42 }).encode();
+        assert_eq!(&reply[1..], &42i64.to_be_bytes());
+        client.send(&reply).unwrap();
+        let (id, payload) = server.recv().unwrap();
+        assert_eq!(id, nids::play::serverbound::KEEP_ALIVE);
+        assert_eq!(Reader::new(&payload).i64().unwrap(), 42);
+
+        // And 1.21.11's 43 is the pinned 45 on the way in.
+        let mut raw = Writer::new();
+        raw.varint(nids::play::clientbound::KEEP_ALIVE);
+        raw.i64(77);
+        server.send(&raw.data).unwrap();
+        let (id, payload) = client.recv().unwrap();
+        assert_eq!(id, ids::play::clientbound::KEEP_ALIVE);
+        assert_eq!(Reader::new(&payload).i64().unwrap(), 77);
+    }
+
+    /// A version's context left on a thread by an earlier connection (a
+    /// reconnect) would renumber the next connection's packets as that
+    /// release's: creating it clears what was left.
+    #[test]
+    fn a_new_connection_clears_the_version_an_earlier_one_left() {
+        use crate::adapter::ids::{self, Way};
+        let ids = crate::adapter::ServerVersion::V1_21_11.ids().unwrap();
+        ids::renumbering(ids, Way::Native).keep();
+        assert!(ids::reading_older());
+        let (client_pipe, _server_pipe) = Pipe::pair();
+        let _client = Connection::local(client_pipe);
+        assert!(!ids::reading_older());
+        assert_eq!(
+            ids::component(crate::item::component::DYED_COLOR),
+            crate::item::component::DYED_COLOR
         );
     }
 }
