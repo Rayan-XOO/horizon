@@ -267,13 +267,85 @@ impl Creative {
     /// prepared before it fall back to `creative-tabs.json`'s item ids.
     pub fn load(root: &Path) -> Result<Self> {
         let path = root.join("creative-inventory.json");
-        if path.exists() {
-            Self::from_json(&serde_json::from_slice(&fs::read(path)?)?)
+        let mut creative = if path.exists() {
+            Self::from_json(&serde_json::from_slice(&fs::read(path)?)?)?
         } else {
             Self::from_legacy(&serde_json::from_slice(&fs::read(
                 root.join("creative-tabs.json"),
-            )?)?)
+            )?)?)?
+        };
+        creative.add_missing_tabs(root);
+        Ok(creative)
+    }
+    /// A profile whose creative export is empty (1.21.11 has no
+    /// `creative-inventory.json` yet) still gets a usable screen: the
+    /// inventory tab always, and, when the item registry is there, one category
+    /// holding every item and a search tab over the same list. Vanilla's tab
+    /// grouping comes from the game's own display generators, so this is only
+    /// the fallback until the profile exports them.
+    fn add_missing_tabs(&mut self, root: &Path) {
+        if !self.tabs.is_empty() {
+            return;
         }
+        let items: Vec<String> = fs::read(root.join("items.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|value| {
+                value
+                    .as_object()
+                    .map(|map| map.keys().cloned().collect::<Vec<_>>())
+            })
+            .unwrap_or_default();
+        if let Ok(creative) = Self::from_json(&Self::fallback_tabs(&items)) {
+            *self = creative;
+        }
+    }
+    /// The tabs `add_missing_tabs` synthesizes: `items` is the item registry's
+    /// ids, air left out.
+    fn fallback_tabs(items: &[String]) -> Value {
+        use serde_json::json;
+        let stacks: Vec<String> = items
+            .iter()
+            .filter(|id| id.as_str() != "minecraft:air")
+            .map(|id| format!("{{count:1,id:\"{id}\"}}"))
+            .collect();
+        let icon = |id: &str| format!("{{count:1,id:\"{id}\"}}");
+        let mut tabs = vec![json!({
+            "id": "minecraft:inventory",
+            "type": "INVENTORY",
+            "row": "BOTTOM",
+            "column": 6,
+            "title": "Inventory",
+            "icon": icon("minecraft:chest"),
+            "items": [],
+        })];
+        if let Some(first) = stacks.first().cloned() {
+            tabs.insert(
+                0,
+                json!({
+                    "id": "horizon:items",
+                    "type": "CATEGORY",
+                    "row": "TOP",
+                    "column": 0,
+                    "title": "Items",
+                    "icon": first,
+                    "items": stacks.clone(),
+                }),
+            );
+            tabs.insert(
+                1,
+                json!({
+                    "id": "minecraft:search",
+                    "type": "SEARCH",
+                    "row": "TOP",
+                    "column": 6,
+                    "title": "Search Items",
+                    "icon": icon("minecraft:compass"),
+                    "items": stacks,
+                }),
+            );
+        }
+        json!({ "schema": 3, "tabs": tabs })
     }
     pub fn from_json(raw: &Value) -> Result<Self> {
         let mut tabs = Vec::new();
@@ -1819,5 +1891,33 @@ mod tests {
         assert_eq!(at(24.0, 4.0), None);
         assert_eq!(at(4.0, 2.0), None);
         assert_eq!(at(4.0, 30.0), None);
+    }
+
+    /// A profile whose creative export is empty (1.21.11's `creative-tabs.json`
+    /// is `[]`) still opens on something: the inventory tab, and one category
+    /// plus the search tab over the item registry, air left out.
+    #[test]
+    fn an_empty_creative_export_falls_back_to_the_item_registry() {
+        let items = [
+            "minecraft:air".to_owned(),
+            "minecraft:oak_log".to_owned(),
+            "minecraft:stone".to_owned(),
+        ];
+        let creative = Creative::from_json(&Creative::fallback_tabs(&items)).unwrap();
+        let category = creative
+            .tabs
+            .iter()
+            .find(|t| !t.search && !t.inventory)
+            .expect("one category");
+        let shown: Vec<&str> = category.items.iter().map(|s| s.item.as_ref()).collect();
+        assert_eq!(shown, ["minecraft:oak_log", "minecraft:stone"]);
+        let search = creative.tabs.iter().find(|t| t.search).expect("search");
+        assert_eq!(search.items.len(), 2);
+        assert!(creative.tabs.iter().any(|t| t.inventory));
+        assert_eq!(creative.search_tab(), Some(1));
+        // The inventory tab alone would still open a screen.
+        let bare = Creative::from_json(&Creative::fallback_tabs(&[])).unwrap();
+        assert_eq!(bare.tabs.len(), 1);
+        assert!(bare.tabs[0].inventory);
     }
 }
