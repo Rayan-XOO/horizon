@@ -10,7 +10,7 @@ same file names the loader expects:
   gameplay-facts.json      per-state facts, in registry order
   block-behaviours.json    block class chains and per-state support flags
   movement-properties.nbt  per-block friction/speed/jump/bounce
-  cached-collision.nbt     full-cube or empty collision per state
+  cached-collision.nbt     per-state collision shape (model geometry; full cube / empty kept canonical)
   attributes.json          the entity attribute registry and player bases
 
 Geometry and gameplay values are approximated from the reports and models:
@@ -698,6 +698,267 @@ def outline_boxes(elements):
     return boxes
 
 
+# Block families whose vanilla `getCollisionShape` is empty even though their
+# model has geometry (flowers and torches are drawn, not walked into).  Blocks
+# whose model is flat (rails, wire, ladders, vines, crops) already come out
+# empty from the voxel fill; listing them keeps the intent explicit.
+NO_COLLISION_TYPES = {
+    "minecraft:air",
+    "minecraft:liquid",
+    "minecraft:torch",
+    "minecraft:wall_torch",
+    "minecraft:redstone_torch",
+    "minecraft:redstone_wall_torch",
+    "minecraft:flower",
+    "minecraft:tall_flower",
+    "minecraft:flower_bed",
+    "minecraft:sapling",
+    "minecraft:grass",
+    "minecraft:tall_grass",
+    "minecraft:double_plant",
+    "minecraft:crop",
+    "minecraft:beetroot",
+    "minecraft:carrot",
+    "minecraft:potato",
+    "minecraft:nether_wart",
+    "minecraft:stem",
+    "minecraft:attached_stem",
+    "minecraft:sugar_cane",
+    "minecraft:kelp",
+    "minecraft:kelp_plant",
+    "minecraft:seagrass",
+    "minecraft:tall_seagrass",
+    "minecraft:waterlily",
+    "minecraft:lily_pad",
+    "minecraft:vine",
+    "minecraft:ladder",
+    "minecraft:rail",
+    "minecraft:powered_rail",
+    "minecraft:detector_rail",
+    "minecraft:redstone_wire",
+    "minecraft:tripwire",
+    "minecraft:trip_wire_hook",
+    "minecraft:coral_plant",
+    "minecraft:coral_fan",
+    "minecraft:coral_wall_fan",
+    "minecraft:base_coral_plant",
+    "minecraft:base_coral_fan",
+    "minecraft:base_coral_wall_fan",
+    "minecraft:mushroom",
+    "minecraft:fungus",
+    "minecraft:roots",
+    "minecraft:nether_sprouts",
+    "minecraft:cave_vines",
+    "minecraft:cave_vines_plant",
+    "minecraft:twisting_vines",
+    "minecraft:twisting_vines_plant",
+    "minecraft:weeping_vines",
+    "minecraft:weeping_vines_plant",
+    "minecraft:glow_lichen",
+    "minecraft:multiface",
+    "minecraft:sculk_vein",
+    "minecraft:leaf_litter",
+    "minecraft:short_dry_grass",
+    "minecraft:tall_dry_grass",
+    "minecraft:dry_vegetation",
+    "minecraft:bush",
+    "minecraft:firefly_bush",
+    "minecraft:eyeblossom",
+    "minecraft:wither_rose",
+    "minecraft:spore_blossom",
+    "minecraft:hanging_roots",
+    "minecraft:hanging_moss",
+    "minecraft:big_dripleaf_stem",
+    "minecraft:bamboo_sapling",
+}
+
+
+def _variant_matches(key, properties):
+    """A blockstate `variants` key (``facing=east,half=bottom``) matches the
+    state when every pair it names has that value; extra state properties
+    (waterlogged, ...) do not take part."""
+    if not key:
+        return True
+    for pair in key.split(","):
+        name, _, value = pair.partition("=")
+        if properties.get(name) != value:
+            return False
+    return True
+
+
+def _condition_matches(when, properties):
+    if when is None:
+        return True
+    if isinstance(when, list):
+        return any(_condition_matches(item, properties) for item in when)
+    if "OR" in when:
+        return _condition_matches(when["OR"], properties)
+    if "AND" in when:
+        return _condition_matches(when["AND"], properties)
+    for name, expected in when.items():
+        actual = properties.get(name)
+        if isinstance(expected, list):
+            if actual not in expected:
+                return False
+        elif actual != expected:
+            return False
+    return True
+
+
+def state_entries(blockstates, properties):
+    """The model apply entries whose variant or multipart condition the state
+    selects, which is what `BlockStateModelLoader` resolves for one state."""
+    entries = []
+    for key, variant in (blockstates.get("variants") or {}).items():
+        if _variant_matches(key, properties):
+            entries.extend(variant if isinstance(variant, list) else [variant])
+    for part in blockstates.get("multipart") or []:
+        if not _condition_matches(part.get("when"), properties):
+            continue
+        apply = part.get("apply") or {}
+        for entry in apply if isinstance(apply, list) else [apply]:
+            if _condition_matches(entry.get("when"), properties):
+                entries.append(entry)
+    return entries
+
+
+def _rotated_box(box, x_degrees, y_degrees):
+    """A model box after the variant's `x`/`y` rotation (quarter turns about
+    the block center, x before y as the model loader applies them)."""
+    corners = []
+    for x in (box[0], box[3]):
+        for y in (box[1], box[4]):
+            for z in (box[2], box[5]):
+                point = (x, y, z)
+                for _ in range((x_degrees // 90) % 4):
+                    point = (point[0], 1.0 - point[2], point[1])
+                for _ in range((y_degrees // 90) % 4):
+                    point = (1.0 - point[2], point[1], point[0])
+                corners.append(point)
+    low = [min(c[i] for c in corners) for i in range(3)]
+    high = [max(c[i] for c in corners) for i in range(3)]
+    return low + high
+
+
+def _fill_cells(cells, box):
+    low = [max(0, min(16, int(round(value * 16)))) for value in box[:3]]
+    high = [max(0, min(16, int(round(value * 16)))) for value in box[3:]]
+    for x in range(low[0], high[0]):
+        for y in range(low[1], high[1]):
+            for z in range(low[2], high[2]):
+                cells[x][y][z] = True
+
+
+def state_collision_cells(models, assets, name, properties):
+    """Occupancy at 1/16 of the state's model geometry, before the family rules
+    that make a plant empty or a full cube canonical.  None without a
+    blockstate file (the caller then keeps the block's full/empty answer)."""
+    path = assets / "blockstates" / (name.split(":", 1)[1] + ".json")
+    if not path.is_file():
+        return None
+    blockstates = json.loads(path.read_text(encoding="utf-8"))
+    cells = [[[False] * 16 for _ in range(16)] for _ in range(16)]
+    for entry in state_entries(blockstates, properties):
+        ref = entry.get("model")
+        if not ref:
+            continue
+        elements = models.elements(ref)
+        for box in outline_boxes(elements):
+            _fill_cells(cells, _rotated_box(box, entry.get("x", 0), entry.get("y", 0)))
+    return cells
+
+
+def _cell_extent(cells):
+    low = [16, 16, 16]
+    high = [-1, -1, -1]
+    for x in range(16):
+        for y in range(16):
+            for z in range(16):
+                if cells[x][y][z]:
+                    low = [min(low[0], x), min(low[1], y), min(low[2], z)]
+                    high = [max(high[0], x), max(high[1], y), max(high[2], z)]
+    return low, high
+
+
+def _bits(value):
+    return struct.unpack(">q", struct.pack(">d", value))[0]
+
+
+def grid_shape(cells):
+    """A non-canonical mixed-grid shape for a 1/16 occupancy grid, trimmed to
+    the cells it fills (the loader rejects discrete bounds that disagree)."""
+    low, high = _cell_extent(cells)
+    sizes = [high[i] - low[i] + 1 for i in range(3)]
+    coords = [
+        [(low[i] + step) / 16.0 for step in range(sizes[i] + 1)] for i in range(3)
+    ]
+    occupied = []
+    for x in range(low[0], high[0] + 1):
+        for y in range(low[1], high[1] + 1):
+            for z in range(low[2], high[2] + 1):
+                occupied.append(1 if cells[x][y][z] else 0)
+    return (
+        TAG_COMPOUND,
+        [
+            ("canonical", (TAG_BYTE, 0)),
+            ("cube", (TAG_BYTE, 0)),
+            ("cube_axes", (TAG_BYTE, 0)),
+            ("occupied", (TAG_BYTE_ARRAY, occupied)),
+            ("x", (TAG_LONG_ARRAY, [_bits(v) for v in coords[0]])),
+            ("y", (TAG_LONG_ARRAY, [_bits(v) for v in coords[1]])),
+            ("z", (TAG_LONG_ARRAY, [_bits(v) for v in coords[2]])),
+            ("discrete_min", (TAG_INT_ARRAY, [0, 0, 0])),
+            ("discrete_max", (TAG_INT_ARRAY, sizes)),
+        ],
+    )
+
+
+def collision_shapes(states, full, kinds, models, assets, empty_shape, block_shape):
+    """Shapes list and per-state index: empty and unit cube stay the canonical
+    0 and 1, every other state gets its own model geometry (slabs, stairs,
+    fences, walls, panes, doors, trapdoors, snow layers, ...).  The earlier
+    full-cube-or-empty answer made slabs and stairs full blocks and let a
+    player walk through fences, so the client's prediction disagreed with the
+    server's collision on a live 1.21.11 world."""
+    shapes = [empty_shape, block_shape]
+    keys = {}
+    cached = []
+    for name, properties in states:
+        kind = kinds[name]
+        cells = (
+            None
+            if kind in NO_COLLISION_TYPES
+            else state_collision_cells(models, assets, name, properties)
+        )
+        if kind in NO_COLLISION_TYPES or cells is None:
+            cached.append(1 if cells is None and full[name] else 0)
+            continue
+        low, high = _cell_extent(cells)
+        if high[0] < 0:
+            cached.append(0)
+            continue
+        if all(cell for plane in cells for row in plane for cell in row):
+            cached.append(1)
+            continue
+        key = (
+            tuple(low),
+            tuple(high),
+            bytes(
+                1 if cells[x][y][z] else 0
+                for x in range(low[0], high[0] + 1)
+                for y in range(low[1], high[1] + 1)
+                for z in range(low[2], high[2] + 1)
+            ),
+        )
+        index = keys.get(key)
+        if index is None:
+            index = len(shapes)
+            keys[key] = index
+            shapes.append(grid_shape(cells))
+        cached.append(index)
+    return shapes, cached
+
+
 def block_models(assets, name):
     short = name.split(":", 1)[1]
     path = assets / "blockstates" / (short + ".json")
@@ -941,7 +1202,9 @@ def main():
             ("discrete_max", (TAG_INT_ARRAY, [1, 1, 1])),
         ],
     )
-    cached = [1 if full[name] else 0 for name, _ in states]
+    collision_shapes_list, cached = collision_shapes(
+        states, full, kinds, models, assets, empty_shape, block_shape
+    )
     collision = (
         TAG_COMPOUND,
         [
@@ -950,7 +1213,10 @@ def main():
                 "states",
                 (TAG_LIST, (TAG_COMPOUND, [state_tag(n, p) for n, p in states])),
             ),
-            ("shapes", (TAG_LIST, (TAG_COMPOUND, [empty_shape, block_shape]))),
+            (
+                "shapes",
+                (TAG_LIST, (TAG_COMPOUND, collision_shapes_list)),
+            ),
             ("cached_shapes", (TAG_INT_ARRAY, cached)),
         ],
     )
@@ -1167,7 +1433,10 @@ def main():
                 "states",
                 (TAG_LIST, (TAG_COMPOUND, [state_tag(n, p) for n, p in states])),
             ),
-            ("shapes", (TAG_LIST, (TAG_COMPOUND, [empty_shape, block_shape]))),
+            (
+                "shapes",
+                (TAG_LIST, (TAG_COMPOUND, collision_shapes_list)),
+            ),
             ("cached_shapes", (TAG_INT_ARRAY, cached)),
         ],
     )
