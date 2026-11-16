@@ -419,6 +419,14 @@ pub fn entity_data_serializer(id: i32) -> i32 {
 pub fn slot_display(id: i32) -> i32 {
     apply_up(id, |ids| ids.slot_display)
 }
+/// A recipe display type id as read or about to be written on this thread.
+pub fn recipe_display(id: i32) -> i32 {
+    apply_up(id, |ids| ids.recipe_display)
+}
+/// A recipe book category id as read or about to be written on this thread.
+pub fn recipe_book_category(id: i32) -> i32 {
+    apply_up(id, |ids| ids.recipe_book_category)
+}
 /// The ids on this thread now, if any.
 pub fn active() -> Option<(&'static Ids, Way)> {
     ACTIVE.get()
