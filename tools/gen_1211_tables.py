@@ -819,7 +819,36 @@ def main():
     )
     write_nbt(root / "cached-collision.nbt", collision)
 
-    # items.json: the loader reads the flattened default components.
+    # block-tags.json: every block tag the data pack carries, as its own
+    # JSON text, plus the heightmap motion and suffocation tags 1.21.11 does
+    # not have yet (26.3's generator adds them).
+    tags = {}
+    tags_dir = root / "data"
+    for namespace in sorted(tags_dir.glob("*/tags/block")):
+        ns = namespace.parent.parent.name
+        for path in sorted(namespace.glob("*.json")):
+            tags[f"{ns}:{path.stem}"] = path.read_text(encoding="utf-8")
+    suffix = lambda name: name.split(":", 1)[1]
+    motion = sorted(
+        name for name in blocks if full[name] or kinds[name] == "minecraft:liquid"
+    )
+    no_leaves = [name for name in motion if "leaves" not in name]
+    tag_text = lambda values: json.dumps({"replace": False, "values": values})
+    tags["minecraft:blocks_motion"] = tag_text(motion)
+    tags["minecraft:blocks_motion_no_leaves"] = tag_text(no_leaves)
+    tags["minecraft:blocks_motion_in_heightmap"] = tag_text(motion)
+    tags["minecraft:blocks_motion_in_heightmap_no_leaves"] = tag_text(no_leaves)
+    tags["minecraft:blocks_fluid_flow"] = tag_text(
+        ["#minecraft:blocks_motion", "#minecraft:all_signs"]
+    )
+    tags["minecraft:causes_suffocation"] = tag_text(["#minecraft:blocks_motion"])
+    tags["minecraft:suppresses_bounce"] = tag_text(
+        sorted(name for name in blocks if suffix(name) == "honey_block")
+    )
+    with (root / "block-tags.json").open("w", encoding="utf-8") as stream:
+        json.dump(tags, stream, separators=(",", ":"))
+
+
     defaults = {name: doc.get("components", {}) for name, doc in items.items()}
     with (root / "items.json").open("w", encoding="utf-8") as stream:
         json.dump(defaults, stream, separators=(",", ":"))
