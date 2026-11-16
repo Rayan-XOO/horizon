@@ -875,8 +875,9 @@ def _rotated_box(box, x_degrees, y_degrees):
 
 
 def _fill_cells(cells, box):
-    low = [max(0, min(16, int(round(value * 16)))) for value in box[:3]]
-    high = [max(0, min(16, int(round(value * 16)))) for value in box[3:]]
+    sizes = [len(cells), len(cells[0]), len(cells[0][0])]
+    low = [max(0, min(sizes[i], int(round(box[i] * 16)))) for i in range(3)]
+    high = [max(0, min(sizes[i], int(round(box[i + 3] * 16)))) for i in range(3)]
     for x in range(low[0], high[0]):
         for y in range(low[1], high[1]):
             for z in range(low[2], high[2]):
@@ -914,6 +915,67 @@ def state_collision_cells(models, assets, name, properties):
     return cells
 
 
+def _empty_grid(sizes):
+    return [[[False] * sizes[2] for _ in range(sizes[1])] for _ in range(sizes[0])]
+
+
+def _sided_collision(properties, post, arm):
+    """A fence or wall collision: the 1.5-block post and a full-height arm to
+    every edge it connects to.  Vanilla's connected collision is taller than
+    the drawn post (`FenceBlock`/`WallBlock` use y 0..24) so a jump can never
+    carry the player over it; a model-derived 1.0-high shape could be climbed."""
+    cells = _empty_grid([16, 24, 16])
+    _fill_cells(cells, post)
+    for side, box in (
+        ("north", [arm[0], 0, 0, arm[1], 1.5, arm[2]]),
+        ("south", [arm[0], 0, 1 - arm[2], arm[1], 1.5, 1]),
+        ("west", [0, 0, arm[0], arm[2], 1.5, arm[1]]),
+        ("east", [1 - arm[2], 0, arm[0], 1, 1.5, arm[1]]),
+    ):
+        if properties.get(side) not in (None, "false", "none"):
+            _fill_cells(cells, box)
+    return cells
+
+
+def fence_collision(properties):
+    """`FenceBlock`: a 4x4 px post and a 4 px arm to each connected side, all
+    1.5 blocks tall."""
+    return _sided_collision(
+        properties, [0.375, 0, 0.375, 0.625, 1.5, 0.625], [0.375, 0.625, 0.375]
+    )
+
+
+def wall_collision(properties):
+    """`WallBlock`: an 8x8 px post and a 4 px arm to each side (`low`/`tall`),
+    all 1.5 blocks tall."""
+    return _sided_collision(properties, [0.25, 0, 0.25, 0.75, 1.5, 0.75], [0.25, 0.75, 0.25])
+
+
+def gate_collision(properties):
+    """`FenceGateBlock`: open has no collision; closed is a 4 px thick, full
+    width, 1.5-block tall panel across the gate's axis."""
+    cells = _empty_grid([16, 24, 16])
+    if properties.get("open") != "true":
+        if properties.get("facing") in ("east", "west"):
+            _fill_cells(cells, [0.375, 0, 0, 0.625, 1.5, 1])
+        else:
+            _fill_cells(cells, [0, 0, 0.375, 1, 1.5, 0.625])
+    return cells
+
+
+def collision_cells(kind, models, assets, name, properties):
+    """The state's collision geometry, with the families whose collision
+    differs from their model (fences, walls, gates) answered by the vanilla
+    rule.  Everything else is the state's own model geometry."""
+    if kind == "minecraft:fence":
+        return fence_collision(properties)
+    if kind == "minecraft:wall":
+        return wall_collision(properties)
+    if kind == "minecraft:fence_gate":
+        return gate_collision(properties)
+    return state_collision_cells(models, assets, name, properties)
+
+
 def state_is_full(cells, block_fallback):
     """Whether one state is a full collision cube. A block's `full` is true
     when any variant is a full cube (`type=double` slabs, for one), so a
@@ -929,12 +991,13 @@ def _bits(value):
 
 def _change_planes(cells, axis):
     """The 1/16 planes along `axis` where the occupancy changes on some line."""
+    sizes = [len(cells), len(cells[0]), len(cells[0][0])]
     others = [a for a in range(3) if a != axis]
-    planes = {0, 16}
-    for a in range(16):
-        for b in range(16):
+    planes = {0, sizes[axis]}
+    for a in range(sizes[others[0]]):
+        for b in range(sizes[others[1]]):
             previous = None
-            for k in range(16):
+            for k in range(sizes[axis]):
                 index = [0, 0, 0]
                 index[axis] = k
                 index[others[0]] = a
@@ -1033,7 +1096,7 @@ def collision_shapes(states, full, kinds, models, assets, empty_shape, block_sha
         cells = (
             None
             if kind in NO_COLLISION_TYPES
-            else state_collision_cells(models, assets, name, properties)
+            else collision_cells(kind, models, assets, name, properties)
         )
         if kind in NO_COLLISION_TYPES or cells is None:
             cached.append(1 if cells is None and full[name] else 0)
