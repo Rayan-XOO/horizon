@@ -144,4 +144,32 @@ jar 1.21.11 не компилировать: модели и язык берут
   мал: полный `cargo check --workspace` падает по памяти (os error 1455).
   Собирать с `-j 2` и только нужные крейты; полная проверка workspace заняла
   >2 ч и не дожила до конца.
-- Дальше: юнит-тесты кодеков/реестров 1.21.11 и регрессия 26.3 (этап 6).
+- Второй прогон: слиты master `1bccb83` (кодек 774 — `v1_21_11/native.rs`,
+  `connection.rs`, `net.rs`) и lane-net `d545466` (правка serverbound и теста
+  секции). `cargo check -p horizon-client` проходит; конфликтов не было.
+- Тесты 1.21.11, добавлено в lane-qa:
+  - `assets::tests::resources_of_another_data_version_are_rejected` — манифест
+    с `data_version` 4671 не проходит загрузчик профиля 26.3.
+  - `registry_counts` — непрерывные protocol_id и отказ при дыре/отсутствующем
+    реестре; `load_reports` — сумма состояний и сверка числа предметов с
+    `registries.json`. Данные синтетические, `.local` не нужен.
+  - `cargo test -p horizon-protocol --lib`: 487 passed (включая native.rs).
+  - `cargo test -p horizon-core --lib`: 162 passed.
+  - `worldgen::generator::tests` — 20 passed при `--test-threads=1`; при
+    параллельном запуске часть тестов падала не по логике, а по нехватке
+    памяти (`memory allocation ... failed`, STATUS_STACK_BUFFER_OVERRUN).
+- Регрессия 26.3 (этап 6) пройдена вживую на порту 25568:
+  `.local/vanilla-26.3-qa` (свой `server.properties`, junction на libraries и
+  versions, Java 25), клиент вошёл как HorizonQA, 9 чанков, 36 мобов, статус
+  `playing`; PNG 1280x720 показывает лес, траву и дубы. Сервер и клиент
+  подняты через `Win32_Process Create`, после снятия кадра клиент закрыт
+  командой `quit`, сервер — `taskkill /PID ... /T /F`.
+  Клиент запускался debug-сборкой из общей базы (`1.21.11/target/debug`,
+  коммит до вендорного патча): своя сборка `naga` в этой копии падает по
+  памяти, пока на машине одновременно компилируют другие ветки.
+- Упор: `cargo build -p horizon-client` (dev и fast) упирается в
+  `rustc-LLVM ERROR: out of memory` на `naga` — свободной фиксации памяти
+  ~3,6 ГБ при 31,7 ГБ без страничного файла. Обход для прогона: готовая
+  сборка общей базы; после освобождения памяти повторить свою сборку.
+- Дальше: дожать свою сборку клиента, полный прогон `horizon-world` с
+  `--test-threads=1`, затем ревью этапов 1–5 по мере появления коммитов.
