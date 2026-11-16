@@ -470,7 +470,8 @@ jar 1.21.11 не компилировать: модели и язык берут
 - **Окно проверено**: сервер 1.21.11 на **25596** (не 25566 - там чужой
   java 7836 держит порт; .local/vanilla-1.21.11 не трогал, запустил копию
   в %TEMP%\opencode\main-srv), клиент HORIZON_GAME_VERSION=1.21.11
-  --resources .local/horizon-client/1.21.11: esources loaded in 2.2s; 29671
+  --resources .local/horizon-client/1.21.11: 
+esources loaded in 2.2s; 29671
   block states, 1505 items, 65 biomes, lock sprites: 1112 layers,
   Joining 127.0.0.1:25596 as a 1.21.11 server, MainWin joined the game;
   state - playing, creative, тики идут; скриншоты в
@@ -1768,6 +1769,34 @@ jar 1.21.11 не компилировать: модели и язык берут
   1.21.11 в `horizon-protocol` по-прежнему не отформатированы, это было до
   qa; массовый fmt даст конфликты с чужими ветками).
 
+
+- Прогон 12 (qa). Слияния: master (`85b9f15`) и lane-net (`37f5e23` →
+  net run 11, серверный кодек 774, сохранения 1.21.11, rarity) влиты
+  fast-forward и merge'ом; конфликт только в этом плане. Файл плана в трёх
+  ветках снова был перекодирован (UTF-16 / двойной cp1251), поэтому взята
+  чистая UTF-8 версия lane-net (`a4e7ea4`) — она полнее всех (main run 12 +
+  net run 11 + раздел lane-codex), разделы main/net/qa на месте, дублей нет.
+  Код слит без конфликтов.
+- Сборка слитого дерева: `cargo check -p horizon-client --lib -j 1`
+  (`RUST_MIN_STACK=2147483648`, `CARGO_PROFILE_DEV_DEBUG=0`,
+  `CARGO_INCREMENTAL=0`) — `Finished` за 2м48с.
+- Тесты после слияний (26.3-профиль, `HORIZON_GAME_VERSION` снят):
+  `horizon-protocol --lib` — 501 passed, 1 ignored; `horizon-core --lib` —
+  165 passed, 4 ignored; `horizon-items --lib` — 128 passed, 2 ignored;
+  `horizon-world --lib` — 504 passed (484 + модуль `worldgen::generator` 20),
+  11 ignored; `python -m unittest tests.test_gen_1211_tables` — 19/19.
+- Замечание про машину: полноразмерный прогон `horizon-world` одним
+  процессом падает `memory allocation ... failed` / 0xC0000409 на
+  `worldgen::generator` при чужой сборке в lane (свободно <2 ГБ commit, нет
+  файла подкачки). Не код: те же тесты по модулям зелёные. Обход — гонять
+  `worldgen::generator::tests` отдельным процессом, `--test-threads=1`.
+- Замечание про `HORIZON_GAME_VERSION`: в этой копии переменная приходит в
+  каждый шелл (`1.21.11`), из-за чего 26.3-тесты падают
+  «collision DataVersion mismatch» (читают 26.3-папку как 1.21.11). Для
+  регрессии 26.3 запускать через `cmd /c "set HORIZON_GAME_VERSION= && …"`.
+- Дальше: окно-проверка этапа 8 п.3 (ванильный клиент 1.21.11 заходит на
+  LAN-хост Horizon) и окно-снимки пунктов этапа 7, когда main/net доведут
+  5–7 и 9; затем сведение в master.
 
 ## Этап 7 — играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
 
