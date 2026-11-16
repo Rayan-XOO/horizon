@@ -1758,6 +1758,45 @@ esources loaded in 2.2s; 29671
   qa; массовый fmt даст конфликты с чужими ветками).
 
 
+- Прогон 12 (qa). Слияния: master (`85b9f15`, позже `0046c43`) и lane-net
+  (`37f5e23`, net run 11: серверный кодек 774, LAN-проводка, сохранения
+  1.21.11, rarity) влиты. Конфликт только в плане: в трёх ветках он снова
+  перекодирован (UTF-16 / двойной cp1251), поэтому бралась чистая UTF-8
+  версия. Код слияние не меняло — `git diff HEAD master` по коду пуст.
+- Сборка слитого дерева: `cargo check -p horizon-client --lib -j 1`
+  (`RUST_MIN_STACK=2147483648`, `CARGO_PROFILE_DEV_DEBUG=0`,
+  `CARGO_INCREMENTAL=0`) — `Finished` за 2м48с.
+- Тесты после слияний (26.3-профиль, `HORIZON_GAME_VERSION` снят):
+  `horizon-protocol --lib` — 501 passed, 1 ignored; `horizon-core --lib` —
+  165 passed, 4 ignored; `horizon-items --lib` — 128 passed, 2 ignored;
+  `horizon-world --lib` — 504 passed (484 + модуль `worldgen::generator` 20),
+  11 ignored; `python -m unittest tests.test_gen_1211_tables` — 19/19.
+  `horizon-client-render --lib` — 2265 passed, 1 failed (`gfx::hdr::
+  the_menu_blur_keeps_the_light_it_blurs`, 3.988 вместо 4.0 на Intel
+  UHD/Vulkan — машинная точность GPU, файл не менялся), 2 `crash::tests`
+  требуют debuginfo (в обычной сборке зелоны; под `TEST_DEBUG=0` падают).
+- Замечание про машину: полноразмерный прогон `horizon-world` одним
+  процессом падал `memory allocation ... failed` / 0xC0000409 на
+  `worldgen::generator`, пока другие lane держали 3–8 процессов `rustc`
+  (свободно <2 ГБ commit, файла подкачки нет). Не код: те же тесты по
+  модулям зелёные.
+- Замечание про `HORIZON_GAME_VERSION`: в этой копии переменная приходит в
+  каждый шелл (`1.21.11`), из-за чего 26.3-тесты падали
+  «collision DataVersion mismatch» (читали 26.3-папку как 1.21.11). Гонять
+  через `cmd /c "set HORIZON_GAME_VERSION= && ..."`.
+- Окно-проверка этапа 8 п.3 (ванильный клиент 1.21.11 заходит на LAN-хост
+  Horizon) и снимки этапа 7 отложены двумя причинами:
+  (1) данные: сервер в `serve_configuration` шлёт `SyncData` пина 26.3, а не
+  регистры 1.21.11 — это этап 2 (main), без него ванильный клиент 1.21.11
+  не пройдёт конфигурацию;
+  (2) машина: `cargo build -p horizon-client --bin horizon-client` доходит до
+  `horizon-client` (lib) и падает `memory allocation ... failed` /
+  0xC0000409, пока другие lane держат `rustc` непрерывно (свободно 1–3 ГБ
+  commit). Зависимости (world, render, protocol) уже собраны.
+- Итог прогона: дерево всех трёх веток слито, собирается, тесты кодеков и
+  реестров зелёные; окно и `ВСЁ ГОТОВО` ждут этапа 2 (SyncData 1.21.11) и
+  свободной памяти.
+
 ## Этап 7 - играбельность (ручная проверка пользователя 16.11.2026, НЕ ГОТОВО)
 
 Пользователь зашёл окном (Horizon-1.21.11.bat: сервер 25566, HORIZON_GAME_VERSION=1.21.11) и нашёл:
