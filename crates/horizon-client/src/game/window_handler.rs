@@ -440,7 +440,7 @@ impl ApplicationHandler for Game<'_> {
             self.last_input = Instant::now();
         }
     }
-    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+    fn suspended(&mut self, #[cfg_attr(not(target_os = "android"), allow(unused_variables))] event_loop: &ActiveEventLoop) {
         // Android: the native window goes away in the background. Stop polling
         // so the process sleeps instead of running at full speed behind Home.
         // Home or another app: the game freezes. A world opens the pause menu (single player

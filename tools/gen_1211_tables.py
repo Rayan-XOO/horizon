@@ -193,6 +193,13 @@ OFFSET_TYPES = {
     "minecraft:waterlily",
 }
 
+# definition types whose block has a block entity, so the renderer draws more
+# than the block model. 1.21.11 draws beds with `BedRenderer` (its block model
+# is a particle-only stub) and its entity texture `entity/bed/<colour>.png`.
+BLOCK_ENTITY_TYPES = {
+    "minecraft:bed",
+}
+
 # definition type -> Horizon's recognised Java class (`level::classes`)
 TYPE_CLASSES = {
     "minecraft:air": ["AirBlock", "Block"],
@@ -1241,7 +1248,7 @@ def main():
                 "requires_tool": False,
                 "replaceable": plant or air or liquid,
                 "random_ticks": leaves or plant,
-                "block_entity": False,
+                "block_entity": kind in BLOCK_ENTITY_TYPES,
                 "render_shape": "INVISIBLE" if invisible else "MODEL",
                 "liquid": liquid,
                 "ignited_by_lava": False,

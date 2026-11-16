@@ -219,6 +219,122 @@ pub fn draw_part(
     }
 }
 
+/// `ModelPart.Cube`'s box UV around `texture_offset` (`box_rects`): the six
+/// faces as quads, in pixel units and normalized UVs.
+fn bed_cube(texture_offset: [f32; 2], lo: [f32; 3], hi: [f32; 3]) -> Vec<[[f32; 5]; 4]> {
+    const CORNERS: [[bool; 3]; 8] = [
+        [false, false, false],
+        [true, false, false],
+        [true, true, false],
+        [false, true, false],
+        [false, false, true],
+        [true, false, true],
+        [true, true, true],
+        [false, true, true],
+    ];
+    const FACES: [[usize; 4]; 6] = [
+        [5, 4, 0, 1],
+        [2, 3, 7, 6],
+        [0, 4, 7, 3],
+        [1, 0, 3, 2],
+        [5, 1, 2, 6],
+        [4, 5, 6, 7],
+    ];
+    let [u, v] = texture_offset;
+    let [w, h, d] = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    let (u1, u2, u3, u4, u5) = (
+        u + d,
+        u + d + w,
+        u + d + 2.0 * w,
+        u + 2.0 * d + w,
+        u + 2.0 * (d + w),
+    );
+    let (v1, v2) = (v + d, v + d + h);
+    let rects = [
+        [u1, v, u2, v1],
+        [u2, v1, u3, v],
+        [u, v1, u1, v2],
+        [u1, v1, u2, v2],
+        [u2, v1, u4, v2],
+        [u4, v1, u5, v2],
+    ];
+    FACES
+        .iter()
+        .zip(rects)
+        .map(|(corners, [r1, r2, r3, r4])| {
+            let uv = [(r3, r2), (r1, r2), (r1, r4), (r3, r4)];
+            std::array::from_fn(|k| {
+                let c = CORNERS[corners[k]];
+                let xyz: [f32; 3] = std::array::from_fn(|a| if c[a] { hi[a] } else { lo[a] });
+                [xyz[0], xyz[1], xyz[2], uv[k].0 / 64.0, uv[k].1 / 64.0]
+            })
+        })
+        .collect()
+}
+
+/// `BedRenderer.createHeadLayer`/`createFootLayer`: 1.21.11 draws a bed with
+/// its entity texture, its block model a particle-only stub, so the model is
+/// baked here rather than read from `entity-models.json`.
+pub fn bed_part(head: bool) -> ModelPart {
+    let mut root = ModelPart {
+        pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        polygons: bed_cube(
+            [0.0, if head { 0.0 } else { 22.0 }],
+            [0.0, 0.0, 0.0],
+            [16.0, 16.0, 6.0],
+        ),
+        children: Vec::new(),
+    };
+    let leg = |name: &str, tex: [f32; 2], lo: [f32; 3], rot: [f32; 3]| {
+        (
+            name.to_owned(),
+            ModelPart {
+                pose: [0.0, 0.0, 0.0, rot[0], rot[1], rot[2], 1.0, 1.0, 1.0],
+                polygons: bed_cube(tex, lo, [lo[0] + 3.0, lo[1] + 3.0, lo[2] + 3.0]),
+                children: Vec::new(),
+            },
+        )
+    };
+    if head {
+        root.children.push(leg(
+            "left_leg",
+            [50.0, 6.0],
+            [0.0, 6.0, 0.0],
+            [PI / 2.0, 0.0, PI / 2.0],
+        ));
+        root.children.push(leg(
+            "right_leg",
+            [50.0, 18.0],
+            [-16.0, 6.0, 0.0],
+            [PI / 2.0, 0.0, PI],
+        ));
+    } else {
+        root.children.push(leg(
+            "left_leg",
+            [50.0, 0.0],
+            [0.0, 6.0, -16.0],
+            [PI / 2.0, 0.0, 0.0],
+        ));
+        root.children.push(leg(
+            "right_leg",
+            [50.0, 12.0],
+            [-16.0, 6.0, -16.0],
+            [PI / 2.0, 0.0, 3.0 * PI / 2.0],
+        ));
+    }
+    root
+}
+
+/// `BedRenderer.preparePose`: the block-entity part's orientation, and for an
+/// item the foot's one-block offset so both halves form the whole bed.
+pub fn bed_pose(facing: &str, foot: bool) -> Mat4 {
+    Mat4::from_translation(Vec3::new(0.0, 0.5625, if foot { -1.0 } else { 0.0 }))
+        * Mat4::from_rotation_y(90.0f32.to_radians())
+        * Mat4::from_translation(Vec3::splat(0.5))
+        * Mat4::from_rotation_y((180.0 + y_rot(facing)).to_radians())
+        * Mat4::from_translation(Vec3::splat(-0.5))
+}
+
 /// `Direction.toYRot` for horizontal facings (south 0, west 90, north 180, east 270).
 fn y_rot(facing: &str) -> f32 {
     match facing {
@@ -338,6 +454,13 @@ enum Kind {
         wall: bool,
         angle: f32,
     },
+    /// 1.21.11's `BedRenderer`: a bed is a block entity drawn from
+    /// `textures/entity/bed/<colour>.png`, its block model a particle stub.
+    Bed {
+        texture: &'static str,
+        facing: &'static str,
+        head: bool,
+    },
     Skull {
         kind: SkullType,
         wall: Option<&'static str>,
@@ -379,6 +502,28 @@ fn intern(facing: &str) -> &'static str {
         "up" => "up",
         _ => "down",
     }
+}
+/// `BedRenderer`'s texture for a bed block's colour (`red_bed` -> `red`).
+fn bed_texture(colour: &str) -> Option<&'static str> {
+    Some(match colour {
+        "white" => "entity/bed/white",
+        "orange" => "entity/bed/orange",
+        "magenta" => "entity/bed/magenta",
+        "light_blue" => "entity/bed/light_blue",
+        "yellow" => "entity/bed/yellow",
+        "lime" => "entity/bed/lime",
+        "pink" => "entity/bed/pink",
+        "gray" => "entity/bed/gray",
+        "light_gray" => "entity/bed/light_gray",
+        "cyan" => "entity/bed/cyan",
+        "purple" => "entity/bed/purple",
+        "blue" => "entity/bed/blue",
+        "brown" => "entity/bed/brown",
+        "green" => "entity/bed/green",
+        "red" => "entity/bed/red",
+        "black" => "entity/bed/black",
+        _ => return None,
+    })
 }
 /// A sign's way of standing: a wall sign faces away from its wall, another
 /// turns by its rotation segment.
@@ -427,6 +572,17 @@ fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
     };
     if let Some(hanging) = signs::sign_kind(name) {
         return sign(hanging, name.contains("_wall_"), prop);
+    }
+    if let Some(texture) = name
+        .strip_suffix("_bed")
+        .and_then(bed_texture)
+        .filter(|_| prop("part").is_some())
+    {
+        return Kind::Bed {
+            texture,
+            facing: facing(),
+            head: prop("part").as_deref() == Some("head"),
+        };
     }
     let unwaxed = name.strip_prefix("waxed_").unwrap_or(name);
     match unwaxed {
@@ -1007,8 +1163,9 @@ pub struct BlockEntityRenderer {
     sign_cache_enabled: AtomicBool,
 }
 /// Individually enabled caches for block entities with static or separable
-/// geometry. Sign boards and beds are block models in the terrain mesh; only
-/// sign text has a renderer-side cache.
+/// geometry. Sign boards are block models in the terrain mesh; only sign text
+/// has a renderer-side cache. Beds are drawn from their entity texture (1.21.11
+/// `BedRenderer`) and are not cached.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheOptions {
     pub shulker_boxes: bool,
@@ -1060,9 +1217,13 @@ const CHEST_MODELS: [&str; 7] = [
 ];
 impl BlockEntityShapes {
     fn new(
-        models: HashMap<&'static str, ModelPart>,
+        mut models: HashMap<&'static str, ModelPart>,
         textures: HashMap<&'static str, String>,
     ) -> Self {
+        // A bed's model has no layer of its own: 1.21.11 bakes it inside
+        // `BedRenderer`. A pack's `.jem` of the same name still wins.
+        models.entry("bed_head").or_insert_with(|| bed_part(true));
+        models.entry("bed_foot").or_insert_with(|| bed_part(false));
         let closed_chests = CHEST_MODELS
             .iter()
             .filter_map(|key| Some((*key, closed_chest(models.get(key)?))))
@@ -2939,6 +3100,25 @@ impl BlockEntityRenderer {
                     &shapes, scene, pos, kind, base, packed, lights, crumbling, false, out,
                 );
             }
+            Kind::Bed {
+                texture,
+                facing,
+                head,
+            } => {
+                let key = if *head { "bed_head" } else { "bed_foot" };
+                let (Some(model), Some(paint)) = (shapes.models.get(key), paint(texture, 0xFFFFFF, packed))
+                else {
+                    return;
+                };
+                draw_part(
+                    model,
+                    "root",
+                    base * bed_pose(facing, false),
+                    &none,
+                    paint,
+                    out,
+                );
+            }
             Kind::Skull {
                 kind,
                 wall,
@@ -3886,6 +4066,36 @@ mod tests {
                 wall: None,
                 segment: 4
             }
+        ));
+        // 1.21.11's beds are block entities drawn from their entity texture;
+        // their block model is a particle-only stub.
+        let k = classify(
+            "minecraft:red_bed",
+            &props(&[("facing", "south"), ("part", "head"), ("occupied", "false")]),
+        );
+        assert!(matches!(
+            k,
+            Kind::Bed {
+                texture: "entity/bed/red",
+                facing: "south",
+                head: true
+            }
+        ));
+        let k = classify(
+            "minecraft:black_bed",
+            &props(&[("facing", "west"), ("part", "foot")]),
+        );
+        assert!(matches!(
+            k,
+            Kind::Bed {
+                texture: "entity/bed/black",
+                facing: "west",
+                head: false
+            }
+        ));
+        assert!(matches!(
+            classify("minecraft:bedrock", &props(&[])),
+            Kind::None
         ));
         let k = classify(
             "minecraft:chest",

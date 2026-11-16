@@ -28,8 +28,9 @@ use super::Game;
 use horizon_client::{
     gamepad::Button,
     hud::{HudAtlas, HudBatch, rgba},
-    osk,
 };
+#[cfg(target_os = "android")]
+use horizon_client::osk;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Instant};
 use winit::{

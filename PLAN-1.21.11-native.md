@@ -449,6 +449,41 @@ jar 1.21.11 не компилировать: модели и язык берут
   texture): нужен встроенный рендер кровати по `entity/bed/<цвет>.png` (как
   special-renderer), это отдельный кусок. Предупреждений он не даёт.
 
+- Прогон 12 (после слияний). Слияния: lane-qa (1d4d347) влит в master (e43a79c);
+  lane-net уже был предком master. Конфликт только в этом плане: lane-qa пишет
+  разделы main/net/qa в своей версии, а в master уже был большой раздел main.
+  При сведении в master раздел main восстановлен из master (ниже), разделы
+  net/qa - из lane-qa, файл один в UTF-8.
+- В рабочем дереве уже были несохранённые правки (композита кровати) - добавлены
+  отдельным коммитом.
+- **Кровати подключены целиком.** 1.21.11 рисует кровать BedRenderer-ом из
+  	extures/entity/bed/<цвет>.png; подключено и в мире (Kind::Bed, head/foot
+  по part), и в предмете (ed_head/ed_foot из ed_part). Скрипт
+  gen_1211_tables.py теперь ставит lock_entity: true для minecraft:bed
+  (BLOCK_ENTITY_TYPES), иначе в мире кровать рисовалась бы только
+  particle-заглушкой модели. cargo test -p horizon-assets --lib - 54/54.
+- **Упор памяти обойдён.** Без страничного файла rustc падал
+  (STATUS_STACK_BUFFER_OVERRUN, memory allocation ... failed): помогло
+  RUST_MIN_STACK=2147483648 (2 ГиБ) + CARGO_PROFILE_DEV_DEBUG=0 +
+  CARGO_INCREMENTAL=0 + -j 1; cargo build -p horizon-client --bin
+  horizon-client - Finished за 2м19с. Для тестов CARGO_PROFILE_TEST_DEBUG=0.
+- **Окно проверено**: сервер 1.21.11 на **25596** (не 25566 - там чужой
+  java 7836 держит порт; .local/vanilla-1.21.11 не трогал, запустил копию
+  в %TEMP%\opencode\main-srv), клиент HORIZON_GAME_VERSION=1.21.11
+  --resources .local/horizon-client/1.21.11: esources loaded in 2.2s; 29671
+  block states, 1505 items, 65 biomes, lock sprites: 1112 layers,
+  Joining 127.0.0.1:25596 as a 1.21.11 server, MainWin joined the game;
+  state - playing, creative, тики идут; скриншоты в
+  %TEMP%\opencode\main-play; кровать в креативном инвентаре (слот 900).
+  Сервер и клиент закрыты по PID; чужие java не тронуты.
+- Мелочи: в game/touch.rs импорт osk теперь #[cfg(target_os = "android")],
+  в game/window_handler.rs параметр event_loop у suspended помечен
+  llow(unused_variables) вне Android - сборка без предупреждений.
+- Осталось по зоне main: пункт 9 этапа 7 (TNT/производительность на release:
+  нужна release-сборка и замер, памяти на машине под неё нет). Остальное по
+  этапу 7 (5-7) - зона net; пункты 1-4 проверены и закрыты.
+
+
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
