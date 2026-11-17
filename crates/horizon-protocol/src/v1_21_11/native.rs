@@ -230,10 +230,15 @@ impl Native774 {
             (State::Play, cb::UPDATE_ADVANCEMENTS) => advancements_to_client(payload)?,
             (State::Play, cb::ANIMATE) => animate_to_client(payload)?,
             // Item stacks carry the pinned ids: the 1.21.11 client gets its own back.
-            (State::Play, id @ (cb::CONTAINER_SET_CONTENT
-            | cb::CONTAINER_SET_SLOT
-            | cb::SET_EQUIPMENT
-            | cb::MERCHANT_OFFERS)) => self.content_to_server(id, payload)?,
+            (
+                State::Play,
+                id @ (cb::CONTAINER_SET_CONTENT
+                | cb::CONTAINER_SET_SLOT
+                | cb::SET_EQUIPMENT
+                | cb::MERCHANT_OFFERS
+                | cb::RECIPE_BOOK_ADD
+                | cb::PLACE_GHOST_RECIPE),
+            ) => self.content_to_server(id, payload)?,
             _ => payload.to_vec(),
         };
         Ok(body)
@@ -246,8 +251,7 @@ impl Native774 {
             play::Clientbound::decode(id, payload)?
         };
         let body = {
-            let _down =
-                crate::adapter::ids::renumbering(VERSION.ids().unwrap(), crate::adapter::ids::Way::Down);
+            let _write = native_write();
             let encoded = packet.encode();
             let mut r = Reader::new(&encoded);
             r.varint()?;
@@ -1124,8 +1128,13 @@ fn chunk_to_client(payload: &[u8]) -> Result<Vec<u8>> {
     w.i32(p.x);
     w.i32(p.z);
     <Heightmaps as Codec<Vec<(i32, Vec<i64>)>>>::write(&p.chunk.heightmaps, &mut w);
-    let buffer = crate::chunk::ChunkData::from_sections(&sections);
-    w.byte_array(&buffer);
+    let mut buffer = Writer::new();
+    for section in sections {
+        buffer.i16(section.non_empty);
+        section.states.write(&mut buffer);
+        section.biomes.write(&mut buffer);
+    }
+    w.byte_array(&buffer.data);
     <crate::buf::List<crate::chunk::BlockEntityInfo>>::write(&p.chunk.block_entities, &mut w);
     light_data_to_client(&p.light, &mut w);
     Ok(w.data)
@@ -1355,10 +1364,18 @@ mod tests {
         };
         for (state, direction, what) in [
             (State::Login, crate::Direction::Clientbound, "login cb"),
-            (State::Configuration, crate::Direction::Clientbound, "config cb"),
+            (
+                State::Configuration,
+                crate::Direction::Clientbound,
+                "config cb",
+            ),
             (State::Play, crate::Direction::Clientbound, "play cb"),
             (State::Login, crate::Direction::Serverbound, "login sb"),
-            (State::Configuration, crate::Direction::Serverbound, "config sb"),
+            (
+                State::Configuration,
+                crate::Direction::Serverbound,
+                "config sb",
+            ),
             (State::Play, crate::Direction::Serverbound, "play sb"),
         ] {
             let all = names(state, direction);
@@ -1377,7 +1394,9 @@ mod tests {
                 // the "recipe seen" report with its book rework.
                 let unsent = matches!(
                     (state, direction, all[id]),
-                    (State::Play, crate::Direction::Serverbound,
+                    (
+                        State::Play,
+                        crate::Direction::Serverbound,
                         "block_entity_tag_query"
                             | "custom_click_action"
                             | "debug_subscription_request"
@@ -1385,7 +1404,8 @@ mod tests {
                             | "jigsaw_generate"
                             | "recipe_book_seen_recipe"
                             | "set_test_block"
-                            | "test_instance_block_action")
+                            | "test_instance_block_action"
+                    )
                 );
                 assert!(
                     unsent,
@@ -1610,6 +1630,80 @@ mod tests {
             "{} of {decoded}: {:?}",
             failures.len(),
             &failures[..failures.len().min(20)]
+        );
+    }
+
+    #[test]
+    fn served_sections_leave_out_the_pinned_fluid_count() {
+        use crate::chunk::{ChunkData, Section};
+        let section = Section {
+            non_empty: 4096,
+            fluids: 4096,
+            states: Paletted::from_values(&[7; crate::chunk::BLOCKS], Strategy::Blocks, 16),
+            biomes: Paletted::from_values(&[3; crate::chunk::BIOMES], Strategy::Biomes, 7),
+        };
+        let packet = play::Clientbound::LevelChunkWithLight(play::LevelChunkWithLight {
+            x: 2,
+            z: -3,
+            chunk: ChunkData {
+                heightmaps: vec![],
+                buffer: ChunkData::from_sections(&[section]),
+                block_entities: vec![],
+            },
+            light: LightData {
+                sky_mask: vec![],
+                block_mask: vec![],
+                empty_sky_mask: vec![],
+                empty_block_mask: vec![],
+                sky: vec![],
+                block: vec![],
+            },
+        })
+        .encode();
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT
+        );
+        assert_eq!((r.i32().unwrap(), r.i32().unwrap()), (2, -3));
+        assert!(Heightmaps::read(&mut r).unwrap().is_empty());
+        assert_eq!(r.byte_array(1024).unwrap(), [0x10, 0, 0, 7, 0, 3]);
+    }
+
+    #[test]
+    fn served_recipe_displays_use_774_types_and_native_items() {
+        use crate::packets::recipes::{RecipeBookAdd, RecipeBookEntry, RecipeDisplay, SlotDisplay};
+        let packet = play::Clientbound::RecipeBookAdd(RecipeBookAdd {
+            entries: vec![RecipeBookEntry {
+                id: 7,
+                display: RecipeDisplay::Shapeless {
+                    ingredients: vec![SlotDisplay::Item(1403)],
+                    result: SlotDisplay::Item(1404),
+                    station: SlotDisplay::Empty,
+                },
+                group: 0,
+                category: 0,
+                requirements: None,
+                flags: 0,
+            }],
+            replace: false,
+        })
+        .encode();
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::RECIPE_BOOK_ADD
+        );
+        // Count, display id, shapeless type, count, 1.21.11 ItemSlotDisplay (2), own item id.
+        assert_eq!(
+            r.rest(),
+            &[1, 7, 0, 1, 2, 0xfb, 0x0a, 2, 0xfc, 0x0a, 0, 0, 0, 0, 0, 0]
         );
     }
 
