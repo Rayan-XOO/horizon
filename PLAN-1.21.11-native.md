@@ -3035,6 +3035,23 @@ esources loaded in 2.2s; 29671
   25578/25579 не слушают. Чужие java/horizon-client (net 4012, main 3600, 2812, 15404) не трогал.
   Снимки прогона: `.local/qa-stage9-p6-pair2.png`, `.local/qa17-lane_win0.png`,
   `.local/qa17-after_win0.png`, `.local/qa16-arena-top_win0.png`, `.local/qa16f-boot_win0.png`.
+- **Догон слияний (конец прогона 16):** master (`b30776a`, инструмент `tools/remap_1211.py`,
+  выбор пола/потолка в clone/relmove), lane-net (прогон 18: фикс лишних двух байт fluid count
+  в секциях `chunk_to_client` и `execute`/селекторы на 774) и lane-codex (правки плана,
+  типы features) влиты в lane-qa. Конфликты - только в плане (аддитивные записи),
+  разрешены сохранением обеих сторон; маркеров нет, разделы целы (16 `##`).
+- **Сборка слитого дерева (все четыре ветки):** `cargo check -p horizon-client -p
+  horizon-protocol -p horizon-world --lib -j 1` - `Finished` за 1м18с, ошибок компиляции
+  нет (три прежних dead_code-предупреждения touch.rs).
+- **Тесты на слитом дереве (26.3-профиль, `HORIZON_GAME_VERSION` снят):**
+  `horizon-protocol --lib` - **509 passed, 1 ignored**; `horizon-core --lib` -
+  **165 passed, 4 ignored**; `horizon-world --lib --test-threads=1` - **513 passed, 0 failed,
+  3 ignored** (476с); `python -m unittest tests.test_gen_1211_tables` - **25/25**
+  (новые тесты net+codex: типы features и формы коллизий 1.21.11).
+  Первый заход `horizon-protocol` упал `rustc-LLVM ERROR: out of memory` - рядом чужие
+  lane держали rustc; повтор с `CARGO_BUILD_JOBS=1` прошёл. Это машинный commit-limit,
+  не код (в прошлых прогонах то же лечилось ожиданием). Мои изменения в этом прогоне -
+  план (0 строк кода), поэтому 26.3-профиль поведенчески не затронут.
 - **Заметка для net:** (a) `selectors`: `@s` выставлен как `include_entities = true` в
   `horizon-command/src/selector.rs` (в ванили `@s` - сам игрок); живой тест:
   `command "tp @s 20.5 74 20.5"` -> «Unknown or incomplete command», а `tp <имя>` работает;
