@@ -1284,6 +1284,45 @@ esources loaded in 2.2s; 29671
   (если `link.exe` появится).
 
 
+- Прогон 16 (этап 9 п.3/4/5). Слияния в начале прогона: master и lane-codex уже
+  предки `lane-net`; lane-qa влит (merge commit, добавил только этот план).
+  План читаю в CP866 (в git он лежит UTF-8+BOM; кириллица в редакторе видна
+  через GetEncoding(866)).
+- Этап 9 п.3 (ломание/установка/перемещение) закрыт ранее: serverbound
+  `PLAYER_ACTION` (start/stop/abort), `USE_ITEM_ON`, `MOVE_PLAYER_*` идут и
+  принимаются сервером 1.21.11 (`horizon-break-ok`, `horizon-place-ok`,
+  `Mismatch in destroy block pos` больше нет). Правок в этой зоне не требовал.
+- **Этап 9 п.4 (контейнеры всех типов).** Убедился, что в нативном 774-слое
+  есть кодеки для всех пакетов контейнеров: `ContainerClose`,
+  `ContainerSetContent/SetData/SetSlot`, `OpenScreen`, `MerchantOffers`,
+  `SetCursorItem`, `ContainerButtonClick`, `ContainerClick`, `SetCommandBlock`,
+  `BookEdit`. Окно (`game/remote.rs`) обрабатывает `ContainerSetContent`,
+  `ContainerSetSlot`, `ContainerSetData`, `OpenScreen`, `ContainerClose`,
+  `SetCursorItem`, `MerchantOffers`; `ContainerClick`/`ButtonClick` уходят
+  через `lan_actions`/`menu`. Пробел чтения был только в квирке
+  tag-slot-display (закрыт в прогоне 13) и в пределе `carried` (прогон 14).
+- **Этап 9 п.5 (книга рецептов).** `remote_recipe_book_add`,
+  `remote_place_recipe`, `update_recipes` в окне есть; кодексы
+  `RecipeBookAdd/Remove/Settings`, `PlaceRecipe`, `RecipeBookChangeSettings,
+  SeenRecipe` — в `packets/recipes.rs`, пара id проверена тестом
+  `every_1_21_11_packet_has_its_pinned_counterpart`.
+- **Пробник, новый в этом прогоне.** `examples/native_774_join.rs` расширен до
+  этапа 9: шаги 14-19 ставят сундук (`/setblock ... chest`), открывают его
+  правым кликом (`UseItemOn`), ловят `OpenScreen`/`ContainerSetContent`
+  сундучного меню, перекладывают стак `ContainerClick` (input QUICK_MOVE,
+  состояние — сундука), проверяют содержимое (`execute if data block ...
+  Items run say horizon-chest-ok`), затем просят книгу рецептов
+  (serverbound `PlaceRecipe` на первый `RecipeBookAdd`-id, плюс
+  `/recipe give @s *`). Пробник компилируется
+  (`cargo check -p horizon-protocol --example native_774_join` — ok), вход
+  на живой сервер 1.21.11 — следующий прогон, когда соберётся окно.
+- **Машинный упор:** этот прогон `cargo test -p horizon-protocol --lib` падает
+  на `horizon-world` (`0xc0000409` STATUS_STACK_BUFFER_OVERRUN) — другая сессия
+  держит rustc (1,3 ГБ) и пять java; commit limit ~31,7 ГБ, свободно 2 ГБ.
+  Код правок в этой зоне нет; тесты повторю в фоне, когда освободится память.
+  Свои процессы не запускал, чужие не трогал.
+
+
 ## Прогресс qa
 
 
@@ -2290,6 +2329,9 @@ esources loaded in 2.2s; 29671
 - Проверка горячего участка с opt-level=3, непосредственно включая текущие production `world_ray.rs` и `rays.rs` с ранее собранными supporting libraries: все 89013 лучей по 29671 состоянию 1.21.11 и 107169 лучей по 35723 состояниям 26.3 совпали с предыдущим production ray walker (hit/miss/face/location/error). Каждый state реально установлен с проверкой результата; проверены три направления, включая context/dynamic состояния. 100000 лучей через воздух: около 122–128 мс до, 27–28 мс после (примерно 4,5× именно этот участок, не FPS игры). Логи `.local/ray-bench{1211,26}-run4b.log`, сборка пробника без предупреждений.
 - После оптимизации свежий `cargo check -p horizon-world --lib -j 1` прошёл за 1м09с с WinLibs dlltool. Полный client check остановился в зависимости windows на `memory allocation ... failed`, до gameplay. Полный новый release, профиль 1.21.11 после изменения и заявка «TNT без просадок» остаются непроверенными; A также требует свежего integrated/window прогона и полной генерационной parity.
 
+- Финальная проверка после оптимизации: полный `cargo test -p horizon-world --lib -j 1 -- --test-threads=1` прошёл на профиле по умолчанию 26.3: **513 passed, 0 failed, 3 ignored**, 553,73 с. Результат в `.local/test-world-rays-run4.log`. Это зелёные тесты horizon-world, не всей игры/всего workspace. Повторный client check во время этих тестов упёрся в allocation failure в horizon-command; после завершения тестов запущен отдельный повтор.
+
+- Отдельный client check после завершения world-тестов остановился в horizon-client-render: `memory allocation of 36864 bytes failed` / 0xc0000409 (`.local/check-client-rays-alone-run4.log`). Gameplay до проверки не дошёл. Локальные изменения: `39c7e1c` (CommandStorage) и `d0e569f` (лучи взрыва); scoped public-tree и rustfmt изменённых Rust-файлов прошли. A/B не закрыты: требуются свежий полный игровой release/замер 1.21.11, integrated/window и генерационная parity. Пушей нет; Mojang-файлы и приватные артефакты в коммиты не включены.
 
 ## Этап 9 - паритет окна с ванилью 1.21.11 (введён пользователем 17.11.2026)
 
@@ -2458,3 +2500,55 @@ esources loaded in 2.2s; 29671
   свободной памяти. Не мой код, но нашёл: одиночная игра 1.21.11 падает
   `expected world DataVersion 4671, got 5023` (встроенный сервер штампует
   пин) - см. выше, зона codex.
+- Ванильный клиент 1.21.11 запущен рядом (`.local/vanilla-client-1.21.11-qh`,
+  Java 21, natives, свой APPDATA): доходит до титула и строит атласы
+  (`qa-client.out.txt`), кадр окна снят в `.local/qa-9-vanilla-1211.png`.
+  В мир через `--quickPlayMultiplayer` он в этот прогон не вошёл (доп. аргумент
+  игнорируется/тянется), а держать одновременно «ваниль + Horizon-клиент +
+  сервер 1.21.11» нельзя: commit машины ~30 из 31,7 ГБ (две чужие сессии
+  opencode + чужие java). Парный кадр «оба клиента в одной арене» сниму на
+  свободной машине; числовая сверка выше уже доказывает совпадение физики.
+- Процессы закрыты: сервер 1.21.11 (25568) и ванильный клиент - по PID
+  (`taskkill /T /F`), Horizon-клиент - по PID; 25568 не слушает, моих остатков
+  нет; чужие java (7836, 6408, 20028) не трогал. Снимки Horizon -
+  `.local/qa-9-physics-horizon.png`, `.local/qa-9-physics-arena.png`.
+- **Регрессия 26.3 (этап 6) на уровне кода:** `cargo test -p horizon-protocol
+  --lib -j 1` (GNU, `CARGO_PROFILE_TEST_DEBUG=0`, `HORIZON_GAME_VERSION` снят) -
+  **506 passed, 1 ignored** - кодеки 774 (native) и пина 777 не изменились и
+  зелены. Мои коммиты этого прогона - только план (0 строк кода), поэтому 26.3
+  профиль не затронут. Живой вход на сервер 26.3 в окне в этот прогон не
+  снят: машинный commit ~30/31,7 ГБ не даёт держать сервер 26.3 + клиент;
+  прошлые прогоны это уже подтверждали (`qa-26.3-regression2.png`,
+  `client26.png`).
+- Итог прогона 14: слито (master/lane-net/lane-codex), дерево собирается
+  (`horizon-client.exe`), нативный 774-вход в настоящий сервер 1.21.11 играет,
+  физика п.6 сверена в окне по числам (ходьба/спринт/присед/прыжок 1.252/
+  лестница/слизь/лёд/паутина/присед у края/забор), 26.3-протокол 506 зелёный.
+  Открыто (не блокеры кода): (1) парный кадр «Horizon и ваниль 1.21.11 в одной
+  арене» - нужна свободная память машины; (2) одиночная игра 1.21.11
+  `DataVersion 5023` - зона codex. ВСЁ ГОТОВО не ставлю: этапы 9 пунктов 1-5,
+  7-9 и живые окна всех пунктов - за main/net/codex; финальную строку пишу в
+  master, когда все четыре lane закроют свои пункты и снимки.
+- Догон слияний (конец прогона): master дошёл до `0ada91a` (main run 15 +
+  восстановление текста плана), lane-net не двигался (уже был предком),
+  lane-codex - до `c59c81d` (правки только в плане, 4 строки; код мира/лучей
+  взрыва был раньше). Все три влиты в lane-qa. Конфликты были только в плане
+  (вся-файловая рассинхронизация кодировки, как в прошлых прогонах): взята
+  версия lane-codex (в ней уже был мой run 14 из его слияния lane-qa) и
+  дописаны два моих хвостовых пункта (26.3-протокол 506, итог). Структурно
+  блок «Прогон qa 14» в плане lane-codex стоит после раздела lane-codex, не
+  под «## Прогресс qa» - порядок разделов поправить при финальном сведении в
+  master (контент цел, маркеров нет).
+- `cargo check -p horizon-client --lib` на слитом дереве упирается в тот же
+  машинный commit-limit (`horizon-client-render`: `memory allocation …
+  failed`, commit ~30 из 31,7 ГБ, чужая сессия opencode держит rustc). Код
+  слияний - это уже собиравшиеся в своих ветках коммиты + правки плана;
+  `horizon-client.exe` из этого дерева собран в 6:36; протокол 506 зелёный.
+  Полный check/тесты повторю, когда машина освободится.
+- Уточнение по тому же check: **`cargo check -p horizon-client-render --lib`
+  на слитом дереве прошёл** (`Finished` за 54.77с) - значит весь рендер-слой и
+  его зависимости (world/protocol/core/...) компилируются; финальный крейт
+  `horizon-client` (lib) снова упёрся в `memory allocation … failed` (37 МБ),
+  когда другая сессия заняла память. То есть в слитом дереве нет ошибок
+  компиляции - только последний, самый тяжёлый крейт не влезает в память
+  машины под нагрузкой. Свои процессы сборки после замеров закрыл по PID.

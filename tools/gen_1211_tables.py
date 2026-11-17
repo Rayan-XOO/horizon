@@ -1565,6 +1565,9 @@ def main():
                     amplitudes = doc.pop("amplitudes")
                     doc["amplitude_modifiers"] = amplitudes
                     doc["octave_count"] = len(amplitudes)
+                    # 1.21.11 scales by the span of nonzero octaves; 26.3's
+                    # default variance normalization changes terrain amplitudes.
+                    doc["normalize"] = "legacy"
                     text = json.dumps(doc, separators=(",", ":"))
                 elif folder == "worldgen/noise_settings":
                     doc = json.loads(text)
