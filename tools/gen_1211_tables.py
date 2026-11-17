@@ -1561,11 +1561,13 @@ def main():
     item_names = set(items)
     physics_path = root / "block-physics.json"
     block_physics = {}
+    item_bindings = {}
     if physics_path.is_file():
         physics = json.loads(physics_path.read_text(encoding="utf-8"))
         if physics.get("version") != "1.21.11" or physics.get("data_version") != DATA_VERSION:
             raise ValueError("block physics must come from 1.21.11 (DataVersion 4671)")
         block_physics = physics["blocks"]
+        item_bindings = physics.get("items", {})
 
     # Registry order: state id -> everything else.
     state_count = 0
@@ -1693,7 +1695,7 @@ def main():
         "blocks": behaviour_blocks,
         "states": behaviour_states,
         "fluids": fluids,
-        "items": {},
+        "items": item_bindings,
         "fire": {},
     }
     with (root / "block-behaviours.json").open("w", encoding="utf-8") as stream:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Query block physics from a local remapped 1.21.11 jar; output stays private."""
+"""Query block physics and block item bindings from a local remapped 1.21.11 jar."""
 import argparse
 import json
 import os
@@ -37,7 +37,8 @@ def main():
         assert len(data["blocks"]) == 1166, "unexpected block registry"
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")
-        print(f"{len(data['blocks'])} native block physics entries written")
+        print(f"{len(data['blocks'])} native block physics entries and "
+              f"{len(data['items'])} block item bindings written")
 
 
 if __name__ == "__main__":
