@@ -1836,7 +1836,7 @@ mod tests {
                 id: 7,
                 display: RecipeDisplay::Shapeless {
                     ingredients: vec![SlotDisplay::Item(1403)],
-                    result: SlotDisplay::Item(1404),
+                    result: SlotDisplay::ItemStack(crate::item::Stack::new(1404, 4)),
                     station: SlotDisplay::Empty,
                 },
                 group: 0,
@@ -1855,10 +1855,12 @@ mod tests {
             r.varint().unwrap(),
             nids::play::clientbound::RECIPE_BOOK_ADD
         );
-        // Count, display id, shapeless type, count, 1.21.11 ItemSlotDisplay (2), own item id.
+        // ItemStackSlotDisplay (3) uses ItemStack.STREAM_CODEC: count, native item ID, patch.
         assert_eq!(
             r.rest(),
-            &[1, 7, 0, 1, 2, 0xfb, 0x0a, 2, 0xfc, 0x0a, 0, 0, 0, 0, 0, 0]
+            &[
+                1, 7, 0, 1, 2, 0xfb, 0x0a, 3, 4, 0xfc, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
         );
     }
 

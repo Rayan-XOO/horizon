@@ -196,7 +196,10 @@ impl ServerVersion {
             ..v26_1_2_ids::IDS
         };
         static V1_21_11: ids::Ids = ids::Ids {
-            quirks: BEFORE_26_1,
+            quirks: ids::Quirks {
+                count_first_templates: true,
+                ..BEFORE_26_1
+            },
             // 26.1 registered the cat, cow, pig and chicken sound variants among the others.
             entity_data_serializer: ids::Remap::Runs {
                 up: &[
