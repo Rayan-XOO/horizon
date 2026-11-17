@@ -100,19 +100,22 @@ fn root_owner(mut owner: [i32; 4], pet_owner: impl Fn([i32; 4]) -> Option<[i32; 
 
 impl Game<'_> {
     fn scoreboard_path(&self) -> std::path::PathBuf {
-        self.world_root.join("data/minecraft/scoreboard.dat")
+        save::saved_data_path(&self.world_root, "scoreboard")
     }
     /// `ServerLevel.getWorldBorder`'s file: each dimension's own
     /// `data/minecraft/world_border.dat`.
     fn border_path(&self, dim: super::Dim) -> std::path::PathBuf {
-        save::dimension_dir(&self.world_root, dim.id()).join("data/minecraft/world_border.dat")
+        save::saved_data_path(
+            &save::dimension_dir(&self.world_root, dim.id()),
+            "world_border",
+        )
     }
     /// The border `dim`'s level saved. The Overworld also reads the root file older Horizon
     /// builds wrote for their one shared border; the other levels start from the default.
     pub(super) fn load_border(&self, dim: super::Dim) -> horizon_client::worldborder::WorldBorder {
         let mut root = save::read_dat(&self.border_path(dim));
         if root.is_none() && dim == super::Dim::Overworld {
-            root = save::read_dat(&self.world_root.join("data/minecraft/world_border.dat"));
+            root = save::read_dat(&save::saved_data_path(&self.world_root, "world_border"));
         }
         root.as_ref()
             .and_then(|root| root.get("data"))
@@ -125,12 +128,10 @@ impl Game<'_> {
             return;
         }
         if self.border != horizon_client::worldborder::WorldBorder::default()
-            && let Err(e) = save::write_dat(
-                &self.border_path(self.dim),
-                Tag::compound([
-                    ("data", self.border.pack()),
-                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-                ]),
+            && let Err(e) = save::write_saved_data(
+                &save::dimension_dir(&self.world_root, self.dim.id()),
+                "world_border",
+                self.border.pack(),
             )
         {
             log::warn!("the world border of {} was not written: {e}", self.dim.id());
@@ -164,13 +165,7 @@ impl Game<'_> {
         if board == &Scoreboard::default() && !path.exists() {
             return;
         }
-        if let Err(e) = save::write_dat(
-            &path,
-            Tag::compound([
-                ("data", board.pack()),
-                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-            ]),
-        ) {
+        if let Err(e) = save::write_saved_data(&self.world_root, "scoreboard", board.pack()) {
             log::warn!("the scoreboard was not written: {e}");
         }
     }
