@@ -980,6 +980,51 @@ esources loaded in 2.2s; 29671
   25568 и порт 25569 не трогались. «ВСЁ ГОТОВО» не пишу: п.6 (сверка с
   настоящим ванильным клиентом) за qa.
 
+- Прогон 26 (этап 9 п.1-2, кадры после всех слияний). Слияния в начале
+  прогона: `lane-net` (98f3493, b2ee09d и 7496f1e), `lane-qa` (уже предок),
+  `lane-codex` (d10ee34, c4e1084) влиты в master; конфликтов в коде нет,
+  head `cbda412`. `RUST_MIN_STACK=67108864 CARGO_PROFILE_DEV_DEBUG=0
+  CARGO_INCREMENTAL=0 cargo check -p horizon-client --lib -j 1` — `Finished`
+  за 3m01s, те же 3 warning `dead_code` в чужом `game/touch.rs`. Тяжёлый
+  client/release-билд не поднимал: координатор всё ещё строит release в
+  `1.21.11-codex`; использован `target\debug\horizon-client.exe` от 17.11
+  18:29, содержащий код этапа 9 п.1-3 без последующих изменений зоны.
+- Стенд только на своём порту **25566**: свежий scratch
+  `%TEMP%\opencode\main-run26`, копия ванильного сервера 1.21.11 с
+  относительным classpath, сервер (Java 21, offline, creative,
+  `enable-rcon=false`) и три окна подняты через `Invoke-CimMethod
+  -ClassName Win32_Process -MethodName Create`, у каждого отдельные
+  `HORIZON_HOME`, `HORIZON_LAUNCHER_HOME`, `XDG_DATA_HOME`,
+  `XDG_CONFIG_HOME`, `HORIZON_NO_AUDIO=1`, `--game-dir` и `--control-socket`
+  в scratch, slim-скин через `HORIZON_OFFLINE_SKIN(_MODEL)`. В логах
+  `resources loaded in 1.8s; 29671 block states, 1505 items, 65 biomes`,
+  `Joining 127.0.0.1:25566 as a 1.21.11 server`, сервер
+  `MainWin/SlimBuddy26/WideBuddy26 joined the game`; ни `adapt()`, ни папки
+  26.3, ни `missing texture`/`no sounds`/`not loaded`, `decode_errors:0`,
+  `player_model:true`.
+- Кадры 1920x1080 с проверенным состоянием (`own_body:false` в first person,
+  `true` после F5): front/back в F5 отличаются на 596332 px; выключение
+  `modelPart_hat/jacket/left_sleeve/right_sleeve/left_pants_leg/right_pants_leg`
+  изменило 40747 px в области игрока, включение вернуло кадр; взмах
+  (`swings` 0→1) изменил область руки на 79302 px; две кадра при `w down`
+  дали разницу 403212 px. То есть F5, вторые слои кожи и анимация
+  руки/предмета видны на текущем бинаре вживую.
+- Alex в тех же условиях (один синтетический 64x64-скин с cyan руками,
+  одинаковые spawn/камера/время, `player_model:true` в обоих окнах): у slim
+  cyan-пикселей рук 3110 (bbox 613-723 по X), у classic 4289 (bbox 560-723),
+  отношение 0.72 — Alex-руки тоньше и в own body, как в прогонах 18/24.
+- П.3 (трещины/частицы/звуки, укладка) в этом прогоне не повторял: закрыто
+  на том же неизменном коде в прогонах 20/22 (код зоны с 22 не менялся).
+  Здесь на живом сервере дополнительно подтверждён `break 7 134 -3` —
+  блок стал `air` по ответу сервера; попытка `setblock` не задалась из-за
+  отсутствия op у имени тестового окна, на код зоны это не влияет.
+- Скриншоты только в scratch: `%TEMP%\opencode\main-run26\v3_*.png`,
+  `alex-slim-f5.png`, `alex-classic-f5.png`. Свои процессы закрыты по PID
+  (`taskkill /T /F`: клиенты через `quit`, сервер 28044/21992); 25566
+  свободен, чужие cargo-сборки координатора/qa и порты 25568/25569 не
+  трогались. «ВСЁ ГОТОВО» не пишу: п.6 (пиксельная сверка с настоящим
+  ванильным клиентом) за qa.
+
 ## Прогресс net
 
 
