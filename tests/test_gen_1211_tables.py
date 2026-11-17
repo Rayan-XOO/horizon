@@ -4,6 +4,13 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_powered_block_keeps_all_six_vanilla_signal_levels(self):
+        # PoweredBlock in the real 1.21.11 jar emits 15 in all six directions.
+        physics = {"signal_source": True, "weak": 0xFFFFFF, "strong": 0}
+        self.assertEqual(tables.behaviour_state(True, True, physics),
+                         [63, 9, 0, 0, False, 0xFFFFFF, 0])
+        self.assertEqual(tables.behaviour_state(False, False, {}), [0, 0])
+
     def test_configured_feature_config_reaches_the_engine_decoder(self):
         ore = {
             "type": "minecraft:ore",
