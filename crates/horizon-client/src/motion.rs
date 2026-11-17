@@ -6237,7 +6237,21 @@ mod tests {
     #[test]
     #[ignore]
     fn one_twenty_one_eleven_movement_coefficients_match_the_26_3_export() {
-        unsafe { std::env::set_var("HORIZON_GAME_VERSION", "1.21.11") };
+        if std::env::var_os("HORIZON_MOTION_1211_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "motion::tests::one_twenty_one_eleven_movement_coefficients_match_the_26_3_export",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("HORIZON_GAME_VERSION", "1.21.11")
+                .env("HORIZON_MOTION_1211_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "1.21.11 movement coefficients");
+            return;
+        }
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client/1.21.11");
         if !root.join("movement-properties.nbt").exists() {
