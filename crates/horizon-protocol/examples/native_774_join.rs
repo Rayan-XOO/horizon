@@ -178,7 +178,14 @@ fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::
         if step > 0 && step < 22 && step_at.elapsed() >= Duration::from_millis(600) {
             if let Some(pos) = position {
                 act(
-                    &mut c, step, pos, menu_state, chest_menu, chest_state, recipe_id, &stack,
+                    &mut c,
+                    step,
+                    pos,
+                    menu_state,
+                    chest_menu,
+                    chest_state,
+                    recipe_id,
+                    &stack,
                 );
             }
             step += 1;
@@ -246,10 +253,18 @@ fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::
             }
             "system_chat" => {
                 chats += 1;
-                if chats <= 20
-                    && let Ok(p) = play::SystemChat::read(&mut Reader::new(&payload))
-                {
-                    println!("chat: {:?}", p.content);
+                if let Ok(p) = play::SystemChat::read(&mut Reader::new(&payload)) {
+                    // Resolve the component to plain text so a command's
+                    // `say horizon-...-ok` marker is readable in the log.
+                    let text = horizon_protocol::text::plain(
+                        &p.content,
+                        &std::collections::HashMap::new(),
+                    );
+                    if let Some(marker) =
+                        text.split_whitespace().find(|w| w.starts_with("horizon-"))
+                    {
+                        println!("marker: {marker}");
+                    }
                 }
             }
             "player_chat" | "disguised_chat" => chats += 1,
@@ -288,11 +303,9 @@ fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::
                 }
             }
             "recipe_book_add" => {
-                if let Ok(p) =
-                    horizon_protocol::packets::recipes::RecipeBookAdd::read(&mut Reader::new(
-                        &payload,
-                    ))
-                {
+                if let Ok(p) = horizon_protocol::packets::recipes::RecipeBookAdd::read(
+                    &mut Reader::new(&payload),
+                ) {
                     recipe_entries += p.entries.len() as u32;
                     if recipe_id.is_none()
                         && let Some(entry) = p.entries.first()
@@ -422,9 +435,7 @@ fn act(
                 play::Serverbound::ChatCommand(play::ChatCommand {
                     command: format!(
                         "setblock {} {} {} minecraft:stone replace",
-                        block[0],
-                        block[1],
-                        block[2]
+                        block[0], block[1], block[2]
                     ),
                 }),
             );
@@ -583,23 +594,36 @@ fn act(
         ),
         // Stage 9 point 5: unlock every recipe, so the book's `recipe_book_add`
         // arrives and names display ids the client can later ask to place.
-        18 => send(
-            c,
-            play::Serverbound::ChatCommand(play::ChatCommand {
-                command: "recipe give @s *".into(),
-            }),
-        ),
-        // Ask the server to lay a recipe from the book into the crafting grid;
-        // it answers with `place_recipe` (clientbound).
+        18 => {
+            // The chest menu from point 4 is still the active window: the
+            // player's own menu (container 0) is what `place_recipe` targets, so
+            // close the chest first, as a client does when it leaves the screen.
+            if let Some(container) = chest_menu {
+                send(
+                    c,
+                    play::Serverbound::ContainerClose(play::ContainerClose { container }),
+                );
+            }
+            send(
+                c,
+                play::Serverbound::ChatCommand(play::ChatCommand {
+                    command: "recipe give @s *".into(),
+                }),
+            );
+        }
+        // Ask the server to lay a recipe from the book into the inventory's 2x2
+        // crafting grid; it answers with `place_recipe` (clientbound).
         19 => {
             if let Some(recipe) = recipe_id {
                 send(
                     c,
-                    play::Serverbound::PlaceRecipe(horizon_protocol::packets::recipes::PlaceRecipe {
-                        container: 0,
-                        recipe,
-                        use_max: false,
-                    }),
+                    play::Serverbound::PlaceRecipe(
+                        horizon_protocol::packets::recipes::PlaceRecipe {
+                            container: 0,
+                            recipe,
+                            use_max: false,
+                        },
+                    ),
                 );
             }
         }
