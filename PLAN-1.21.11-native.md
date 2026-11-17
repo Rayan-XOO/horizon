@@ -2870,3 +2870,74 @@ esources loaded in 2.2s; 29671
 - Тот же integrated-процесс уже записал level.dat с DataVersion 4671, Version.Name=1.21.11 и WorldGenSettings. Настоящие декодеры vanilla 1.21.11 приняли этот level.dat и перекодировали чанк без изменения 98304 блоков, 1536 биомных ячеек и heightmaps (`.local/world-integrated-codec-run6.log`). Это чтение дискового формата, не полная генерационная parity. Python-тесты генератора: 23 passed. Свежий release с CARGO_BUILD_JOBS=6, -j1, последовательным LLVM и opt-level=3 продолжается; пользовательский bat пока не переключён на непроверенный бинарник.
 - Обмен сохранениями повторён с настоящим Java 21 сервером vanilla 1.21.11, реальный bind только 25569, без Java-agent и без пропуска сети: `.local/interop-8a6obcp7`. Vanilla загрузила мир Horizon, подтвердила oak_log[axis=x] и сохранённый TNT, записала gold_block и CommandStorage и штатно остановилась. Production-reader Horizon прочитал обновлённый мир и сущности. Это проверка persistence через полный vanilla server и библиотеку чтения; окно и полная генерация остаются отдельной проверкой.
 - Clippy протокола (`--lib --tests -D warnings`) зелёный после эквивалентной правки прежнего ручного диапазона секций в тесте. Scoped public-tree по `fcd84c7..HEAD` прошёл. В progress-status.json пункт 9.6 отмечен wip по оконным материалам QA; полного паритета всех пунктов и зелёного workspace пока не заявляем.
+
+
+- Прогон 18 (этап 9 п.3/4/5, проверка в ОКНЕ на своей копии). Слияния в начале
+  прогона: master (`b30776a`, инструмент remap 1.21.11), lane-qa (`4ae1866`,
+  уже предок) и lane-codex (`c739cd9`, клиентские пакеты 774 кодируются до
+  батчинга LAN-кадров + сквозной тест) влиты без конфликтов.
+- Кодек: `cargo test -p horizon-protocol --lib` на слитом дереве — **507
+  passed, 0 failed, 1 ignored**. Новый тест codex `batched_native_server_...`
+  (`for_client` -> 774 ids) входит в них и зелёный.
+- Живой сервер 1.21.11 (свой мир `world16`, порт 25567): пробник
+  `native_774_join` — `logged_in:true registries:24 chunks:9 keep_alives:1
+  teleports:1 chats:12 acks:3 block_updates:16 steps:21 chest_menu:Some(1)
+  chest_slots:63 recipe_entries:1458 recipe_placements:1 decode_errors:0`,
+  маркеры `horizon-item-ok`, `horizon-component-ok`, `horizon-click-ok`,
+  `horizon-place-ok`, `horizon-break-ok`, `horizon-chest-ok` в логе сервера.
+  Повторный вход (`NetProbe23`, opts) — `block_updates:3`, `decode_errors:0`.
+- Окно (профиль 1.21.11, ресурсы `.local/horizon-client/1.21.11`, `fast`
+  сборка): вошло на 25567, 213 чанков, `screen:playing`, `entities([])` пусто,
+  но в чате видна строка `<NetProbe23> joined`; в мире идут два
+  `chest_minecart` — значит `AddEntity`/`SetEntityData` читаются.
+- **Работающий запуск на этой машине (для следующих прогонов):** прямой
+  `cmd.exe /c` через `Invoke-CimMethod` **не работает**: встроенное перенаправление
+  (`> файл`) съедается родителем, сервер стартует без вывода и молча умирает,
+  а `CurrentDirectory` игнорируется. Нужен `.cmd`-файл с `cd /d` + `set` и
+  `cmd.exe /c "файл.cmd"`, класс-путь сервера — **относительный**
+  (`libraries\...;versions\1.21.11\server-1.21.11.jar`, длина ~3,1 КБ; полный
+  путь копии ~5,6 КБ в `-cp` ломает запуск). Старты: `start-net-srv.cmd`
+  (`java -Xmx1G -cp ... net.minecraft.server.Main --port 25567 --nogui`),
+  `start-net-game.cmd` (`horizon-ctl launch --game target\fast\horizon-client.exe
+  --resources .local\horizon-client\1.21.11 --game-dir .local\net-r18-game
+  --server 127.0.0.1:25567 --name NetWindow --render-distance 6`), оба с
+  `HORIZON_GAME_VERSION=1.21.11`. Если окно получило `os error 10054`, когда
+  сервер перезапускался, — `horizon-ctl connect 127.0.0.1:25567` подключает
+  снова без перезапуска окна.
+- **Чужая зона, но найдено и проверено (для main/net следующего прогона,
+  не наша правка — план не трогаю):**
+  1. **Отправляемые в окне команды игрока не доходят до сервера.** Первые ~60 с
+     (`Chat` ещё не пришёл с сервера) `command "list"`/`"help"` исполняются
+     ЛОКАЛЬНО (в окне видно `/list`), а `setblock`/`time`/`weather` не входят в
+     дерево клиента и в чат попадают как обычный текст — сервер их не видит.
+     Причина: `Game::run_command` (`game/commands.rs`) сначала пробует сам
+     (`client_mod_command`), а `ClientPacketListener.sendCommand`
+     (`game/remote_chat.rs:282`, `ChatCommand` при пустых signable-аргументах)
+     для окна не вызывается — `client_mod_command`
+     (`game/native_hooks.rs`) не возвращает «отдай серверу». У сервера в этом
+     состоянии клиент видит только `/help`-тиры `trigger/tm/teammsg/random/w/...`
+     (нет `list`), хотя `permission` = 4 (есть в `ops.json`).
+     Итог для этапа 9: часть проверок «в окне» через `command` ничего не
+     доказывает, пока это не исправлено.
+  2. **Новая цель лука/прицела не находится: `looking_at` = `none`, хотя блок
+     прямо по лучу.** `time set day`/`weather clear` до сервера не дошли, но
+     `setblock 6 74 -33 stone` и `fill` там **были** (проверено `block`), при
+     любом yaw/pitch (`look`, `turn`, `look-at-block`) `looking_at` остаётся
+     `none` и `mining`/`place` не работают («no visible face»). `block` по тем же
+     координатам в ЧАНКЕ шлёт правильное состояние (включая запоздавшие блоки
+     прогона 17, снова сервером подтверждённые). Это клиентский рейкаст/чанк
+     (`Game::pick`/`clip_ray_fluids`, `world.block`), не сеть: в прогоне 17
+     живые блоки ловились правой кнопкой, а сейчас — нет.
+  3. **Освещение чанка:** крытая комната/пол целиком не заливаются светом
+     (потолок и пол чёрные, верх 0 lit), прожекторы и glowstone добавляют
+     свет, но тени серные — свет от `level_chunk_with_light` для 1.21.11
+     читается не полностью (worldgen 1.21.11 — зона codex).
+- **Скриншоты этого прогона:** `.local/net-r18-shot1.png` (мир + HUD),
+  `.local/net-r18-shot-creative.png` (креативный инвентарь, 5 вкладок),
+  `.local/net-r18-xhair.png` (лук по блоку, прицел виден). Скриншоты
+  проверял по пикселям (`PIL`), т.к. картинку в этом прогоне открыть нельзя.
+- В окне подтверждено сетью: чат от сервера (`list` ответ, системные
+  сообщения), список игроков (`tab`), сущности-объекты, инвентарь (`give`,
+  `creative` клик даёт `acacia_boat`), креативный экран — сетевые пакеты
+  читаются и отправляются (п.4/5 в коде и на живом сервере зелёные), но
+  **полную проверку п.3/4/5 «в окне» блокируют находки 1–2 выше (чужая зона).**
