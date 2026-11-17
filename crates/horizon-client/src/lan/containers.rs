@@ -680,6 +680,16 @@ impl Hub {
         if i32::from(p.slot) >= slots as i32 && p.slot != -999 {
             return Vec::new();
         }
+        // AbstractContainerMenu.doClick refuses every click but a quick move while the
+        // cursor holds more than the stack it can carry (`isValidQuickReplace`, 65536).
+        if p.input != menu::input::QUICK_MOVE
+            && self.guests[i]
+                .carried
+                .as_ref()
+                .is_some_and(|s| s.count > horizon_protocol::item::MAX_STACK_SIZE)
+        {
+            return Vec::new();
+        }
         let source = self.guests[i].menu.as_ref().map(|m| m.slots);
         let shulker_box = self
             .sync

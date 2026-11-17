@@ -1343,6 +1343,40 @@ mod tests {
             .unwrap()
     }
 
+    /// Every packet 1.21.11 can send or receive has a pinned counterpart: a
+    /// container or recipe book packet with none would be dropped silently
+    /// in native mode (`clientbound`/`serverbound` return `None`).
+    #[test]
+    fn every_1_21_11_packet_has_its_pinned_counterpart() {
+        let names = |state: State, direction: crate::Direction| -> Vec<&'static str> {
+            (0..256)
+                .map_while(|id| crate::v1_21_11_ids::name(state, direction, id))
+                .collect()
+        };
+        for (state, direction, what) in [
+            (State::Login, crate::Direction::Clientbound, "login cb"),
+            (State::Configuration, crate::Direction::Clientbound, "config cb"),
+            (State::Play, crate::Direction::Clientbound, "play cb"),
+            (State::Login, crate::Direction::Serverbound, "login sb"),
+            (State::Configuration, crate::Direction::Serverbound, "config sb"),
+            (State::Play, crate::Direction::Serverbound, "play sb"),
+        ] {
+            let all = names(state, direction);
+            assert!(!all.is_empty(), "{what}");
+            for id in 0..all.len() {
+                let found = match direction {
+                    crate::Direction::Clientbound => VERSION.clientbound_id(state, id as i32),
+                    crate::Direction::Serverbound => VERSION.serverbound_id(state, id as i32),
+                };
+                assert!(
+                    found.is_some(),
+                    "{what}: 1.21.11 sends {} (id {id}) and the pin has no counterpart",
+                    all[id]
+                );
+            }
+        }
+    }
+
     #[test]
     fn login_finished_takes_the_session_id_of_the_pinned_release() {
         let n = Native774::new();

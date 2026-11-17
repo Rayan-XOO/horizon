@@ -783,8 +783,16 @@ fn run(
     lan: bool,
     recorder: &RecorderSlot,
 ) -> Result<Reason, Reason> {
+    let natively = horizon_core::profile::GameProfile::selected()
+        == horizon_core::profile::GameProfile::V1_21_11;
     let (host, port, mut c) = if let Some(pipe) = local {
-        (address.to_owned(), 0, Connection::local(pipe))
+        let mut c = Connection::local(pipe);
+        // Single player's own server is this profile's (`lan` serves the local pipe as
+        // `serve_native_774`): the client speaks 774 there too, not the pin's 777.
+        if natively {
+            c.native_774();
+        }
+        (address.to_owned(), 0, c)
     } else {
         let (host, port, token) = match address.strip_prefix(FRIEND) {
             Some(code) => join_friend(code, lang, send)?,
@@ -836,7 +844,8 @@ fn run(
     let e = |e: horizon_protocol::Error| Reason::plain(connection_lost(e, lang));
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
-            protocol: PROTOCOL_VERSION,
+            // The state the codec speaks: the native session states 774 itself.
+            protocol: c.protocol_version(),
             host: host.clone(),
             port,
             intent: if transferred {

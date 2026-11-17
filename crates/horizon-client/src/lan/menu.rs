@@ -2148,6 +2148,57 @@ mod tests {
         assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(64));
     }
 
+    /// `AbstractContainerMenu.isValidQuickReplace`: past 65536 items on the
+    /// cursor only a quick move acts; every other click changes nothing.
+    #[test]
+    fn a_cursor_holding_more_items_than_can_be_carried_takes_quick_moves_only() {
+        let rules = StrictRules::new(&[]);
+        let huge = || Some(ItemStack::new("minecraft:cobblestone", 100_000));
+        let mut g = guest();
+        for mode in [input::PICKUP, input::SWAP, input::PICKUP_ALL] {
+            let mut chest = vec![Some(ItemStack::new("minecraft:stone", 5)), None];
+            let mut drag = None;
+            let mut view = View {
+                guest: &mut g,
+                container: Some(&mut chest),
+                shulker: false,
+                hidden: &[],
+            };
+            view.guest.carried = huge();
+            click(&mut view, &mut drag, 1, 0, mode, &rules);
+            assert_eq!(view.get(1), None, "{mode} moved a slot");
+            assert_eq!(
+                view.guest.carried.as_ref().map(|s| s.count),
+                Some(100_000),
+                "{mode} changed the cursor"
+            );
+        }
+        // The same cursor over a stone stack: a pick-up refuses instead of merging.
+        let mut chest = vec![Some(ItemStack::new("minecraft:cobblestone", 5))];
+        let mut drag = None;
+        let mut view = View {
+            guest: &mut g,
+            container: Some(&mut chest),
+            shulker: false,
+            hidden: &[],
+        };
+        view.guest.carried = huge();
+        click(&mut view, &mut drag, 0, 0, input::PICKUP, &rules);
+        assert_eq!(view.get(0).map(|s| s.count), Some(5));
+        assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(100_000));
+        // A quick move still acts: the slot moves into the inventory.
+        let mut chest = vec![Some(ItemStack::new("minecraft:stone", 5))];
+        let mut view = View {
+            guest: &mut g,
+            container: Some(&mut chest),
+            shulker: false,
+            hidden: &[],
+        };
+        view.guest.carried = huge();
+        click(&mut view, &mut drag, 0, 0, input::QUICK_MOVE, &rules);
+        assert_eq!(view.get(0), None);
+    }
+
     /// `Player.canDropItems`: a client that has dropped too fast sends THROW
     /// clicks the menu does not act on.
     #[test]

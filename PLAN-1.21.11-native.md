@@ -1021,6 +1021,62 @@ esources loaded in 2.2s; 29671
   main).
 
 
+- Прогон 14 (этап 8 п.1 в LAN/одиночке, этап 9 п.3/4/5). Слияния: master,
+  lane-qa, lane-codex уже предки `lane-net`, вливать было нечего; план UTF-8+LF.
+- **Этап 8 п.1: одиночная игра профиля 1.21.11 отключалась своим сервером —
+  причина найдена и закрыта.** `net.rs::run` заводил память-канал
+  (`Connection::local`) без `native_774()`, а LAN-хост на локальном канале
+  профиля уже служит `serve_native_774()` и ждёт 774; клиент же слал
+  handshake с пиновым `PROTOCOL_VERSION` (777) и получал
+  `multiplayer.disconnect.incompatible`. Теперь при выбранном профиле
+  `V1_21_11` память-канал тоже `native_774()`, а handshake берёт протокол у
+  самого кодека: новый `Connection::protocol_version()` /
+  `ConnReader::protocol_version()` (774 у нативной сессии, иначе пин). Тест
+  `a_native_connection_states_774_in_its_handshake`.
+  Отсюда же `/version`, уровень и `level.dat` остаются 1.21.11: профиль
+  выбирает таблицы, 774 — кодек.
+- **Этап 9 п.4 (контейнеры): предел «carried» как у ванили.** Стаки
+  `ContainerClick`/`SetCreativeModeSlot` читались с одним сторожевым пределом
+  списка (65536 значений компонентов), а у ванили `getItem` возвращает пусто
+  на count > `ItemStack.MAX_STACK_SIZE` (65536), и сервер пишет
+  `Extra data: isFormat` на весь пакет. В `item.rs`:
+  `pub const MAX_STACK_SIZE: i32 = 65536`, `checked_count()` в
+  `read_stack`/`HashedSlot::read`; под адаптером (чтение под таблицами
+  старого сервера) прежнего предела нет — там своего предела у
+  ванили той версии нет, тест
+  `a_click_refuses_a_carried_stack_of_more_than_the_cutoff`. На серверной
+  стороне `lan/containers.rs::container_click` добавлен
+  `AbstractContainerMenu.isValidQuickReplace`: пока на курсоре больше 65536,
+  любые клики кроме `QUICK_MOVE` ничего не меняют; тест
+  `a_cursor_holding_more_items_than_can_be_carried_takes_quick_moves_only` в
+  `lan/menu.rs`.
+- **Этап 9 п.3/4/5: проверка покрытия.** Нативный режим читает пакеты клиента
+  как есть, поэтому молчаливый пропуск пакета = пропавший контейнер или
+  рецепт. Новый тест `native::tests::every_1_21_11_packet_has_its_pinned_counterpart`
+  проверяет, что у КАЖДОГО clientbound- и serverbound-id 1.21.11 в login,
+  configuration и play есть пара в пине (иначе `clientbound`/`serverbound`
+  вернули `None` и пакет не дошёл). Так ловится любой разрыв и в
+  `container_*`, и в `recipe_book_*`, и в `place_recipe`.
+- **Машинный упор.** На этот прогон три lane держали `commit` почти под потолок
+  (нет pagefile): `cargo build --profile fast -p horizon-client` падает
+  `STATUS_STACK_BUFFER_OVERRUN` в `naga`/`horizon-world` даже с `-j 1`,
+  `CARGO_PROFILE_DEV_DEBUG=0`, `RUST_MIN_STACK=2 ГиБ`; тест-бинарники
+  `horizon-client` (`--lib`) тоже падают (`horizon-client-render`). Сначала
+  были битые метаданные (лечено `cargo clean -p thiserror-impl/syn/yoke/…`).
+  `cargo check -p horizon-protocol --lib` и `cargo check -p horizon-client
+  --lib --no-default-features` зелёные; тесты `horizon-protocol` шли
+  (`connection::` 20/20, `item::` 47/47), пока `horizon-world` не стал
+  падать по памяти: тест-бинарник `horizon-protocol` тянет `horizon-world`.
+  Свой осиротевший `rustc` (pid 26944, родитель `cargo test -p horizon-client`)
+  закрыт `taskkill /T /F`; чужие `cargo`/`rustc`/`java` не трогал.
+- **Не проверено в окне** (и это не мой код): `.local/horizon-client/1.21.11`
+  по-прежнему без части ресурсов 26.3-ного происхождения (main),
+  а `horizon-client.exe` в этой копии не собрать по памяти; серверу 1.21.11
+  (порт 25567) вход в одиночном профиле проверять нечем до сборки. Записано,
+  чтобы следующий прогон начал со сборки окна, когда `commit` свободен, и снял
+  скриншоты LAN (этап 8 п.3 — зона qa) и контейнера/книги.
+
+
 ## Прогресс qa
 
 - Слияния master и lane-net: обе ветки на 75da121, объединять нечего.
