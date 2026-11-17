@@ -831,6 +831,41 @@ esources loaded in 2.2s; 29671
   `taskkill /T /F`; java-потомок сервера завершился вместе с wrapper'ом,
   25566 свободен, чужой java QA 22888 на 25568 не тронут.
 
+- Прогон 22 (этап 9 п.1-3 на свежесобранном бинаре после всех слияний).
+  Слияния в начале прогона: `lane-net`, `lane-qa`, `lane-codex` — все уже
+  предки master (`Already up to date`), конфликтов нет; head `98475d7`.
+  `RUST_MIN_STACK=67108864 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+  cargo check -p horizon-client --lib -j 1` зелёный; focused-тесты
+  `cargo test -p horizon-client --lib -j 1 item_use -- --test-threads=1`
+  (12 passed, 5 ignored); `cargo build -p horizon-client --bin
+  horizon-client -j 1` собрал свежий debug exe 17.11 18:29. Попытка
+  `cargo test --bin ... item_use` дала 0 тестов — gameplay-тесты лежат в `--lib`.
+- Стенд только на своём порту: свежий scratch `%TEMP%\opencode\main-run22`,
+  копия `.local\vanilla-1.21.11`, сервер 1.21.11 (**25566**,
+  `enable-rcon=false`) и клиент подняты через `Invoke-CimMethod` с отдельными
+  `HORIZON_HOME`, `HORIZON_LAUNCHER_HOME`, `XDG_*`, `HORIZON_NO_AUDIO=1`,
+  `HORIZON_GAME_VERSION=1.21.11`, slim-скином alex и `--game-dir` в scratch.
+  Вход: `MainWin joined the game`, `screen:playing`, `player_model:true`,
+  `decode_errors:0`, ни `adapt()`, ни папки 26.3. Звуковые ассеты 1.21.11
+  (`sounds.json` + 1818 `.ogg`) на месте; аудиовывод отключён, проверка звука
+  только по `status.heard`.
+- F5/скин: `own_body:false` в first person и `true` после `key f5 tap`;
+  кадры first/front/back попарно различаются (611259 и 577065 px).
+  Свинг в third person меняет область игрока на 26024 px. Поза еды (bread):
+  `using=[5,13]` во время удержания ПКМ, кадр меняется на 20412 px в области
+  (430,330)-(860,720). Алекс-slim и outer layers уже проверены пиксельно в
+  прогонах 18/20; код общий для профилей, 26.3 не затронут.
+- П.3: в survival `look-at-block` и удержание ЛКМ сняли grass_block
+  (46,100,122); блок стал `air`, в `heard` появились `block.grass.hit` и
+  `block.grass.break`, кадр трещины в центре отличается от idle на 5247 px
+  при idle=0. Укладка dirt (45,102,122) через соседний stone подтверждена
+  `block`; анимация укладки подтверждена в third person в прогоне 20. Первая
+  попытка укладки в (46,100,122) не прошла из-за выбора соседней грани, не из-за
+  кода.
+- Свои PID 24660/18276 (клиент), 444/23392 (сервер) закрыты `taskkill /T /F`;
+  25566 свободен, чужой java QA 22888 на 25568 не тронут. П.6 (пиксельная
+  сверка с ванильным клиентом) остаётся за qa; «ВСЁ ГОТОВО» не пишу.
+
 ## Прогресс net
 
 
