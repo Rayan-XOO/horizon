@@ -155,7 +155,7 @@ impl Native774 {
         // The client's own content tables make the values say what they mean; only the structures
         // whose layouts differ are rewritten, in 1.21.11's numbering.
         let payload = {
-            let _write = native_write();
+            let _pinned = crate::adapter::ids::pinned();
             self.clientbound_to_client(state, id, payload)?
         };
         let mut w = Writer::new();
@@ -192,12 +192,13 @@ impl Native774 {
                 let entity = r.varint()?;
                 let uuid = r.uuid()?;
                 let kind = r.varint()?;
-                // The pinned id is what the entity data's per-type layout is keyed by.
-                self.kinds.lock().unwrap().insert(entity, kind);
-                let kind = VERSION
+                // Content uses this server profile's registry. Only the metadata layout's
+                // classification needs the shared enum's counterpart; the wire keeps its id.
+                let pinned_kind = VERSION
                     .ids()
-                    .and_then(|ids| ids.entity_type.down(kind))
+                    .and_then(|ids| ids.entity_type.up(kind))
                     .unwrap_or(kind);
+                self.kinds.lock().unwrap().insert(entity, pinned_kind);
                 let mut w = Writer::new();
                 w.varint(entity);
                 w.uuid(uuid);
@@ -221,11 +222,15 @@ impl Native774 {
             (State::Play, cb::LEVEL_PARTICLES) => particles_to_client(payload)?,
             // The pinned release tells whether the sound plays; 1.21.11 always plays it.
             (State::Play, cb::EXPLODE) => {
-                let mut body = payload.to_vec();
-                if body.pop() != Some(1) {
-                    return Err(crate::Error::new("explode: the last flag is not the sound"));
+                let mut packet = play::Explode::read(&mut Reader::new(payload))?;
+                if !packet.play_sound {
+                    packet.sound = (-1, Some(("minecraft:intentionally_empty".into(), None)));
                 }
-                body
+                let mut w = Writer::new();
+                let _write = native_write();
+                play::Explode::write(&packet, &mut w);
+                w.data.pop();
+                w.data
             }
             (State::Play, cb::UPDATE_ADVANCEMENTS) => advancements_to_client(payload)?,
             (State::Play, cb::ANIMATE) => animate_to_client(payload)?,
@@ -1671,6 +1676,139 @@ mod tests {
         assert_eq!((r.i32().unwrap(), r.i32().unwrap()), (2, -3));
         assert!(Heightmaps::read(&mut r).unwrap().is_empty());
         assert_eq!(r.byte_array(1024).unwrap(), [0x10, 0, 0, 7, 0, 3]);
+    }
+
+    #[test]
+    fn a_served_explosion_particle_reads_pinned_then_writes_native() {
+        let packet = play::Clientbound::LevelParticles(play::LevelParticles {
+            particle: crate::entity_data::Particle { id: 30, data: None },
+            override_limiter: false,
+            always_show: false,
+            pos: [1.0, 2.0, 3.0],
+            dist: [0.0; 3],
+            max_speed: [0.0; 3],
+            count: 1,
+            randomization: 0,
+        })
+        .encode();
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::LEVEL_PARTICLES
+        );
+        assert!(!r.bool().unwrap());
+        assert!(!r.bool().unwrap());
+        assert_eq!(
+            [r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()],
+            [1.0, 2.0, 3.0]
+        );
+        for _ in 0..4 {
+            assert_eq!(r.f32().unwrap(), 0.0);
+        }
+        assert_eq!(r.i32().unwrap(), 1);
+        // Actual particle registries: explosion is 30 pinned and 23 in 1.21.11.
+        assert_eq!(r.varint().unwrap(), 23);
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn served_metadata_uses_the_1211_vector_serializer() {
+        let packet = play::Clientbound::SetEntityData(play::SetEntityData {
+            id: 7,
+            values: vec![(
+                8,
+                crate::entity_data::serializer::VECTOR3,
+                crate::entity_data::Value::Floats(vec![1.0, 2.0, 3.0]),
+            )],
+        })
+        .encode();
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::SET_ENTITY_DATA
+        );
+        assert_eq!(r.varint().unwrap(), 7);
+        assert_eq!(r.u8().unwrap(), 8);
+        // EntityDataSerializers.<clinit> in the real 1.21.11 client registers VECTOR3 at 35.
+        assert_eq!(r.varint().unwrap(), 35);
+        assert_eq!(
+            [r.f32().unwrap(), r.f32().unwrap(), r.f32().unwrap()],
+            [1.0, 2.0, 3.0]
+        );
+        assert_eq!(r.u8().unwrap(), 255);
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn a_native_servers_tnt_keeps_its_own_entity_type() {
+        let packet = play::Clientbound::AddEntity(play::AddEntity {
+            id: 7,
+            uuid: 9,
+            kind: 132,
+            position: [1.0, 2.0, 3.0],
+            velocity: [0.0; 3],
+            pitch: 0,
+            yaw: 0,
+            head_yaw: 0,
+            data: 0,
+        })
+        .encode();
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(r.varint().unwrap(), nids::play::clientbound::ADD_ENTITY);
+        assert_eq!(r.varint().unwrap(), 7);
+        assert_eq!(r.uuid().unwrap(), 9);
+        // The 1.21.11 reports assign TNT 132 (the pinned reports assign 136).
+        assert_eq!(r.varint().unwrap(), 132);
+        assert_eq!(server.kinds.lock().unwrap().get(&7), Some(&136));
+    }
+
+    #[test]
+    fn a_served_silent_explosion_keeps_its_particles() {
+        let _pinned = crate::adapter::ids::pinned();
+        let packet = play::Clientbound::Explode(play::Explode {
+            center: [1.0, 2.0, 3.0],
+            radius: 4.0,
+            block_count: 12,
+            knockback: None,
+            particle: crate::entity_data::Particle { id: 29, data: None },
+            sound: (-1, Some(("minecraft:entity.generic.explode".into(), None))),
+            block_particles: vec![play::ExplosionParticle {
+                particle: crate::entity_data::Particle { id: 30, data: None },
+                scaling: 0.5,
+                speed: 1.0,
+                weight: 1,
+            }],
+            play_sound: false,
+        })
+        .encode();
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        let id = r.varint().unwrap();
+        let client = Native774::new();
+        client.set_reading(State::Play);
+        let (id, payload) = client.clientbound(id, r.rest()).unwrap().unwrap();
+        let play::Clientbound::Explode(p) = play::Clientbound::decode(id, &payload).unwrap() else {
+            panic!("expected explosion")
+        };
+        assert_eq!(p.center, [1.0, 2.0, 3.0]);
+        assert_eq!(p.block_count, 12);
+        assert_eq!(p.particle.id, 29);
+        assert_eq!(p.block_particles[0].particle.id, 30);
+        assert_eq!(
+            p.sound,
+            (-1, Some(("minecraft:intentionally_empty".into(), None)))
+        );
     }
 
     #[test]

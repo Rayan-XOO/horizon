@@ -800,6 +800,10 @@ impl Hub {
         self.sync.id(registry, name)
     }
 
+    pub fn codec_particle_id(&self, name: &str) -> Option<i32> {
+        self.sync.codec_particle_id(name)
+    }
+
     /// The name of a network id in a built-in registry.
     pub fn registry_name(&self, registry: &str, id: i32) -> Option<&str> {
         self.sync.builtin.get(registry)?.name(id)

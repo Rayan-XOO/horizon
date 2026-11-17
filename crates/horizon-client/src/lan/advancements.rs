@@ -15,6 +15,22 @@ use std::{
     path::Path,
 };
 
+// These bodies still use the shared codec's layouts. Its enum ids must be pinned too;
+// the connection writes the complete body in its client's layout afterwards.
+fn slot_display_id(sync: &SyncData, name: &str) -> Option<i32> {
+    let id = sync.id("minecraft:slot_display", name)?;
+    if horizon_core::profile::GameProfile::selected()
+        == horizon_core::profile::GameProfile::V1_21_11
+    {
+        horizon_protocol::adapter::ServerVersion::V1_21_11
+            .ids()?
+            .slot_display
+            .up(id)
+    } else {
+        Some(id)
+    }
+}
+
 #[derive(Clone)]
 pub struct ServerAdvancements {
     tree: std::sync::Arc<Tree>,
@@ -414,7 +430,7 @@ impl ServerAdvancements {
         }
         let kind = r["type"].as_str().unwrap_or("");
         let item = |n: &str| sync.id("minecraft:item", n);
-        let slot = |n: &str| sync.id("minecraft:slot_display", n).unwrap_or(0);
+        let slot = |n: &str| slot_display_id(sync, n).unwrap_or(0);
         let mut w = Writer::new();
         w.varint(ids.start);
         // The ingredients' TagSlotDisplays, an empty cell as an empty slot.
@@ -622,7 +638,7 @@ impl ServerAdvancements {
             return None;
         }
         let item = |n: &str| sync.id("minecraft:item", n);
-        let slot = |n: &str| sync.id("minecraft:slot_display", n);
+        let slot = |n: &str| slot_display_id(sync, n);
         let (input, material) = (&r["input"], &r["material"]);
         let holder = |v: &Value| matches!(v, Value::String(_));
         if !holder(input) || !holder(material) {
@@ -893,6 +909,61 @@ mod tests {
         let entry = RecipeBookEntry::read(&mut r).unwrap();
         assert_eq!(r.remaining(), 0, "the entry ends with its flags");
         (sync, entry)
+    }
+
+    #[test]
+    fn a_native_book_producer_uses_shared_structures_and_its_own_items() {
+        const CHILD: &str = "HORIZON_TEST_NATIVE_BOOK";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "a_native_book_producer_uses_shared_structures_and_its_own_items",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HORIZON_GAME_VERSION", "1.21.11")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let root = resources(
+            "native_book",
+            &[(
+                "control",
+                r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:raw_copper"],"result":{"id":"minecraft:copper_ingot","count":2}}"#,
+            )],
+        );
+        let mut registries: Value = serde_json::from_str(REGISTRIES).unwrap();
+        registries["minecraft:slot_display"]["entries"] = serde_json::json!({
+            "minecraft:empty":{"protocol_id":0}, "minecraft:any_fuel":{"protocol_id":1},
+            "minecraft:item":{"protocol_id":2}, "minecraft:item_stack":{"protocol_id":3},
+            "minecraft:tag":{"protocol_id":4}, "minecraft:smithing_trim":{"protocol_id":5},
+            "minecraft:with_remainder":{"protocol_id":6}, "minecraft:composite":{"protocol_id":7}
+        });
+        std::fs::write(root.join("registries.json"), registries.to_string()).unwrap();
+        let (_, parsed) = entry(&root, "minecraft:control");
+        let horizon_protocol::packets::recipes::RecipeDisplay::Shapeless {
+            ingredients,
+            result,
+            station,
+        } = parsed.display
+        else {
+            panic!("expected shapeless")
+        };
+        use horizon_protocol::packets::recipes::{HolderSet, SlotDisplay};
+        assert_eq!(ingredients, [SlotDisplay::Tag(HolderSet::Items(vec![0]))]);
+        assert_eq!(
+            result,
+            SlotDisplay::ItemStack(horizon_protocol::item::Stack::new(1, 2))
+        );
+        assert_eq!(station, SlotDisplay::Item(7));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A shaped recipe whose key uses one of NeoForge's ingredient shapes
