@@ -4232,7 +4232,10 @@ impl Hub {
         }
         let g = &mut self.guests[i];
         if pos.is_some() {
-            if g.position_this_tick {
+            // 1.21.11 can send a position after a teleport and again before ClientTickEnd.
+            if g.position_this_tick
+                && self.lan.shared.profile() == horizon_core::profile::GameProfile::Pinned
+            {
                 self.kick(conn, invalid_movement());
                 return;
             }
