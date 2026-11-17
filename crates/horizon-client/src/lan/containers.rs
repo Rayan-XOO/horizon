@@ -9,7 +9,7 @@ use super::{
 use crate::{containers::BlockEntity, items::ItemStack, world::World};
 use horizon_core::random::RandomSource;
 use horizon_protocol::{
-    item::Hashed,
+    item::{Hashed, MAX_STACK_SIZE},
     packets::{
         configuration::CustomPayload,
         play::{self, Clientbound as C},
@@ -678,6 +678,16 @@ impl Hub {
             None => 46,
         };
         if i32::from(p.slot) >= slots as i32 && p.slot != -999 {
+            return Vec::new();
+        }
+        // AbstractContainerMenu.doClick refuses every click but a quick move while the
+        // cursor holds more than the stack it can carry (`isValidQuickReplace`, 65536).
+        if p.input != menu::input::QUICK_MOVE
+            && self.guests[i]
+                .carried
+                .as_ref()
+                .is_some_and(|s| s.count > MAX_STACK_SIZE as u32)
+        {
             return Vec::new();
         }
         let source = self.guests[i].menu.as_ref().map(|m| m.slots);

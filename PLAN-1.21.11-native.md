@@ -564,6 +564,21 @@ esources loaded in 2.2s; 29671
 - Свои процессы закрыты по PID (`taskkill /T /F`); чужие java (6408, 7836)
   и чужой `horizon-client` (QA, 32812) не тронуты. Порт 25566 остаётся за
   чужим сервером, свои 25601-25603 освобождены.
+- Последнее слияние `lane-net` (`cc0a589`, в нём `lane-qa`) прошло без
+  конфликтов в коде (план только). Повторный `cargo check
+  -p horizon-client --lib -j 1` на этом дереве не дошёл до кода: машина
+  занята двумя чужими lane (`cargo check --no-default-features` и
+  `cargo test -p horizon-world`, пример `native_774_join`), свободной
+  фиксации 0,3-1,1 ГБ, падает `naga`/`horizon-client-lib` с
+  `memory allocation ... failed`. Это машинный упор; предыдущий прогон
+  того же кода (до слияния только плана) был зелёным, а fast-бинарь
+  проверен в окне вживую.
+- Замечание по общему дереву: сейчас в рабочей копии этого worktree лежат
+  НЕЗАКОММИЧЕННЫЕ правки чужой lane (`feature_graph.rs` с новым вариантом
+  `RandomPatch` без match-ветки, `game/dedicated.rs`/`world_session.rs` с
+  `GameProfile::selected().name()`), поэтому `cargo check` падает на
+  `horizon-world` E0004 - это их незавершённая работа, не слияние веток.
+  Я эти файлы не трогаю: когда они закоммитятся, проверка повторится.
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
@@ -1047,6 +1062,62 @@ esources loaded in 2.2s; 29671
   исчез). Остаётся прогнать игру на 1.21.11-сервере ещё раз и снять
   скриншот открытого контейнера/книги рецептов (нужны ресурсы 1.21.11, пункт
   main).
+
+
+- Прогон 14 (этап 8 п.1 в LAN/одиночке, этап 9 п.3/4/5). Слияния: master,
+  lane-qa, lane-codex уже предки `lane-net`, вливать было нечего; план UTF-8+LF.
+- **Этап 8 п.1: одиночная игра профиля 1.21.11 отключалась своим сервером —
+  причина найдена и закрыта.** `net.rs::run` заводил память-канал
+  (`Connection::local`) без `native_774()`, а LAN-хост на локальном канале
+  профиля уже служит `serve_native_774()` и ждёт 774; клиент же слал
+  handshake с пиновым `PROTOCOL_VERSION` (777) и получал
+  `multiplayer.disconnect.incompatible`. Теперь при выбранном профиле
+  `V1_21_11` память-канал тоже `native_774()`, а handshake берёт протокол у
+  самого кодека: новый `Connection::protocol_version()` /
+  `ConnReader::protocol_version()` (774 у нативной сессии, иначе пин). Тест
+  `a_native_connection_states_774_in_its_handshake`.
+  Отсюда же `/version`, уровень и `level.dat` остаются 1.21.11: профиль
+  выбирает таблицы, 774 — кодек.
+- **Этап 9 п.4 (контейнеры): предел «carried» как у ванили.** Стаки
+  `ContainerClick`/`SetCreativeModeSlot` читались с одним сторожевым пределом
+  списка (65536 значений компонентов), а у ванили `getItem` возвращает пусто
+  на count > `ItemStack.MAX_STACK_SIZE` (65536), и сервер пишет
+  `Extra data: isFormat` на весь пакет. В `item.rs`:
+  `pub const MAX_STACK_SIZE: i32 = 65536`, `checked_count()` в
+  `read_stack`/`HashedSlot::read`; под адаптером (чтение под таблицами
+  старого сервера) прежнего предела нет — там своего предела у
+  ванили той версии нет, тест
+  `a_click_refuses_a_carried_stack_of_more_than_the_cutoff`. На серверной
+  стороне `lan/containers.rs::container_click` добавлен
+  `AbstractContainerMenu.isValidQuickReplace`: пока на курсоре больше 65536,
+  любые клики кроме `QUICK_MOVE` ничего не меняют; тест
+  `a_cursor_holding_more_items_than_can_be_carried_takes_quick_moves_only` в
+  `lan/menu.rs`.
+- **Этап 9 п.3/4/5: проверка покрытия.** Нативный режим читает пакеты клиента
+  как есть, поэтому молчаливый пропуск пакета = пропавший контейнер или
+  рецепт. Новый тест `native::tests::every_1_21_11_packet_has_its_pinned_counterpart`
+  проверяет, что у КАЖДОГО clientbound- и serverbound-id 1.21.11 в login,
+  configuration и play есть пара в пине (иначе `clientbound`/`serverbound`
+  вернули `None` и пакет не дошёл). Так ловится любой разрыв и в
+  `container_*`, и в `recipe_book_*`, и в `place_recipe`.
+- **Машинный упор.** На этот прогон три lane держали `commit` почти под потолок
+  (нет pagefile): `cargo build --profile fast -p horizon-client` падает
+  `STATUS_STACK_BUFFER_OVERRUN` в `naga`/`horizon-world` даже с `-j 1`,
+  `CARGO_PROFILE_DEV_DEBUG=0`, `RUST_MIN_STACK=2 ГиБ`; тест-бинарники
+  `horizon-client` (`--lib`) тоже падают (`horizon-client-render`). Сначала
+  были битые метаданные (лечено `cargo clean -p thiserror-impl/syn/yoke/…`).
+  `cargo check -p horizon-protocol --lib` и `cargo check -p horizon-client
+  --lib --no-default-features` зелёные; тесты `horizon-protocol` шли
+  (`connection::` 20/20, `item::` 47/47), пока `horizon-world` не стал
+  падать по памяти: тест-бинарник `horizon-protocol` тянет `horizon-world`.
+  Свой осиротевший `rustc` (pid 26944, родитель `cargo test -p horizon-client`)
+  закрыт `taskkill /T /F`; чужие `cargo`/`rustc`/`java` не трогал.
+- **Не проверено в окне** (и это не мой код): `.local/horizon-client/1.21.11`
+  по-прежнему без части ресурсов 26.3-ного происхождения (main),
+  а `horizon-client.exe` в этой копии не собрать по памяти; серверу 1.21.11
+  (порт 25567) вход в одиночном профиле проверять нечем до сборки. Записано,
+  чтобы следующий прогон начал со сборки окна, когда `commit` свободен, и снял
+  скриншоты LAN (этап 8 п.3 — зона qa) и контейнера/книги.
 
 
 ## Прогресс qa
@@ -2034,6 +2105,52 @@ esources loaded in 2.2s; 29671
 - Проверка сохранений расширена на `level.dat`: новый оригинальный oracle вызывает настоящие 1.21.11 WorldDataConfiguration, GameRules, WorldOptions, RespawnData, EndDragonFight.Data и PrimaryLevelData.parse. Порт не требуется; исходные NBT-типы сохраняются. На ванильном мире прошли seed, время, погода, spawn, правила, DragonFight и прежняя проверка всех блоков/биомов чанка. Старая фикстура Horizon корректно отклоняется с `key missing: DragonFight` (она создана старым бинарником до исправления); пересборка свежей фикстуры ещё требуется. Это проверка кодеков, не доказательство полного обмена мирами или генерационной parity.
 - Живой повтор ванильного сервера (свой PID 13248) снова остановился на `Address already in use: bind` для 25569, до загрузки мира. Процесс завершился сам; порт не менялся. Для обхода проверки дискового формата продолжаются без сокета.
 - Повторный запуск существующего неизменённого тестового бинарника horizon-core: 165 passed, 4 ignored. Общий horizon-world дошёл до генераторных тестов, но его собственный PID 19848 остановлен после исчерпания памяти; зелёный полный `cargo test` этого прогона не заявляется. `pr_ready.py --base HEAD --quick` запущен; прежние нарушения public-tree (Android Java) и layers (horizon-android/mod-sdk/native-abi) остаются вне этой задачи.
+
+## Этап 9 - паритет окна с ванилью 1.21.11 (введён пользователем 17.11.2026)
+
+Цель: профиль 1.21.11 в окне ведёт себя 1:1 как ванильный клиент 1.21.11 во всех
+перечисленных ниже областях, проверено скриншотами рядом с настоящим ванильным
+клиентом 1.21.11 (не гибрид, без `adapt()`). Разделение пунктов по веткам:
+
+1. Меш/модели/атлас/окраска биомов 1.21.11 (main).
+2. Реестры и ресурсы (main).
+3. Пакеты ломания/установки/перемещения (net).
+4. Контейнеры: инвентарь, сундуки, верстак, книга рецептов (net).
+5. Книга рецептов (net).
+6. **Полная физика как в ванили 1.21.11 (qa):** плавание, лестницы, присед у
+   края, слизь, лёд, паутина, отбрасывание, урон от падения, полёт, элитры,
+   транспорт. Плюс скриншотная проверка всех пунктов этапа 9 рядом с ванильным
+   клиентом.
+7. Чат/список игроков/инвентарь-экран (net).
+8. TNT и взрывы (codex).
+9. Генерация мира/сохранения 1.21.11 (codex).
+
+Правило: пункт закрыт, только когда сверен в ОКНЕ (не `--offscreen`) со
+скриншотом и, где можно, с настоящим ванильным клиентом 1.21.11 рядом; регрессия
+26.3 зелёная.
+
+## Прогон qa 14 (этап 9 пункт 6 - физика и снимки)
+
+- Слияния в начале прогона: master (`a5cd0f4`) уже предок; lane-net (`e647bea`,
+  serverbound play ids 774 + слияние lane-codex `8155610`) влит fast-forward'ом;
+  lane-codex (`8155610`) уже предок. Конфликтов нет; план UTF-8.
+- Сборку этой копии держит машинный упор: все зависимости (world, render,
+  protocol, core) компилируются, а финальный `horizon-client` (lib) падает
+  `memory allocation ... failed` / `c0000409` (нет файла подкачки, чужие lane
+  держат rustc). `cargo check -p horizon-world --lib -j 1` проходит за 16 с,
+  когда память свободна. Это не код (см. записи прошлых прогонов).
+- Обзор физики (реальные дефекты ищем ниже): пункт 6 уже во многом перенесён -
+  `horizon-world/src/{climbing,edge_backoff,living_fall}.rs`,
+  `horizon-client/src/motion/{body,environment,fluids}.rs` и `motion.rs`
+  (плавание/вода/лава с DepthStrider и DolphinsGrace, лестницы/уступы,
+  отбрасывание, урон от падения, элитры/глайд, транспорт-лодка). Есть
+  harness'ы: `test_climbing_parity`, `test_edge_backoff_parity`,
+  `test_living_fall_parity`, `test_fall_damage_parity`, `test_living_motion_parity`,
+  `test_swimming_parity`, `test_server_knockback_parity`, `test_boat_*`. Дальше:
+  прогнать их на слитом дереве и снять окно-проверки со скриншотами рядом с
+  ванильным 1.21.11 (клиент уже поднят: `.local/vanilla-client-1.21.11-qh`).
+- Окно-снимки всех пунктов этапа 9 и сверка с ванилью - следующим шагом, после
+  того как соберётся `horizon-client.exe` этой ветки (упор памяти).
 - SavedDataStorage: scoreboard, границы мира по измерениям и random_sequences теперь читаются/пишутся в `data/*.dat` с 4671 в профиле 1.21.11; пути `data/minecraft/*.dat` и версия 5023 для 26.3 сохранены. Общий reader/writer экспортирован из save; world_loading читает последовательности через него. Добавлена проверка файлов и внешнего обновления в существующий тест обоих профилей.
 - Проверка этой правки: свежий `cargo check -p horizon-client --lib --no-default-features` (GNU, `-j 1`) прошёл за 1м27с, только три прежних предупреждения touch.rs. Полный тестовый бинарник client-lib не собрался: сначала LLVM OOM в horizon-client-render, после последовательного backend — OOM в naga на фоне чужой сборки. Обход: отдельный маленький Rust-пробник напрямую включает production `save/storage.rs` и использует настоящий NBT/gzip из horizon-world. На настоящих ванильных scoreboard/world_border/random_sequences прошли запись, независимое чтение пути и DataVersion и повторное чтение внешнего обновления для 4671 и 5023. Тот же пробник с исходным модулем из HEAD воспроизводимо падает: файл уходит в data/minecraft вместо data. Приватные артефакты: `.local/storage-contract-gna_xd59`, `.local/storage-before-l5cthhjb`.
 - `pr_ready --base HEAD --quick` для предыдущего куска: 981 Python-тест, 13 failures, 30 errors, 9 skipped; в хвосте — отсутствующий MSVC link.exe. Public-tree/layers красные на прежних Android/layer-ошибках. Это не зелёная регрессия всего проекта.

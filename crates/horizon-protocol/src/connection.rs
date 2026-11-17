@@ -291,6 +291,10 @@ fn configure_stream(stream: &TcpStream) -> Result<()> {
 }
 
 impl Connection {
+    /// The protocol a handshake states here: the native session's own (774), else the pin's.
+    pub fn protocol_version(&self) -> i32 {
+        self.reader.protocol_version()
+    }
     pub fn connect(host: &str, port: u16, timeout: Duration) -> Result<Self> {
         let addrs: Vec<_> = (host, port)
             .to_socket_addrs()
@@ -510,6 +514,12 @@ enum Next {
     Partial(usize),
 }
 impl ConnReader {
+    /// The protocol a handshake states here: the native session's own (774), else the pin's.
+    pub fn protocol_version(&self) -> i32 {
+        self.native
+            .as_ref()
+            .map_or(crate::PROTOCOL_VERSION, |_| crate::v1_21_11::native::PROTOCOL)
+    }
     /// Read exactly `len` bytes as they are, with no framing.
     pub fn read_raw(&mut self, len: usize) -> Result<Vec<u8>> {
         let mut out = vec![0u8; len];
@@ -734,6 +744,13 @@ impl ConnWriter {
         self.adapter
             .as_ref()
             .map_or(crate::adapter::ServerVersion::Current, |a| a.version)
+    }
+
+    /// The protocol a handshake states here: the native session's own (774), else the pin's.
+    pub fn protocol_version(&self) -> i32 {
+        self.native
+            .as_ref()
+            .map_or(crate::PROTOCOL_VERSION, |_| crate::v1_21_11::native::PROTOCOL)
     }
 
     /// The old ServerData flag, once it arrived on a pre-component connection.
@@ -1323,6 +1340,12 @@ mod tests {
             ServerVersion::V1_21_11.clientbound_id(crate::State::Play, 37),
             Some(38)
         );
+        // 1.21.11's F3+I (block entity tag query) is the pinned 2; the pinned 1 (spectator
+        // action) and 63 (custom click action) have no 1.21.11 packet.
+        assert_eq!(
+            ServerVersion::V1_21_11.serverbound_id(crate::State::Play, 2),
+            Some(1)
+        );
         assert_eq!(
             ServerVersion::V1_21_11.serverbound_id(crate::State::Play, 1),
             None
@@ -1446,6 +1469,19 @@ mod tests {
         let (id, payload) = client.recv().unwrap();
         assert_eq!(id, ids::play::clientbound::KEEP_ALIVE);
         assert_eq!(Reader::new(&payload).i64().unwrap(), 77);
+    }
+
+    /// The handshake a native session sends states 774 even though the pin is 777: single
+    /// player's local pipe is this profile's own server and reads 774 there.
+    #[test]
+    fn a_native_connection_states_774_in_its_handshake() {
+        let (client_pipe, server_pipe) = Pipe::pair();
+        let mut client = Connection::local(client_pipe);
+        assert_eq!(client.protocol_version(), crate::PROTOCOL_VERSION);
+        client.native_774();
+        assert_eq!(client.protocol_version(), 774);
+        let plain = Connection::local(server_pipe);
+        assert_eq!(plain.protocol_version(), crate::PROTOCOL_VERSION);
     }
 
     /// A version's context left on a thread by an earlier connection (a

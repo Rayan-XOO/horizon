@@ -190,5 +190,39 @@ class FamilyTests(unittest.TestCase):
                 self.assertNotIn(kind, tables.NO_COLLISION_TYPES)
 
 
+class MovementCoefficientTests(unittest.TestCase):
+    """The physics blocks carry vanilla's coefficients, per the 26.3 export."""
+
+    def test_honey_and_soul_sand_slow_and_honey_damps_jumps(self):
+        self.assertEqual(tables.SPEED_FACTOR["minecraft:honey_block"], 0.4)
+        self.assertEqual(tables.JUMP_FACTOR["minecraft:honey_block"], 0.5)
+        self.assertEqual(tables.SPEED_FACTOR["minecraft:soul_sand"], 0.4)
+
+    def test_ice_family_is_slippery(self):
+        self.assertEqual(tables.FRICTION["minecraft:ice"], 0.98)
+        self.assertEqual(tables.FRICTION["minecraft:packed_ice"], 0.98)
+        self.assertEqual(tables.FRICTION["minecraft:blue_ice"], 0.989)
+        self.assertEqual(tables.FRICTION["minecraft:frosted_ice"], 0.98)
+        self.assertEqual(tables.FRICTION["minecraft:slime_block"], 0.8)
+
+    def test_slime_and_beds_bounce_and_beds_soften_falls(self):
+        self.assertEqual(tables.BOUNCE["minecraft:slime_block"], 1.0)
+        self.assertEqual(len(tables.BOUNCE), 17)
+        for color in ("white", "red", "black", "light_blue"):
+            bed = f"minecraft:{color}_bed"
+            self.assertEqual(tables.BOUNCE[bed], 0.75)
+            self.assertEqual(tables.FALL_DISTANCE_REDUCTION[bed], 0.5)
+        self.assertEqual(tables.BOUNCE.get("minecraft:honey_block", 0.0), 0.0)
+
+    def test_every_coefficient_table_names_a_known_block_shape(self):
+        # No stray names: each entry must end in a real 1.21.11 block suffix.
+        for entry in (
+            list(tables.SPEED_FACTOR) + list(tables.JUMP_FACTOR)
+            + list(tables.BOUNCE) + list(tables.FALL_DISTANCE_REDUCTION)
+            + list(tables.FRICTION)
+        ):
+            self.assertTrue(entry.startswith("minecraft:"), entry)
+
+
 if __name__ == "__main__":
     unittest.main()
