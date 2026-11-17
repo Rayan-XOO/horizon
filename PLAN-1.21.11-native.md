@@ -759,6 +759,47 @@ esources loaded in 2.2s; 29671
   все этапы не закрыты и не слиты в master. Свои сервер/клиент в этом прогоне
   не поднимал; чужой java 22888 (QA, 25568) не трогал.
 
+- Прогон 20 (независимое подтверждение этапа 9 п.1-3 после run 19). Слияния в
+  начале прогона: `git merge --no-edit lane-net`, `lane-qa`, `lane-codex` —
+  все три ветки уже предки master (`Already up to date`), конфликтов нет. Код не
+  менял, тяжёлые сборки не поднимал: использован существующий
+  `target\debug\horizon-client.exe` от 17.11 15:35, release-сборку координатора
+  не трогал.
+- Подъём только на своём порту: scratch `%TEMP%\opencode\main-run18`, копия
+  `.local\vanilla-1.21.11`, сервер **25566** через `Invoke-CimMethod`.
+  `set /p CP=<cp-main.txt` обрезает classpath на 1023 символа, поэтому в
+  стартовый `.cmd` вписан относительный classpath (2989 символов) — сервер
+  поднялся (`Done (0.160s)`). Клиент через `horizon-ctl launch` с отдельными
+  `HORIZON_HOME`, `HORIZON_LAUNCHER_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`,
+  `HORIZON_NO_AUDIO=1`, `HORIZON_GAME_VERSION=1.21.11`,
+  `HORIZON_OFFLINE_SKIN=...\slim\alex.png`, `HORIZON_OFFLINE_SKIN_MODEL=slim`,
+  `--game-dir` в scratch, реальное окно 1280x720. PID'ы 20444/7836 (сервер) и
+  24312 (клиент) закрыты `taskkill /T /F`; 25566 свободен, QA 22888 на 25568
+  не тронут.
+- F5/скины: `status.player_model=true`, `own_body=false` в first person; после
+  F5 сняты три разных кадра (first/back/front), попарная разница 24.1/59.6.
+  Outer layers: выключение `modelPart_hat/jacket/sleeves/pants_legs` изменило
+  5470 px в bbox (453,330)-(833,538) против включённых. Сравнение slim/classic через
+  локальные `horizon-skin.png`/`horizon-skin.txt` в scratch game dir: в F5
+  14117 px в bbox (427,300)-(850,536), с пустой рукой в first person 14364 px
+  в bbox (914,507)-(1157,720) — Alex-руки тоньше и в own body, и в hand.
+- Взмах и bob: `attack` поднял `swings` 0→1; кадр до/после взмаха отличается
+  в области руки на 10.99 и центра на 22.58. При `w down` четыре кадра дали
+  разницу нижней области 9.29/48.06/13.8 — покачивание руки/предмета видно.
+- П.3 на живом окне: в survival через `look-at-block` взят grass_block
+  (33,82,128), удержание ЛКМ перевело блок в `minecraft:air`; в `status.heard`
+  появились `block.grass.hit` и `block.grass.break`, `particles.block=140`,
+  кадры трещин в центре отличаются на 6.0/25.77. В creative укладка dirt
+  (48,101,122) подтверждена `block`; в third person кадры укладки дали
+  1727/3634 изменённых px в области игрока (взмах при укладке виден). Первое
+  `looking_at=none` после teleport оказалось stale-прицеливанием: `look-at-block`
+  сразу нашёл блок; это не блокер net.
+- Итог п.1-3: живое окно 1.21.11 и программная пиксельная проверка подтверждают
+  F5-скин с outer layers, Alex-slim руки, swing/bob, трещины/частицы/звук и
+  анимацию укладки. Пиксельная сверка с настоящим ванильным клиентом (п.6)
+  остаётся за qa. Строку «ВСЁ ГОТОВО» не добавляю, пока все этапы не закрыты
+  и не слиты в master.
+
 ## Прогресс net
 
 
