@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import zlib
 
+from lab import game_env
 from world_compare import container, parse_nbt
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,13 +49,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="horizon-1211-chunk-") as scratch:
         run = Path(scratch)
         env = os.environ.copy()
-        for key in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_DATA_HOME",
-                    "XDG_CONFIG_HOME", "HORIZON_LAUNCHER_TRASH",
-                    "HORIZON_LAUNCHER_CLIPBOARD", "HORIZON_LAUNCHER_DESKTOP"):
-            folder = run / key.lower()
-            folder.mkdir()
-            env[key] = str(folder)
-        env.update(HORIZON_NO_AUDIO="1", HORIZON_LAUNCHER_NO_SELF_UPDATE="1")
+        env.update(game_env())
         sources = [ROOT / "mods/horizon/src/test/java" / (name.replace(".", "/") + ".java")
                    for name in (ORACLE, LEVEL_ORACLE)]
         subprocess.run([args.javac, "-J-Xmx64M", "-J-XX:+UseSerialGC",
