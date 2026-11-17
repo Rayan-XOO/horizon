@@ -156,12 +156,10 @@ impl WorldRequest {
         horizon_client::save::upgrade_older_world_with(&save_root, upgrade)?;
         horizon_client::save::migrate_legacy(&save_root)?;
         let session_lock = horizon_client::save::SessionLock::acquire(&save_root)?;
-        // RandomSequences: the world's data/minecraft/random_sequences.dat.
-        let rand_sequences =
-            horizon_client::save::read_dat(&save_root.join("data/minecraft/random_sequences.dat"))
-                .and_then(|t| t.get("data").cloned())
-                .map(|d| horizon_client::random_sequences::RandomSequences::from_nbt(&d))
-                .unwrap_or_default();
+        // RandomSequences from this profile's saved-data directory.
+        let rand_sequences = horizon_client::save::read_saved_data(&save_root, "random_sequences")
+            .map(|d| horizon_client::random_sequences::RandomSequences::from_nbt(&d))
+            .unwrap_or_default();
         let existing = Level::read(&save_root);
         let created = existing.is_none();
         let level = existing.unwrap_or_else(|| Level {

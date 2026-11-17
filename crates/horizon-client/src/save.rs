@@ -19,10 +19,10 @@ mod far_regions;
 mod legacy_1211;
 mod respawn;
 mod storage;
-use storage::{
-    data_version, legacy_profile, read_saved_data, saved_data_path, write_dat_as, write_saved_data,
+use storage::{data_version, legacy_profile, write_dat_as};
+pub use storage::{
+    dimension_dir, read_saved_data, saved_data_path, world_gen_settings, write_saved_data,
 };
-pub use storage::{dimension_dir, world_gen_settings};
 mod writes;
 use writes::{Outstanding, Writer};
 
