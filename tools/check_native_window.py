@@ -20,6 +20,7 @@ import threading
 import time
 
 from lab import game_env
+import perf_bench
 from perf_bench import Control, wait_loaded
 
 
@@ -165,6 +166,7 @@ def main():
         'tutorialStep:none\nparticles:0\npauseOnLostFocus:false\ninactivityFpsLimit:"minimized"\n',
         encoding="utf-8")
     address = run / "control.json"
+    perf_bench.TRACE = str(run / "loading.jsonl")
     control = Control(address)
     with (run / "client.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(
@@ -201,6 +203,20 @@ def main():
             (run / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
             print(json.dumps({"result": str(run / "result.json"), "profile": args.profile,
                               "mode": "tnt" if args.tnt else "smoke"}), flush=True)
+        except Exception as error:
+            failure = {"error": str(error), "profile": args.profile, "binary": str(binary)}
+            if process.poll() is None and address.exists():
+                for query in ("state", "status"):
+                    try:
+                        failure[query] = control(query, timeout=5)
+                    except (OSError, ValueError, RuntimeError) as query_error:
+                        failure[query] = str(query_error)
+                try:
+                    screenshot(control, run, "failure")
+                except (OSError, ValueError, RuntimeError):
+                    pass
+            (run / "failure.json").write_text(json.dumps(failure, indent=2) + "\n", encoding="utf-8")
+            raise
         finally:
             if process.poll() is None:
                 try:
