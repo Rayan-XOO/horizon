@@ -2026,6 +2026,75 @@ mod tests {
         assert!(!packet.show);
     }
 
+    /// A real 1.21.11 `level_chunk_with_light` body comes out of `clientbound`
+    /// as pinned chunk data carrying exactly the server's block states, whole
+    /// sections and nothing left over: the client draws the server's world.
+    #[test]
+    fn a_774_chunk_translates_to_a_pinned_chunk_the_client_reads() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/1.21.11-capture-5m/play.jsonl");
+        if !path.exists() {
+            eprintln!("skip: {} missing", path.display());
+            return;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut checked = 0;
+        for line in text.lines() {
+            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if row["name"] != "level_chunk_with_light" {
+                continue;
+            }
+            let hex = row["payload_hex"].as_str().unwrap_or("");
+            let payload: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            let n = Native774::new();
+            n.set_reading(State::Play);
+            let (id, body) = n
+                .clientbound(play_id("level_chunk_with_light"), &payload)
+                .unwrap()
+                .expect("the pinned client has a chunk packet");
+            assert_eq!(id, ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT);
+            let mut r = Reader::new(&body);
+            r.i32().unwrap();
+            r.i32().unwrap();
+            let chunk = crate::chunk::ChunkData::read(&mut r).unwrap();
+            let sections = chunk.sections(24, 0, 0).unwrap();
+            assert_eq!(sections.len(), 24);
+            // The same payload read as 1.21.11 lays it out: the pinned client's
+            // sections must carry exactly these block states, or the translation
+            // shifted a byte somewhere.
+            let native = super::super::read_chunk(&payload).unwrap();
+            assert_eq!(native.sections.len(), 24);
+            for (i, (got, want)) in sections.iter().zip(&native.sections).enumerate() {
+                for cell in 0..crate::chunk::BLOCKS {
+                    assert_eq!(
+                        got.states.get(cell),
+                        want.states.get(cell),
+                        "section {i} block {cell}"
+                    );
+                }
+            }
+            // A whole number of sections, nothing left over.
+            let mut br = Reader::new(&chunk.buffer);
+            for _ in 0..24 {
+                br.i16().unwrap();
+                br.i16().unwrap();
+                crate::chunk::Paletted::read(&mut br, crate::chunk::Strategy::Blocks, 0).unwrap();
+                crate::chunk::Paletted::read(&mut br, crate::chunk::Strategy::Biomes, 0).unwrap();
+            }
+            assert_eq!(br.remaining(), 0, "the pinned buffer holds whole sections");
+            checked += 1;
+            if checked == 8 {
+                break;
+            }
+        }
+        assert!(checked > 0, "no captured chunks to check");
+    }
+
     #[test]
     fn the_intention_states_774_and_moves_both_directions_on() {
         let n = Native774::new();
