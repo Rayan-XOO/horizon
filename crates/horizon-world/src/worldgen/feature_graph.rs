@@ -29,6 +29,13 @@ pub struct PlacedFeatureDefinition {
 #[derive(Clone, Debug)]
 pub enum FeatureDefinition {
     Basic(BasicFeature),
+    /// 1.21.11 RandomPatchFeature.place; distinct from 26.3 projected patches.
+    RandomPatch {
+        tries: i32,
+        xz_spread: i32,
+        y_spread: i32,
+        feature: Box<PlacedFeatureDefinition>,
+    },
     NeighborSpread {
         provider: super::state_provider::BlockStateProvider,
         neighbors: std::sync::Arc<std::collections::BTreeSet<crate::registry::BlockStateId>>,
@@ -758,6 +765,26 @@ impl FeatureDefinition {
                     _ => Self::RandomChoice(features),
                 })
             }
+            "minecraft:random_patch" => {
+                // RandomPatchConfiguration uses MapCodec.orElse for these fields.
+                let integer = |name, default, min| {
+                    super::optional(&object, name)
+                        .and_then(|raw| super::int_range(raw, name, min, i32::MAX).ok())
+                        .unwrap_or(default)
+                };
+                Ok(Self::RandomPatch {
+                    tries: integer("tries", 128, 1),
+                    xz_spread: integer("xz_spread", 7, 0),
+                    y_spread: integer("y_spread", 3, 0),
+                    feature: Box::new(PlacedFeatureDefinition::decode(
+                        required(&object, "feature")?.get(),
+                        depth + 1,
+                        remaining,
+                        empty_tags,
+                        blocks,
+                    )?),
+                })
+            }
             "minecraft:random_boolean_selector" => Ok(Self::BooleanChoice(Box::new([
                 PlacedFeatureDefinition::decode(
                     required(&object, "feature_true")?.get(),
@@ -914,6 +941,28 @@ impl FeatureDefinition {
             Self::BlockPile(feature) => feature
                 .place(world, random, origin)
                 .map_err(FeatureExecutionError::BlockPile),
+            Self::RandomPatch {
+                tries,
+                xz_spread,
+                y_spread,
+                feature,
+            } => {
+                let xz_bound = xz_spread.wrapping_add(1);
+                let y_bound = y_spread.wrapping_add(1);
+                let mut any = false;
+                for _ in 0..*tries {
+                    let x = random.next_int_bound(xz_bound)? - random.next_int_bound(xz_bound)?;
+                    let y = random.next_int_bound(y_bound)? - random.next_int_bound(y_bound)?;
+                    let z = random.next_int_bound(xz_bound)? - random.next_int_bound(xz_bound)?;
+                    let position = [
+                        origin[0].wrapping_add(x),
+                        origin[1].wrapping_add(y),
+                        origin[2].wrapping_add(z),
+                    ];
+                    any |= feature.place_in(&mut placer, world, random, position, run)?;
+                }
+                Ok(any)
+            }
             Self::NeighborSpread {
                 provider,
                 neighbors,
