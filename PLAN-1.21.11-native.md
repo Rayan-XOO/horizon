@@ -735,6 +735,30 @@ esources loaded in 2.2s; 29671
 - П.1-2 и п.3 этапа 9 закрыты по живому окну 1.21.11 с настоящими entity
   models; пиксельную сверку с ванильным клиентом (п.6) ведёт qa.
 
+- Прогон 19 (контрольная точка после coordination run7). Слияния в начале
+  прогона: `git merge --no-edit lane-net`, `lane-qa`, `lane-codex` — все три
+  ветки уже предки master (`Already up to date`), конфликтов нет. По просьбе
+  координатора тяжёлый client/release-билд не поднимал, пока идёт финальная
+  сборка в codex; обошёлся focused-проверкой.
+- Сборка слитого дерева: `RUST_MIN_STACK=67108864 CARGO_PROFILE_DEV_DEBUG=0
+  CARGO_INCREMENTAL=0 cargo check -p horizon-client --lib -j 1` — `Finished`,
+  ошибок нет, те же 3 предупреждения `dead_code` в чужом `game/touch.rs`.
+- Состояние зоны main (этап 9 п.1-3): код общий для профилей, без ветвлений
+  `HORIZON_GAME_VERSION`/`GameProfile`. Скины и слои — `game/local_skin.rs`,
+  `mobs/skin.rs`, `mobs/skin_layers.rs`, `remote.rs::update_remote_skins`;
+  own body в F5 — `game/perspective.rs`; рука/предмет, взмах и покачивание —
+  `first_person.rs`, `game/hand.rs`, `game/frame_geometry.rs`; трещины, частицы
+  и звуки — `frame_geometry.rs::crack_stage_names`, `game/block_breaking.rs`,
+  `game/block_particles.rs`, `LevelEvent`. Живое подтверждение в
+  прогонах 17/18: `player_model:true`, `own_body:true` после F5, slim-руки
+  ~0.72 от classic, взмах `swings=2`, `break`/`place` подтверждены сервером и
+  счётчиком звука. Упор прошлых прогонов про `looking_at=none` снят net
+  прогоном 19 на свежем бинаре (лук находит блок и сущность), это был stale exe.
+- Остаток по этапу 9: пиксельная сверка с настоящим ванильным клиентом 1.21.11
+  (включая outer layers) — зона qa, п.6. Строку «ВСЁ ГОТОВО» не добавляю, пока
+  все этапы не закрыты и не слиты в master. Свои сервер/клиент в этом прогоне
+  не поднимал; чужой java 22888 (QA, 25568) не трогал.
+
 ## Прогресс net
 
 
