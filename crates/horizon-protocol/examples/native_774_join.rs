@@ -303,7 +303,7 @@ fn join(host: &str, port: u16, name: &str, hold: Duration) -> horizon_protocol::
                     decode_errors += 1;
                 }
             }
-            "place_recipe" => recipe_placements += 1,
+            "place_recipe" | "place_ghost_recipe" => recipe_placements += 1,
             "disconnect" => {
                 println!("disconnected in play");
                 break;
@@ -415,11 +415,24 @@ fn act(
             play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 0 }),
         ),
         8 => {
+            // A guaranteed solid anchor below the target (the world's own ground
+            // may be anywhere): the held stone is then placed on its top face.
             send(
                 c,
                 play::Serverbound::ChatCommand(play::ChatCommand {
                     command: format!(
-                        "setblock {} {} {} minecraft:air",
+                        "setblock {} {} {} minecraft:stone replace",
+                        block[0],
+                        block[1],
+                        block[2]
+                    ),
+                }),
+            );
+            send(
+                c,
+                play::Serverbound::ChatCommand(play::ChatCommand {
+                    command: format!(
+                        "setblock {} {} {} minecraft:air replace",
                         block[0],
                         block[1] + 1,
                         block[2]
@@ -503,30 +516,40 @@ fn act(
         14 => {
             // The place sounds can't reach us, but a block the client sets is
             // read from the server's own view, so the chest is where we opened it.
-            send(
-                c,
-                play::Serverbound::ChatCommand(play::ChatCommand {
-                    command: format!(
-                        "setblock {} {} {} minecraft:chest",
-                        block[0],
-                        block[1] + 2,
-                        block[2]
-                    ),
-                }),
-            );
-            send(
-                c,
-                play::Serverbound::UseItemOn(play::UseItemOn {
-                    hand: 0,
-                    pos: [block[0], block[1] + 2, block[2]],
-                    face: 1,
-                    cursor: [0.5, 1.0, 0.5],
-                    inside: false,
-                    world_border: false,
-                    sequence: 2,
-                }),
-            );
+            // An anchor under it keeps the click on a solid surface in any world.
+            for cmd in [
+                format!(
+                    "setblock {} {} {} minecraft:stone replace",
+                    block[0],
+                    block[1] + 1,
+                    block[2]
+                ),
+                format!(
+                    "setblock {} {} {} minecraft:chest replace",
+                    block[0],
+                    block[1] + 2,
+                    block[2]
+                ),
+            ] {
+                send(
+                    c,
+                    play::Serverbound::ChatCommand(play::ChatCommand { command: cmd }),
+                );
+            }
         }
+        // Open the chest: a right-click on the block itself.
+        15 => send(
+            c,
+            play::Serverbound::UseItemOn(play::UseItemOn {
+                hand: 0,
+                pos: [block[0], block[1] + 2, block[2]],
+                face: 1,
+                cursor: [0.5, 1.0, 0.5],
+                inside: false,
+                world_border: false,
+                sequence: 2,
+            }),
+        ),
         // Move the hotbar's stone (slot 36) into the chest with a quick-move,
         // quoting the chest menu the server just opened as its state.
         16 => {
@@ -558,9 +581,17 @@ fn act(
                 ),
             }),
         ),
-        // Stage 9 point 5: ask the server to lay a recipe from the book into
-        // the crafting grid. It answers with `place_recipe` (clientbound).
-        18 => {
+        // Stage 9 point 5: unlock every recipe, so the book's `recipe_book_add`
+        // arrives and names display ids the client can later ask to place.
+        18 => send(
+            c,
+            play::Serverbound::ChatCommand(play::ChatCommand {
+                command: "recipe give @s *".into(),
+            }),
+        ),
+        // Ask the server to lay a recipe from the book into the crafting grid;
+        // it answers with `place_recipe` (clientbound).
+        19 => {
             if let Some(recipe) = recipe_id {
                 send(
                     c,
@@ -572,12 +603,6 @@ fn act(
                 );
             }
         }
-        19 => send(
-            c,
-            play::Serverbound::ChatCommand(play::ChatCommand {
-                command: "recipe give @s *".into(),
-            }),
-        ),
         _ => {}
     }
 }
