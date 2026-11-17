@@ -127,22 +127,16 @@ impl merchant::MapMaker for GameMaps<'_> {
 }
 
 impl Game<'_> {
-    pub(super) fn random_sequences_path(&self) -> std::path::PathBuf {
-        self.world_root.join("data/minecraft/random_sequences.dat")
-    }
     /// `RandomSequences` as `random_sequences.dat` (not on a server's guest).
     pub(super) fn save_random_sequences(&mut self) {
         if self.remote.is_some() || self.rand_sequences.ids().is_empty() {
             return;
         }
-        let tag = horizon_world::nbt::Tag::compound([
-            ("data", self.rand_sequences.to_nbt()),
-            (
-                "DataVersion",
-                horizon_world::nbt::Tag::Int(horizon_world::DATA_VERSION),
-            ),
-        ]);
-        if let Err(e) = horizon_client::save::write_dat(&self.random_sequences_path(), tag) {
+        if let Err(e) = horizon_client::save::write_saved_data(
+            &self.world_root,
+            "random_sequences",
+            self.rand_sequences.to_nbt(),
+        ) {
             log::warn!("the villager random sequences were not written: {e}");
         }
     }
