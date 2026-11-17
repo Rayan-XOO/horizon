@@ -15,6 +15,34 @@ class FeatureBundleTests(unittest.TestCase):
         })
         self.assertIn("config", ore)
 
+    def test_nested_feature_providers_use_the_engine_codec_names(self):
+        source = {"type": "minecraft:random_patch", "config": {
+            "feature": {"feature": {"type": "minecraft:simple_block", "config": {
+                "to_place": {"type": "minecraft:weighted_state_provider", "entries": [
+                    {"data": {"Name": "minecraft:poppy"}, "weight": 2},
+                    {"data": {"Name": "minecraft:dandelion"}, "weight": 1},
+                ]},
+            }}, "placement": []},
+        }}
+        result = tables.feature_definition(source)
+        feature = result["feature"]["feature"]
+        self.assertEqual(feature, {"type": "minecraft:simple_block", "to_place": {
+            "type": "minecraft:weighted", "entries": [
+                {"data": {"Name": "minecraft:poppy"}, "weight": 2},
+                {"data": {"Name": "minecraft:dandelion"}, "weight": 1},
+            ],
+        }})
+        self.assertIn("config", source["config"]["feature"]["feature"])
+
+    def test_spring_fluid_state_keeps_its_falling_property(self):
+        result = tables.feature_definition({"type": "minecraft:spring_feature", "config": {
+            "state": {"Name": "minecraft:water", "Properties": {"falling": "true"}},
+            "rock_count": 4,
+        }})
+        self.assertEqual(result, {"type": "minecraft:spring_feature",
+                                 "state": {"id": "minecraft:water", "properties": {"falling": "true"}},
+                                 "rock_count": 4})
+
 
 def empty_cells():
     return [[[False] * 16 for _ in range(16)] for _ in range(16)]
