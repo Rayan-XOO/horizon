@@ -11,6 +11,15 @@ class FeatureBundleTests(unittest.TestCase):
                          [63, 9, 0, 0, False, 0xFFFFFF, 0])
         self.assertEqual(tables.behaviour_state(False, False, {}), [0, 0])
 
+    def test_interactive_block_types_use_level_dispatch_classes(self):
+        expected_classes = {
+            "minecraft:enchantment_table": ["EnchantingTableBlock", "Block"],
+            "minecraft:shulker_box": ["ShulkerBoxBlock", "Block"],
+        }
+        for block_type, classes in expected_classes.items():
+            with self.subTest(block_type=block_type):
+                self.assertEqual(tables.TYPE_CLASSES.get(block_type), classes)
+
     def test_configured_feature_config_reaches_the_engine_decoder(self):
         ore = {
             "type": "minecraft:ore",
