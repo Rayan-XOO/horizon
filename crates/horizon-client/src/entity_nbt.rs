@@ -3518,9 +3518,26 @@ pub fn falling_block_from_nbt(tag: &Tag) -> Option<(Tag, Vec3, Vec3, i32, f64)> 
     ))
 }
 
-/// FallingBlockEntity.readAdditionalSaveData uses the modern state codec.
+/// Decode a falling block using the active save profile's state format.
 pub fn falling_state_from_nbt(registry: &BlockRegistry, tag: &Tag) -> Option<BlockStateId> {
-    BlockState::from_nbt(tag)
+    falling_state_for_profile(
+        registry,
+        tag,
+        horizon_core::profile::GameProfile::selected(),
+    )
+}
+
+fn falling_state_for_profile(
+    registry: &BlockRegistry,
+    tag: &Tag,
+    profile: horizon_core::profile::GameProfile,
+) -> Option<BlockStateId> {
+    use horizon_core::profile::GameProfile;
+    let state = match profile {
+        GameProfile::Pinned => BlockState::from_modern_nbt(tag),
+        GameProfile::V1_21_11 => BlockState::from_nbt(tag),
+    };
+    state
         .ok()
         .and_then(|mut state| {
             state.name = horizon_world::identifier::Identifier::parse(&state.name)
@@ -5086,10 +5103,16 @@ mod tests {
 
     #[test]
     fn falling_decode_modern_boundary_keeps_shared_legacy_reader() {
+        use horizon_core::profile::GameProfile;
+
         let registry = falling_decode_registry();
         let legacy = Tag::compound([("Name", string("minecraft:gravel"))]);
         assert_eq!(
             state_from_nbt(&registry, &legacy),
+            registry.default_state("minecraft:gravel")
+        );
+        assert_eq!(
+            falling_state_for_profile(&registry, &legacy, GameProfile::V1_21_11),
             registry.default_state("minecraft:gravel")
         );
         for (state, expected) in [

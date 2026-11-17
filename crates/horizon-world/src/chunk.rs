@@ -234,17 +234,30 @@ impl BlockState {
         tag
     }
     pub fn from_nbt(tag: &Tag) -> io::Result<Self> {
+        Self::from_nbt_fields(tag, true)
+    }
+
+    /// Decode the 26.x representation without accepting legacy field names.
+    pub fn from_modern_nbt(tag: &Tag) -> io::Result<Self> {
+        Self::from_nbt_fields(tag, false)
+    }
+
+    fn from_nbt_fields(tag: &Tag, legacy_names: bool) -> io::Result<Self> {
         if let Tag::String(name) = tag {
             return Ok(Self {
                 name: name.to_string().map_err(|e| invalid(e.to_string()))?,
                 properties: BlockProperties::new(),
             });
         }
-        let Some(Tag::String(name)) = tag.get("id").or_else(|| tag.get("Name")) else {
+        let get = |key, old_key| {
+            tag.get(key)
+                .or_else(|| legacy_names.then(|| tag.get(old_key)).flatten())
+        };
+        let Some(Tag::String(name)) = get("id", "Name") else {
             return Err(invalid("block state is missing id"));
         };
         let mut properties = Vec::new();
-        if let Some(tag) = tag.get("properties").or_else(|| tag.get("Properties")) {
+        if let Some(tag) = get("properties", "Properties") {
             let Tag::Compound(map) = tag else {
                 return Err(invalid("block properties are not a compound"));
             };
