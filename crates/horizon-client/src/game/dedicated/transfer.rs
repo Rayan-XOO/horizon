@@ -379,9 +379,10 @@ impl Game<'_> {
         let advancements = if self.adv.tree.list.is_empty() {
             Value::Null
         } else {
-            host.hub.guests[i]
-                .advancements
-                .to_json(&self.adv.tree, horizon_world::DATA_VERSION)
+            host.hub.guests[i].advancements.to_json(
+                &self.adv.tree,
+                horizon_core::profile::GameProfile::selected().data_version(),
+            )
         };
         let stats = host
             .play

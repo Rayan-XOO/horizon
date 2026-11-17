@@ -69,6 +69,20 @@ def screenshot(control, run, name):
     assert path.stat().st_size > 0, path
 
 
+def check_save_layout(world, profile):
+    expected = 4671 if profile == "1.21.11" else 5023
+    base = world if profile == "1.21.11" else world / "players"
+    if profile == "1.21.11":
+        assert not (world / "players").exists(), "1.21.11 refuses the legacy players directory"
+    checked = []
+    for folder in ("stats", "advancements"):
+        for path in (base / folder).glob("*.json"):
+            assert json.loads(path.read_text(encoding="utf-8"))["DataVersion"] == expected, path
+            checked.append(str(path.relative_to(world)))
+    assert checked, "no saved statistics or advancement files"
+    return checked
+
+
 def smoke(control, run, profile, port):
     control("command time set 6000", timeout=8)
     control("command weather clear", timeout=8)
@@ -99,7 +113,8 @@ def smoke(control, run, profile, port):
     control("command summon minecraft:tnt 2 140 2 {NoGravity:1b,fuse:32767}", timeout=8)
     control("wait 1", timeout=8)
     control("save", timeout=10)
-    return {"inventory": inventory, "lan": lan, "status_version": version}
+    saved = check_save_layout(run / "game/saves/WindowCheck", profile)
+    return {"inventory": inventory, "lan": lan, "status_version": version, "saved_records": saved}
 
 
 def tnt(control, run, side):
@@ -139,6 +154,7 @@ def main():
     parser.add_argument("--profile", choices=("1.21.11", "26.3"), default="1.21.11")
     parser.add_argument("--port", type=int, default=25569)
     parser.add_argument("--source-world", type=Path)
+    parser.add_argument("--expect-block", nargs=4, metavar=("X", "Y", "Z", "STATE"))
     parser.add_argument("--tnt", action="store_true")
     parser.add_argument("--side", type=int, choices=range(5, 17), default=16)
     args = parser.parse_args()
@@ -173,7 +189,8 @@ def main():
             [str(binary), "--resources", str(resources), "--game-dir", str(game), "--world", "WindowCheck",
              "--seed", "1", "--creative", "--no-pause", "--width", "960", "--height", "540",
              "--control-socket", str(address), *(["--test-terrain"] if args.tnt else [])],
-            cwd=game, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            cwd=game, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            creationflags=subprocess.NORMAL_PRIORITY_CLASS if os.name == "nt" else 0)
 
         def kill():
             if process.poll() is None:
@@ -197,6 +214,11 @@ def main():
             state = control("state", timeout=8)
             assert state["screen"] == "playing", state
             result = tnt(control, run, args.side) if args.tnt else smoke(control, run, args.profile, args.port)
+            if args.expect_block:
+                x, y, z, expected = args.expect_block
+                observed = control(f"block {int(x)} {int(y)} {int(z)}", timeout=8)
+                assert expected in json.dumps(observed), observed
+                result["expected_block"] = observed
             messages = (run / "horizon_home/logs/latest.log").read_text(encoding="utf-8", errors="replace")
             assert "skipped undecodable packet" not in messages, "native play decoding failed; inspect latest.log"
             result.update(profile=args.profile, state=state, binary=str(binary))

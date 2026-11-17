@@ -113,7 +113,10 @@ impl Game<'_> {
         } else {
             &self.hub_guest(uuid)?.1.advancements
         };
-        Some(progress.to_json(&self.adv.tree, horizon_world::DATA_VERSION))
+        Some(progress.to_json(
+            &self.adv.tree,
+            horizon_core::profile::GameProfile::selected().data_version(),
+        ))
     }
 
     /// Replaces the player's advancement progress with `advancements`, in the form

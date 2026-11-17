@@ -456,10 +456,10 @@ impl Game<'_> {
         let Some(path) = self.adv_path() else {
             return;
         };
-        let json = self
-            .adv
-            .progress
-            .to_json(&self.adv.tree, horizon_world::DATA_VERSION);
+        let json = self.adv.progress.to_json(
+            &self.adv.tree,
+            horizon_core::profile::GameProfile::selected().data_version(),
+        );
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
