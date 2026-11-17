@@ -15,6 +15,21 @@ class FeatureBundleTests(unittest.TestCase):
         })
         self.assertIn("config", ore)
 
+    def test_disk_rule_provider_keeps_its_fallback_and_ordered_rules(self):
+        source = {"type": "minecraft:disk", "config": {"state_provider": {
+            "fallback": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:sand"}},
+            "rules": [{"if_true": {"type": "minecraft:matching_blocks", "blocks": "minecraft:air", "offset": [0, -1, 0]},
+                       "then": {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:sandstone"}}}]
+        }}}
+        result = tables.feature_definition(source)["state_provider"]
+        self.assertEqual(result, {
+            "type": "minecraft:rule_based",
+            "fallback": {"type": "minecraft:simple", "state": {"Name": "minecraft:sand"}},
+            "rules": [{"if_true": {"type": "minecraft:matching_blocks", "blocks": "minecraft:air", "offset": [0, -1, 0]},
+                       "then": {"type": "minecraft:simple", "state": {"Name": "minecraft:sandstone"}}}]
+        })
+        self.assertNotIn("type", source["config"]["state_provider"])
+
     def test_nested_feature_providers_use_the_engine_codec_names(self):
         source = {"type": "minecraft:random_patch", "config": {
             "feature": {"feature": {"type": "minecraft:simple_block", "config": {
