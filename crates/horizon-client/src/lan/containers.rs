@@ -9,7 +9,7 @@ use super::{
 use crate::{containers::BlockEntity, items::ItemStack, world::World};
 use horizon_core::random::RandomSource;
 use horizon_protocol::{
-    item::Hashed,
+    item::{Hashed, MAX_STACK_SIZE},
     packets::{
         configuration::CustomPayload,
         play::{self, Clientbound as C},
@@ -686,7 +686,7 @@ impl Hub {
             && self.guests[i]
                 .carried
                 .as_ref()
-                .is_some_and(|s| s.count > horizon_protocol::item::MAX_STACK_SIZE)
+                .is_some_and(|s| s.count > MAX_STACK_SIZE as u32)
         {
             return Vec::new();
         }

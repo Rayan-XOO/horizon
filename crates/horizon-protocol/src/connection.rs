@@ -1340,6 +1340,12 @@ mod tests {
             ServerVersion::V1_21_11.clientbound_id(crate::State::Play, 37),
             Some(38)
         );
+        // 1.21.11's F3+I (block entity tag query) is the pinned 2; the pinned 1 (spectator
+        // action) and 63 (custom click action) have no 1.21.11 packet.
+        assert_eq!(
+            ServerVersion::V1_21_11.serverbound_id(crate::State::Play, 2),
+            Some(1)
+        );
         assert_eq!(
             ServerVersion::V1_21_11.serverbound_id(crate::State::Play, 1),
             None

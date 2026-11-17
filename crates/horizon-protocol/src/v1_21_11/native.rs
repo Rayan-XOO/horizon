@@ -1,4 +1,4 @@
-﻿//! Protocol 774 (1.21.11) as its own codec layer, for a 1.21.11 server without
+//! Protocol 774 (1.21.11) as its own codec layer, for a 1.21.11 server without
 //! the adapter in `crate::adapter`. Packet ids come from [`crate::v1_21_11_ids`]
 //! and only packets whose *layout* changed between 1.21.11 and the pinned
 //! release are rewritten; registry ids (block states, items, components) go
@@ -1368,8 +1368,27 @@ mod tests {
                     crate::Direction::Clientbound => VERSION.clientbound_id(state, id as i32),
                     crate::Direction::Serverbound => VERSION.serverbound_id(state, id as i32),
                 };
+                if found.is_some() {
+                    continue;
+                }
+                // 1.21.11 packets the pinned release has no packet for at all:
+                // the client never sends them (debug queries, test blocks,
+                // custom server-driven click screens), and the pin dropped
+                // the "recipe seen" report with its book rework.
+                let unsent = matches!(
+                    (state, direction, all[id]),
+                    (State::Play, crate::Direction::Serverbound,
+                        "block_entity_tag_query"
+                            | "custom_click_action"
+                            | "debug_subscription_request"
+                            | "entity_tag_query"
+                            | "jigsaw_generate"
+                            | "recipe_book_seen_recipe"
+                            | "set_test_block"
+                            | "test_instance_block_action")
+                );
                 assert!(
-                    found.is_some(),
+                    unsent,
                     "{what}: 1.21.11 sends {} (id {id}) and the pin has no counterpart",
                     all[id]
                 );
