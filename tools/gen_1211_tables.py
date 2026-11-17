@@ -32,9 +32,31 @@ from pathlib import Path
 
 
 def feature_definition(doc):
-    """The engine's configured-feature bundle stores config fields beside type."""
-    config = doc.get("config")
-    return {"type": doc["type"], **config} if isinstance(config, dict) else doc
+    """Adapt legacy feature/provider JSON to the engine's bundle representation."""
+    if isinstance(doc, list):
+        return [feature_definition(value) for value in doc]
+    if not isinstance(doc, dict):
+        return doc
+    result = {key: feature_definition(value) for key, value in doc.items()}
+    config = result.get("config")
+    if "type" in result and isinstance(config, dict):
+        result = {"type": result["type"], **config}
+    provider_types = {
+        "minecraft:simple_state_provider": "minecraft:simple",
+        "minecraft:weighted_state_provider": "minecraft:weighted",
+        "minecraft:rotated_block_provider": "minecraft:rotated",
+        "minecraft:randomized_int_state_provider": "minecraft:randomized_int",
+    }
+    kind = result.get("type")
+    if kind in provider_types:
+        result["type"] = provider_types[kind]
+    if kind == "minecraft:spring_feature" and isinstance(result.get("state"), dict):
+        state = result["state"]
+        if "Name" in state:
+            result["state"] = {"id": state["Name"]}
+            if "Properties" in state:
+                result["state"]["properties"] = state["Properties"]
+    return result
 
 DATA_VERSION = 4671
 
