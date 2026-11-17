@@ -50,6 +50,11 @@ def feature_definition(doc):
     kind = result.get("type")
     if kind in provider_types:
         result["type"] = provider_types[kind]
+    if kind == "minecraft:disk":
+        provider = result.get("state_provider")
+        if isinstance(provider, dict) and "type" not in provider and "rules" in provider:
+            # 1.21.11 embeds RuleBasedBlockStateProvider without a type tag.
+            result["state_provider"] = {"type": "minecraft:rule_based", **provider}
     if kind == "minecraft:spring_feature" and isinstance(result.get("state"), dict):
         state = result["state"]
         if "Name" in state:
