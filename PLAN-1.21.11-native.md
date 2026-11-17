@@ -980,6 +980,85 @@ esources loaded in 2.2s; 29671
   25568 и порт 25569 не трогались. «ВСЁ ГОТОВО» не пишу: п.6 (сверка с
   настоящим ванильным клиентом) за qa.
 
+- Прогон 26 (этап 9 п.1-2, кадры после всех слияний). Слияния в начале
+  прогона: `lane-net` (98f3493, b2ee09d и 7496f1e), `lane-qa` (уже предок),
+  `lane-codex` (d10ee34, c4e1084) влиты в master; конфликтов в коде нет,
+  head `cbda412`. `RUST_MIN_STACK=67108864 CARGO_PROFILE_DEV_DEBUG=0
+  CARGO_INCREMENTAL=0 cargo check -p horizon-client --lib -j 1` — `Finished`
+  за 3m01s, те же 3 warning `dead_code` в чужом `game/touch.rs`. Тяжёлый
+  client/release-билд не поднимал: координатор всё ещё строит release в
+  `1.21.11-codex`; использован `target\debug\horizon-client.exe` от 17.11
+  18:29, содержащий код этапа 9 п.1-3 без последующих изменений зоны.
+- Стенд только на своём порту **25566**: свежий scratch
+  `%TEMP%\opencode\main-run26`, копия ванильного сервера 1.21.11 с
+  относительным classpath, сервер (Java 21, offline, creative,
+  `enable-rcon=false`) и три окна подняты через `Invoke-CimMethod
+  -ClassName Win32_Process -MethodName Create`, у каждого отдельные
+  `HORIZON_HOME`, `HORIZON_LAUNCHER_HOME`, `XDG_DATA_HOME`,
+  `XDG_CONFIG_HOME`, `HORIZON_NO_AUDIO=1`, `--game-dir` и `--control-socket`
+  в scratch, slim-скин через `HORIZON_OFFLINE_SKIN(_MODEL)`. В логах
+  `resources loaded in 1.8s; 29671 block states, 1505 items, 65 biomes`,
+  `Joining 127.0.0.1:25566 as a 1.21.11 server`, сервер
+  `MainWin/SlimBuddy26/WideBuddy26 joined the game`; ни `adapt()`, ни папки
+  26.3, ни `missing texture`/`no sounds`/`not loaded`, `decode_errors:0`,
+  `player_model:true`.
+- Кадры 1920x1080 с проверенным состоянием (`own_body:false` в first person,
+  `true` после F5): front/back в F5 отличаются на 596332 px; выключение
+  `modelPart_hat/jacket/left_sleeve/right_sleeve/left_pants_leg/right_pants_leg`
+  изменило 40747 px в области игрока, включение вернуло кадр; взмах
+  (`swings` 0→1) изменил область руки на 79302 px; две кадра при `w down`
+  дали разницу 403212 px. То есть F5, вторые слои кожи и анимация
+  руки/предмета видны на текущем бинаре вживую.
+- Alex в тех же условиях (один синтетический 64x64-скин с cyan руками,
+  одинаковые spawn/камера/время, `player_model:true` в обоих окнах): у slim
+  cyan-пикселей рук 3110 (bbox 613-723 по X), у classic 4289 (bbox 560-723),
+  отношение 0.72 — Alex-руки тоньше и в own body, как в прогонах 18/24.
+- П.3 (трещины/частицы/звуки, укладка) в этом прогоне не повторял: закрыто
+  на том же неизменном коде в прогонах 20/22 (код зоны с 22 не менялся).
+  Здесь на живом сервере дополнительно подтверждён `break 7 134 -3` —
+  блок стал `air` по ответу сервера; попытка `setblock` не задалась из-за
+  отсутствия op у имени тестового окна, на код зоны это не влияет.
+- Скриншоты только в scratch: `%TEMP%\opencode\main-run26\v3_*.png`,
+  `alex-slim-f5.png`, `alex-classic-f5.png`. Свои процессы закрыты по PID
+  (`taskkill /T /F`: клиенты через `quit`, сервер 28044/21992); 25566
+  свободен, чужие cargo-сборки координатора/qa и порты 25568/25569 не
+  трогались. «ВСЁ ГОТОВО» не пишу: п.6 (пиксельная сверка с настоящим
+  ванильным клиентом) за qa.
+
+- Прогон 27 (контрольная точка: слияние починки тестовой сборки qa и зелёные
+  тесты зоны п.1-3). Слияния в начале: `lane-net`, `lane-qa` и `lane-codex`
+  указывали на один коммит `03478b7`; чтобы не потерять запись прогона 26,
+  первое слияние сделано `git merge --no-edit --no-ff lane-net`, остальные два
+  — `Already up to date`. Конфликтов в коде нет; в плане сохранены и мой
+  прогон 26, и разделы qa/net/codex. Head `1955e22`.
+- По координации run8 тяжёлую client/release-сборку не поднимал: в codex идёт
+  release `release-coordinator-run8-final.log`, параллельно чужие cargo-сборки.
+  `RUST_MIN_STACK=67108864 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+  cargo check -p horizon-client --lib -j 1` — зелёный (EXIT=0), те же 3
+  предупреждения dead_code в чужом `game/touch.rs`.
+- После правки qa (`36372e2`) снят упор прогона 23: тесты `horizon-client-lib`
+  компилируются. Сборка test-бинаря со всеми features уперлась в память машины
+  (`STATUS_STACK_BUFFER_OVERRUN`, нет pagefile); обход — `--no-default-features`
+  (зона скинов/руки от него не зависит), `CARGO_PROFILE_TEST_DEBUG=0`, `-j 1`.
+  Результаты на слитом дереве: `horizon-client-lib --lib first_person` —
+  **20 passed, 0 failed**; `skin` — **12 passed** (включая
+  `mobs::skin_layers::tests` и outer-layer-тесты); `horizon-client --lib
+  perspective` — **15 passed, 1 ignored**; `item_use` — **12 passed,
+  5 ignored** (нужны подготовленные ресурсы); `horizon-client-render --lib
+  skins` — **28 passed**. То есть п.1-2 закрыты не только живым окном
+  прогонов 18/24/26, но и всей совокупностью юнит-тестов на текущем дереве.
+- Живое окно в этом прогоне не поднимал: код зоны с прогона 22/26 не менялся,
+  доказательства F5/вторых слоёв/Alex/swing/bob и п.3 остаются в прогонах
+  18/20/21/22/26. Свои процессы не запускал, порты 25568/25569 и чужие java
+  не трогал. «ВСЁ ГОТОВО» не пишу: п.6 (пиксельная сверка с настоящим
+  ванильным клиентом) за qa.
+- Догон слияний в конце прогона: пока шли тесты, ветки ушли вперёд; `lane-qa`
+  влит как `e285b81` (правки Windows-тестов и allowlist в Python-инструментах,
+  плюс записи qa/codex в плане — все сохранены), `lane-net` и `lane-codex`
+  уже вошли в него. Rust-кода в догоне нет, поэтому `cargo check` и результаты
+  тестов выше остаются действительными на новой вершине. Парный кадр и физика
+  qa (прогон qa 20) сняты, но п.6 ещё не закрыт: сценарии физики не полные.
+
 ## Прогресс net
 
 
@@ -3545,6 +3624,23 @@ esources loaded in 2.2s; 29671
 - Оконный драйвер теперь сохраняет loading.jsonl, failure.json и failure.png при сбое. Артефакты предварительного flat debug-прогона `.local/native-window-1.21.11-ffcqy4w9`; собственный процесс закрыт. progress-status.json обновлён: пункты 9.1–9.5 в wip по частичным настоящим оконным данным main/net; done не выставлялся. Схема wip сохранена, поскольку её использует действующий publisher.
 
 - **Догон слияний в конце прогона 19:** пока шла проверка, master/lane-net/lane-codex ушли вперёд. Повторные `git merge --no-edit master`, затем `lane-net` и `lane-codex`: master принёс native serverbound reader и random_patch, остальные две ветки уже вошли в него. Конфликт был только в плане (обе записи прогона 19 и координационного прогона 8 сохранены), код конфликтов не имел. На новой вершине `cargo check -p horizon-client --lib -j 1` — `Finished` за 2м16с; `horizon-protocol --lib` — **515 passed, 0 failed, 1 ignored**; `python -m unittest tests.test_gen_1211_tables` — **30/30 OK**. Живое окно после этого догона не переснималось: последние изменения затронули 774 serverbound и worldgen, а 26.3-окно прогона 19 снято до них. Этап 9 по-прежнему открыт.
+
+## Прогон qa 20 (свежий парный кадр 1.21.11 и физика в живом окне)
+
+- **Слияния:** `master`, `lane-net`, `lane-qa`, `lane-codex` — `Already up to date`, конфликтов нет; HEAD `03478b7`. Автор локальных коммитов `Rayan-XOO <Rayan-XOO@users.noreply.github.com>`, пушей нет. Изменения после сборки окна 19:44 — только тестовые правки и server-side/worldgen (native 774 serverbound, random_patch), так что существующий `target/debug/horizon-client.exe` пригоден для внешнего ванильного сервера.
+- **Фокус-проверки:** `python -m unittest tests.test_gen_1211_tables` — **30/30 OK**. Повтор `cargo test -p horizon-protocol --lib -j 1` и `cargo test -p horizon-core --lib -j 1` был запущен, но вывод инструмента обрезался до итогов; отдельно попытка `horizon-client-lib` с `CARGO_PROFILE_TEST_DEBUG=0` ушла в тяжёлую пересборку и остановлена по timeout. Новую зелёность этих наборов не заявляю: зелёные результаты прогона 19 (protocol 514, core 165) остаются последними подтверждёнными. Чужие сборки codex/net не трогались.
+- **Стенд (свой scratch, не `--offscreen`):** `C:\Users\Rayan\AppData\Local\Temp\opencode\qa-run20`, ванильный сервер Java 21 1.21.11 на `25568` и RCON `25578`, отдельные `HORIZON_HOME`, launcher/XDG и `--game-dir`. В сервер зашли `QAWin` (Horizon, debug binary этой ветки, ресурсы 1.21.11: 29671 состояние/1505 предметов/65 биомов) и `QAVanilla` (настоящий `1.21.11.jar` из `.local/vanilla-client-1.21.11-qh`). `status`: `screen:playing`, 213 чанков, `pending_chunks:0`, `server.players=[QAWin,QAVanilla]`, в `objects` видны `minecraft:chest_minecart` — entity tracker 774 работает.
+- **Этап 9 п.6, новые числа в окне:** прыжок с интервалом опроса 80 мс дал пик **+1.177** над полом (ожидаемые ванильные +1.252; пик между опросами пойман неточно); лёд — проскок после отпускания **+0.791** по X; паутина — медленный спуск **159.606 -> 159.406**; слизь — отскоки с затуханием **163.623, 162.730, 162.086, 161.673**; подкрадывание у края — x **13.449**, y **159.995** (сцена края требует отдельной настройки, как ванильный ориентир не заявляю); лодка `minecraft:oak_boat` видна в `status.objects` с id 503 и смонтирована правой кнопкой мыши: `riding:503`. `horizon-ctl entities` не показывает транспорт, а `interact-entity 503` отвечает `no entity 503` — ограничение ctl-интерфейса, не потеря сущности. Сырые числа: `.local/qa-run20-physics.log`.
+- **Парные кадры:** сняты 1280x720 окна обоих клиентов PrintWindow по PID (`.local/qa-capture.ps1`), склеены с подписями: `C:\Users\Rayan\AppData\Local\Temp\opencode\qa-run20\pair-sky-composite.png` (общая арена, оба игрока, sky/noon) и `pair-boat2-composite.png` (момент в лодке); одиночные кадры Horizon `horizon-sky.png`, `horizon-boat.png`, `horizon-f5.png` и оба исходных PNG рядом. Картинки в этой сессии не отображаются, поэтому сверка сделана по статусу, РCON-числам и гистограммам PNG, а не «глазами».
+- **Процессы закрыты:** свои cmd-оболочки 23916/21680/27992 и все дети `taskkill /T /F`; `25568` и `25578` больше не слушаются (connect_ex=10061). Чужие java/horizon-client/Cargo не трогались. Этап 9 остаётся открытым: прогон дал свежий парный кадр и часть физики, но не все одиннадцать физических сценариев и не полную визуальную сверку всех пунктов.
+## Прогон qa 21 (фокус-регрессия после слияний и починка проверок Windows)
+
+- **Слияния в начале прогона:** `git merge --no-edit master` принёс `0caf6ae`; `lane-net` уже предок; `lane-codex` слился конфликтом только в плане — обе записи (qa 20 и codex) сохранены, конфликтов в коде нет, коммит `d08b502`. Прочитаны план и `git log --oneline -15`. Автор локальных коммитов `Rayan-XOO <Rayan-XOO@users.noreply.github.com>`, пушей нет.
+- **Фокус-регрессия 26.3 на слитом дереве с очищенным `HORIZON_GAME_VERSION`:** `cargo test -p horizon-protocol --lib --offline -j 1` — **515 passed, 0 failed, 1 ignored**; `cargo test -p horizon-core --lib --offline -j 1` — **165 passed, 0 failed, 4 ignored**; `cargo test -p horizon-world --test random_patch_1211 --offline -j 1` — **1 passed**; `python -m unittest tests.test_gen_1211_tables` — **30/30 OK**. Логи `.local/qa-run21-protocol.log`, `.local/qa-run21-core.log`, `.local/qa-run21-random-patch.log`.
+- **Ревью чужих фиксов:** просмотрен native serverbound reader `c4e1084` (774 ACK расширяется в общую структуру, action mapping, swing/attack/interact) и сопутствующие тесты; дублировать исправление не стал. Нативный 1.21.11 ID и общий читатель 26.3 в этой версии сосуществуют без правки моей зоной.
+- **Починка сломанных проверок на Windows:** `shutil.which("bash")` на этой машине возвращает заглушку `WindowsApps\bash.EXE`, которая не видит host-пути; старая проверка отсекала только `System32`. В `test_git_slim`, `test_optional_release_assets`, `test_pr_ready` уточнено условие skip, в `test_server_panels` синтаксис `start.sh` теперь проверяется всегда, а `install.sh` — только при настоящем POSIX bash. Четыре модуля: **50 tests OK (8 skipped)** с GNU toolchain; с дефолтным MSVC один тест `test_pr_ready` красный только из-за отсутствующего `link.exe` — окружение, не код.
+- **Публичное дерево:** `python tools/check_public_tree.py` падал на оригинальных Android-исходниках `packaging/android/java/dev/horizonlab/horizon/*.java` и `packaging/android/tests/MsaRaceTest.java` (не Mojang, tracked с базового коммита). Добавлено узкое разрешение этих двух путей и негативный тест на `packaging/android/java/net/minecraft/Client.java`. `check_public_tree.py` и `--range HEAD~5..HEAD` зелёные, `tests.test_lab` — **22/22 OK**. Никаких jar/asset/`.local/`/`1.21.11/` в коммит не попало.
+- **Тяжёлые сборки и окна:** по координации codex держит активный release `release-coordinator-run8-final.log` (один Cargo/LLVM), поэтому client/release/clippy-workspace в этом прогоне не запускались. Бинар `target/debug/horizon-client.exe` от 19:44 старше `c4e1084`, поэтому новые живые окна и парные кадры с ним не заявляются. Этап 9 остаётся открытым: требуются свежая сборка после слияний и визуальная сверка всех исходных шести пунктов. Серверы/клиенты в этом прогоне не поднимались, чужие процессы не трогались.
 
 ## Прогресс lane-codex — продолжение координационного прогона 8
 

@@ -2,6 +2,7 @@
 template, name only things the server has: its HORIZON_* variables, its start script, its ready line and the `port`
 key of server.toml."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,6 +11,10 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+BASH = shutil.which("bash")
+POSIX_BASH = BASH is not None and not (
+    os.name == "nt" and os.path.dirname(os.path.normcase(BASH)).endswith(
+        (os.path.normcase(r"\system32"), os.path.normcase(r"\windowsapps"))))
 SERVER = ROOT / "packaging/server"
 EGG = SERVER / "pterodactyl-egg.json"
 START = SERVER / "panel-start.sh"
@@ -95,13 +100,15 @@ class EggTests(unittest.TestCase):
         shell = shutil.which("sh")
         if not shell:
             self.skipTest("no sh")
-        install = self.egg["scripts"]["installation"]["script"]
         with tempfile.TemporaryDirectory() as tmp:
-            for name, text in (("install.sh", install), ("start.sh", START.read_text())):
-                path = Path(tmp) / name
-                path.write_text(text)
-                interpreter = shutil.which("bash") if name == "install.sh" else shell
-                result = subprocess.run([interpreter, "-n", str(path)], capture_output=True, text=True)
+            path = Path(tmp) / "start.sh"
+            path.write_text(START.read_text())
+            result = subprocess.run([shell, "-n", str(path)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if POSIX_BASH:
+                path = Path(tmp) / "install.sh"
+                path.write_text(self.egg["scripts"]["installation"]["script"])
+                result = subprocess.run([BASH, "-n", str(path)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
 

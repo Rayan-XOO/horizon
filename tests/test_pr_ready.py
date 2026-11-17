@@ -23,7 +23,8 @@ CLIPPY = pr_ready.CI_CLIPPY + " && " + pr_ready.CI_CLIPPY_SERVER
 # (#5383), which has none of the host's paths. Git Bash on PATH runs the launcher's snippets as on Linux.
 BASH = shutil.which("bash")
 POSIX_BASH = BASH is not None and not (
-    os.name == "nt" and os.path.dirname(os.path.normcase(BASH)).endswith(os.path.normcase(r"\system32")))
+    os.name == "nt" and os.path.dirname(os.path.normcase(BASH)).endswith(
+        (os.path.normcase(r"\system32"), os.path.normcase(r"\windowsapps"))))
 
 
 def args(host="local", quick=False, harnesses=False):
