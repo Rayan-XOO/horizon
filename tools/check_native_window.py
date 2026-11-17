@@ -136,7 +136,7 @@ def tnt(control, run, side):
     control("command fill -16 116 -16 16 140 16 minecraft:air", timeout=10)
     wait_loaded(control, lambda p: True, 35)
     baseline = control("bench 5 raw", timeout=15)
-    control("profile start --seconds 30 --threads all --wall --timeline --gpu=detail", timeout=10)
+    control("profile start --seconds 60 --threads all --wall --timeline --gpu=detail", timeout=10)
     control(f"command fill 0 116 0 {side-1} {115+side} {side-1} minecraft:tnt", timeout=10)
     control("wait 1", timeout=10)
     placed = control("block 4 116 4", timeout=8)
@@ -144,13 +144,15 @@ def tnt(control, run, side):
     control("command setblock 0 115 0 minecraft:redstone_block", timeout=8)
     control("wait 1", timeout=10)
     stress = control("bench 15 raw", timeout=40)
-    capture = control("profile stop", timeout=15)
+    # Keep the measurements even if saving the capture or checking the scene fails.
+    result = {"count": side ** 3, "baseline": baseline, "stress": stress}
+    measurements = run / "tnt.json"
+    measurements.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    result["capture"] = control("profile stop", timeout=30)
+    measurements.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     cleared = control("block 4 116 4", timeout=8)
     assert "minecraft:air" in json.dumps(cleared), "TNT did not explode: " + str(cleared)
     screenshot(control, run, "after-explosion")
-    # Retain a failed measurement too: it is needed to diagnose a regression.
-    result = {"count": side ** 3, "baseline": baseline, "stress": stress, "capture": capture}
-    (run / "tnt.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     assert stress["frame_ms"], "no frames measured"
     assert max(stress["frame_ms"]) < 250, f"TNT stalled a frame: {max(stress['frame_ms']):.1f} ms"
     assert max(stress.get("gpu_ms") or [0]) < 250, "TNT stalled the GPU"
