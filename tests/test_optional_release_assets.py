@@ -19,7 +19,8 @@ OPTIONAL = ("horizon-windows-arm64.zip", "horizon-linux-musl-x86_64.tar.gz")
 # there is WSL's, which gets none of the steps' env and none of the host's paths.
 BASH = shutil.which("bash")
 POSIX_BASH = BASH is not None and not (
-    os.name == "nt" and os.path.dirname(os.path.normcase(BASH)).endswith(os.path.normcase(r"\system32")))
+    os.name == "nt" and os.path.dirname(os.path.normcase(BASH)).endswith(
+        (os.path.normcase(r"\system32"), os.path.normcase(r"\windowsapps"))))
 
 
 def run_step(containing):

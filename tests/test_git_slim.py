@@ -31,7 +31,8 @@ ENV = {
 # WSL's (#5383), which can't see the host's paths.
 BASH = shutil.which("bash")
 POSIX_BASH = BASH is not None and not (
-    os.name == "nt" and os.path.dirname(os.path.normcase(BASH)).endswith(os.path.normcase(r"\system32")))
+    os.name == "nt" and os.path.dirname(os.path.normcase(BASH)).endswith(
+        (os.path.normcase(r"\system32"), os.path.normcase(r"\windowsapps"))))
 
 
 def git(repo, *args, check=True):
