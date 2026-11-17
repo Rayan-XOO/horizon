@@ -1257,7 +1257,7 @@ fn read_stack(r: &mut Reader, delimited: bool) -> Result<Option<Stack>> {
     if v1_21_4::reading() {
         return v1_21_4::read_stack(r);
     }
-    let count = r.varint()?;
+    let count = checked_count(r.varint()?)?;
     if count <= 0 {
         return Ok(None);
     }
@@ -1306,6 +1306,23 @@ fn read_stack(r: &mut Reader, delimited: bool) -> Result<Option<Stack>> {
         // Adapter bytes may still contain older ids; rebuild from normalized values.
         wire: WirePatch(wire.filter(|_| ids::active().is_none())),
     }))
+}
+
+/// `ItemStack.MAX_STACK_SIZE`: a server reads a click's stacks through
+/// `getItem` at most this many, whatever its component says.
+pub const MAX_STACK_SIZE: i32 = 65536;
+
+/// `ContainerClick`'s item count as vanilla's `getItem` reads it: a count
+/// above [`MAX_STACK_SIZE`] refuses the packet the way `FriendlyByteBuf`
+/// throws in `ItemStack.STREAM_CODEC` (`Extra data: isFormat` in the server's
+/// log). Clientbound stacks stay at the larger list guard `read_stack` uses.
+fn checked_count(count: i32) -> Result<i32> {
+    if count > MAX_STACK_SIZE {
+        return Err(crate::Error::new(format!(
+            "an item count of {count} is more than {MAX_STACK_SIZE}"
+        )));
+    }
+    Ok(count)
 }
 
 /// ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC (`SetCreativeModeSlot`): as [`Slot`],
@@ -1418,7 +1435,7 @@ impl Codec<Option<Hashed>> for HashedSlot {
             return Ok(None);
         }
         let item = r.varint()?;
-        let count = r.varint()?;
+        let count = checked_count(r.varint()?)?;
         let n = r.count(256)?;
         let added = (0..n)
             .map(|_| Ok((r.varint()?, r.i32()?)))
@@ -1511,6 +1528,30 @@ mod tests {
         // A refused stack leaves nothing counted behind on its thread.
         assert!(Slot::read(&mut Reader::new(&nested_bundles(MAX_NESTING as usize + 1))).is_err());
         assert!(Slot::read(&mut Reader::new(&bytes)).unwrap().is_some());
+    }
+
+    /// Vanilla's ContainerClick reads a carried stack through `ItemStack.getItem`,
+    /// which refuses a count above `MAX_STACK_SIZE` for the packet as a whole.
+    #[test]
+    fn a_click_refuses_a_carried_stack_of_more_than_the_cutoff() {
+        // An older HashedSlot: present, item, count, no components.
+        let mut w = Writer::new();
+        w.bool(true);
+        w.varint(1);
+        w.varint(MAX_STACK_SIZE + 1);
+        w.varint(0);
+        w.varint(0);
+        assert!(HashedSlot::read(&mut Reader::new(&w.data)).is_err());
+        // A read under an older server's tables has no cutoff: its own `getItem` has none,
+        // so a 70000 count is a stack still (the adapter's path).
+        let older = crate::adapter::ServerVersion::V1_21_4.ids().unwrap();
+        let _adapter = crate::adapter::ids::renumbering(older, crate::adapter::ids::Way::Up);
+        let mut plain = Writer::new();
+        plain.varint(70_000);
+        plain.varint(1);
+        plain.varint(0);
+        plain.varint(0);
+        assert!(Slot::read(&mut Reader::new(&plain.data)).is_ok());
     }
 
     #[test]

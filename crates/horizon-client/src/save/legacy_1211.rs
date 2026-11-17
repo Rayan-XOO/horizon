@@ -201,6 +201,29 @@ mod tests {
         let data = saved.get("Data").unwrap();
         let expected_version = if legacy_profile() { 4671 } else { 5023 };
         assert_eq!(data.get("DataVersion"), Some(&Tag::Int(expected_version)));
+        let board = Tag::compound([("display", string("roundtrip"))]);
+        write_saved_data(&dir, "scoreboard", board.clone()).unwrap();
+        let board_file = dir.join(if legacy_profile() {
+            "data/scoreboard.dat"
+        } else {
+            "data/minecraft/scoreboard.dat"
+        });
+        let saved_board = read_dat(&board_file).unwrap();
+        assert_eq!(saved_board.get("data"), Some(&board));
+        assert_eq!(
+            saved_board.get("DataVersion"),
+            Some(&Tag::Int(expected_version))
+        );
+        let updated = Tag::compound([("display", string("updated externally"))]);
+        write_dat(
+            &board_file,
+            Tag::compound([
+                ("DataVersion", Tag::Int(expected_version)),
+                ("data", updated.clone()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(read_saved_data(&dir, "scoreboard"), Some(updated));
         if legacy_profile() {
             assert!(data.get("WorldGenSettings").is_some());
             assert_eq!(data.get("Difficulty"), Some(&Tag::Byte(3)));

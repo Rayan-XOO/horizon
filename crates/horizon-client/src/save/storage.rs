@@ -23,14 +23,17 @@ pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
         .unwrap_or(("minecraft", dimension));
     world.join("dimensions").join(namespace).join(path)
 }
-/// `SavedDataStorage`: `{data: ..., DataVersion}` under `data/minecraft/`.
-pub(super) fn saved_data_path(world: &Path, name: &str) -> PathBuf {
-    world
-        .join("data")
-        .join("minecraft")
-        .join(format!("{name}.dat"))
+/// `SavedDataStorage`: namespaced in 26.3, directly under `data/` in 1.21.11.
+pub fn saved_data_path(world: &Path, name: &str) -> PathBuf {
+    let data = world.join("data");
+    let data = if legacy_profile() {
+        data
+    } else {
+        data.join("minecraft")
+    };
+    data.join(format!("{name}.dat"))
 }
-pub(super) fn read_saved_data(world: &Path, name: &str) -> Option<Tag> {
+pub fn read_saved_data(world: &Path, name: &str) -> Option<Tag> {
     read_dat(&saved_data_path(world, name))?
         .get("data")
         .cloned()
@@ -56,7 +59,7 @@ pub fn world_gen_settings(world: &Path) -> Option<Tag> {
             .cloned()
     })
 }
-pub(super) fn write_saved_data(world: &Path, name: &str, data: Tag) -> Result<()> {
+pub fn write_saved_data(world: &Path, name: &str, data: Tag) -> Result<()> {
     if legacy_profile() && name == "world_gen_settings" {
         let mut root = read_dat(&world.join("level.dat"))
             .unwrap_or_else(|| Tag::compound([("Data", Tag::Compound(Compound::new()))]));

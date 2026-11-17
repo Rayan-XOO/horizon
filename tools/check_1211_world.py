@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an overworld chunk with the real 1.21.11 storage decoder, without a server socket.
+"""Check level.dat and an overworld chunk with real 1.21.11 storage decoders, without a socket.
 
 Pass --classpath-file pointing at the locally extracted vanilla server's classpath.
 The world is only read. Vanilla re-encodes a copy in a temporary directory; every
@@ -19,6 +19,7 @@ from world_compare import container, parse_nbt
 
 ROOT = Path(__file__).resolve().parents[1]
 ORACLE = "dev.horizonlab.parity.Vanilla1211ChunkStorageOracle"
+LEVEL_ORACLE = "dev.horizonlab.parity.Vanilla1211LevelStorageOracle"
 
 
 def main():
@@ -54,13 +55,28 @@ def main():
             folder.mkdir()
             env[key] = str(folder)
         env.update(HORIZON_NO_AUDIO="1", HORIZON_LAUNCHER_NO_SELF_UPDATE="1")
-        source = ROOT / "mods/horizon/src/test/java" / (ORACLE.replace(".", "/") + ".java")
-        subprocess.run([args.javac, "-cp", classpath, "-d", str(run), str(source)],
+        sources = [ROOT / "mods/horizon/src/test/java" / (name.replace(".", "/") + ".java")
+                   for name in (ORACLE, LEVEL_ORACLE)]
+        subprocess.run([args.javac, "-J-Xmx64M", "-J-XX:+UseSerialGC",
+                        "-J-XX:ActiveProcessorCount=2", "-cp", classpath,
+                        "-d", str(run), *map(str, sources)],
                        cwd=run, env=env, check=True, timeout=60)
+        level = gzip.decompress((args.world / "level.dat").read_bytes())
+        root = parse_nbt(level)
+        assert root["Data"]["DataVersion"] == 4671, "expected a 1.21.11 level.dat"
+        # Keep the original NBT types when handing the level to vanilla.
+        (run / "level.nbt").write_bytes(level)
+        java = [args.java, "-Xmx256M", "-Xss256k", "-XX:+UseSerialGC",
+                "-XX:ActiveProcessorCount=2", "-XX:ReservedCodeCacheSize=32M",
+                "-XX:CompressedClassSpaceSize=32M", "-cp", str(run) + os.pathsep + classpath]
+        checked = subprocess.run([*java, LEVEL_ORACLE, str(run / "level.nbt")],
+                                 cwd=run, env=env, capture_output=True, text=True, timeout=90)
+        assert checked.returncode == 0, checked.stdout + checked.stderr
+        assert "LEVEL_OK" in checked.stdout, checked.stdout + checked.stderr
+        print(checked.stdout.strip())
         (run / "input.nbt").write_bytes(raw)
         result = subprocess.run(
-            [args.java, "-Xmx384M", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=2",
-             "-cp", str(run) + os.pathsep + classpath, ORACLE,
+            [*java, ORACLE,
              str(run / "input.nbt"), str(run / "output.nbt")],
             cwd=run, env=env, capture_output=True, text=True, timeout=90,
         )
