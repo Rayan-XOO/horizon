@@ -702,6 +702,12 @@ fn is_container_click_button(button: i32) -> bool {
     button == 0 || button == 1
 }
 
+/// An oversized carried stack allows quick moves only.
+pub(super) fn accepts_click(carried: Option<&ItemStack>, mode: i32) -> bool {
+    mode == input::QUICK_MOVE
+        || carried.is_none_or(|stack| stack.count <= horizon_protocol::item::MAX_STACK_SIZE as u32)
+}
+
 /// Apply one click; returns the stacks thrown out and the slots changed.
 pub fn click(
     view: &mut View,
@@ -711,6 +717,9 @@ pub fn click(
     mode: i32,
     rules: &dyn Rules,
 ) -> (Vec<ItemStack>, Vec<usize>) {
+    if !accepts_click(view.guest.carried.as_ref(), mode) {
+        return (Vec::new(), Vec::new());
+    }
     let mut drops = Vec::new();
     let before: Vec<Option<ItemStack>> = (0..view.len()).map(|i| view.get(i)).collect();
     if mode == input::QUICK_CRAFT {
