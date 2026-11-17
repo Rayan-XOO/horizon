@@ -2358,6 +2358,79 @@ esources loaded in 2.2s; 29671
 26.3 зелёная.
 
 
+
+- Прогон 17 (слияния + этап 9 п.1-3 + проверка студии и окна). Слияния в начале
+  прогона: lane-codex `8155610` и lane-qa `a5cd0f4` уже предки; lane-net `4d26852`
+  влит (`b30776a`). Конфликт только в этом плане: lane-net принёс свою полную
+  копию, master уже содержал надмножество (все разделы main+qa+codex и записи net
+  прогона 16) - разрешено в пользу master, записи net уже были в нём, файл один,
+  UTF-8, LF.
+- В рабочем дереве лежал `tools/lab.py` целиком пересохранённый с CRLF
+(689/686 строк, ни одного логического изменения) и неотслеживаемый
+  `tools/remap_1211.py` (локальный ремап jar 1.21.11, в .local). Первый откачен
+  (`git checkout`), второй закоммичен отдельно (`2195572`): это dev-инструмент
+  для `horizon-prepare`, ничего из Mojang он не содержит.
+- **Сборка этой копии.** Прошлый `target/debug/horizon-client.exe` (17.11 07:05)
+  писал `resources do not match the selected profile's data version`: заголовок
+  `horizon-resources.json` 1.21.11 (`data_version` 4671) переписали скриптом
+  после сборки бинаря, а проверка версии попала в старый exe уже изменённой.
+  Пересобрал `cargo build -p horizon-client --bin horizon-client --offline -j 1`
+  (`CARGO_PROFILE_DEV_DEBUG=0`, `RUST_MIN_STACK=64M`, `CARGO_INCREMENTAL=0`) -
+  `Finished` за 3м59с; новый exe грузит ресурсы 1.21.11
+  (`resources loaded in 1.5-2.0s; 29671 block states, 1505 items, 65 biomes`)
+  без ошибок. Заодно проверено, что реестр и таблицы читаются под профилем
+  (`cargo check -p horizon-client-render --lib` зелёный, probe `load_registry_with_flags`
+  29671 состояний).
+- **Окно 1.21.11 вживую.** Сервер 1.21.11 (Java 21, offline, creative, копия
+  `.local/vanilla-1.21.11` в `%TEMP%\opencode\main-srv17`, `-XX:TieredStopAtLevel=1`,
+  `-Xmx768M`, путь classpath переписан на копию скриптом) на **25617**; клиент
+  `target/debug/horizon-client.exe` с `HORIZON_GAME_VERSION=1.21.11`,
+  `--resources .local/horizon-client/1.21.11`, `--control-socket`:
+  `Joining 127.0.0.1:25617 as a 1.21.11 server`, сервер `MainWin joined the game`,
+  `state` - `screen: playing`, overworld, тики идут, `pointer_grabbed: true`.
+  Ни `adapt()`, ни папки 26.3 в прогоне нет.
+- **П.1 (скины) и п.2 (рука/предмет от первого лица) - проверены в кадре.**
+  `/gamemode survival`, `/clear`, `/give oak_planks`, день `/time set 6000`,
+  `horizon-ctl screenshot` 1280x720: в правом нижнем углу рука из скина
+  (кожа `c29d62`/`b8945f`, рукав `67502c`/`7e6237` - текстура
+  `entity/player/wide/steve` 1.21.11), доски рисуются; в логе нет
+  `missing texture`/`not loaded`. Код общий для профиля, версии не требует.
+  Парную разметку с ванильным клиентом по-прежнему ведёт qa (этап 9 п.6):
+  у меня нет входа с изображениями, сверял по пикселям кадра.
+- **П.3 (трещины/частицы/звуки ломания и установки) - ресурсы на месте.**
+  `textures/block/destroy_stage_0..9` (10 шт., набора `destroy_oit_stage_*` нет),
+  `sounds.json` (индекс 29, из прогона 14) и звуки `block/step/item` в
+  `.local/horizon-client/1.21.11/assets`; `textures/colormap/{grass,foliage,
+  dry_foliage}.png` на месте. Строки `no sounds` в логе нет (только
+  `audio off: HORIZON_NO_AUDIO`). Трещины берут обычный набор, частицы и звуки
+  идут через `LevelEvent`/`TerrainParticle`; окно ломания в окне: не прогонялось
+  живьём из-за упора ниже.
+- **Упор (не мой код, стоит проверить net/qa):** в окне на реальном сервере
+  1.21.11 наведение (`looking_at`) всегда `none`, и все действия наведения
+  (`look-at block`, `break`, `place`) отвечают `no face of block ... is visible
+  from here` даже на соседнем полном кубе в 2 блоках: `horizon-ctl` (телепорт,
+  поворот, состояние) работает, а прицел - нет. `tp`/`turn`/`look-at block`
+  кажется меняют yaw/pitch только в своём контроллере, а не в игроке окна
+  (`state` держит yaw=-180, pitch=0/30 после команд). Поэтому вживую ломание
+  (трещины/частицы/звук) отсюда не снять: нужен разбор `agent.rs`/`aim` у того,
+  кто держит control; у main это не правка версии профиля.
+- **Студия: `--screenshot-after` не снимает кадр без подключения к миру.**
+  Титульный экран: `--screenshot-after 12 --timeout-seconds 60` дожил до таймаута
+  (в логе `first frame`, `worldgen data loaded`, `screenshots`-папки нет).
+  С подключением работает (`screenshot after 25 s`). Мелочь, на этап не влияет.
+- Свои процессы закрыты по PID (`taskkill /T /F`: сервер 9904/10272, клиенты
+  13156/16604/15232/15388/17444/14924); чужие java (16944, 992, 10900 - qa)
+  и чужие `horizon-client` (QA 14592/16840, codex 5084/4012) не тронуты.
+  Порт 25617 свободен.
+- Проверки кода: `cargo check -p horizon-client-render --lib` - `Finished`
+  41.7с; `cargo check -p horizon-client --lib` (через сборку выше) - зелёный,
+  только три прежних предупреждения `touch.rs`/`soft_key_name`.
+- Замечание по `.local/tools`: чужой `tools/remap_1211.py` и раскладка
+  `.local/1.21.11-remap` (client.jar с настоящими именами, `server-game.jar`,
+  `1.21.11.json`, сгенерированный `install.py`) уже лежат в общем `.local` -
+  это путь из «общего разблокирующего» пункта плана (официальные mappings).
+  Ничего из этого в git не попало.
+
 ## Прогон qa 14 (этап 9 пункт 6 - физика и снимки)
 
 
