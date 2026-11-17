@@ -1025,6 +1025,34 @@ esources loaded in 2.2s; 29671
   трогались. «ВСЁ ГОТОВО» не пишу: п.6 (пиксельная сверка с настоящим
   ванильным клиентом) за qa.
 
+- Прогон 27 (контрольная точка: слияние починки тестовой сборки qa и зелёные
+  тесты зоны п.1-3). Слияния в начале: `lane-net`, `lane-qa` и `lane-codex`
+  указывали на один коммит `03478b7`; чтобы не потерять запись прогона 26,
+  первое слияние сделано `git merge --no-edit --no-ff lane-net`, остальные два
+  — `Already up to date`. Конфликтов в коде нет; в плане сохранены и мой
+  прогон 26, и разделы qa/net/codex. Head `1955e22`.
+- По координации run8 тяжёлую client/release-сборку не поднимал: в codex идёт
+  release `release-coordinator-run8-final.log`, параллельно чужие cargo-сборки.
+  `RUST_MIN_STACK=67108864 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+  cargo check -p horizon-client --lib -j 1` — зелёный (EXIT=0), те же 3
+  предупреждения dead_code в чужом `game/touch.rs`.
+- После правки qa (`36372e2`) снят упор прогона 23: тесты `horizon-client-lib`
+  компилируются. Сборка test-бинаря со всеми features уперлась в память машины
+  (`STATUS_STACK_BUFFER_OVERRUN`, нет pagefile); обход — `--no-default-features`
+  (зона скинов/руки от него не зависит), `CARGO_PROFILE_TEST_DEBUG=0`, `-j 1`.
+  Результаты на слитом дереве: `horizon-client-lib --lib first_person` —
+  **20 passed, 0 failed**; `skin` — **12 passed** (включая
+  `mobs::skin_layers::tests` и outer-layer-тесты); `horizon-client --lib
+  perspective` — **15 passed, 1 ignored**; `item_use` — **12 passed,
+  5 ignored** (нужны подготовленные ресурсы); `horizon-client-render --lib
+  skins` — **28 passed**. То есть п.1-2 закрыты не только живым окном
+  прогонов 18/24/26, но и всей совокупностью юнит-тестов на текущем дереве.
+- Живое окно в этом прогоне не поднимал: код зоны с прогона 22/26 не менялся,
+  доказательства F5/вторых слоёв/Alex/swing/bob и п.3 остаются в прогонах
+  18/20/21/22/26. Свои процессы не запускал, порты 25568/25569 и чужие java
+  не трогал. «ВСЁ ГОТОВО» не пишу: п.6 (пиксельная сверка с настоящим
+  ванильным клиентом) за qa.
+
 ## Прогресс net
 
 
