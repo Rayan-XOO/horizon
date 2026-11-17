@@ -700,7 +700,43 @@ esources loaded in 2.2s; 29671
   `missing texture`; пиксельную сверку лиц/рук с ванильным клиентом вживую
   ведёт qa (этап 9 п.6), у меня нет входа с изображениями. П.3 закрыт полностью.
 
+- Прогон 18 (этап 9 п.1-3, после слияний `lane-net`/`lane-codex`). Найдена
+  первопричина отсутствия third-person скина: в
+  `.local/horizon-client/1.21.11/entity-models.json` был `{}`, из-за чего
+  `player_type()` и `player_arms()` не находили `minecraft:player#main` /
+  `player_slim#main`, а `player_model` оставался `false`. Добавлен локальный
+  инструмент `tools/export_1211_entity_models.py`: компилирует
+  `VanillaEntityModelExporter.java` против remapped 1.21.11 `client.jar` из
+  `tools/remap_1211.py`, проверяет ключи игрока и пишет JSON только в
+  `.local/horizon-client/1.21.11/entity-models.json`. Исправлена ошибка
+  первого варианта: `-proc:none` уходил `java` вместо `javac`. Сгенерировано
+  431 model layer, 2 878 695 bytes; player- и cape-модели совпадают с 26.3.
+  В git инструмент попадает, сгенерированный JSON и jar - нет.
+- Сборка после сливов: `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+  cargo check -p horizon-client --lib -j 1` - `Finished` за 2m22s, 3 warning
+  `dead_code`, ошибок нет. Полный exe не пересобирался: правки только в Python
+  tool и локальном ресурсе, бинар от 17.11 15:35 уже содержит код этапа 9 п.1-3.
+- Окно: сервер 1.21.11 скопирован из `main-srv18` в `%TEMP%\opencode\main-srv19`
+  и поднят на **25566** через `Invoke-CimMethod` (`--port 25566 --nogui`);
+  клиент поднят тем же способом с отдельными `HORIZON_HOME`, `XDG_*`,
+  `HORIZON_NO_AUDIO=1`, `HORIZON_GAME_VERSION=1.21.11`, `--game-dir
+  %TEMP%\opencode\main-game19`, `--screenshot-after 25`. В игровом каталоге -
+  тестовый slim-скин 64x64 (magenta тело, cyan руки). В `status` теперь
+  `player_model:true` (было `false`); `own_body:true` после F5. Пиксельная
+  проверка: magenta-тело bbox (451,190)-(830,496); cyan-руки slim 24 991 px
+  против classic 34 935 px (~0.72), то есть Alex-руки тоньше. В first person
+  с пустой рукой cyan bbox покоя (984,493)-(1175,719), после swing
+  (636,611)-(736,653), `swings=2` - анимация руки видна.
+- П.3 на свежем бинаре: `break 5 -61 0` снял dirt за 1 tick, счётчик
+  `block.grass.break` 7→15; `place 5 -61 1` поставил oak_planks против
+  stone-соседа, блок подтверждён. Чужие PID (в том числе QA-сервер 22888 на
+  25568) не трогались; свои старые PID 20436/2812 и неудачно поднятый клиент
+  с `$HOME` убиты сразу, следов записи в реальный home нет.
+- П.1-2 и п.3 этапа 9 закрыты по живому окну 1.21.11 с настоящими entity
+  models; пиксельную сверку с ванильным клиентом (п.6) ведёт qa.
+
 ## Прогресс net
+
 
 
 - Прогон 19 (слияния + проверка этапа 9 п.3/4/5 В ОКНЕ на слитом дереве). Слияния
