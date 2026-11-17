@@ -2346,6 +2346,86 @@ esources loaded in 2.2s; 29671
 26.3 зелёная.
 
 
+
+- Прогон 17 (слияния + этап 9 п.1-3 + проверка студии и окна). Слияния в начале
+  прогона: lane-codex `8155610` и lane-qa `a5cd0f4` уже предки; lane-net `4d26852`
+  влит (`b30776a`). Конфликт только в этом плане: lane-net принёс свою полную
+  копию, master уже содержал надмножество (все разделы main+qa+codex и записи net
+  прогона 16) - разрешено в пользу master, записи net уже были в нём, файл один,
+  UTF-8, LF.
+- В рабочем дереве лежал `tools/lab.py` целиком пересохранённый с CRLF
+(689/686 строк, ни одного логического изменения) и неотслеживаемый
+  `tools/remap_1211.py` (локальный ремап jar 1.21.11, в .local). Первый откачен
+  (`git checkout`), второй закоммичен отдельно (`2195572`): это dev-инструмент
+  для `horizon-prepare`, ничего из Mojang он не содержит.
+- **Сборка этой копии.** Прошлый `target/debug/horizon-client.exe` (17.11 07:05)
+  писал `resources do not match the selected profile's data version`: заголовок
+  `horizon-resources.json` 1.21.11 (`data_version` 4671) переписали скриптом
+  после сборки бинаря, а проверка версии попала в старый exe уже изменённой.
+  Пересобрал `cargo build -p horizon-client --bin horizon-client --offline -j 1`
+  (`CARGO_PROFILE_DEV_DEBUG=0`, `RUST_MIN_STACK=64M`, `CARGO_INCREMENTAL=0`) -
+  `Finished` за 3м59с; новый exe грузит ресурсы 1.21.11
+  (`resources loaded in 1.5-2.0s; 29671 block states, 1505 items, 65 biomes`)
+  без ошибок. Заодно проверено, что реестр и таблицы читаются под профилем
+  (`cargo check -p horizon-client-render --lib` зелёный, probe `load_registry_with_flags`
+  29671 состояний).
+- **Окно 1.21.11 вживую.** Сервер 1.21.11 (Java 21, offline, creative, копия
+  `.local/vanilla-1.21.11` в `%TEMP%\opencode\main-srv17`, `-XX:TieredStopAtLevel=1`,
+  `-Xmx768M`, путь classpath переписан на копию скриптом) на **25617**; клиент
+  `target/debug/horizon-client.exe` с `HORIZON_GAME_VERSION=1.21.11`,
+  `--resources .local/horizon-client/1.21.11`, `--control-socket`:
+  `Joining 127.0.0.1:25617 as a 1.21.11 server`, сервер `MainWin joined the game`,
+  `state` - `screen: playing`, overworld, тики идут, `pointer_grabbed: true`.
+  Ни `adapt()`, ни папки 26.3 в прогоне нет.
+- **П.1 (скины) и п.2 (рука/предмет от первого лица) - проверены в кадре.**
+  `/gamemode survival`, `/clear`, `/give oak_planks`, день `/time set 6000`,
+  `horizon-ctl screenshot` 1280x720: в правом нижнем углу рука из скина
+  (кожа `c29d62`/`b8945f`, рукав `67502c`/`7e6237` - текстура
+  `entity/player/wide/steve` 1.21.11), доски рисуются; в логе нет
+  `missing texture`/`not loaded`. Код общий для профиля, версии не требует.
+  Парную разметку с ванильным клиентом по-прежнему ведёт qa (этап 9 п.6):
+  у меня нет входа с изображениями, сверял по пикселям кадра.
+- **П.3 (трещины/частицы/звуки ломания и установки) - ресурсы на месте.**
+  `textures/block/destroy_stage_0..9` (10 шт., набора `destroy_oit_stage_*` нет),
+  `sounds.json` (индекс 29, из прогона 14) и звуки `block/step/item` в
+  `.local/horizon-client/1.21.11/assets`; `textures/colormap/{grass,foliage,
+  dry_foliage}.png` на месте. Строки `no sounds` в логе нет (только
+  `audio off: HORIZON_NO_AUDIO`). Трещины берут обычный набор, частицы и звуки
+  идут через `LevelEvent`/`TerrainParticle`; окно ломания в окне: не прогонялось
+  живьём из-за упора ниже.
+- **Упор (не мой код, стоит проверить net/qa):** в окне на реальном сервере
+  1.21.11 наведение (`looking_at`) всегда `none`, и все действия наведения
+  (`look-at block`, `break`, `place`) отвечают `no face of block ... is visible
+  from here` даже на соседнем полном кубе в 2 блоках: `horizon-ctl` (телепорт,
+  поворот, состояние) работает, а прицел - нет. `tp`/`turn`/`look-at block`
+  кажется меняют yaw/pitch только в своём контроллере, а не в игроке окна
+  (`state` держит yaw=-180, pitch=0/30 после команд). Поэтому вживую ломание
+  (трещины/частицы/звук) отсюда не снять: нужен разбор `agent.rs`/`aim` у того,
+  кто держит control; у main это не правка версии профиля.
+- **Студия: `--screenshot-after` не снимает кадр без подключения к миру.**
+  Титульный экран: `--screenshot-after 12 --timeout-seconds 60` дожил до таймаута
+  (в логе `first frame`, `worldgen data loaded`, `screenshots`-папки нет).
+  С подключением работает (`screenshot after 25 s`). Мелочь, на этап не влияет.
+- Свои процессы закрыты по PID (`taskkill /T /F`: сервер 9904/10272, клиенты
+  13156/16604/15232/15388/17444/14924); чужие java (16944, 992, 10900 - qa)
+  и чужие `horizon-client` (QA 14592/16840, codex 5084/4012) не тронуты.
+  Порт 25617 свободен.
+- Проверки кода: `cargo check -p horizon-client-render --lib` - `Finished`
+  41.7с; `cargo check -p horizon-client --lib` (через сборку выше) - зелёный,
+  только три прежних предупреждения `touch.rs`/`soft_key_name`.
+- Замечание по `.local/tools`: чужой `tools/remap_1211.py` и раскладка
+  `.local/1.21.11-remap` (client.jar с настоящими именами, `server-game.jar`,
+  `1.21.11.json`, сгенерированный `install.py`) уже лежат в общем `.local` -
+  это путь из «общего разблокирующего» пункта плана (официальные mappings).
+  Ничего из этого в git не попало.
+- Дополнение прогона 17 (регрессия 26.3 на слитом дереве, тесты):
+  `cargo test -p horizon-core --lib` - 165 passed, 4 ignored;
+  `cargo test -p horizon-protocol --lib` - 506 passed, 1 ignored;
+  `cargo test -p horizon-world --lib -- --test-threads=2` - 513 passed,
+  3 ignored (135с); `cargo check -p horizon-client-render -p horizon-protocol
+  --lib` - `Finished` 34с. Все с очищенным `HORIZON_GAME_VERSION` (ловушка
+  qa 14 про переменную в шелле). Сборка и окно 1.21.11 проверены выше.
+
 ## Прогон qa 14 (этап 9 пункт 6 - физика и снимки)
 
 
@@ -2870,6 +2950,11 @@ esources loaded in 2.2s; 29671
 - Тот же integrated-процесс уже записал level.dat с DataVersion 4671, Version.Name=1.21.11 и WorldGenSettings. Настоящие декодеры vanilla 1.21.11 приняли этот level.dat и перекодировали чанк без изменения 98304 блоков, 1536 биомных ячеек и heightmaps (`.local/world-integrated-codec-run6.log`). Это чтение дискового формата, не полная генерационная parity. Python-тесты генератора: 23 passed. Свежий release с CARGO_BUILD_JOBS=6, -j1, последовательным LLVM и opt-level=3 продолжается; пользовательский bat пока не переключён на непроверенный бинарник.
 - Обмен сохранениями повторён с настоящим Java 21 сервером vanilla 1.21.11, реальный bind только 25569, без Java-agent и без пропуска сети: `.local/interop-8a6obcp7`. Vanilla загрузила мир Horizon, подтвердила oak_log[axis=x] и сохранённый TNT, записала gold_block и CommandStorage и штатно остановилась. Production-reader Horizon прочитал обновлённый мир и сущности. Это проверка persistence через полный vanilla server и библиотеку чтения; окно и полная генерация остаются отдельной проверкой.
 - Clippy протокола (`--lib --tests -D warnings`) зелёный после эквивалентной правки прежнего ручного диапазона секций в тесте. Scoped public-tree по `fcd84c7..HEAD` прошёл. В progress-status.json пункт 9.6 отмечен wip по оконным материалам QA; полного паритета всех пунктов и зелёного workspace пока не заявляем.
+- Первый свежий полный release этого прогона собран за **41м14с**, opt-level=3, все штатные features включены. GNU target, CARGO_BUILD_JOBS=6/-j1, lto=false/codegen-units=256; LLVM backend сначала один. Неизменяемая копия первого exe сохранена приватно, но пользовательский bat на неё не переключён: окно 1.21.11 обнаружило следующие ошибки native server codec.
+- **Регрессия 26.3 в настоящем окне на этом release прошла:** новый обычный мир (без test-terrain), playing, creative-инвентарь, F3/F5, LAN на своём 25569; настоящий status-пакет вернул name=26.3, protocol=777. Артефакты `.local/window-26.3-8anbdvug` (world/f3/f5/inventory.png, result.json). Игра штатно сохранилась и закрылась.
+- **4096 TNT, release 26.3, окно:** baseline 114,70 FPS; взрывы 115,65 FPS, p95 frame 9,09 мс, max frame 35,17 мс, GPU max 2,72 мс. Сцена действительно разрушена, контрольный TNT-блок стал воздухом. Профиль `.local/tnt-hxqv7kbu/horizon_home/reports/profile-20261117-093900Z.hzperf`: 306 серверных тиков, худший 253,07 мс; горячий участок ordered_ticks (2696,81 мс суммарно), сеть 164,55 мс. Это свежий ориентир 26.3 после прежней оптимизации лучей, не результат 1.21.11 и не доказательство отсутствия TPS-пиков.
+- Оконный release 1.21.11 уже прошёл native login, но выявил лишние два байта fluid count в каждой секции `chunk_to_client` и непреобразованные номера типов SlotDisplay в recipe_book_add. Два независимых wire-теста до исправления красные: секция 8 вместо 6 байт; ItemSlotDisplay 4 вместо 2. Исправлены запись секций без fluid count, нумерация SlotDisplay при native write и запись recipe/ghost/container payload с сохранением собственных item ID 1.21.11. Также строка integrated startup берёт имя профиля. После исправлений **509 passed, 0 failed, 1 ignored**, Clippy протокола с `-D warnings` зелёный. Идёт пересборка зависимых клиентских библиотек и окна; backend увеличен до двух при последовательном Cargo, без снижения оптимизации.
+- Общий ресурсный пакет пользователя всё ещё имел прежнюю нормализацию шумов. После резервной копии изменён только `worldgen/noises.json`: для всех 60 записей добавлен normalize=legacy, остальные поля побайтно по значениям совпали с уже проверенной отдельной копией. Настоящий NormalNoise подтвердил 180 seeded instances/1800 samples, max error 1,51e-6 (`.local/noise-shared-coordinator-run6.log`). Полная генерация пока не закрыта: живой старт выявил 120 пропущенных placed features (старые типы provider/random_patch и формат fluid state); их нельзя считать реализованными по факту загрузки мира.
 
 
 - Прогон 18 (этап 9 п.3/4/5, проверка в ОКНЕ на своей копии). Слияния в начале
