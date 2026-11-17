@@ -984,6 +984,48 @@ esources loaded in 2.2s; 29671
 
 
 
+- Прогон 21 (слияния + повторная проверка этапа 9 п.3/4/5 В ОКНЕ, свой порт 25567).
+  Слияния в начале: `git merge --no-edit master` дал fast-forward `5edf15a..e18113c`,
+  `lane-codex` и `lane-qa` — `Already up to date`. HEAD `e18113c`, `git status`
+  после слияния чистый. Код не менял: по координации run8 у codex идёт активная
+  release-сборка, поэтому тяжёлые `cargo check`/clippy/build не поднимал, а
+  использовал уже собранные `target\fast\horizon-client.exe` (17.11 15:55) и
+  `target\fast\horizon-ctl.exe` (17.11 15:12). Чужие java 22888 (25568) и
+  23148 (25566), horizon-client 13188/15080, cargo/rustc codex не трогал.
+- Подъём только на своём порту: `.local\net-r21-srv.cmd` с относительным
+  classpath (2989 символов) поднял сервер 1.21.11 на **25567** через
+  `Invoke-CimMethod` (`Done (0.195s)`, listener PID 15152 под cmd PID 3436).
+  Клиент поднят только через `Invoke-CimMethod` → `.local\net-r21-launch.cmd`
+  → `horizon-ctl launch` с изолированными `HORIZON_HOME`, `HORIZON_LAUNCHER_HOME`,
+  `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `HORIZON_NO_AUDIO=1`,
+  `HORIZON_GAME_VERSION=1.21.11`, `--game-dir %TEMP%\opencode\net-r21\game3`,
+  `--resources .local\horizon-client\1.21.11`, оп-именем `NetWindow20`, реальным
+  окном 1280x720 и control socket `%TEMP%\opencode\net-r21\ctl3.sock`.
+- Этап 9 п.4 (инвентарь/контейнеры) подтверждён В ОКНЕ на слитом дереве:
+  `interact -11 69 9` открыл сундук → `screen:"container"`, title «Chest», 63
+  слота (300-362), в слоте 300 было 10 камней из старого мира. `give diamond 5`
+  положил алмазы в слот 0 (стак стал 10), `click-slot 0 shift` перенес все 10
+  в слот сундука 301; `menu` подтвердил `minecraft:diamond count:10` в 301.
+  Скриншот `.local\net-r21\shots\chest-r21.png`.
+- Этап 9 п.5 (книга рецептов/place_recipe) подтверждён В ОКНЕ: `command gamemode
+  survival` дошёл до сервера (чат `Set own game mode to Survival Mode`), после
+  `close` + `open-inventory` экран `inventory` с `recipe_book.known:30`, `open:true`.
+  Клик по центру вкладки (77,80), затем по рецепту (41,53) заполнил крафт-сетку:
+  слот 100 `oak_log x1`, результат 200 `oak_planks x4`. `click-slot 200 shift`
+  переместил 4 доски в слот 8 и уменьшил лог с 8 до 7 — значит сервер принял
+  `PlaceRecipe` и craft, а не только отрисовал иконку. Скриншот
+  `.local\net-r21\shots\recipe-placed-r21.png`.
+- Этап 9 п.3 (блоки/пакеты 774) подтверждён В ОКНЕ: `command setblock -10 69 8
+  minecraft:oak_planks`, затем `break -10 69 8 --timeout 10`. Команда `break`
+  ответила сразу с блоком ещё на месте, но через 3 секунды `block` показал
+  `air` — серверный ACK ломания пришёл асинхронно; в creative тот же эффект
+  проявился как «there is no block» при уже пустом blocks. Старых ложных
+  «break не работает» не фиксирую. Скриншот `.local\net-r21\shots\break-r21.png`.
+- Свои процессы закрыты по PID (`taskkill /T /F`): клиент 20680, сервер 3436 и
+  его java 15152; launcher 26008 уже завершился, порт 25567 свободен. Чужие
+  PID и бинарники вне зоны net не тронуты. 26.3 не трогал. «ВСЁ ГОТОВО» не
+  пишу: п.6 (пиксельная сверка с ванильным клиентом) остаётся за qa.
+
 - Прогон 19 (слияния + проверка этапа 9 п.3/4/5 В ОКНЕ на слитом дереве). Слияния
   в начале: master (`b5d57e7`) и lane-codex (`8a094d6`) влиты; конфликт только в
   этом плане (master и HEAD оба дописали блоки — сохранены оба: сначала master, затем
@@ -3488,3 +3530,4 @@ esources loaded in 2.2s; 29671
 - HANDOFF прочитан целиком; main/net/qa живы, дубликаты не запускались. Начальное `git merge --no-edit master lane-net lane-qa` прошло fast-forward до `e18113c`. В логах подтверждены повторные Payment Required у mhai и зависания flash-моделей без рабочего вывода: списки моделей сохранены в .bak, mhai перенесён в конец, для net/qa первым поставлен рабочий big-pickle. Линиям обновлены локальные задания: main — настоящие оконные скины/анимации, net — контейнеры/place_recipe, qa — ошибки компиляции тестового target и регрессия 26.3.
 - Предыдущий release-прогон оборван без результата; активного Cargo у codex не было. Возобновлена одна последовательная release-сборка с CARGO_BUILD_JOBS=6, opt-level=3, GNU target, lto=false/codegen-units=256 и двумя backend. После воспроизводимого дефекта random_patch собственный Cargo остановлен по PID до сборки клиента; цепочка сначала проверяет новый алгоритм и только при успехе продолжает окончательный release. Чужие процессы не останавливались.
 - Отдельно исправлена схема disk state_provider: старый RuleBasedBlockStateProvider 1.21.11 не имеет type, движковый кодек требует minecraft:rule_based. До правки новый тест контракта красный, после — **30 Python-тестов passed**. Нормализация сохраняет порядок rules, fallback и вложенные состояния. После приватной резервной копии обновлены ровно пять disk-определений общего пакета ресурсов; никаких файлов Mojang в коммите нет.
+- Перенесён настоящий RandomPatchFeature.place 1.21.11: шесть выборок nextInt в ванильном порядке, выполнение вложенной placed feature после каждой попытки, успех при хотя бы одном размещении; старый random_patch отделён от projected-патчей 26.3. Перед правкой тест production-декодера воспроизвёл Field("basic feature type"). Независимые координаты/результат/следующий RNG получены Java oracle на настоящем remapped server jar 1.21.11 (два seed, вертикальный spread 0/3, успешная/отклонённая nested feature с дополнительным расходом RNG). После правки integration test **1 passed** в release; запуск Cargo за 8м25с. Это паритет одного алгоритма, не завершение генерации мира: старые tree/lake и ряд других features ещё требуют собственных алгоритмов.
