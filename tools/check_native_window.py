@@ -24,6 +24,16 @@ import perf_bench
 from perf_bench import Control, wait_loaded
 
 
+class WindowControl(Control):
+    def __call__(self, line, timeout=600):
+        result = super().__call__(line, timeout)
+        if line == "status" and result.get("screen") == "title":
+            state = super().__call__("state", timeout=5)
+            reason = (state.get("menu") or {}).get("disconnected")
+            assert not reason, f"session disconnected: {reason}"
+        return result
+
+
 def status_version(port, protocol):
     def varint(value):
         result = bytearray()
@@ -183,7 +193,7 @@ def main():
         encoding="utf-8")
     address = run / "control.json"
     perf_bench.TRACE = str(run / "loading.jsonl")
-    control = Control(address)
+    control = WindowControl(address)
     with (run / "client.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(
             [str(binary), "--resources", str(resources), "--game-dir", str(game), "--world", "WindowCheck",
@@ -230,7 +240,7 @@ def main():
             if process.poll() is None and address.exists():
                 for query in ("state", "status"):
                     try:
-                        failure[query] = control(query, timeout=5)
+                        failure[query] = Control.__call__(control, query, timeout=5)
                     except (OSError, ValueError, RuntimeError) as query_error:
                         failure[query] = str(query_error)
                 try:
