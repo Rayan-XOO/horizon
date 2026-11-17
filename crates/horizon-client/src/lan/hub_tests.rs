@@ -467,7 +467,7 @@ fn a_1211_guest_can_send_two_positions_before_client_tick_end() {
     for profile in [GameProfile::V1_21_11, GameProfile::Pinned] {
         let (mut hub, _rx) = hub_with_sync_and_profile(SyncData::empty(), Some(profile));
         let mut world = floor_at(1);
-        hub.guests[0].loaded = true;
+        hub.guests[0].load_timeout = 0;
         for x in [0.625, 0.75] {
             tick_packet(
                 &mut hub,
