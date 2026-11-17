@@ -516,9 +516,9 @@ enum Next {
 impl ConnReader {
     /// The protocol a handshake states here: the native session's own (774), else the pin's.
     pub fn protocol_version(&self) -> i32 {
-        self.native
-            .as_ref()
-            .map_or(crate::PROTOCOL_VERSION, |_| crate::v1_21_11::native::PROTOCOL)
+        self.native.as_ref().map_or(crate::PROTOCOL_VERSION, |_| {
+            crate::v1_21_11::native::PROTOCOL
+        })
     }
     /// Read exactly `len` bytes as they are, with no framing.
     pub fn read_raw(&mut self, len: usize) -> Result<Vec<u8>> {
@@ -748,9 +748,9 @@ impl ConnWriter {
 
     /// The protocol a handshake states here: the native session's own (774), else the pin's.
     pub fn protocol_version(&self) -> i32 {
-        self.native
-            .as_ref()
-            .map_or(crate::PROTOCOL_VERSION, |_| crate::v1_21_11::native::PROTOCOL)
+        self.native.as_ref().map_or(crate::PROTOCOL_VERSION, |_| {
+            crate::v1_21_11::native::PROTOCOL
+        })
     }
 
     /// The old ServerData flag, once it arrived on a pre-component connection.
@@ -767,9 +767,16 @@ impl ConnWriter {
         self.stream.flush()?;
         Ok(())
     }
-    /// A packet body as this connection's client takes it: renumbered for a client of an older release
-    /// ([`Connection::serve_older`]), `None` when it has no such packet; as it is otherwise.
+    /// A packet body in this connection's client's ids and layout, including a native 774 client.
+    /// `None` when that release has no such packet; unchanged for the pinned release.
     pub fn for_client<'a>(&self, body: &'a [u8]) -> Result<Option<std::borrow::Cow<'a, [u8]>>> {
+        if let Some(native) = &self.native
+            && native.is_server()
+        {
+            return Ok(native
+                .serving_clientbound(body)?
+                .map(std::borrow::Cow::Owned));
+        }
         match &self.older_client {
             None => Ok(Some(std::borrow::Cow::Borrowed(body))),
             Some(client) => Ok(client.clientbound(body)?.map(std::borrow::Cow::Owned)),
@@ -1482,6 +1489,59 @@ mod tests {
         assert_eq!(client.protocol_version(), 774);
         let plain = Connection::local(server_pipe);
         assert_eq!(plain.protocol_version(), crate::PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn batched_native_server_packets_use_the_clients_ids_and_layouts() {
+        use crate::{
+            buf::Writer,
+            packets::{configuration, play},
+        };
+
+        let (server_pipe, client_pipe) = Pipe::pair();
+        let mut server = Connection::local(server_pipe);
+        let mut client = Connection::local(client_pipe);
+        server.serve_native_774();
+
+        let mut login = Writer::new();
+        login.varint(crate::ids::login::clientbound::LOGIN_FINISHED);
+        login.uuid(7);
+        login.string("Player");
+        login.varint(0);
+        login.uuid(8);
+        server.send(&login.data).unwrap();
+        client.recv().unwrap();
+        server
+            .send(&configuration::Clientbound::FinishConfiguration(crate::packets::Empty).encode())
+            .unwrap();
+        client.recv().unwrap();
+
+        server.set_compression(32);
+        client.set_compression(32);
+        let packet = play::Clientbound::SetTime(play::SetTime {
+            game_time: 200,
+            clocks: vec![play::ClockState {
+                clock: 0,
+                total_ticks: 6000,
+                partial_tick: 0.0,
+                rate: 1.0,
+            }],
+        })
+        .encode();
+        // The LAN writer batches with for_client/frame_into instead of send.
+        let body = server.writer.for_client(&packet).unwrap().unwrap();
+        let contents = crate::frame::contents(&body, server.writer.threshold).unwrap();
+        let mut batch = Vec::new();
+        server.writer.frame_into(&contents, &mut batch);
+        server.writer.write_raw(&batch).unwrap();
+
+        let (id, payload) = client.recv().unwrap();
+        assert_eq!(id, crate::v1_21_11_ids::play::clientbound::SET_TIME);
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&200i64.to_be_bytes());
+        expected.extend_from_slice(&6000i64.to_be_bytes());
+        expected.push(1);
+        assert_eq!(payload, expected);
     }
 
     /// A version's context left on a thread by an earlier connection (a

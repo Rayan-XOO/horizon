@@ -145,7 +145,7 @@ impl Game<'_> {
             log::Level::Info,
             &format!(
                 "Starting integrated minecraft server version {}",
-                horizon_core::VANILLA_VERSION
+                horizon_core::profile::GameProfile::selected().name()
             ),
         );
         self.open_integrated(folder, name, seed, creative, create)
