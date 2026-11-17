@@ -36,7 +36,288 @@ def feature_definition(doc):
     config = doc.get("config")
     return {"type": doc["type"], **config} if isinstance(config, dict) else doc
 
+
 DATA_VERSION = 4671
+
+# SoundType per block of 1.21.11 (SoundType.java): (volume, pitch, the five
+# events break, step, place, hit, fall).  These are sounds.json event names,
+# not files.  A block whose Properties names no SoundType keeps STONE.
+SOUND_TYPES = {
+    "AMETHYST": (1.0, 1.0, ["block.amethyst_block.break", "block.amethyst_block.step", "block.amethyst_block.place", "block.amethyst_block.hit", "block.amethyst_block.fall"]),
+    "AMETHYST_CLUSTER": (1.0, 1.0, ["block.amethyst_cluster.break", "block.amethyst_cluster.step", "block.amethyst_cluster.place", "block.amethyst_cluster.hit", "block.amethyst_cluster.fall"]),
+    "ANCIENT_DEBRIS": (1.0, 1.0, ["block.ancient_debris.break", "block.ancient_debris.step", "block.ancient_debris.place", "block.ancient_debris.hit", "block.ancient_debris.fall"]),
+    "ANVIL": (0.3, 1.0, ["block.anvil.break", "block.anvil.step", "block.anvil.place", "block.anvil.hit", "block.anvil.fall"]),
+    "AZALEA": (1.0, 1.0, ["block.azalea.break", "block.azalea.step", "block.azalea.place", "block.azalea.hit", "block.azalea.fall"]),
+    "AZALEA_LEAVES": (1.0, 1.0, ["block.azalea_leaves.break", "block.azalea_leaves.step", "block.azalea_leaves.place", "block.azalea_leaves.hit", "block.azalea_leaves.fall"]),
+    "BAMBOO": (1.0, 1.0, ["block.bamboo.break", "block.bamboo.step", "block.bamboo.place", "block.bamboo.hit", "block.bamboo.fall"]),
+    "BAMBOO_SAPLING": (1.0, 1.0, ["block.bamboo_sapling.break", "block.bamboo.step", "block.bamboo_sapling.place", "block.bamboo_sapling.hit", "block.bamboo.fall"]),
+    "BAMBOO_WOOD": (1.0, 1.0, ["block.bamboo_wood.break", "block.bamboo_wood.step", "block.bamboo_wood.place", "block.bamboo_wood.hit", "block.bamboo_wood.fall"]),
+    "BAMBOO_WOOD_HANGING_SIGN": (1.0, 1.0, ["block.bamboo_wood_hanging_sign.break", "block.bamboo_wood_hanging_sign.step", "block.bamboo_wood_hanging_sign.place", "block.bamboo_wood_hanging_sign.hit", "block.bamboo_wood_hanging_sign.fall"]),
+    "BASALT": (1.0, 1.0, ["block.basalt.break", "block.basalt.step", "block.basalt.place", "block.basalt.hit", "block.basalt.fall"]),
+    "BIG_DRIPLEAF": (1.0, 1.0, ["block.big_dripleaf.break", "block.big_dripleaf.step", "block.big_dripleaf.place", "block.big_dripleaf.hit", "block.big_dripleaf.fall"]),
+    "BONE_BLOCK": (1.0, 1.0, ["block.bone_block.break", "block.bone_block.step", "block.bone_block.place", "block.bone_block.hit", "block.bone_block.fall"]),
+    "CACTUS_FLOWER": (1.0, 1.0, ["block.cactus_flower.break", "intentionally_empty", "block.cactus_flower.place", "intentionally_empty", "intentionally_empty"]),
+    "CALCITE": (1.0, 1.0, ["block.calcite.break", "block.calcite.step", "block.calcite.place", "block.calcite.hit", "block.calcite.fall"]),
+    "CANDLE": (1.0, 1.0, ["block.candle.break", "block.candle.step", "block.candle.place", "block.candle.hit", "block.candle.fall"]),
+    "CAVE_VINES": (1.0, 1.0, ["block.cave_vines.break", "block.cave_vines.step", "block.cave_vines.place", "block.cave_vines.hit", "block.cave_vines.fall"]),
+    "CHAIN": (1.0, 1.0, ["block.chain.break", "block.chain.step", "block.chain.place", "block.chain.hit", "block.chain.fall"]),
+    "CHERRY_LEAVES": (1.0, 1.0, ["block.cherry_leaves.break", "block.cherry_leaves.step", "block.cherry_leaves.place", "block.cherry_leaves.hit", "block.cherry_leaves.fall"]),
+    "CHERRY_SAPLING": (1.0, 1.0, ["block.cherry_sapling.break", "block.cherry_sapling.step", "block.cherry_sapling.place", "block.cherry_sapling.hit", "block.cherry_sapling.fall"]),
+    "CHERRY_WOOD": (1.0, 1.0, ["block.cherry_wood.break", "block.cherry_wood.step", "block.cherry_wood.place", "block.cherry_wood.hit", "block.cherry_wood.fall"]),
+    "CHERRY_WOOD_HANGING_SIGN": (1.0, 1.0, ["block.cherry_wood_hanging_sign.break", "block.cherry_wood_hanging_sign.step", "block.cherry_wood_hanging_sign.place", "block.cherry_wood_hanging_sign.hit", "block.cherry_wood_hanging_sign.fall"]),
+    "CHISELED_BOOKSHELF": (1.0, 1.0, ["block.chiseled_bookshelf.break", "block.chiseled_bookshelf.step", "block.chiseled_bookshelf.place", "block.chiseled_bookshelf.hit", "block.chiseled_bookshelf.fall"]),
+    "COBWEB": (1.0, 1.0, ["block.cobweb.break", "block.cobweb.step", "block.cobweb.place", "block.cobweb.hit", "block.cobweb.fall"]),
+    "COPPER": (1.0, 1.0, ["block.copper.break", "block.copper.step", "block.copper.place", "block.copper.hit", "block.copper.fall"]),
+    "COPPER_BULB": (1.0, 1.0, ["block.copper_bulb.break", "block.copper_bulb.step", "block.copper_bulb.place", "block.copper_bulb.hit", "block.copper_bulb.fall"]),
+    "COPPER_GOLEM_STATUE": (1.0, 1.0, ["block.copper_golem_statue.break", "block.copper_golem_statue.step", "block.copper_golem_statue.place", "block.copper_golem_statue.hit", "block.copper_golem_statue.fall"]),
+    "COPPER_GRATE": (1.0, 1.0, ["block.copper_grate.break", "block.copper_grate.step", "block.copper_grate.place", "block.copper_grate.hit", "block.copper_grate.fall"]),
+    "CORAL_BLOCK": (1.0, 1.0, ["block.coral_block.break", "block.coral_block.step", "block.coral_block.place", "block.coral_block.hit", "block.coral_block.fall"]),
+    "CREAKING_HEART": (1.0, 1.0, ["block.creaking_heart.break", "block.creaking_heart.step", "block.creaking_heart.place", "block.creaking_heart.hit", "block.creaking_heart.fall"]),
+    "CROP": (1.0, 1.0, ["block.crop.break", "block.grass.step", "item.crop.plant", "block.grass.hit", "block.grass.fall"]),
+    "DECORATED_POT": (1.0, 1.0, ["block.decorated_pot.break", "block.decorated_pot.step", "block.decorated_pot.place", "block.decorated_pot.hit", "block.decorated_pot.fall"]),
+    "DECORATED_POT_CRACKED": (1.0, 1.0, ["block.decorated_pot.shatter", "block.decorated_pot.step", "block.decorated_pot.place", "block.decorated_pot.hit", "block.decorated_pot.fall"]),
+    "DEEPSLATE": (1.0, 1.0, ["block.deepslate.break", "block.deepslate.step", "block.deepslate.place", "block.deepslate.hit", "block.deepslate.fall"]),
+    "DEEPSLATE_BRICKS": (1.0, 1.0, ["block.deepslate_bricks.break", "block.deepslate_bricks.step", "block.deepslate_bricks.place", "block.deepslate_bricks.hit", "block.deepslate_bricks.fall"]),
+    "DEEPSLATE_TILES": (1.0, 1.0, ["block.deepslate_tiles.break", "block.deepslate_tiles.step", "block.deepslate_tiles.place", "block.deepslate_tiles.hit", "block.deepslate_tiles.fall"]),
+    "DRIED_GHAST": (1.0, 1.0, ["block.dried_ghast.break", "block.dried_ghast.step", "intentionally_empty", "intentionally_empty", "block.dried_ghast.fall"]),
+    "DRIPSTONE_BLOCK": (1.0, 1.0, ["block.dripstone_block.break", "block.dripstone_block.step", "block.dripstone_block.place", "block.dripstone_block.hit", "block.dripstone_block.fall"]),
+    "EMPTY": (1.0, 1.0, ["intentionally_empty", "intentionally_empty", "intentionally_empty", "intentionally_empty", "intentionally_empty"]),
+    "FLOWERING_AZALEA": (1.0, 1.0, ["block.flowering_azalea.break", "block.flowering_azalea.step", "block.flowering_azalea.place", "block.flowering_azalea.hit", "block.flowering_azalea.fall"]),
+    "FROGLIGHT": (1.0, 1.0, ["block.froglight.break", "block.froglight.step", "block.froglight.place", "block.froglight.hit", "block.froglight.fall"]),
+    "FROGSPAWN": (1.0, 1.0, ["block.frogspawn.break", "block.frogspawn.step", "block.frogspawn.place", "block.frogspawn.hit", "block.frogspawn.fall"]),
+    "FUNGUS": (1.0, 1.0, ["block.fungus.break", "block.fungus.step", "block.fungus.place", "block.fungus.hit", "block.fungus.fall"]),
+    "GILDED_BLACKSTONE": (1.0, 1.0, ["block.gilded_blackstone.break", "block.gilded_blackstone.step", "block.gilded_blackstone.place", "block.gilded_blackstone.hit", "block.gilded_blackstone.fall"]),
+    "GLASS": (1.0, 1.0, ["block.glass.break", "block.glass.step", "block.glass.place", "block.glass.hit", "block.glass.fall"]),
+    "GLOW_LICHEN": (1.0, 1.0, ["block.grass.break", "block.vine.step", "block.grass.place", "block.grass.hit", "block.grass.fall"]),
+    "GRASS": (1.0, 1.0, ["block.grass.break", "block.grass.step", "block.grass.place", "block.grass.hit", "block.grass.fall"]),
+    "GRAVEL": (1.0, 1.0, ["block.gravel.break", "block.gravel.step", "block.gravel.place", "block.gravel.hit", "block.gravel.fall"]),
+    "HANGING_ROOTS": (1.0, 1.0, ["block.hanging_roots.break", "block.hanging_roots.step", "block.hanging_roots.place", "block.hanging_roots.hit", "block.hanging_roots.fall"]),
+    "HANGING_SIGN": (1.0, 1.0, ["block.hanging_sign.break", "block.hanging_sign.step", "block.hanging_sign.place", "block.hanging_sign.hit", "block.hanging_sign.fall"]),
+    "HARD_CROP": (1.0, 1.0, ["block.wood.break", "block.wood.step", "item.crop.plant", "block.wood.hit", "block.wood.fall"]),
+    "HEAVY_CORE": (1.0, 1.0, ["block.heavy_core.break", "block.heavy_core.step", "block.heavy_core.place", "block.heavy_core.hit", "block.heavy_core.fall"]),
+    "HONEY_BLOCK": (1.0, 1.0, ["block.honey_block.break", "block.honey_block.step", "block.honey_block.place", "block.honey_block.hit", "block.honey_block.fall"]),
+    "IRON": (1.0, 1.0, ["block.iron.break", "block.iron.step", "block.iron.place", "block.iron.hit", "block.iron.fall"]),
+    "LADDER": (1.0, 1.0, ["block.ladder.break", "block.ladder.step", "block.ladder.place", "block.ladder.hit", "block.ladder.fall"]),
+    "LANTERN": (1.0, 1.0, ["block.lantern.break", "block.lantern.step", "block.lantern.place", "block.lantern.hit", "block.lantern.fall"]),
+    "LARGE_AMETHYST_BUD": (1.0, 1.0, ["block.large_amethyst_bud.break", "block.amethyst_cluster.step", "block.large_amethyst_bud.place", "block.amethyst_cluster.hit", "block.amethyst_cluster.fall"]),
+    "LEAF_LITTER": (1.0, 1.0, ["block.leaf_litter.break", "block.leaf_litter.step", "block.leaf_litter.place", "block.leaf_litter.hit", "block.leaf_litter.fall"]),
+    "LILY_PAD": (1.0, 1.0, ["block.big_dripleaf.break", "block.big_dripleaf.step", "block.lily_pad.place", "block.big_dripleaf.hit", "block.big_dripleaf.fall"]),
+    "LODESTONE": (1.0, 1.0, ["block.lodestone.break", "block.lodestone.step", "block.lodestone.place", "block.lodestone.hit", "block.lodestone.fall"]),
+    "MANGROVE_ROOTS": (1.0, 1.0, ["block.mangrove_roots.break", "block.mangrove_roots.step", "block.mangrove_roots.place", "block.mangrove_roots.hit", "block.mangrove_roots.fall"]),
+    "MEDIUM_AMETHYST_BUD": (1.0, 1.0, ["block.medium_amethyst_bud.break", "block.amethyst_cluster.step", "block.medium_amethyst_bud.place", "block.amethyst_cluster.hit", "block.amethyst_cluster.fall"]),
+    "METAL": (1.0, 1.5, ["block.metal.break", "block.metal.step", "block.metal.place", "block.metal.hit", "block.metal.fall"]),
+    "MOSS": (1.0, 1.0, ["block.moss.break", "block.moss.step", "block.moss.place", "block.moss.hit", "block.moss.fall"]),
+    "MOSS_CARPET": (1.0, 1.0, ["block.moss_carpet.break", "block.moss_carpet.step", "block.moss_carpet.place", "block.moss_carpet.hit", "block.moss_carpet.fall"]),
+    "MUD": (1.0, 1.0, ["block.mud.break", "block.mud.step", "block.mud.place", "block.mud.hit", "block.mud.fall"]),
+    "MUDDY_MANGROVE_ROOTS": (1.0, 1.0, ["block.muddy_mangrove_roots.break", "block.muddy_mangrove_roots.step", "block.muddy_mangrove_roots.place", "block.muddy_mangrove_roots.hit", "block.muddy_mangrove_roots.fall"]),
+    "MUD_BRICKS": (1.0, 1.0, ["block.mud_bricks.break", "block.mud_bricks.step", "block.mud_bricks.place", "block.mud_bricks.hit", "block.mud_bricks.fall"]),
+    "NETHERITE_BLOCK": (1.0, 1.0, ["block.netherite_block.break", "block.netherite_block.step", "block.netherite_block.place", "block.netherite_block.hit", "block.netherite_block.fall"]),
+    "NETHERRACK": (1.0, 1.0, ["block.netherrack.break", "block.netherrack.step", "block.netherrack.place", "block.netherrack.hit", "block.netherrack.fall"]),
+    "NETHER_BRICKS": (1.0, 1.0, ["block.nether_bricks.break", "block.nether_bricks.step", "block.nether_bricks.place", "block.nether_bricks.hit", "block.nether_bricks.fall"]),
+    "NETHER_GOLD_ORE": (1.0, 1.0, ["block.nether_gold_ore.break", "block.nether_gold_ore.step", "block.nether_gold_ore.place", "block.nether_gold_ore.hit", "block.nether_gold_ore.fall"]),
+    "NETHER_ORE": (1.0, 1.0, ["block.nether_ore.break", "block.nether_ore.step", "block.nether_ore.place", "block.nether_ore.hit", "block.nether_ore.fall"]),
+    "NETHER_SPROUTS": (1.0, 1.0, ["block.nether_sprouts.break", "block.nether_sprouts.step", "block.nether_sprouts.place", "block.nether_sprouts.hit", "block.nether_sprouts.fall"]),
+    "NETHER_WART": (1.0, 1.0, ["block.nether_wart.break", "block.stone.step", "item.nether_wart.plant", "block.stone.hit", "block.stone.fall"]),
+    "NETHER_WOOD": (1.0, 1.0, ["block.nether_wood.break", "block.nether_wood.step", "block.nether_wood.place", "block.nether_wood.hit", "block.nether_wood.fall"]),
+    "NETHER_WOOD_HANGING_SIGN": (1.0, 1.0, ["block.nether_wood_hanging_sign.break", "block.nether_wood_hanging_sign.step", "block.nether_wood_hanging_sign.place", "block.nether_wood_hanging_sign.hit", "block.nether_wood_hanging_sign.fall"]),
+    "NYLIUM": (1.0, 1.0, ["block.nylium.break", "block.nylium.step", "block.nylium.place", "block.nylium.hit", "block.nylium.fall"]),
+    "PACKED_MUD": (1.0, 1.0, ["block.packed_mud.break", "block.packed_mud.step", "block.packed_mud.place", "block.packed_mud.hit", "block.packed_mud.fall"]),
+    "PINK_PETALS": (1.0, 1.0, ["block.pink_petals.break", "block.pink_petals.step", "block.pink_petals.place", "block.pink_petals.hit", "block.pink_petals.fall"]),
+    "POINTED_DRIPSTONE": (1.0, 1.0, ["block.pointed_dripstone.break", "block.pointed_dripstone.step", "block.pointed_dripstone.place", "block.pointed_dripstone.hit", "block.pointed_dripstone.fall"]),
+    "POLISHED_DEEPSLATE": (1.0, 1.0, ["block.polished_deepslate.break", "block.polished_deepslate.step", "block.polished_deepslate.place", "block.polished_deepslate.hit", "block.polished_deepslate.fall"]),
+    "POLISHED_TUFF": (1.0, 1.0, ["block.polished_tuff.break", "block.polished_tuff.step", "block.polished_tuff.place", "block.polished_tuff.hit", "block.polished_tuff.fall"]),
+    "POWDER_SNOW": (1.0, 1.0, ["block.powder_snow.break", "block.powder_snow.step", "block.powder_snow.place", "block.powder_snow.hit", "block.powder_snow.fall"]),
+    "RESIN": (1.0, 1.0, ["block.resin.break", "block.resin.step", "block.resin.place", "intentionally_empty", "block.resin.fall"]),
+    "RESIN_BRICKS": (1.0, 1.0, ["block.resin_bricks.break", "block.resin_bricks.step", "block.resin_bricks.place", "block.resin_bricks.hit", "block.resin_bricks.fall"]),
+    "ROOTED_DIRT": (1.0, 1.0, ["block.rooted_dirt.break", "block.rooted_dirt.step", "block.rooted_dirt.place", "block.rooted_dirt.hit", "block.rooted_dirt.fall"]),
+    "ROOTS": (1.0, 1.0, ["block.roots.break", "block.roots.step", "block.roots.place", "block.roots.hit", "block.roots.fall"]),
+    "SAND": (1.0, 1.0, ["block.sand.break", "block.sand.step", "block.sand.place", "block.sand.hit", "block.sand.fall"]),
+    "SCAFFOLDING": (1.0, 1.0, ["block.scaffolding.break", "block.scaffolding.step", "block.scaffolding.place", "block.scaffolding.hit", "block.scaffolding.fall"]),
+    "SCULK": (1.0, 1.0, ["block.sculk.break", "block.sculk.step", "block.sculk.place", "block.sculk.hit", "block.sculk.fall"]),
+    "SCULK_CATALYST": (1.0, 1.0, ["block.sculk_catalyst.break", "block.sculk_catalyst.step", "block.sculk_catalyst.place", "block.sculk_catalyst.hit", "block.sculk_catalyst.fall"]),
+    "SCULK_SENSOR": (1.0, 1.0, ["block.sculk_sensor.break", "block.sculk_sensor.step", "block.sculk_sensor.place", "block.sculk_sensor.hit", "block.sculk_sensor.fall"]),
+    "SCULK_SHRIEKER": (1.0, 1.0, ["block.sculk_shrieker.break", "block.sculk_shrieker.step", "block.sculk_shrieker.place", "block.sculk_shrieker.hit", "block.sculk_shrieker.fall"]),
+    "SCULK_VEIN": (1.0, 1.0, ["block.sculk_vein.break", "block.sculk_vein.step", "block.sculk_vein.place", "block.sculk_vein.hit", "block.sculk_vein.fall"]),
+    "SHELF": (1.0, 1.0, ["block.shelf.break", "block.shelf.step", "block.shelf.place", "block.shelf.hit", "block.shelf.fall"]),
+    "SHROOMLIGHT": (1.0, 1.0, ["block.shroomlight.break", "block.shroomlight.step", "block.shroomlight.place", "block.shroomlight.hit", "block.shroomlight.fall"]),
+    "SLIME_BLOCK": (1.0, 1.0, ["block.slime_block.break", "block.slime_block.step", "block.slime_block.place", "block.slime_block.hit", "block.slime_block.fall"]),
+    "SMALL_AMETHYST_BUD": (1.0, 1.0, ["block.small_amethyst_bud.break", "block.amethyst_cluster.step", "block.small_amethyst_bud.place", "block.amethyst_cluster.hit", "block.amethyst_cluster.fall"]),
+    "SMALL_DRIPLEAF": (1.0, 1.0, ["block.small_dripleaf.break", "block.small_dripleaf.step", "block.small_dripleaf.place", "block.small_dripleaf.hit", "block.small_dripleaf.fall"]),
+    "SNOW": (1.0, 1.0, ["block.snow.break", "block.snow.step", "block.snow.place", "block.snow.hit", "block.snow.fall"]),
+    "SOUL_SAND": (1.0, 1.0, ["block.soul_sand.break", "block.soul_sand.step", "block.soul_sand.place", "block.soul_sand.hit", "block.soul_sand.fall"]),
+    "SOUL_SOIL": (1.0, 1.0, ["block.soul_soil.break", "block.soul_soil.step", "block.soul_soil.place", "block.soul_soil.hit", "block.soul_soil.fall"]),
+    "SPAWNER": (1.0, 1.0, ["block.spawner.break", "block.spawner.step", "block.spawner.place", "block.spawner.hit", "block.spawner.fall"]),
+    "SPONGE": (1.0, 1.0, ["block.sponge.break", "block.sponge.step", "block.sponge.place", "block.sponge.hit", "block.sponge.fall"]),
+    "SPORE_BLOSSOM": (1.0, 1.0, ["block.spore_blossom.break", "block.spore_blossom.step", "block.spore_blossom.place", "block.spore_blossom.hit", "block.spore_blossom.fall"]),
+    "STEM": (1.0, 1.0, ["block.stem.break", "block.stem.step", "block.stem.place", "block.stem.hit", "block.stem.fall"]),
+    "STONE": (1.0, 1.0, ["block.stone.break", "block.stone.step", "block.stone.place", "block.stone.hit", "block.stone.fall"]),
+    "SUSPICIOUS_GRAVEL": (1.0, 1.0, ["block.suspicious_gravel.break", "block.suspicious_gravel.step", "block.suspicious_gravel.place", "block.suspicious_gravel.hit", "block.suspicious_gravel.fall"]),
+    "SUSPICIOUS_SAND": (1.0, 1.0, ["block.suspicious_sand.break", "block.suspicious_sand.step", "block.suspicious_sand.place", "block.suspicious_sand.hit", "block.suspicious_sand.fall"]),
+    "SWEET_BERRY_BUSH": (1.0, 1.0, ["block.sweet_berry_bush.break", "block.grass.step", "block.sweet_berry_bush.place", "block.grass.hit", "block.grass.fall"]),
+    "TRIAL_SPAWNER": (1.0, 1.0, ["block.trial_spawner.break", "block.trial_spawner.step", "block.trial_spawner.place", "block.trial_spawner.hit", "block.trial_spawner.fall"]),
+    "TUFF": (1.0, 1.0, ["block.tuff.break", "block.tuff.step", "block.tuff.place", "block.tuff.hit", "block.tuff.fall"]),
+    "TUFF_BRICKS": (1.0, 1.0, ["block.tuff_bricks.break", "block.tuff_bricks.step", "block.tuff_bricks.place", "block.tuff_bricks.hit", "block.tuff_bricks.fall"]),
+    "TWISTING_VINES": (1.0, 0.5, ["block.weeping_vines.break", "block.weeping_vines.step", "block.weeping_vines.place", "block.weeping_vines.hit", "block.weeping_vines.fall"]),
+    "VAULT": (1.0, 1.0, ["block.vault.break", "block.vault.step", "block.vault.place", "block.vault.hit", "block.vault.fall"]),
+    "VINE": (1.0, 1.0, ["block.vine.break", "block.vine.step", "block.vine.place", "block.vine.hit", "block.vine.fall"]),
+    "WART_BLOCK": (1.0, 1.0, ["block.wart_block.break", "block.wart_block.step", "block.wart_block.place", "block.wart_block.hit", "block.wart_block.fall"]),
+    "WEEPING_VINES": (1.0, 1.0, ["block.weeping_vines.break", "block.weeping_vines.step", "block.weeping_vines.place", "block.weeping_vines.hit", "block.weeping_vines.fall"]),
+    "WET_GRASS": (1.0, 1.0, ["block.wet_grass.break", "block.wet_grass.step", "block.wet_grass.place", "block.wet_grass.hit", "block.wet_grass.fall"]),
+    "WET_SPONGE": (1.0, 1.0, ["block.wet_sponge.break", "block.wet_sponge.step", "block.wet_sponge.place", "block.wet_sponge.hit", "block.wet_sponge.fall"]),
+    "WOOD": (1.0, 1.0, ["block.wood.break", "block.wood.step", "block.wood.place", "block.wood.hit", "block.wood.fall"]),
+    "WOOL": (1.0, 1.0, ["block.wool.break", "block.wool.step", "block.wool.place", "block.wool.hit", "block.wool.fall"]),
+}
+# Blocks by the SoundType they name (Blocks.java); every other block is STONE.
+SOUND_BLOCKS = {
+    'AMETHYST': 'amethyst_block budding_amethyst',
+    'AMETHYST_CLUSTER': 'amethyst_cluster',
+    'ANCIENT_DEBRIS': 'ancient_debris',
+    'ANVIL': 'anvil bell chipped_anvil damaged_anvil',
+    'AZALEA': 'azalea',
+    'AZALEA_LEAVES': 'azalea_leaves flowering_azalea_leaves',
+    'BAMBOO': 'bamboo',
+    'BAMBOO_SAPLING': 'bamboo_sapling',
+    'BAMBOO_WOOD': 'bamboo_block bamboo_fence bamboo_mosaic bamboo_mosaic_slab bamboo_planks bamboo_slab stripped_bamboo_block',
+    'BAMBOO_WOOD_HANGING_SIGN': '',
+    'BASALT': 'basalt polished_basalt',
+    'BIG_DRIPLEAF': 'big_dripleaf big_dripleaf_stem',
+    'BONE_BLOCK': 'bone_block',
+    'CACTUS_FLOWER': 'cactus_flower',
+    'CALCITE': 'calcite',
+    'CANDLE': '',
+    'CAVE_VINES': 'cave_vines cave_vines_plant',
+    'CHAIN': 'iron_chain',
+    'CHERRY_LEAVES': 'cherry_leaves',
+    'CHERRY_SAPLING': 'cherry_sapling',
+    'CHERRY_WOOD': 'cherry_fence cherry_log cherry_planks cherry_slab cherry_wood stripped_cherry_log stripped_cherry_wood',
+    'CHERRY_WOOD_HANGING_SIGN': '',
+    'CHISELED_BOOKSHELF': 'chiseled_bookshelf',
+    'COBWEB': 'cobweb',
+    'COPPER': 'copper_block copper_chest lightning_rod',
+    'COPPER_BULB': 'copper_bulb',
+    'COPPER_GOLEM_STATUE': 'copper_golem_statue',
+    'COPPER_GRATE': 'copper_grate',
+    'CORAL_BLOCK': 'brain_coral_block bubble_coral_block fire_coral_block honeycomb_block horn_coral_block tube_coral_block',
+    'CREAKING_HEART': 'creaking_heart',
+    'CROP': 'beetroots carrots pitcher_crop pitcher_plant potatoes torchflower_crop wheat',
+    'DECORATED_POT': '',
+    'DECORATED_POT_CRACKED': '',
+    'DEEPSLATE': 'deepslate deepslate_coal_ore deepslate_copper_ore deepslate_diamond_ore deepslate_emerald_ore deepslate_gold_ore deepslate_iron_ore deepslate_lapis_ore deepslate_redstone_ore infested_deepslate reinforced_deepslate',
+    'DEEPSLATE_BRICKS': 'chiseled_deepslate deepslate_bricks',
+    'DEEPSLATE_TILES': 'deepslate_tiles',
+    'DRIED_GHAST': 'dried_ghast',
+    'DRIPSTONE_BLOCK': 'dripstone_block',
+    'EMPTY': 'bubble_column lava water',
+    'FLOWERING_AZALEA': 'flowering_azalea',
+    'FROGLIGHT': 'ochre_froglight pearlescent_froglight verdant_froglight',
+    'FROGSPAWN': 'frogspawn',
+    'FUNGUS': 'crimson_fungus warped_fungus',
+    'GILDED_BLACKSTONE': 'gilded_blackstone',
+    'GLASS': 'black_stained_glass_pane blue_ice blue_stained_glass_pane brown_stained_glass_pane cyan_stained_glass_pane end_portal_frame frosted_ice glass glowstone gray_stained_glass_pane green_stained_glass_pane ice light_blue_stained_glass_pane light_gray_stained_glass_pane lime_stained_glass_pane magenta_stained_glass_pane nether_portal orange_stained_glass_pane packed_ice pink_stained_glass_pane purple_stained_glass_pane red_stained_glass_pane redstone_lamp sea_lantern white_stained_glass_pane yellow_stained_glass_pane',
+    'GLOW_LICHEN': 'glow_lichen',
+    'GRASS': 'acacia_leaves acacia_sapling allium azure_bluet birch_leaves birch_sapling blue_orchid brown_mushroom bush closed_eyeblossom cornflower dandelion dark_oak_leaves dark_oak_sapling dead_bush dirt_path dried_kelp_block fern grass_block hay_block jungle_leaves jungle_sapling large_fern lilac lily_of_the_valley mangrove_leaves mangrove_propagule mycelium oak_leaves oak_sapling open_eyeblossom orange_tulip oxeye_daisy pale_oak_leaves pale_oak_sapling peony pink_tulip poppy red_mushroom red_tulip rose_bush short_dry_grass short_grass spruce_leaves spruce_sapling sugar_cane sunflower tall_dry_grass tall_grass target tnt torchflower white_tulip wither_rose',
+    'GRAVEL': 'clay coarse_dirt dirt farmland gravel podzol',
+    'HANGING_ROOTS': 'hanging_roots',
+    'HANGING_SIGN': '',
+    'HARD_CROP': 'glass_pane',
+    'HEAVY_CORE': 'heavy_core',
+    'HONEY_BLOCK': 'honey_block',
+    'IRON': 'iron_bars iron_block',
+    'LADDER': 'ladder',
+    'LANTERN': 'lantern soul_lantern',
+    'LARGE_AMETHYST_BUD': 'medium_amethyst_bud',
+    'LEAF_LITTER': 'leaf_litter',
+    'LILY_PAD': 'lily_pad',
+    'LODESTONE': 'lodestone',
+    'MANGROVE_ROOTS': 'mangrove_roots',
+    'MEDIUM_AMETHYST_BUD': 'large_amethyst_bud',
+    'METAL': 'activator_rail detector_rail diamond_block emerald_block gold_block hopper powered_rail rail redstone_block sniffer_egg turtle_egg',
+    'MOSS': 'moss_block pale_moss_block',
+    'MOSS_CARPET': 'moss_carpet pale_hanging_moss pale_moss_carpet',
+    'MUD': 'mud',
+    'MUDDY_MANGROVE_ROOTS': 'muddy_mangrove_roots',
+    'MUD_BRICKS': 'mud_brick_slab mud_bricks',
+    'NETHERITE_BLOCK': 'netherite_block',
+    'NETHERRACK': 'netherrack',
+    'NETHER_BRICKS': 'chiseled_nether_bricks cracked_nether_bricks nether_brick_fence nether_brick_slab nether_bricks red_nether_bricks',
+    'NETHER_GOLD_ORE': 'nether_gold_ore',
+    'NETHER_ORE': 'nether_quartz_ore',
+    'NETHER_SPROUTS': 'nether_sprouts',
+    'NETHER_WART': 'nether_wart',
+    'NETHER_WOOD': 'crimson_fence crimson_planks crimson_slab warped_fence warped_planks warped_slab',
+    'NETHER_WOOD_HANGING_SIGN': '',
+    'NYLIUM': 'crimson_nylium warped_nylium',
+    'PACKED_MUD': 'packed_mud',
+    'PINK_PETALS': 'pink_petals wildflowers',
+    'POINTED_DRIPSTONE': 'pointed_dripstone',
+    'POLISHED_DEEPSLATE': 'polished_deepslate',
+    'POLISHED_TUFF': 'polished_tuff',
+    'POWDER_SNOW': 'powder_snow',
+    'RESIN': 'resin_block resin_clump',
+    'RESIN_BRICKS': 'chiseled_resin_bricks resin_brick_slab resin_brick_wall resin_bricks',
+    'ROOTED_DIRT': 'rooted_dirt',
+    'ROOTS': 'crimson_roots warped_roots',
+    'SAND': 'black_concrete_powder blue_concrete_powder brown_concrete_powder cyan_concrete_powder gray_concrete_powder green_concrete_powder light_blue_concrete_powder light_gray_concrete_powder lime_concrete_powder magenta_concrete_powder orange_concrete_powder pink_concrete_powder purple_concrete_powder red_concrete_powder red_sand sand white_concrete_powder yellow_concrete_powder',
+    'SCAFFOLDING': 'scaffolding',
+    'SCULK': 'sculk',
+    'SCULK_CATALYST': 'sculk_catalyst',
+    'SCULK_SENSOR': 'sculk_sensor',
+    'SCULK_SHRIEKER': 'sculk_shrieker',
+    'SCULK_VEIN': 'sculk_vein',
+    'SHELF': 'acacia_shelf bamboo_shelf birch_shelf cherry_shelf crimson_shelf dark_oak_shelf jungle_shelf mangrove_shelf oak_shelf pale_oak_shelf spruce_shelf warped_shelf',
+    'SHROOMLIGHT': 'shroomlight',
+    'SLIME_BLOCK': 'sea_pickle slime_block',
+    'SMALL_AMETHYST_BUD': 'small_amethyst_bud',
+    'SMALL_DRIPLEAF': 'small_dripleaf',
+    'SNOW': 'snow snow_block',
+    'SOUL_SAND': 'soul_sand',
+    'SOUL_SOIL': 'soul_soil',
+    'SPAWNER': 'spawner',
+    'SPONGE': 'sponge',
+    'SPORE_BLOSSOM': 'spore_blossom',
+    'STEM': 'crimson_hyphae stripped_crimson_hyphae stripped_warped_hyphae warped_hyphae',
+    'STONE': 'acacia_button acacia_door acacia_fence_gate acacia_hanging_sign acacia_pressure_plate acacia_sign acacia_stairs acacia_trapdoor acacia_wall_hanging_sign acacia_wall_sign air andesite andesite_slab andesite_stairs andesite_wall attached_melon_stem attached_pumpkin_stem bamboo_button bamboo_door bamboo_fence_gate bamboo_hanging_sign bamboo_mosaic_stairs bamboo_pressure_plate bamboo_sign bamboo_stairs bamboo_trapdoor bamboo_wall_hanging_sign bamboo_wall_sign barrier beacon bedrock birch_button birch_door birch_fence_gate birch_hanging_sign birch_pressure_plate birch_sign birch_stairs birch_trapdoor birch_wall_hanging_sign birch_wall_sign black_bed black_candle black_candle_cake black_concrete black_glazed_terracotta black_shulker_box black_stained_glass black_terracotta blackstone blackstone_slab blackstone_stairs blackstone_wall blast_furnace blue_bed blue_candle blue_candle_cake blue_concrete blue_glazed_terracotta blue_shulker_box blue_stained_glass blue_terracotta brewing_stand brick_slab brick_stairs brick_wall bricks brown_bed brown_candle brown_candle_cake brown_concrete brown_glazed_terracotta brown_shulker_box brown_stained_glass brown_terracotta calibrated_sculk_sensor candle candle_cake cauldron cave_air chain_command_block cherry_button cherry_door cherry_fence_gate cherry_hanging_sign cherry_pressure_plate cherry_sign cherry_stairs cherry_trapdoor cherry_wall_hanging_sign cherry_wall_sign chiseled_copper chiseled_polished_blackstone chiseled_quartz_block chiseled_red_sandstone chiseled_sandstone chiseled_stone_bricks chiseled_tuff chiseled_tuff_bricks coal_block coal_ore cobbled_deepslate cobbled_deepslate_slab cobbled_deepslate_stairs cobbled_deepslate_wall cobblestone cobblestone_slab cobblestone_stairs cobblestone_wall command_block comparator conduit copper_bars copper_chain copper_door copper_lantern copper_ore copper_trapdoor cracked_deepslate_bricks cracked_deepslate_tiles cracked_polished_blackstone_bricks cracked_stone_bricks crafter creeper_head creeper_wall_head crimson_button crimson_door crimson_fence_gate crimson_hanging_sign crimson_pressure_plate crimson_sign crimson_stairs crimson_stem crimson_trapdoor crimson_wall_hanging_sign crimson_wall_sign crying_obsidian cut_copper cut_copper_slab cut_copper_stairs cut_red_sandstone cut_red_sandstone_slab cut_sandstone cut_sandstone_slab cyan_bed cyan_candle cyan_candle_cake cyan_concrete cyan_glazed_terracotta cyan_shulker_box cyan_stained_glass cyan_terracotta dark_oak_button dark_oak_door dark_oak_fence_gate dark_oak_hanging_sign dark_oak_pressure_plate dark_oak_sign dark_oak_stairs dark_oak_trapdoor dark_oak_wall_hanging_sign dark_oak_wall_sign dark_prismarine dark_prismarine_slab dark_prismarine_stairs dead_brain_coral dead_brain_coral_block dead_brain_coral_fan dead_brain_coral_wall_fan dead_bubble_coral dead_bubble_coral_block dead_bubble_coral_fan dead_bubble_coral_wall_fan dead_fire_coral dead_fire_coral_block dead_fire_coral_fan dead_fire_coral_wall_fan dead_horn_coral dead_horn_coral_block dead_horn_coral_fan dead_horn_coral_wall_fan dead_tube_coral dead_tube_coral_block dead_tube_coral_fan dead_tube_coral_wall_fan decorated_pot deepslate_brick_slab deepslate_brick_stairs deepslate_brick_wall deepslate_tile_slab deepslate_tile_stairs deepslate_tile_wall diamond_ore diorite diorite_slab diorite_stairs diorite_wall dispenser dragon_egg dragon_head dragon_wall_head dropper emerald_ore enchanting_table end_gateway end_portal end_stone end_stone_brick_slab end_stone_brick_stairs end_stone_brick_wall end_stone_bricks ender_chest exposed_chiseled_copper exposed_copper exposed_copper_bars exposed_copper_bulb exposed_copper_chain exposed_copper_chest exposed_copper_door exposed_copper_golem_statue exposed_copper_grate exposed_copper_lantern exposed_copper_trapdoor exposed_cut_copper exposed_cut_copper_slab exposed_cut_copper_stairs exposed_lightning_rod flower_pot furnace gold_ore granite granite_slab granite_stairs granite_wall gray_bed gray_candle gray_candle_cake gray_concrete gray_glazed_terracotta gray_shulker_box gray_stained_glass gray_terracotta green_bed green_candle green_candle_cake green_concrete green_glazed_terracotta green_shulker_box green_stained_glass green_terracotta grindstone heavy_weighted_pressure_plate infested_chiseled_stone_bricks infested_cobblestone infested_cracked_stone_bricks infested_mossy_stone_bricks infested_stone infested_stone_bricks iron_door iron_ore iron_trapdoor jigsaw jungle_button jungle_door jungle_fence_gate jungle_hanging_sign jungle_pressure_plate jungle_sign jungle_stairs jungle_trapdoor jungle_wall_hanging_sign jungle_wall_sign lapis_block lapis_ore lava_cauldron lever light light_blue_bed light_blue_candle light_blue_candle_cake light_blue_concrete light_blue_glazed_terracotta light_blue_shulker_box light_blue_stained_glass light_blue_terracotta light_gray_bed light_gray_candle light_gray_candle_cake light_gray_concrete light_gray_glazed_terracotta light_gray_shulker_box light_gray_stained_glass light_gray_terracotta light_weighted_pressure_plate lime_bed lime_candle lime_candle_cake lime_concrete lime_glazed_terracotta lime_shulker_box lime_stained_glass lime_terracotta magenta_bed magenta_candle magenta_candle_cake magenta_concrete magenta_glazed_terracotta magenta_shulker_box magenta_stained_glass magenta_terracotta magma_block mangrove_button mangrove_door mangrove_fence_gate mangrove_hanging_sign mangrove_pressure_plate mangrove_sign mangrove_stairs mangrove_trapdoor mangrove_wall_hanging_sign mangrove_wall_sign melon melon_stem mossy_cobblestone mossy_cobblestone_slab mossy_cobblestone_stairs mossy_cobblestone_wall mossy_stone_brick_slab mossy_stone_brick_stairs mossy_stone_brick_wall mossy_stone_bricks moving_piston mud_brick_stairs mud_brick_wall nether_brick_stairs nether_brick_wall oak_button oak_door oak_fence_gate oak_hanging_sign oak_pressure_plate oak_sign oak_stairs oak_trapdoor oak_wall_hanging_sign oak_wall_sign observer obsidian orange_bed orange_candle orange_candle_cake orange_concrete orange_glazed_terracotta orange_shulker_box orange_stained_glass orange_terracotta oxidized_chiseled_copper oxidized_copper oxidized_copper_bars oxidized_copper_bulb oxidized_copper_chain oxidized_copper_chest oxidized_copper_door oxidized_copper_golem_statue oxidized_copper_grate oxidized_copper_lantern oxidized_copper_trapdoor oxidized_cut_copper oxidized_cut_copper_slab oxidized_cut_copper_stairs oxidized_lightning_rod pale_oak_button pale_oak_door pale_oak_fence_gate pale_oak_hanging_sign pale_oak_pressure_plate pale_oak_sign pale_oak_stairs pale_oak_trapdoor pale_oak_wall_hanging_sign pale_oak_wall_sign petrified_oak_slab piglin_head piglin_wall_head pink_bed pink_candle pink_candle_cake pink_concrete pink_glazed_terracotta pink_shulker_box pink_stained_glass pink_terracotta piston piston_head player_head player_wall_head polished_andesite polished_andesite_slab polished_andesite_stairs polished_blackstone polished_blackstone_brick_slab polished_blackstone_brick_stairs polished_blackstone_brick_wall polished_blackstone_bricks polished_blackstone_button polished_blackstone_pressure_plate polished_blackstone_slab polished_blackstone_stairs polished_blackstone_wall polished_deepslate_slab polished_deepslate_stairs polished_deepslate_wall polished_diorite polished_diorite_slab polished_diorite_stairs polished_granite polished_granite_slab polished_granite_stairs polished_tuff_slab polished_tuff_stairs polished_tuff_wall potted_acacia_sapling potted_allium potted_azalea_bush potted_azure_bluet potted_bamboo potted_birch_sapling potted_blue_orchid potted_brown_mushroom potted_cactus potted_cherry_sapling potted_closed_eyeblossom potted_cornflower potted_crimson_fungus potted_crimson_roots potted_dandelion potted_dark_oak_sapling potted_dead_bush potted_fern potted_flowering_azalea_bush potted_jungle_sapling potted_lily_of_the_valley potted_mangrove_propagule potted_oak_sapling potted_open_eyeblossom potted_orange_tulip potted_oxeye_daisy potted_pale_oak_sapling potted_pink_tulip potted_poppy potted_red_mushroom potted_red_tulip potted_spruce_sapling potted_torchflower potted_warped_fungus potted_warped_roots potted_white_tulip potted_wither_rose powder_snow_cauldron prismarine prismarine_brick_slab prismarine_brick_stairs prismarine_bricks prismarine_slab prismarine_stairs prismarine_wall pumpkin pumpkin_stem purple_bed purple_candle purple_candle_cake purple_concrete purple_glazed_terracotta purple_shulker_box purple_stained_glass purple_terracotta purpur_block purpur_pillar purpur_slab purpur_stairs quartz_block quartz_bricks quartz_pillar quartz_slab quartz_stairs raw_copper_block raw_gold_block raw_iron_block red_bed red_candle red_candle_cake red_concrete red_glazed_terracotta red_nether_brick_slab red_nether_brick_stairs red_nether_brick_wall red_sandstone red_sandstone_slab red_sandstone_stairs red_sandstone_wall red_shulker_box red_stained_glass red_terracotta redstone_ore redstone_wire repeater repeating_command_block resin_brick_stairs respawn_anchor sandstone sandstone_slab sandstone_stairs sandstone_wall shulker_box skeleton_skull skeleton_wall_skull smoker smooth_basalt smooth_quartz smooth_quartz_slab smooth_quartz_stairs smooth_red_sandstone smooth_red_sandstone_slab smooth_red_sandstone_stairs smooth_sandstone smooth_sandstone_slab smooth_sandstone_stairs smooth_stone smooth_stone_slab spruce_button spruce_door spruce_fence_gate spruce_hanging_sign spruce_pressure_plate spruce_sign spruce_stairs spruce_trapdoor spruce_wall_hanging_sign spruce_wall_sign sticky_piston stone stone_brick_slab stone_brick_stairs stone_brick_wall stone_bricks stone_button stone_pressure_plate stone_slab stone_stairs stonecutter stripped_crimson_stem stripped_warped_stem structure_block structure_void terracotta test_block test_instance_block tinted_glass tripwire tuff_brick_slab tuff_brick_stairs tuff_brick_wall tuff_slab tuff_stairs tuff_wall void_air warped_button warped_door warped_fence_gate warped_hanging_sign warped_pressure_plate warped_sign warped_stairs warped_stem warped_trapdoor warped_wall_hanging_sign warped_wall_sign water_cauldron waxed_chiseled_copper waxed_copper_bars waxed_copper_block waxed_copper_bulb waxed_copper_chain waxed_copper_chest waxed_copper_door waxed_copper_golem_statue waxed_copper_grate waxed_copper_lantern waxed_copper_trapdoor waxed_cut_copper waxed_cut_copper_slab waxed_cut_copper_stairs waxed_exposed_chiseled_copper waxed_exposed_copper waxed_exposed_copper_bars waxed_exposed_copper_bulb waxed_exposed_copper_chain waxed_exposed_copper_chest waxed_exposed_copper_door waxed_exposed_copper_golem_statue waxed_exposed_copper_grate waxed_exposed_copper_lantern waxed_exposed_copper_trapdoor waxed_exposed_cut_copper waxed_exposed_cut_copper_slab waxed_exposed_cut_copper_stairs waxed_exposed_lightning_rod waxed_lightning_rod waxed_oxidized_chiseled_copper waxed_oxidized_copper waxed_oxidized_copper_bars waxed_oxidized_copper_bulb waxed_oxidized_copper_chain waxed_oxidized_copper_chest waxed_oxidized_copper_door waxed_oxidized_copper_golem_statue waxed_oxidized_copper_grate waxed_oxidized_copper_lantern waxed_oxidized_copper_trapdoor waxed_oxidized_cut_copper waxed_oxidized_cut_copper_slab waxed_oxidized_cut_copper_stairs waxed_oxidized_lightning_rod waxed_weathered_chiseled_copper waxed_weathered_copper waxed_weathered_copper_bars waxed_weathered_copper_bulb waxed_weathered_copper_chain waxed_weathered_copper_chest waxed_weathered_copper_door waxed_weathered_copper_golem_statue waxed_weathered_copper_grate waxed_weathered_copper_lantern waxed_weathered_copper_trapdoor waxed_weathered_cut_copper waxed_weathered_cut_copper_slab waxed_weathered_cut_copper_stairs waxed_weathered_lightning_rod weathered_chiseled_copper weathered_copper weathered_copper_bars weathered_copper_bulb weathered_copper_chain weathered_copper_chest weathered_copper_door weathered_copper_golem_statue weathered_copper_grate weathered_copper_lantern weathered_copper_trapdoor weathered_cut_copper weathered_cut_copper_slab weathered_cut_copper_stairs weathered_lightning_rod white_bed white_candle white_candle_cake white_concrete white_glazed_terracotta white_shulker_box white_stained_glass white_terracotta wither_skeleton_skull wither_skeleton_wall_skull yellow_bed yellow_candle yellow_candle_cake yellow_concrete yellow_glazed_terracotta yellow_shulker_box yellow_stained_glass yellow_terracotta zombie_head zombie_wall_head',
+    'SUSPICIOUS_GRAVEL': 'suspicious_gravel',
+    'SUSPICIOUS_SAND': 'suspicious_sand',
+    'SWEET_BERRY_BUSH': 'firefly_bush sweet_berry_bush',
+    'TRIAL_SPAWNER': 'trial_spawner',
+    'TUFF': 'tuff',
+    'TUFF_BRICKS': 'tuff_bricks',
+    'TWISTING_VINES': '',
+    'VAULT': 'vault',
+    'VINE': 'vine',
+    'WART_BLOCK': 'nether_wart_block warped_wart_block',
+    'WEEPING_VINES': 'twisting_vines twisting_vines_plant weeping_vines weeping_vines_plant',
+    'WET_GRASS': 'brain_coral brain_coral_fan brain_coral_wall_fan bubble_coral bubble_coral_fan bubble_coral_wall_fan fire_coral fire_coral_fan fire_coral_wall_fan horn_coral horn_coral_fan horn_coral_wall_fan kelp kelp_plant seagrass tall_seagrass tube_coral tube_coral_fan tube_coral_wall_fan',
+    'WET_SPONGE': 'wet_sponge',
+    'WOOD': 'acacia_fence acacia_log acacia_planks acacia_slab acacia_wood barrel bee_nest beehive birch_fence birch_log birch_planks birch_slab birch_wood black_banner black_wall_banner blue_banner blue_wall_banner bookshelf brown_banner brown_mushroom_block brown_wall_banner campfire cartography_table carved_pumpkin chest chorus_flower chorus_plant cocoa composter copper_torch copper_wall_torch crafting_table cyan_banner cyan_wall_banner dark_oak_fence dark_oak_log dark_oak_planks dark_oak_slab dark_oak_wood daylight_detector end_rod fletching_table gray_banner gray_wall_banner green_banner green_wall_banner jack_o_lantern jukebox jungle_fence jungle_log jungle_planks jungle_slab jungle_wood lectern light_blue_banner light_blue_wall_banner light_gray_banner light_gray_wall_banner lime_banner lime_wall_banner loom magenta_banner magenta_wall_banner mangrove_fence mangrove_log mangrove_planks mangrove_slab mangrove_wood mushroom_stem note_block oak_fence oak_log oak_planks oak_slab oak_wood orange_banner orange_wall_banner pale_oak_fence pale_oak_log pale_oak_planks pale_oak_slab pale_oak_wood pink_banner pink_wall_banner purple_banner purple_wall_banner red_banner red_mushroom_block red_wall_banner redstone_torch redstone_wall_torch smithing_table soul_campfire soul_torch soul_wall_torch spruce_fence spruce_log spruce_planks spruce_slab spruce_wood stripped_acacia_log stripped_acacia_wood stripped_birch_log stripped_birch_wood stripped_dark_oak_log stripped_dark_oak_wood stripped_jungle_log stripped_jungle_wood stripped_mangrove_log stripped_mangrove_wood stripped_oak_log stripped_oak_wood stripped_pale_oak_log stripped_pale_oak_wood stripped_spruce_log stripped_spruce_wood torch trapped_chest tripwire_hook wall_torch white_banner white_wall_banner yellow_banner yellow_wall_banner',
+    'WOOL': 'black_carpet black_wool blue_carpet blue_wool brown_carpet brown_wool cactus cake cyan_carpet cyan_wool fire gray_carpet gray_wool green_carpet green_wool light_blue_carpet light_blue_wool light_gray_carpet light_gray_wool lime_carpet lime_wool magenta_carpet magenta_wool orange_carpet orange_wool pink_carpet pink_wool purple_carpet purple_wool red_carpet red_wool soul_fire white_carpet white_wool yellow_carpet yellow_wool',
+}
+
+
+def sound_entry(block):
+    """`BlockState.getSoundType`: the state's block names its SoundType in
+    Properties; the silent EMPTY type is `intentionally_empty`."""
+    kind = block.split(":", 1)[1]
+    sound_type = "STONE"
+    for candidate, blocks in SOUND_BLOCKS.items():
+        if kind in blocks.split():
+            sound_type = candidate
+            break
+    volume, pitch, events = SOUND_TYPES[sound_type]
+    break_sound, step, place, hit, fall = events
+    return {
+        "volume": volume,
+        "pitch": pitch,
+        "break": {"id": break_sound},
+        "step": {"id": step},
+        "place": {"id": place},
+        "hit": {"id": hit},
+        "fall": {"id": fall},
+    }
+
+
+
 
 # block states with no render geometry at all
 INVISIBLE_TYPES = {
@@ -925,6 +1206,16 @@ def _fill_cells(cells, box):
                 cells[x][y][z] = True
 
 
+def outline_for_state(kind, properties, is_full, block_boxes=None):
+    """The outline boxes of one state as `gameplay-facts.json` carries them,
+    in block space: a full state is the unit cube (its model may have several
+    identical elements, or none as a family rule), a non-full state its own
+    model's boxes, the block's answer otherwise."""
+    if is_full:
+        return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+    return block_boxes or []
+
+
 def state_geometry(models, assets, name, properties):
     """Occupancy cells and outline boxes of the state's own selected models.
     None without a blockstate file (the caller then keeps the block's answer).
@@ -1260,10 +1551,8 @@ def main():
             cells, state_boxes = state_geometry(models, assets, name, properties)
             if cells is not None:
                 is_full = state_is_full(cells, is_full)
-                if is_full:
-                    boxes = []
-                elif state_boxes:
-                    boxes = state_boxes
+                if is_full or state_boxes:
+                    boxes = outline_for_state(kind, properties, is_full, state_boxes)
         emission = 0
         for suffix, value in EMISSION.items():
             if name == suffix or name.endswith(":" + suffix.split(":", 1)[1]):
@@ -1292,15 +1581,7 @@ def main():
                 "friction": FRICTION.get(name, 0.6),
                 "explosion_resistance": 0.0,
                 "item": name if name in item_names else "minecraft:air",
-                "sound": {
-                    "volume": 1.0,
-                    "pitch": 1.0,
-                    "break": {"id": "minecraft:block.grass.break"},
-                    "step": {"id": "minecraft:block.grass.step"},
-                    "place": {"id": "minecraft:block.grass.place"},
-                    "hit": {"id": "minecraft:block.grass.hit"},
-                    "fall": {"id": "minecraft:block.grass.fall"},
-                },
+                "sound": sound_entry(name),
                 "outline": boxes,
                 "outline_edges": [],
                 "map_color": None,
@@ -1884,3 +2165,4 @@ PLAYER_ATTRIBUTES = {
 
 if __name__ == "__main__":
     main()
+

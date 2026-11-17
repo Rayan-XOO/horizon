@@ -130,6 +130,37 @@ class PerStateFactsTests(unittest.TestCase):
         self.assertTrue(tables.state_is_full(None, True))
         self.assertFalse(tables.state_is_full(None, False))
 
+    def test_a_full_cube_keeps_the_unit_outline_the_client_picks_against(self):
+        # A full-cube state's outline is the unit cube: a pick ray needs a
+        # face to enter, and an empty outline answered "no block".
+        for kind in ("stone", "grass_block", "dirt", "oak_planks"):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    tables.outline_for_state(kind, {"snowy": "false"}, True),
+                    [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+                )
+
+class SoundTests(unittest.TestCase):
+    def test_each_sound_type_carries_five_events_and_a_volume_and_pitch(self):
+        for name, (volume, pitch, events) in tables.SOUND_TYPES.items():
+            with self.subTest(type=name):
+                self.assertEqual(len(events), 5)
+                self.assertGreater(volume, 0.0)
+                self.assertGreater(pitch, 0.0)
+                self.assertTrue(all(event and ":" not in event or event.startswith("minecraft:") for event in events))
+
+    def test_a_block_takes_its_own_sound_type_and_the_rest_fall_back_to_stone(self):
+        self.assertEqual(tables.sound_entry("minecraft:oak_planks")["break"], {"id": "block.wood.break"})
+        self.assertEqual(tables.sound_entry("minecraft:grass_block")["step"], {"id": "block.grass.step"})
+        self.assertEqual(tables.sound_entry("minecraft:mud")["place"], {"id": "block.mud.place"})
+        self.assertEqual(tables.sound_entry("minecraft:stone")["hit"], {"id": "block.stone.hit"})
+        self.assertEqual(tables.sound_entry("minecraft:bricks")["break"], {"id": "block.stone.break"})
+
+    def test_the_anvil_keeps_its_quiet_volume_and_water_is_silent(self):
+        self.assertEqual(tables.SOUND_TYPES["ANVIL"][0], 0.3)
+        self.assertEqual(tables.sound_entry("minecraft:anvil")["volume"], 0.3)
+        self.assertEqual(tables.sound_entry("minecraft:water")["break"], {"id": "intentionally_empty"})
+
 
 class FamilyCollisionTests(unittest.TestCase):
     def test_a_fence_post_and_its_arm_are_one_and_a_half_blocks_tall(self):
