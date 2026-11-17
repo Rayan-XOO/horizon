@@ -1323,6 +1323,41 @@ esources loaded in 2.2s; 29671
   Свои процессы не запускал, чужие не трогал.
 
 
+- Прогон 17 (этап 9 п.3/4/5 — закрыты в ОКНЕ). Слияния в начале прогона:
+  master, lane-qa влиты (fast-forward), lane-codex уже предок; план UTF-8+LF.
+- Сборка окна прошла (`cargo build --profile fast -p horizon-client --bin
+  horizon-client -p horizon-client-lib --bin horizon-ctl`), 7m47s — память в
+  этот прогон была свободна. Готовый пробник `native_774_join` строит и ходит
+  на свой сервер 1.21.11 (порт 25567, `java -cp @argfile`).
+- **Пробник на живом сервере 1.21.11** (три прогона, `decode_errors:0`):
+  маркеры `horizon-item-ok`, `horizon-component-ok`, `horizon-click-ok`,
+  `horizon-place-ok`, `horizon-break-ok` (п.3), `horizon-chest-ok` (п.4 —
+  стак реально лёг в сундук), `recipe_entries:15`, `recipe_placements:1`
+  (п.5 — сервер ответил clientbound `place_recipe`). Пробник печатает
+  `say`-маркеры через `horizon_protocol::text::plain`.
+- Правка пробника: перед книгой рецептов (шаг 19) закрываем сундук
+  (`ContainerClose`), иначе активное меню — сундук, а `PlaceRecipe` целится
+  в инвентарь (container 0). После этого `recipe_placements:1` вместо 0.
+- **Проверено в ОКНЕ** (окно `horizon-client` вошло на 25567 как сервер
+  1.21.11, `--render-distance 6`):
+  - п.4 контейнер: `interact` по сундуку → `screen:"container"`, title
+    "Chest", слоты 0-35 инвентарь, 300-326 сундук, сетка крафта; shift-клик
+    слота 0 переложил 5 алмазов в слот сундука 300 (`screen` показал
+    `minecraft:diamond count 5`).
+  - п.5 книга рецептов: `screen` отдаёт `recipe_book` — `known:1458`,
+    клик по кнопке открыл книгу (`open:true`) с сеткой иконок, поиском и
+    вкладками; клик по рецепту заполнил сетку верстака (слоты 100/103
+    `oak_planks`). Т.е. `RecipeBookAdd` (1458) и `PlaceRecipe` работают в окне.
+  - Координаты `horizon-ctl click-at` для окна масштабируются: логическая
+    x меты `ui` умножается на 1.5 (окно 1920 при рендере 1280), y — как есть.
+    Записано, чтобы следующий прогон не искал пиксели заново.
+- Этап 9 п.3/4/5 со стороны net **закрыт**: кодеки, пробник на живом сервере
+  и проверка в окне. Скриншоты: `.local/net-r17-chest.png`,
+  `.local/net-r17-recipebook.png`, `.local/net-r17-recipe-placed.png`.
+  (Сверить рядом с настоящим ванильным 1.21.11 — общая скриншотная задача qa,
+  п.6.)
+
+
 ## Прогресс qa
 
 
