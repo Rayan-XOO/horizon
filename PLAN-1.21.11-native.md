@@ -866,6 +866,44 @@ esources loaded in 2.2s; 29671
   25566 свободен, чужой java QA 22888 на 25568 не тронут. П.6 (пиксельная
   сверка с ванильным клиентом) остаётся за qa; «ВСЁ ГОТОВО» не пишу.
 
+- Прогон 23 (ревизия зоны п.1-3 после всех слияний). Слияния в начале
+  прогона: `git merge --no-edit lane-net`, `lane-qa`, `lane-codex` — все три
+  уже предки master (`Already up to date`), конфликтов нет; head `a43c5ee`.
+- Сборка: `RUST_MIN_STACK=67108864 CARGO_PROFILE_DEV_DEBUG=0
+  CARGO_INCREMENTAL=0 cargo check -p horizon-client --lib -j 1` — `Finished`
+  за 9.23s, ошибок нет, только 3 предупреждения dead_code в чужом
+  `game/touch.rs`.
+- Аудит кода п.1-3 на слитом дереве: модель slim берётся из
+  `metadata.model == "slim"` (`horizon-client-render/src/skins.rs:108-113,155-158`),
+  для офлайн-скина — из `HORIZON_OFFLINE_SKIN_MODEL` (там же, 761-780);
+  F5 и own body — `game/perspective.rs:148-234,719-754`; вторые слои кожи —
+  `mobs/skin_layers.rs` + переключатель `threeDSkinLayers`; рука, взмах и bob —
+  `first_person.rs`, `game/frame_geometry.rs`, `game/hand.rs`; трещины —
+  `frame_geometry.rs::crack_stage_names` с фолбэком на `destroy_stage_*` без
+  OIT-набора; частицы/звуки — `LevelEvent`, `game/block_breaking.rs`,
+  `game/block_particles.rs`; укладка — `game/use_hand.rs:519-520`. Ветвлений
+  по `HORIZON_GAME_VERSION`/`GameProfile` в зоне нет, TODO/FIXME нет.
+- Тесты зоны на слитом дереве: `cargo test -p horizon-client-render --lib
+  skins` — 28/28; `three_d_skin_layers` — 1/1; `cargo test -p horizon-client
+  --lib item_use` — 12 passed, 5 ignored; `perspective` — 15 passed,
+  1 ignored; `skin_models` — 1/1; `crumbling_sprite` — 2/2;
+  `crack_feedback` — 1 ignored (нужны подготовленные ресурсы).
+- Заметка qa (чужая зона, не правил): `cargo test -p horizon-client-lib --lib`
+  не компилируется из-за двух тестов из чужих коммитов:
+  `crates/horizon-client/src/motion.rs:6240` — `unsafe {
+  std::env::set_var("HORIZON_GAME_VERSION", "1.21.11") }` при
+  `#![forbid(unsafe_code)]` в `client_lib.rs:3` (коммит `afccdaf`), и
+  `crates/horizon-client/src/lan/mod.rs:1277,1280` — `version()` теперь
+  возвращает `(Option<String>, Option<String>)`, а тест ждёт
+  `Option<(String, String)>` (коммит `f8b2714`). Бинарник и `cargo check`
+  от этого не страдают, но из-за этого нельзя прогнать тесты
+  `first_person`/`skin_layers`, живущие в `horizon-client-lib`.
+- Живое окно в этом прогоне не поднимал: код зоны с прогона 22 не менялся,
+  доказательства F5/Alex/swing/bob/break/place — в прогонах 18/20/21/22,
+  тяжёлую сборку по координации run7 не поднимал. П.6 (пиксельная сверка с
+  ванилью) остаётся за qa; «ВСЁ ГОТОВО» не пишу. Свои процессы не запускал,
+  чужой java QA 22888 на 25568 не трогал.
+
 ## Прогресс net
 
 
