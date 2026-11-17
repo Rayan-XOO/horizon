@@ -1269,8 +1269,8 @@ fn particles_to_client(payload: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// The pinned advancements (tab position after the whole advancement) as
-/// 1.21.11 keeps it, in the display after the background. The display's text and
-/// icon are copied as they came.
+/// 1.21.11 keeps it, in the display after the background. Icons use that
+/// release's count-first ItemStack codec and component IDs.
 fn advancements_to_client(payload: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let mut w = Writer::new();
@@ -1288,45 +1288,48 @@ fn advancements_to_client(payload: &[u8]) -> Result<Vec<u8>> {
         if parent {
             w.string(&r.string(32767)?);
         }
-        let display = r.bool()?;
-        w.bool(display);
-        if display {
+        let has_display = r.bool()?;
+        w.bool(has_display);
+        let mut display = Writer::new();
+        if has_display {
             let start = payload.len() - r.remaining();
             r.nbt()?;
-            w.bytes(&taken(&r, start));
+            display.bytes(&taken(&r, start));
             let start = payload.len() - r.remaining();
             r.nbt()?;
-            w.bytes(&taken(&r, start));
-            let start = payload.len() - r.remaining();
-            crate::item::Template::read(&mut r)?;
-            w.bytes(&taken(&r, start));
-            w.varint(r.varint()?);
-            let flags = r.i32()?;
-            w.i32(flags);
-            if flags & 1 != 0 {
-                w.string(&r.string(32767)?);
+            display.bytes(&taken(&r, start));
+            let icon = crate::item::Template::read(&mut r)?;
+            {
+                let _write = native_write();
+                crate::item::Slot::write(&Some(icon), &mut display);
             }
-            // 1.21.11 keeps the tab position inside the display, after the background; the
-            // pinned release sent it after the whole advancement.
-            let x = r.f32()?;
-            let y = r.f32()?;
+            display.varint(r.varint()?);
+            let flags = r.i32()?;
+            display.i32(flags);
+            if flags & 1 != 0 {
+                display.string(&r.string(32767)?);
+            }
+        }
+        let mut requirements = Writer::new();
+        let groups = r.count(r.remaining())?;
+        requirements.varint(groups as i32);
+        for _ in 0..groups {
+            let k = r.count(r.remaining())?;
+            requirements.varint(k as i32);
+            for _ in 0..k {
+                requirements.string(&r.string(32767)?);
+            }
+        }
+        let telemetry = r.bool()?;
+        let x = r.f32()?;
+        let y = r.f32()?;
+        if has_display {
+            w.bytes(&display.data);
             w.f32(x);
             w.f32(y);
         }
-        let groups = r.count(r.remaining())?;
-        w.varint(groups as i32);
-        for _ in 0..groups {
-            let k = r.count(r.remaining())?;
-            w.varint(k as i32);
-            for _ in 0..k {
-                w.string(&r.string(32767)?);
-            }
-        }
-        w.bool(r.bool()?);
-        if !display {
-            r.f32()?;
-            r.f32()?;
-        }
+        w.bytes(&requirements.data);
+        w.bool(telemetry);
     }
     w.bytes(r.rest());
     Ok(w.data)
@@ -1988,6 +1991,104 @@ mod tests {
             assert_eq!(r.varint().unwrap(), expected);
             play::Serverbound::decode(expected, r.rest()).unwrap();
         }
+    }
+
+    #[test]
+    fn served_advancements_use_1211_display_positions_and_count_first_icons() {
+        use crate::item::{Component, Stack, component};
+        use horizon_world::nbt::Tag;
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let title = Tag::String("Title".into());
+        let description = Tag::String("Description".into());
+        let background = "minecraft:gui/advancements/backgrounds/stone";
+        let mut icon = Stack::new(1000, 3);
+        icon.added
+            .push((component::DYED_COLOR, Component::Int(0x123456)));
+        let packet = play::Clientbound::UpdateAdvancements(play::UpdateAdvancements {
+            reset: true,
+            added: vec![
+                play::Advancement {
+                    id: "test:root".into(),
+                    parent: None,
+                    display: None,
+                    requirements: vec![],
+                    telemetry: false,
+                    x: 98.0,
+                    y: 99.0,
+                },
+                play::Advancement {
+                    id: "test:child".into(),
+                    parent: Some("test:root".into()),
+                    display: Some(play::AdvancementDisplay {
+                        title: title.clone(),
+                        description: description.clone(),
+                        icon,
+                        frame: 2,
+                        show_toast: true,
+                        hidden: false,
+                        background: Some(background.into()),
+                    }),
+                    requirements: vec![vec!["one".into(), "two".into()], vec!["three".into()]],
+                    telemetry: true,
+                    x: 1.5,
+                    y: -2.0,
+                },
+            ],
+            removed: vec!["test:gone".into()],
+            progress: vec![("test:child".into(), vec![("one".into(), Some(5))])],
+            show: true,
+        });
+        // DisplayInfo.serializeToNetwork in the real 1.21.11 jar writes
+        // ItemStack.STREAM_CODEC, background, then x/y inside the display.
+        let mut expected = Writer::new();
+        expected.varint(nids::play::clientbound::UPDATE_ADVANCEMENTS);
+        expected.bool(true);
+        expected.varint(2);
+        expected.string("test:root");
+        expected.bool(false);
+        expected.bool(false);
+        expected.varint(0);
+        expected.bool(false);
+        expected.string("test:child");
+        expected.bool(true);
+        expected.string("test:root");
+        expected.bool(true);
+        expected.nbt(&title);
+        expected.nbt(&description);
+        expected.varint(3);
+        expected.varint(1000); // count, native item ID
+        expected.varint(1);
+        expected.varint(0);
+        expected.varint(42); // native dyed_color
+        expected.i32(0x123456);
+        expected.varint(2);
+        expected.i32(3);
+        expected.string(background);
+        expected.f32(1.5);
+        expected.f32(-2.0);
+        expected.varint(2);
+        expected.varint(2);
+        expected.string("one");
+        expected.string("two");
+        expected.varint(1);
+        expected.string("three");
+        expected.bool(true);
+        expected.varint(1);
+        expected.string("test:gone");
+        expected.varint(1);
+        expected.string("test:child");
+        expected.varint(1);
+        expected.string("one");
+        expected.bool(true);
+        expected.i64(5);
+        expected.bool(true);
+        let _pinned = crate::adapter::ids::pinned();
+        let wire = server
+            .serving_clientbound(&packet.encode())
+            .unwrap()
+            .unwrap();
+        assert_eq!(wire, expected.data);
     }
 
     #[test]
