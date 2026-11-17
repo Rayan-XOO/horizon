@@ -65,6 +65,24 @@ class FeatureBundleTests(unittest.TestCase):
                                  "state": {"id": "minecraft:water", "properties": {"falling": "true"}},
                                  "rock_count": 4})
 
+    def test_legacy_tree_dirt_provider_keeps_its_placement_condition(self):
+        dirt = {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:dirt"}}
+        source = {"type": "minecraft:tree", "config": {"dirt_provider": dirt}}
+        expected_provider = {"type": "minecraft:simple", "state": {"Name": "minecraft:dirt"}}
+        self.assertEqual(tables.feature_definition(source)["below_trunk_provider"], {
+            "type": "minecraft:rule_based",
+            "rules": [{"if_true": {"type": "minecraft:any_of", "predicates": [
+                {"type": "minecraft:not", "predicate": {
+                    "type": "minecraft:matching_block_tag", "tag": "minecraft:dirt",
+                }},
+                {"type": "minecraft:matching_blocks", "blocks": [
+                    "minecraft:grass_block", "minecraft:mycelium",
+                ]},
+            ]}, "then": expected_provider}],
+        })
+        source["config"]["force_dirt"] = True
+        self.assertEqual(tables.feature_definition(source)["below_trunk_provider"], expected_provider)
+
 
 def empty_cells():
     return [[[False] * 16 for _ in range(16)] for _ in range(16)]
