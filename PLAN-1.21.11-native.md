@@ -904,9 +904,85 @@ esources loaded in 2.2s; 29671
   ванилью) остаётся за qa; «ВСЁ ГОТОВО» не пишу. Свои процессы не запускал,
   чужой java QA 22888 на 25568 не трогал.
 
+- Прогон 24 (этап 9 п.1, недостававшая часть «скины у других игроков» закрыта
+  в окне). Слияния в начале: `lane-net`, `lane-qa`, `lane-codex` — все уже
+  предки master (`Already up to date`), конфликтов нет. Fresh
+  `cargo check -p horizon-client --lib -j 1` зелёный (те же 3 dead_code в чужом
+  `game/touch.rs`). Код зоны не менял: использован debug exe от 17.11 18:29.
+- Стенд только на своём порту: свежий scratch `%TEMP%\opencode\main-run24`,
+  копия ванильного сервера 1.21.11 на **25566**; два Horizon-окна с отдельными
+  game dir/home/launcher/XDG/socket, `HORIZON_GAME_VERSION=1.21.11`,
+  `HORIZON_NO_AUDIO=1`, запуск через `Invoke-CimMethod`. `MainWin` с offline
+  slim-скином alex, второй игрок без переопределения скина: сначала `WideBuddy`
+  (дефолтный `wide/makena` по офлайн-UUID), затем `SlimBuddy` (дефолтный
+  `slim/makena`, та же текстура, другая модель). Оба `screen:playing`,
+  `decode_errors:0`, ни `adapt()`, ни папки 26.3.
+- Второй игрок телепортирован в (-499.5,61,-122.5), на 2.8 блока перед
+  `MainWin`; `look-at entity` дал `yaw=-180, pitch=13.5`,
+  `looking_at.kind="entity"` с distance 2.78. Снимок с игроком и снимок после
+  его teleport'а вдаль дали силуэт в центре кадра (bbox силуэта ~
+  (524,102)-(752,530)); цвета силуэта — (114,54,53), (128,62,60),
+  (170,125,43) — совпадают с палитрой `entity/player/wide/makena` 1.21.11.
+  Значит чужой игрок рисуется настоящим скином профиля, а не заглушкой.
+- Сравнение slim/wide на одной текстуре `makena`, одном месте и одной камере:
+  площадь левой руки 1317/2078 px (slim/wide = 0.63), правой 1341/2275
+  (0.59); торс 5783/6278 (0.92), весь силуэт 22993/25270 (0.91). Alex-руки
+  у ДРУГОГО игрока тоньше — тот же вывод, что для own body в прогоне 18.
+  Outer layers для чужих игроков идут через общий `mobs/skin_layers.rs`
+  (переключатель проверен в прогоне 18 для own body); F5/swing/bob/use-item,
+  трещины/частицы/звуки и анимация укладки закрыты в прогонах 18/20/21/22,
+  код с тех пор не менялся.
+- Скриншоты: `.local/main-r24-other-wide.png`, `.local/main-r24-other-slim.png`,
+  `.local/main-r24-empty.png`. Свои PID 16100/21972/25464 (клиенты),
+  16168/23148 (сервер) закрыты `taskkill /T /F`; 25566 свободен, чужой java QA
+  22888 на 25568 не тронут. 26.3 не трогал (правка — только план), «ВСЁ ГОТОВО»
+  не пишу: п.6 (пиксельная сверка с ванильным клиентом) за qa.
+
 ## Прогресс net
 
 
+
+- Прогон 21 (слияния + повторная проверка этапа 9 п.3/4/5 В ОКНЕ, свой порт 25567).
+  Слияния в начале: `git merge --no-edit master` дал fast-forward `5edf15a..e18113c`,
+  `lane-codex` и `lane-qa` — `Already up to date`. HEAD `e18113c`, `git status`
+  после слияния чистый. Код не менял: по координации run8 у codex идёт активная
+  release-сборка, поэтому тяжёлые `cargo check`/clippy/build не поднимал, а
+  использовал уже собранные `target\fast\horizon-client.exe` (17.11 15:55) и
+  `target\fast\horizon-ctl.exe` (17.11 15:12). Чужие java 22888 (25568) и
+  23148 (25566), horizon-client 13188/15080, cargo/rustc codex не трогал.
+- Подъём только на своём порту: `.local\net-r21-srv.cmd` с относительным
+  classpath (2989 символов) поднял сервер 1.21.11 на **25567** через
+  `Invoke-CimMethod` (`Done (0.195s)`, listener PID 15152 под cmd PID 3436).
+  Клиент поднят только через `Invoke-CimMethod` → `.local\net-r21-launch.cmd`
+  → `horizon-ctl launch` с изолированными `HORIZON_HOME`, `HORIZON_LAUNCHER_HOME`,
+  `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `HORIZON_NO_AUDIO=1`,
+  `HORIZON_GAME_VERSION=1.21.11`, `--game-dir %TEMP%\opencode\net-r21\game3`,
+  `--resources .local\horizon-client\1.21.11`, оп-именем `NetWindow20`, реальным
+  окном 1280x720 и control socket `%TEMP%\opencode\net-r21\ctl3.sock`.
+- Этап 9 п.4 (инвентарь/контейнеры) подтверждён В ОКНЕ на слитом дереве:
+  `interact -11 69 9` открыл сундук → `screen:"container"`, title «Chest», 63
+  слота (300-362), в слоте 300 было 10 камней из старого мира. `give diamond 5`
+  положил алмазы в слот 0 (стак стал 10), `click-slot 0 shift` перенес все 10
+  в слот сундука 301; `menu` подтвердил `minecraft:diamond count:10` в 301.
+  Скриншот `.local\net-r21\shots\chest-r21.png`.
+- Этап 9 п.5 (книга рецептов/place_recipe) подтверждён В ОКНЕ: `command gamemode
+  survival` дошёл до сервера (чат `Set own game mode to Survival Mode`), после
+  `close` + `open-inventory` экран `inventory` с `recipe_book.known:30`, `open:true`.
+  Клик по центру вкладки (77,80), затем по рецепту (41,53) заполнил крафт-сетку:
+  слот 100 `oak_log x1`, результат 200 `oak_planks x4`. `click-slot 200 shift`
+  переместил 4 доски в слот 8 и уменьшил лог с 8 до 7 — значит сервер принял
+  `PlaceRecipe` и craft, а не только отрисовал иконку. Скриншот
+  `.local\net-r21\shots\recipe-placed-r21.png`.
+- Этап 9 п.3 (блоки/пакеты 774) подтверждён В ОКНЕ: `command setblock -10 69 8
+  minecraft:oak_planks`, затем `break -10 69 8 --timeout 10`. Команда `break`
+  ответила сразу с блоком ещё на месте, но через 3 секунды `block` показал
+  `air` — серверный ACK ломания пришёл асинхронно; в creative тот же эффект
+  проявился как «there is no block» при уже пустом blocks. Старых ложных
+  «break не работает» не фиксирую. Скриншот `.local\net-r21\shots\break-r21.png`.
+- Свои процессы закрыты по PID (`taskkill /T /F`): клиент 20680, сервер 3436 и
+  его java 15152; launcher 26008 уже завершился, порт 25567 свободен. Чужие
+  PID и бинарники вне зоны net не тронуты. 26.3 не трогал. «ВСЁ ГОТОВО» не
+  пишу: п.6 (пиксельная сверка с ванильным клиентом) остаётся за qa.
 
 - Прогон 19 (слияния + проверка этапа 9 п.3/4/5 В ОКНЕ на слитом дереве). Слияния
   в начале: master (`b5d57e7`) и lane-codex (`8a094d6`) влиты; конфликт только в
