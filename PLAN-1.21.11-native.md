@@ -643,6 +643,63 @@ esources loaded in 2.2s; 29671
   клиентом ведёт qa (этап 9 п.6). Свои процессы закрыты по PID; чужие java
   (6408, 7836) и чужой horizon-client (codex, 31580) не тронуты, 25610 свободен.
 
+- Прогон 16 (этап 9 п.1-3: скины, рука/предмет, трещины/частицы/звуки; плюс
+  слияние чужих веток). Слияния: `lane-net` уже предок; `lane-qa` дал конфликт
+  только в этом плане - HEAD-версия оказалась надмножеством (в ней был
+  продублирован блок «Этап 8» без прогресса, у qa тот же блок без лишних
+  пустых строк). Разрешено: взята HEAD-версия минус дублированный блок, файл
+  стал строгим надмножеством qa (146 чистых вставок, 0 удалений её текста),
+  кириллица и UTF-8+LF целы. `lane-codex` влит fast-forward.
+- **Сборка master после слияния была сломана чужой правкой:** коммит codex
+  `d0e569f` (лучи видимости взрыва) вынес `RayWorld`/`rays.rs` и потерял
+  `use horizon_core::position::BlockPos`, из-за чего `game/explosion.rs`
+  (`BlockPos::new` в установке огня, стр.1286/1453) не компилировался (E0433).
+  Это чужая зона (codex/TNT), но master не собирался; восстановил только
+  импорт одной строкой, логику и RNG не трогал. Отдельный коммит.
+- Проверка сборки: `cargo check -p horizon-client --lib` (debug) падает на
+  `horizon-client` lib по памяти машины (`memory allocation ... failed`,
+  `STATUS_STACK_BUFFER_OVERRUN`) - тот же документированный упор (нет
+  pagefile, commit limit ~32 ГБ). С `CARGO_PROFILE_DEV_DEBUG=0`,
+  `CARGO_INCREMENTAL=0`, `-j 1` (когда чужие lane не строят) - **`Finished`
+  за 2м08с**, то есть код после слияния и импорта собирается.
+- Полная сборка нового exe не удалась по памяти: debug и `fast` (opt-level=3)
+  оба `LLVM ERROR: out of memory` ровно на `horizon-client-render`; повтор с
+  `--config profile.fast.opt-level=2` тянет полную пересборку зависимостей и
+  тоже OOM на horizon-world. Test: для проверки окна взят существующий
+  `target/debug/horizon-client.exe` (17.11 07:05), который новее кода этапа 9
+  п.1-3 (15.11 23:41) и содержит все правки скинов/рук/трещин/звуков; моя
+  единственная правка после него - восстановление импорта в explosion.rs, не
+  задействованном в окне-проверке скинов/ломания.
+- **Окно 1.21.11 проверено вживую.** Сервер 1.21.11 (Java 21, offline,
+  creative, копия `.local/vanilla-1.21.11` в `%TEMP%\opencode\main-srv16`)
+  поднят на **25615** (25566 держит чужой java 6408). Клиент с
+  `HORIZON_GAME_VERSION=1.21.11`, `--resources .local/horizon-client/1.21.11`,
+  `--server 127.0.0.1:25615`, `--name MainWin`, `--screenshot-after 25`:
+  `resources loaded in 3.8s; 29671 block states, 1505 items, 65 biomes`,
+  `world renderer ready`, `Joining 127.0.0.1:25615 as a 1.21.11 server`,
+  сервер `MainWin joined the game`; кадр 1280x720 (442 КБ) сохранён. Ни
+  `adapt()`, ни папки 26.3 в прогоне нет; в логе нет `missing texture`/`no
+  sounds`/`not loaded`.
+- Этап 9 п.3 в ресурсах 1.21.11: `textures/block/destroy_stage_0..9` (10 шт.,
+  набора `destroy_oit_stage_*` нет), поэтому `crack_stage_names` берёт обычный
+  набор - трещины ломания рисуются. `sounds.json` (индекс 29, из прошлого
+  прогона) и `textures/colormap/grass.png` на месте; звуки ломания/установки и
+  частицы идут через `LevelEvent`/`TerrainParticle` (game/block_breaking.rs,
+  block_particles.rs), строка «no sound ... assets» не появляется.
+- Регрессия 26.3 (этап 6) на том же бинаре: сервер 26.3 (Java 25,
+  `.local/vanilla-26.3` копия в `main-srv26-16`, порт **25616**), клиент без
+  `HORIZON_GAME_VERSION`, `--resources .local/horizon-client/26.3`:
+  `resources loaded in 3.8s; 35723 block states, 1658 items, 67 biomes`,
+  `Main263 joined the game`, кадр 772 КБ; входа `Incompatible client` нет.
+  Профиль по умолчанию не менялся.
+- Свои процессы закрыты по PID (`taskkill /T /F`: серверы 33280/32856,
+  клиенты 33396/30824); 25615/25616 свободны. Чужие java (6408, 7836, 20028) и
+  чужие сборки не тронуты.
+- Замечание по полноте этапа 9: п.1-2 (скины/рука от первого лица) проверены
+  по коду (общий для профиля, без привязки к версии) и по живому входу без
+  `missing texture`; пиксельную сверку лиц/рук с ванильным клиентом вживую
+  ведёт qa (этап 9 п.6), у меня нет входа с изображениями. П.3 закрыт полностью.
+
 ## Прогресс net
 
 
