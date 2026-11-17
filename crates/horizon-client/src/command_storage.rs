@@ -1,6 +1,7 @@
 //! `CommandStorage`: named compounds for `/data ... storage <id>`, kept per
-//! namespace in `data/<namespace>/command_storage.dat`.
+//! namespace in the selected version's saved-data layout.
 use crate::save;
+use horizon_core::profile::GameProfile;
 use horizon_world::nbt::{Compound, Tag};
 use std::{
     collections::BTreeMap,
@@ -17,19 +18,35 @@ fn split_id(id: &str) -> (&str, &str) {
     id.split_once(':').unwrap_or(("minecraft", id))
 }
 fn file(root: &Path, namespace: &str) -> PathBuf {
+    if GameProfile::selected() == GameProfile::V1_21_11 {
+        return root
+            .join("data")
+            .join(format!("command_storage_{namespace}.dat"));
+    }
     root.join("data")
         .join(namespace)
         .join("command_storage.dat")
 }
 impl CommandStorage {
-    /// Read every `data/<namespace>/command_storage.dat` under a world.
+    /// Read each namespace's command storage under a world.
     pub fn load(root: &Path) -> Self {
         let mut s = Self::default();
         let Ok(dirs) = std::fs::read_dir(root.join("data")) else {
             return s;
         };
         for dir in dirs.flatten() {
-            let namespace = dir.file_name().to_string_lossy().into_owned();
+            let name = dir.file_name().to_string_lossy().into_owned();
+            let namespace = if GameProfile::selected() == GameProfile::V1_21_11 {
+                let Some(namespace) = name
+                    .strip_prefix("command_storage_")
+                    .and_then(|n| n.strip_suffix(".dat"))
+                else {
+                    continue;
+                };
+                namespace.to_owned()
+            } else {
+                name
+            };
             let Some(data) =
                 save::read_dat(&file(root, &namespace)).and_then(|t| t.get("data").cloned())
             else {
@@ -62,7 +79,10 @@ impl CommandStorage {
                         "data",
                         Tag::compound([("contents", Tag::Compound(contents))]),
                     ),
-                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                    (
+                        "DataVersion",
+                        Tag::Int(GameProfile::selected().data_version()),
+                    ),
                 ]),
             ) {
                 log::warn!("command storage {namespace} was not written: {e}");
@@ -117,6 +137,22 @@ mod tests {
 
     #[test]
     fn stores_per_namespace_and_persists() {
+        if std::env::var_os("HORIZON_COMMAND_STORAGE_CHILD").is_none() {
+            for version in ["26.3", "1.21.11"] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "command_storage::tests::stores_per_namespace_and_persists",
+                        "--nocapture",
+                    ])
+                    .env("HORIZON_GAME_VERSION", version)
+                    .env("HORIZON_COMMAND_STORAGE_CHILD", "1")
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{version}");
+            }
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("hz-storage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = CommandStorage::default();
@@ -124,10 +160,37 @@ mod tests {
         s.set("minecraft:x", parse_snbt("{a:1}").unwrap().0);
         s.set("my:pack/y", parse_snbt("{b:[1,2]}").unwrap().0);
         s.save(&dir);
+        let legacy = std::env::var("HORIZON_GAME_VERSION").as_deref() == Ok("1.21.11");
+        let stored = save::read_dat(&dir.join(if legacy {
+            "data/command_storage_my.dat"
+        } else {
+            "data/my/command_storage.dat"
+        }))
+        .expect("vanilla's namespace storage file");
+        assert_eq!(
+            stored.get("DataVersion"),
+            Some(&Tag::Int(if legacy { 4671 } else { 5023 }))
+        );
         let back = CommandStorage::load(&dir);
         assert_eq!(back.get("x"), parse_snbt("{a:1}").unwrap().0);
         assert_eq!(back.get("my:pack/y"), parse_snbt("{b:[1,2]}").unwrap().0);
         assert_eq!(back.keys(), vec!["minecraft:x", "my:pack/y"]);
+        // A namespace added by vanilla must be discovered on the next load.
+        save::write_dat(
+            &dir.join(if legacy {
+                "data/command_storage_external.dat"
+            } else {
+                "data/external/command_storage.dat"
+            }),
+            parse_snbt("{DataVersion:4671,data:{contents:{entry:{answer:42}}}}")
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        assert_eq!(
+            CommandStorage::load(&dir).get("external:entry"),
+            parse_snbt("{answer:42}").unwrap().0
+        );
         // Empty contents delete.
         let mut s = back;
         s.set("x", Tag::Compound(Compound::new()));
