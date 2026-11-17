@@ -2430,6 +2430,13 @@ esources loaded in 2.2s; 29671
   `1.21.11.json`, сгенерированный `install.py`) уже лежат в общем `.local` -
   это путь из «общего разблокирующего» пункта плана (официальные mappings).
   Ничего из этого в git не попало.
+- Дополнение прогона 17 (регрессия 26.3 на слитом дереве, тесты):
+  `cargo test -p horizon-core --lib` - 165 passed, 4 ignored;
+  `cargo test -p horizon-protocol --lib` - 506 passed, 1 ignored;
+  `cargo test -p horizon-world --lib -- --test-threads=2` - 513 passed,
+  3 ignored (135с); `cargo check -p horizon-client-render -p horizon-protocol
+  --lib` - `Finished` 34с. Все с очищенным `HORIZON_GAME_VERSION` (ловушка
+  qa 14 про переменную в шелле). Сборка и окно 1.21.11 проверены выше.
 
 ## Прогон qa 14 (этап 9 пункт 6 - физика и снимки)
 
