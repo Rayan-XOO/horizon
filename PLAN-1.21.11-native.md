@@ -579,6 +579,56 @@ esources loaded in 2.2s; 29671
   `GameProfile::selected().name()`), поэтому `cargo check` падает на
   `horizon-world` E0004 - это их незавершённая работа, не слияние веток.
   Я эти файлы не трогаю: когда они закоммитятся, проверка повторится.
+
+- Прогон 14 (этап 9 п.1-3: скины, рука/предмет от первого лица, трещины/частицы/
+  звуки ломания-установки). Слияния в начале прогона: `git merge --no-edit`
+  lane-codex, lane-net, lane-qa. lane-net и lane-qa уже были предками master;
+  lane-codex влит с конфликтом только в этом плане (HEAD-версия оказалась
+  надмножеством записи codex, сохранены оба раздела). Разделы net/qa/lane-codex
+  целы, план UTF-8. Чужой незакоммиченный правка прошлого прогона
+  (`feature_graph.rs` +`RandomPatch`, `dedicated.rs`/`world_session.rs` с
+  `GameProfile::selected().name()`) уже была в рабочем дереве и осталась; она
+  компилируется (`cargo check -p horizon-world --lib`, `-p horizon-client --lib`
+  зелёные, только warning unused_mut в чужом feature_graph.rs).
+- Проверка кода п.1-3 на слитом дереве: скины (`game/local_skin.rs`,
+  `mobs/skin.rs`, `mobs/skin_layers.rs`, `update_remote_skins`) общие для
+  профиля и не привязаны к версии; трещины (`frame_geometry.rs::crack_stage_names`)
+  на 1.21.11 падают на обычный `block/destroy_stage_*` (в jar нет OIT-набора);
+  рука/предмет (`first_person.rs`) перенесён из ванили по-тиково; звуки/частицы
+  ломания-установки идут через `LevelEvent` (game.rs). Всё это уже реализовано
+  в общей ветке — правок версии не потребовалось до окна-проверки.
+- Окно собрано (dev, `-j 1`, `RUST_MIN_STACK=2 ГиБ`, `CARGO_INCREMENTAL=0`),
+  когда чужие lane отпустили память: `target/debug/horizon-client.exe`
+  17.11 07:05. Сборка падала `rustc-LLVM ERROR: out of memory` / 0xC0000409
+  трижды на финальном линке `horizon-client` (lib), прошла с 4-й попытки при
+  ~7,8 ГБ свободного commit. Остальные крейты уже были собраны.
+- **Окно 1.21.11 проверено вживую.** Сервер 1.21.11 (Java 21, offline, creative,
+  копия `.local/vanilla-1.21.11` в `%TEMP%\opencode\main-srv14`) поднят на
+  **25610** (25566 держит чужой java 6408, свой порт 25566 недоступен).
+  Клиент `target/debug/horizon-client.exe` с `HORIZON_GAME_VERSION=1.21.11`,
+  `--resources .local/horizon-client/1.21.11`, `--server 127.0.0.1:25610`,
+  `--name MainWin`, `--screenshot-after 20`: `resources loaded in 3.7s; 29671
+  block states, 1505 items, 65 biomes`, `world renderer ready`, `Joining
+  127.0.0.1:25610 as a 1.21.11 server`, сервер `MainWin joined the game`;
+  кадр 1280x720 сохранился. Ни `adapt()`, ни папки 26.3 нет.
+- **Найдена и закрыта дыра п.3 (звуки ломания/установки):** в
+  `.local/horizon-client/1.21.11/assets` не было `sounds.json` и `sounds/`,
+  клиент писал `no sounds in .local/horizon-client/1.21.11\assets: ... run
+  horizon-prepare sounds` — то есть ломание/установка/шаги шли без звука.
+  В 1.21.11 `sounds.json` и ogg лежат в индексе ассетов 29 (вне jar). Локально
+  (не в git) вытащил из `%APPDATA%\.minecraft\assets` (индекс 29) `sounds.json`
+  и `sounds/{block,step,item}/*` (1819 файлов, SHA-1-объекты) в
+  `.local/horizon-client/1.21.11/assets/minecraft/`. Повторный прогон: строки
+  `no sounds ... assets` больше нет, звуки грузятся (остаётся только
+  `audio off: HORIZON_NO_AUDIO is set` по правилу). Частицы/трещины работают
+  через `LevelEvent` без правок. Воспроизводимый путь на будущее —
+  `horizon-prepare sounds` с version-json 1.21.11 (пока бинаря prepare нет,
+  поэтому данные положены вручную на этот хост).
+- Скины и рука/предмет от первого лица (п.1-2) проверить разметкой входа
+  вживую нельзя (нет входа с изображениями у меня); код общий по профилю,
+  в логе нет `missing texture`/`not loaded`. Визуальную сверку с ванильным
+  клиентом ведёт qa (этап 9 п.6). Свои процессы закрыты по PID; чужие java
+  (6408, 7836) и чужой horizon-client (codex, 31580) не тронуты, 25610 свободен.
 ## Прогресс net
 
 - Слияния: master и lane-qa на `3a37d5b` (оба предка `lane-net`), сливать было нечего.
