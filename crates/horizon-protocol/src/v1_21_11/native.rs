@@ -26,6 +26,8 @@ pub const PROTOCOL: i32 = nids::PROTOCOL;
 
 const VERSION: ServerVersion = ServerVersion::V1_21_11;
 
+mod serverbound;
+
 fn to_u8(state: State) -> u8 {
     match state {
         State::Handshake => 0,
@@ -71,6 +73,7 @@ pub struct Native774 {
     /// Whether this session serves a 1.21.11 client, rather than joining a 1.21.11 server
     /// ([`Native774::server_session`]).
     server: AtomicBool,
+    server_place: Mutex<serverbound::ServerPlace>,
 }
 
 impl Default for Native774 {
@@ -89,6 +92,7 @@ impl Native774 {
             incoming: Mutex::new(VecDeque::new()),
             outgoing: Mutex::new(Vec::new()),
             server: AtomicBool::new(false),
+            server_place: Mutex::new(serverbound::ServerPlace::default()),
         }
     }
 
@@ -151,6 +155,13 @@ impl Native774 {
                 self.set_writing(State::Configuration)
             }
             _ => {}
+        }
+        if state == State::Play && id == ids::play::clientbound::PLAYER_POSITION {
+            self.server_place
+                .lock()
+                .unwrap()
+                .pending
+                .push_back(play::PlayerPosition::read(&mut Reader::new(payload))?);
         }
         // The client's own content tables make the values say what they mean; only the structures
         // whose layouts differ are rewritten, in 1.21.11's numbering.
@@ -442,6 +453,9 @@ impl Native774 {
     /// 1.21.11 server reads it. `None`: that server has no such packet, so
     /// nothing is sent.
     pub fn serverbound(&self, body: &[u8]) -> Result<Option<Vec<u8>>> {
+        if self.is_server() {
+            return self.serving_serverbound(body);
+        }
         // A client session sends its serverbound packets from the state it writes in; a server
         // session reads the client's from the state it reads in.
         let server = self.is_server();
@@ -1928,6 +1942,52 @@ mod tests {
         );
         assert!(r.bool().unwrap());
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn served_client_actions_are_read_from_774_into_server_structures() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        let teleport = play::Clientbound::PlayerPosition(play::PlayerPosition {
+            teleport: 7,
+            position: [12.5, 80.0, -3.5],
+            delta: [0.0; 3],
+            yaw: 45.0,
+            pitch: -10.0,
+            relatives: 0,
+        });
+        server
+            .serving_clientbound(&teleport.encode())
+            .unwrap()
+            .unwrap();
+        // Actual 774 wire fixtures: teleport acknowledgement has only the id.
+        let ack = server.serverbound(&[0, 7]).unwrap().unwrap();
+        let mut r = Reader::new(&ack);
+        let id = r.varint().unwrap();
+        let play::Serverbound::AcceptTeleportation(p) =
+            play::Serverbound::decode(id, r.rest()).unwrap()
+        else {
+            panic!("expected teleport acknowledgement")
+        };
+        assert_eq!(
+            (p.id, p.x, p.y, p.z, p.yaw, p.pitch),
+            (7, 12.5, 80.0, -3.5, 45.0, -10.0)
+        );
+        for (wire, expected) in [
+            (vec![12], ids::play::serverbound::CLIENT_TICK_END),
+            (
+                vec![27, 0, 0, 0, 0, 0, 0, 0, 9],
+                ids::play::serverbound::KEEP_ALIVE,
+            ),
+            (vec![60, 0], ids::play::serverbound::PUNCH),
+            (vec![25, 99, 1, 0], ids::play::serverbound::ATTACK),
+        ] {
+            let packet = server.serverbound(&wire).unwrap().unwrap();
+            let mut r = Reader::new(&packet);
+            assert_eq!(r.varint().unwrap(), expected);
+            play::Serverbound::decode(expected, r.rest()).unwrap();
+        }
     }
 
     #[test]

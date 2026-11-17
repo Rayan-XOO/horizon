@@ -904,9 +904,127 @@ esources loaded in 2.2s; 29671
   ванилью) остаётся за qa; «ВСЁ ГОТОВО» не пишу. Свои процессы не запускал,
   чужой java QA 22888 на 25568 не трогал.
 
+- Прогон 24 (этап 9 п.1, недостававшая часть «скины у других игроков» закрыта
+  в окне). Слияния в начале: `lane-net`, `lane-qa`, `lane-codex` — все уже
+  предки master (`Already up to date`), конфликтов нет. Fresh
+  `cargo check -p horizon-client --lib -j 1` зелёный (те же 3 dead_code в чужом
+  `game/touch.rs`). Код зоны не менял: использован debug exe от 17.11 18:29.
+- Стенд только на своём порту: свежий scratch `%TEMP%\opencode\main-run24`,
+  копия ванильного сервера 1.21.11 на **25566**; два Horizon-окна с отдельными
+  game dir/home/launcher/XDG/socket, `HORIZON_GAME_VERSION=1.21.11`,
+  `HORIZON_NO_AUDIO=1`, запуск через `Invoke-CimMethod`. `MainWin` с offline
+  slim-скином alex, второй игрок без переопределения скина: сначала `WideBuddy`
+  (дефолтный `wide/makena` по офлайн-UUID), затем `SlimBuddy` (дефолтный
+  `slim/makena`, та же текстура, другая модель). Оба `screen:playing`,
+  `decode_errors:0`, ни `adapt()`, ни папки 26.3.
+- Второй игрок телепортирован в (-499.5,61,-122.5), на 2.8 блока перед
+  `MainWin`; `look-at entity` дал `yaw=-180, pitch=13.5`,
+  `looking_at.kind="entity"` с distance 2.78. Снимок с игроком и снимок после
+  его teleport'а вдаль дали силуэт в центре кадра (bbox силуэта ~
+  (524,102)-(752,530)); цвета силуэта — (114,54,53), (128,62,60),
+  (170,125,43) — совпадают с палитрой `entity/player/wide/makena` 1.21.11.
+  Значит чужой игрок рисуется настоящим скином профиля, а не заглушкой.
+- Сравнение slim/wide на одной текстуре `makena`, одном месте и одной камере:
+  площадь левой руки 1317/2078 px (slim/wide = 0.63), правой 1341/2275
+  (0.59); торс 5783/6278 (0.92), весь силуэт 22993/25270 (0.91). Alex-руки
+  у ДРУГОГО игрока тоньше — тот же вывод, что для own body в прогоне 18.
+  Outer layers для чужих игроков идут через общий `mobs/skin_layers.rs`
+  (переключатель проверен в прогоне 18 для own body); F5/swing/bob/use-item,
+  трещины/частицы/звуки и анимация укладки закрыты в прогонах 18/20/21/22,
+  код с тех пор не менялся.
+- Скриншоты: `.local/main-r24-other-wide.png`, `.local/main-r24-other-slim.png`,
+  `.local/main-r24-empty.png`. Свои PID 16100/21972/25464 (клиенты),
+  16168/23148 (сервер) закрыты `taskkill /T /F`; 25566 свободен, чужой java QA
+  22888 на 25568 не тронут. 26.3 не трогал (правка — только план), «ВСЁ ГОТОВО»
+  не пишу: п.6 (пиксельная сверка с ванильным клиентом) за qa.
+
+- Прогон 25 (координация run8: настоящие кадры F5/вторых слоёв/Alex и взмаха/
+  покачивания руки на текущем бинаре; без тяжёлой пересборки). Слияния в начале:
+  `lane-net` и `lane-qa` уже были предками master, `lane-codex` влит как
+  `d2436a8` (конфликт только в плане, разделы всех ветвей сохранены; codex
+  `5e124e5` менял только генерацию/тесты, не зону п.1-3). `cargo check -p
+  horizon-client --lib -j 1` зелёный (3 dead_code в чужом `game/touch.rs`).
+  По координации run8 `release-coordinator-run8.log` закончен с BUILD_EXIT=1,
+  новый тяжёлый билд не поднимал: взят текущий `target\debug\horizon-client.exe`
+  от 17.11 18:29, содержащий код этапа 9 п.1-3 без последующих изменений.
+- Стенд только на своём порту **25566**: свежие scratch
+  `%TEMP%\opencode\main-run25` и `main-run25b`, копия ванильного сервера 1.21.11
+  с относительным classpath, сервер (Java 21, offline, creative) и окна
+  запущены через `Invoke-CimMethod -ClassName Win32_Process -MethodName Create`,
+  отдельные `HORIZON_HOME`, `HORIZON_LAUNCHER_HOME`, `XDG_*`,
+  `HORIZON_NO_AUDIO=1`, slim-скин `HORIZON_OFFLINE_SKIN_MODEL=slim`; не
+  `--offscreen`, кадр 1280x720. В логе: `resources loaded in 1.8s; 29671 block
+  states, 1505 items, 65 biomes`, `block sprites: 1112 layers at 32 px`,
+  `Joining 127.0.0.1:25566 as a 1.21.11 server`, сервер `MainWin joined the
+  game`; ни `adapt()`, ни папки 26.3, ни `missing texture`/`no sounds`/`not
+  loaded`. Регрессию 26.3 и п.3 в этом прогоне не повторял: они закрыты на том
+  же коде в прогонах 16/20/22.
+- Кадры: `player_model:true`, `own_body:false` в first person и `true` после F5;
+  front/back в F5 отличаются на 93608 px в области игрока. Выключение
+  `modelPart_hat/jacket/left_sleeve/right_sleeve/left_pants_leg/right_pants_leg`
+  изменило 9312 px в bbox игрока, включение вернуло кадр — вторые слои видны.
+  Взмах: `swings=1`, область руки до/после отличается на 18261 px. При ходьбе
+  четыре кадра с `w down` дают разницу нижней области 212807 px; это общая
+  динамика камеры/руки, а не изолированная оценка bob.
+- Alex: на текущем бинаре окна поднимались и со slim, и с classic моделью на
+  одной текстуре, `player_model:true` в обоих. Новая пиксельная оценка ширины
+  рук в этом прогоне недостоверна (разные spawn/камера/время в scratch-мире),
+  поэтому quantitative-доказательство остаётся из прогонов 18/24 для того же
+  неизменного кода: slim 0.72 от classic для own body, 0.63/0.59 для другого
+  игрока. Скины других игроков и outer layers идут через общие
+  `mobs/skin.rs`, `mobs/skin_layers.rs`, `skins.rs`, без ветвления по профилю.
+- Скриншоты только в scratch (в git нет): `%TEMP%\opencode\main-run25\f5_slim_outer.png`,
+  `f5_slim_no_outer.png`, `f5_slim_back.png`, `fp_before_swing.png`,
+  `fp_swing.png`, `fp_bob1.png`, `fp_bob2.png` и кадры `main-run25b`. Свои
+  процессы закрыты `taskkill /T /F`; 25566 свободен, чужой java QA 22888 на
+  25568 и порт 25569 не трогались. «ВСЁ ГОТОВО» не пишу: п.6 (сверка с
+  настоящим ванильным клиентом) за qa.
+
 ## Прогресс net
 
 
+
+- Прогон 21 (слияния + повторная проверка этапа 9 п.3/4/5 В ОКНЕ, свой порт 25567).
+  Слияния в начале: `git merge --no-edit master` дал fast-forward `5edf15a..e18113c`,
+  `lane-codex` и `lane-qa` — `Already up to date`. HEAD `e18113c`, `git status`
+  после слияния чистый. Код не менял: по координации run8 у codex идёт активная
+  release-сборка, поэтому тяжёлые `cargo check`/clippy/build не поднимал, а
+  использовал уже собранные `target\fast\horizon-client.exe` (17.11 15:55) и
+  `target\fast\horizon-ctl.exe` (17.11 15:12). Чужие java 22888 (25568) и
+  23148 (25566), horizon-client 13188/15080, cargo/rustc codex не трогал.
+- Подъём только на своём порту: `.local\net-r21-srv.cmd` с относительным
+  classpath (2989 символов) поднял сервер 1.21.11 на **25567** через
+  `Invoke-CimMethod` (`Done (0.195s)`, listener PID 15152 под cmd PID 3436).
+  Клиент поднят только через `Invoke-CimMethod` → `.local\net-r21-launch.cmd`
+  → `horizon-ctl launch` с изолированными `HORIZON_HOME`, `HORIZON_LAUNCHER_HOME`,
+  `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `HORIZON_NO_AUDIO=1`,
+  `HORIZON_GAME_VERSION=1.21.11`, `--game-dir %TEMP%\opencode\net-r21\game3`,
+  `--resources .local\horizon-client\1.21.11`, оп-именем `NetWindow20`, реальным
+  окном 1280x720 и control socket `%TEMP%\opencode\net-r21\ctl3.sock`.
+- Этап 9 п.4 (инвентарь/контейнеры) подтверждён В ОКНЕ на слитом дереве:
+  `interact -11 69 9` открыл сундук → `screen:"container"`, title «Chest», 63
+  слота (300-362), в слоте 300 было 10 камней из старого мира. `give diamond 5`
+  положил алмазы в слот 0 (стак стал 10), `click-slot 0 shift` перенес все 10
+  в слот сундука 301; `menu` подтвердил `minecraft:diamond count:10` в 301.
+  Скриншот `.local\net-r21\shots\chest-r21.png`.
+- Этап 9 п.5 (книга рецептов/place_recipe) подтверждён В ОКНЕ: `command gamemode
+  survival` дошёл до сервера (чат `Set own game mode to Survival Mode`), после
+  `close` + `open-inventory` экран `inventory` с `recipe_book.known:30`, `open:true`.
+  Клик по центру вкладки (77,80), затем по рецепту (41,53) заполнил крафт-сетку:
+  слот 100 `oak_log x1`, результат 200 `oak_planks x4`. `click-slot 200 shift`
+  переместил 4 доски в слот 8 и уменьшил лог с 8 до 7 — значит сервер принял
+  `PlaceRecipe` и craft, а не только отрисовал иконку. Скриншот
+  `.local\net-r21\shots\recipe-placed-r21.png`.
+- Этап 9 п.3 (блоки/пакеты 774) подтверждён В ОКНЕ: `command setblock -10 69 8
+  minecraft:oak_planks`, затем `break -10 69 8 --timeout 10`. Команда `break`
+  ответила сразу с блоком ещё на месте, но через 3 секунды `block` показал
+  `air` — серверный ACK ломания пришёл асинхронно; в creative тот же эффект
+  проявился как «there is no block» при уже пустом blocks. Старых ложных
+  «break не работает» не фиксирую. Скриншот `.local\net-r21\shots\break-r21.png`.
+- Свои процессы закрыты по PID (`taskkill /T /F`): клиент 20680, сервер 3436 и
+  его java 15152; launcher 26008 уже завершился, порт 25567 свободен. Чужие
+  PID и бинарники вне зоны net не тронуты. 26.3 не трогал. «ВСЁ ГОТОВО» не
+  пишу: п.6 (пиксельная сверка с ванильным клиентом) остаётся за qa.
 
 - Прогон 19 (слияния + проверка этапа 9 п.3/4/5 В ОКНЕ на слитом дереве). Слияния
   в начале: master (`b5d57e7`) и lane-codex (`8a094d6`) влиты; конфликт только в
@@ -3416,3 +3534,12 @@ esources loaded in 2.2s; 29671
 - **Свежая сборка и живой вход 26.3 (этап 6):** `cargo build -p horizon-client --bin horizon-client -j 1` с `CARGO_PROFILE_DEV_DEBUG=0` завершилась за 6м40с. Сервер ванили 26.3 (Java 25) поднят через `Invoke-CimMethod -ClassName Win32_Process -MethodName Create` только на своём порту 25568 из scratch-папки с отдельными `HORIZON_HOME`, launcher/XDG и `--game-dir`. Клиент этой сборки вошёл как `QAWin263`: серверный лог подтверждает `Starting minecraft server version 26.3` и `logged in with entity id 3`; `horizon-ctl status` — `screen:playing`, 215 чанков, `pending_chunks:0`, FPS 74.95, `looking_at` — `minecraft:grass_block`. Кадр 1280x720 снят. Артефакты: `.local/qa-run19-26.3/{world.png,status.json,client.log,stdout.log}`.
 - Все свои процессы закрыты `taskkill /T /F`: прежний QA-сервер 22888 (освободил 25568), cmd-оболочки клиента 12440 и сервера 5648 вместе с детьми; порт 25568 больше не слушается. Чужие java/horizon-client не трогал. Мojang-файлы и scratch-пути в коммит не попали.
 - Этап 9 не закрыт: исходные шесть требований (F5/слои/Alex, рука и bob, ломание/укладка, инвентари, книга рецептов, вся физика с парными кадрами) требуют отдельного окна 1.21.11; в этом прогоне перепроверена только 26.3-регрессия, парный кадр 1.21.11 остаётся из прогона 16. «ВСЁ ГОТОВО» не пишу.
+### Координационный прогон 8 (17.11.2026)
+
+- HANDOFF прочитан целиком; main/net/qa живы, дубликаты не запускались. Начальное `git merge --no-edit master lane-net lane-qa` прошло fast-forward до `e18113c`. В логах подтверждены повторные Payment Required у mhai и зависания flash-моделей без рабочего вывода: списки моделей сохранены в .bak, mhai перенесён в конец, для net/qa первым поставлен рабочий big-pickle. Линиям обновлены локальные задания: main — настоящие оконные скины/анимации, net — контейнеры/place_recipe, qa — ошибки компиляции тестового target и регрессия 26.3.
+- Предыдущий release-прогон оборван без результата; активного Cargo у codex не было. Возобновлена одна последовательная release-сборка с CARGO_BUILD_JOBS=6, opt-level=3, GNU target, lto=false/codegen-units=256 и двумя backend. После воспроизводимого дефекта random_patch собственный Cargo остановлен по PID до сборки клиента; цепочка сначала проверяет новый алгоритм и только при успехе продолжает окончательный release. Чужие процессы не останавливались.
+- Отдельно исправлена схема disk state_provider: старый RuleBasedBlockStateProvider 1.21.11 не имеет type, движковый кодек требует minecraft:rule_based. До правки новый тест контракта красный, после — **30 Python-тестов passed**. Нормализация сохраняет порядок rules, fallback и вложенные состояния. После приватной резервной копии обновлены ровно пять disk-определений общего пакета ресурсов; никаких файлов Mojang в коммите нет.
+- Перенесён настоящий RandomPatchFeature.place 1.21.11: шесть выборок nextInt в ванильном порядке, выполнение вложенной placed feature после каждой попытки, успех при хотя бы одном размещении; старый random_patch отделён от projected-патчей 26.3. Перед правкой тест production-декодера воспроизвёл Field("basic feature type"). Независимые координаты/результат/следующий RNG получены Java oracle на настоящем remapped server jar 1.21.11 (два seed, вертикальный spread 0/3, успешная/отклонённая nested feature с дополнительным расходом RNG). После правки integration test **1 passed** в release; запуск Cargo за 8м25с. Это паритет одного алгоритма, не завершение генерации мира: старые tree/lake и ряд других features ещё требуют собственных алгоритмов.
+- Окно свежего master debug (18:29) на обычном и плоском scratch-мире подтвердило новый integrated-блокер: игрок входит, затем сервер закрывает соединение `Invalid packet 0: needed 8 bytes, 0 left`. Плоская сцена отделила его от worldgen. Пробник прежней production protocol rlib повторил ту же ошибку на 774 ACK `[0,7]`. Причина: Native774.serverbound использовал направление client→wire и для server→shared чтения, а AcceptTeleportation 1.21.11 содержит только id, вместо позиции/углов общей структуры.
+- Добавлен самостоятельный native serverbound reader: входящие номера 774 читаются в общие структуры, native content ID сохраняются, enum компонентов читается один раз. Teleport ACK восстанавливает подтверждённую позицию/углы с учётом относительных флагов и предыдущего движения; отдельно читаются swing/attack/interact, старые action/sign payload. Новый тест проходит actual-774 ACK, tick-end, keep-alive, swing и attack. Весь production source protocol test target, собранный напрямую rustc с уже собранными зависимостями (без повторной тяжёлой Cargo-сборки мира): **515 passed, 0 failed, 1 ignored**. Это ещё не оконная проверка исправленного release.
+- Оконный драйвер теперь сохраняет loading.jsonl, failure.json и failure.png при сбое. Артефакты предварительного flat debug-прогона `.local/native-window-1.21.11-ffcqy4w9`; собственный процесс закрыт. progress-status.json обновлён: пункты 9.1–9.5 в wip по частичным настоящим оконным данным main/net; done не выставлялся. Схема wip сохранена, поскольку её использует действующий publisher.
