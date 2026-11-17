@@ -1274,10 +1274,13 @@ mod tests {
                 version.get("name").and_then(|v| v.as_string()),
             )
         };
-        assert_eq!(version(&pinned), Some(("777".to_owned(), "26.3".to_owned())));
+        assert_eq!(
+            version(&pinned),
+            (Some("777".to_owned()), Some("26.3".to_owned()))
+        );
         assert_eq!(
             version(&old),
-            Some(("774".to_owned(), "1.21.11".to_owned()))
+            (Some("774".to_owned()), Some("1.21.11".to_owned()))
         );
         assert_eq!(
             old.shared.profile(),
