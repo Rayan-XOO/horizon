@@ -608,7 +608,35 @@ FRICTION = {
     "minecraft:ice": 0.98,
     "minecraft:packed_ice": 0.98,
     "minecraft:blue_ice": 0.989,
+    "minecraft:frosted_ice": 0.98,
     "minecraft:slime_block": 0.8,
+}
+
+# Blocks whose other movement coefficients are not the defaults. The
+# 26.3 export (movement-properties.nbt) is the reference for the blocks
+# both versions share: honey and soul sand slow you, slime and beds
+# bounce, a bed halves the fall distance.
+SPEED_FACTOR = {
+    "minecraft:honey_block": 0.4,
+    "minecraft:soul_sand": 0.4,
+}
+JUMP_FACTOR = {
+    "minecraft:honey_block": 0.5,
+}
+BOUNCE = {
+    "minecraft:slime_block": 1.0,
+    **{f"minecraft:{color}_bed": 0.75 for color in (
+        "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink",
+        "gray", "light_gray", "cyan", "purple", "blue", "brown", "green",
+        "red", "black",
+    )},
+}
+FALL_DISTANCE_REDUCTION = {
+    **{f"minecraft:{color}_bed": 0.5 for color in (
+        "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink",
+        "gray", "light_gray", "cyan", "purple", "blue", "brown", "green",
+        "red", "black",
+    )},
 }
 
 # blocks that let sky light straight through (LeavesBlock.propagatesSkylightDown)
@@ -1341,13 +1369,16 @@ def main():
                     TAG_COMPOUND,
                     [
                         ("friction", (TAG_FLOAT, FRICTION.get(name, 0.6))),
-                        ("speedFactor", (TAG_FLOAT, 1.0)),
-                        ("jumpFactor", (TAG_FLOAT, 1.0)),
+                        ("speedFactor", (TAG_FLOAT, SPEED_FACTOR.get(name, 1.0))),
+                        ("jumpFactor", (TAG_FLOAT, JUMP_FACTOR.get(name, 1.0))),
                         (
                             "bounceRestitution",
-                            (TAG_FLOAT, 0.8 if name == "minecraft:slime_block" else 0.0),
+                            (TAG_FLOAT, BOUNCE.get(name, 0.0)),
                         ),
-                        ("fallDistanceReduction", (TAG_FLOAT, 0.0)),
+                        (
+                            "fallDistanceReduction",
+                            (TAG_FLOAT, FALL_DISTANCE_REDUCTION.get(name, 0.0)),
+                        ),
                         ("fenceGate", (TAG_BYTE, 1 if kinds[name] == "minecraft:fence_gate" else 0)),
                     ],
                 ),

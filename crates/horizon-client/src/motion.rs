@@ -6226,4 +6226,61 @@ mod tests {
             );
         }
     }
+
+    /// The 1.21.11 profile's movement table carries vanilla's physics
+    /// coefficients for the blocks the movement checks ride on; the 26.3
+    /// export of the shared blocks is the reference (the exporter read the
+    /// real block definitions). Reads `.local/horizon-client/1.21.11`;
+    /// ignored like the other content tests, and run alone because it
+    /// selects the 1.21.11 profile for this process:
+    /// `cargo test -p horizon-client --lib one_twenty_one_eleven_movement_coefficients -- --ignored`
+    #[test]
+    #[ignore]
+    fn one_twenty_one_eleven_movement_coefficients_match_the_26_3_export() {
+        unsafe { std::env::set_var("HORIZON_GAME_VERSION", "1.21.11") };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/horizon-client/1.21.11");
+        if !root.join("movement-properties.nbt").exists() {
+            eprintln!("skipped 1.21.11 movement coefficients: prepared resources unavailable");
+            return;
+        }
+        let assets = Assets::load(&root).unwrap();
+        let resources = MotionResources::load(&root, &assets).unwrap();
+        let block = |name: &str| {
+            let state = assets
+                .registry
+                .default_state(name)
+                .unwrap_or_else(|| panic!("{name} missing from the registry"));
+            resources.blocks.get(state).unwrap().coefficients
+        };
+
+        let slime = block("minecraft:slime_block");
+        assert_eq!(slime.friction, 0.8);
+        assert_eq!(slime.bounce_restitution, 1.0);
+        let honey = block("minecraft:honey_block");
+        assert_eq!(honey.speed_factor, 0.4);
+        assert_eq!(honey.jump_factor, 0.5);
+        assert_eq!(block("minecraft:soul_sand").speed_factor, 0.4);
+        assert_eq!(block("minecraft:ice").friction, 0.98);
+        assert_eq!(block("minecraft:packed_ice").friction, 0.98);
+        assert_eq!(block("minecraft:blue_ice").friction, 0.989);
+        assert_eq!(block("minecraft:frosted_ice").friction, 0.98);
+        let bed = block("minecraft:white_bed");
+        assert_eq!(bed.bounce_restitution, 0.75);
+        assert_eq!(bed.fall_distance_reduction, 0.5);
+
+        // Ladders climb (the tag the climbing registry binds); cobweb's
+        // drag is code, the table keeps the defaults.
+        assert!(resources.climbable.contains("minecraft:ladder"));
+        assert!(resources
+            .climbing
+            .is_climbable_tag(assets.registry.default_state("minecraft:ladder").unwrap())
+            .unwrap());
+        assert!(
+            assets
+                .registry
+                .default_state("minecraft:powder_snow")
+                .is_some()
+        );
+    }
 }
