@@ -2143,5 +2143,67 @@ esources loaded in 2.2s; 29671
   `test_swimming_parity`, `test_server_knockback_parity`, `test_boat_*`. Дальше:
   прогнать их на слитом дереве и снять окно-проверки со скриншотами рядом с
   ванильным 1.21.11 (клиент уже поднят: `.local/vanilla-client-1.21.11-qh`).
-- Окно-снимки всех пунктов этапа 9 и сверка с ванилью - следующим шагом, после
-  того как соберётся `horizon-client.exe` этой ветки (упор памяти).
+- **Сборка `horizon-client.exe` из слитого дерева: собрана.** После того как
+  чужие lane отпустили rustc, `cargo build -p horizon-client-render
+  -p horizon-client --bin horizon-client -j 1` (`RUST_MIN_STACK=134217728`,
+  `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`) - `Finished` за 4м55с,
+  `target/debug/horizon-client.exe` (338 МБ, 6:36). До этого пять заходов
+  падали `memory allocation ... failed` / `0xc0000409` на `horizon-world` и
+  `horizon-client-render` - каждый раз ровно в момент, когда другая lane
+  держала rustc. Это машинный commit-limit (нет файла подкачки), не код.
+- **Ванильные данные 26.3 подготовлены для паритет-харнессов** (у всех lane
+  `.local` общий). `.local/minecraft/26.3` был пуст -> `tools/lab.py prepare`
+  с `HORIZON_SERVER_JAR=.local/26.3-source/server.jar` (sha1 сверен с
+  `research-lock.json`: client `e877b6a0…`, server `33680f5f…`) импортировал
+  11383 класса клиента, 7762 сервера. Теперь `test_*_parity.py` находят данные.
+- **Нативный 774-вход в НАСТОЯЩИЙ сервер 1.21.11 работает и игра играется**,
+  порт 25568 (сервер 1.21.11 из `.local/1.21.11-qa-25568`, Java 21):
+  клиент этой ветки с `HORIZON_GAME_VERSION=1.21.11` и ресурсами 1.21.11 -
+  `resources loaded in 1.5s; 29671 block states, 1505 items, 65 biomes`,
+  `Joining 127.0.0.1:25568 as a 1.21.11 server`; сервер `QAProbe logged in` /
+  `joined the game`; `horizon-ctl state` - `screen: playing`, overworld,
+  позиция (100.5,141,100.5), `on_ground`, инвентарь (камень x64), health 13,
+  ticks идут. Через то же соединение сервер выполнил `gamemode creative`,
+  `tp`, `fill` (видны в логе сервера).
+- **Машинный упор на живом сервере (не код):** ванильный сервер 1.21.11
+  дважды упал `hs_err` с `Native memory allocation (malloc) failed …
+  Chunk::new` (648 КБ) вскоре после входа игрока - при `-Xmx512M`/`768M`,
+  пока рядом живёт клиент Horizon и/или чужие сборки. Суммарный commit машины
+  ~26,9 из 31,7 ГБ (две сессии opencode по ~1,3-1,5 ГБ, чужие java), файла
+  подкачки нет. Снижение `--render-distance` до 2, `ActiveProcessorCount=2`,
+  `-Xss512k` не спасают: JVM C2 не может выделить крошечный чанк. Это тот же
+  упор, что у main/net/codex в прошлых прогонах, усиленный параллельными
+  сессиями в одной папке.
+- **Найдено (не мой код, этап 8 п.2 / этап 9 п.9 - зона codex):** одиночная
+  игра профиля 1.21.11 падает `Horizon: integrated server: expected world
+  DataVersion 4671, got 5023`. Встроенный сервер при создании мира штампует
+  DataVersion пина (5023), а загрузчик профиля 1.21.11 ждёт 4671 и отказывает.
+  Отдельный ванильный сервер 1.21.11 (порт 25568) принимает клиент и данные
+  4671 - то есть проблема именно в записи мира встроенным сервером. Заметка
+  codex: `world_session.rs`/`level.dat` писатель должен брать DataVersion из
+  `GameProfile::selected()`, не из пина.
+- **Проверки после слияний:**
+  - `cargo test -p horizon-core --lib -j 1` - 165 passed, 4 ignored
+    (включая `geometry::movement` - ядро движения/шага/подъёма; фикстура
+    плиты `a_trimmed_slab_grid_steps_like_the_vanilla_cube_metadata`).
+  - `python -m unittest tests.test_gen_1211_tables` - 23/23 (пер-состояние
+    формы коллизий из моделей: плита `[0,0.5]`, ступень, забор/стена/калитка
+    1.5, слои снега 1/16).
+  - `cargo test -p horizon-world --lib` (физический слой: `climbing`,
+    `edge_backoff`, `living_fall`, `living_landing`) - запуск идёт; первый
+    заход дал ложные FAILED, потому что в моём шелле висел
+    `HORIZON_GAME_VERSION=1.21.11` (тот же капкан, что в прогоне 12):
+    26.3-данные читались под профилем 1.21.11. С `set HORIZON_GAME_VERSION=`
+    перезапущено.
+- **Заметка о окружении (дую всем):** в этой копии `HORIZON_GAME_VERSION`
+  приходит в шелл (`1.21.11`); тесты, читающие `.local/horizon-client/26.3`,
+  массово падают «DataVersion mismatch». Гонять 26.3-тесты только через
+  `cmd /c "set HORIZON_GAME_VERSION= && …"`. Плюс в папке `1.21.11-qa`
+  параллельно со мной работает вторая сессия opencode: она держит
+  `cargo clippy --workspace`/`cargo build` в том же `target` и забирает
+  память - отсюда «фантомные» OOM и убитые процессы. Чужие worktree не трогал.
+- Окно-снимки всех пунктов этапа 9 рядом с ванильным клиентом 1.21.11 -
+  следующий шаг; мешает только машинный commit-limit на пару «сервер +
+  клиент». Ванильный клиент готов в `.local/vanilla-client-1.21.11-qh`
+  (`launch.py`, Java 21, natives). Ставлю снимки, как только поймаю окно
+  памяти (или вынесу проверку на одну машину, когда другие lane закроют свои).
