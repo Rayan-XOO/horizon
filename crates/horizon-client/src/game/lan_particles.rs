@@ -123,10 +123,7 @@ fn legacy_effect_options(particle: &Particle) -> Option<ParticleOptions> {
 /// `ServerLevel.sendParticles` of one soul particle moving by `velocity`
 /// (Soul Speed's `spawn_particles`): sent to the players within 32 blocks.
 pub(super) fn send_soul_particle(host: &super::lan::LanHost, at: [f64; 3], velocity: [f64; 3]) {
-    let Some(id) = host
-        .hub
-        .registry_id("minecraft:particle_type", "minecraft:soul")
-    else {
+    let Some(id) = host.hub.codec_particle_id("minecraft:soul") else {
         return;
     };
     let packet = C::LevelParticles(play::LevelParticles {
@@ -165,10 +162,7 @@ pub(super) fn send_snowflake_particle(
     at: [f64; 3],
     velocity: [f64; 3],
 ) {
-    let Some(id) = host
-        .hub
-        .registry_id("minecraft:particle_type", "minecraft:snowflake")
-    else {
+    let Some(id) = host.hub.codec_particle_id("minecraft:snowflake") else {
         return;
     };
     let packet = C::LevelParticles(play::LevelParticles {
@@ -421,7 +415,7 @@ impl Game<'_> {
             });
         }
         let name = format!("minecraft:{}", options.ty.name());
-        let id = hub.registry_id("minecraft:particle_type", &name)?;
+        let id = hub.codec_particle_id(&name)?;
         use ParticleType as T;
         let c = options.color;
         let data = match options.ty {
@@ -481,12 +475,22 @@ impl Game<'_> {
         {
             return Some(ParticleOptions::named(name.clone()));
         }
+        let particle_id = if horizon_core::profile::GameProfile::selected()
+            == horizon_core::profile::GameProfile::V1_21_11
+        {
+            horizon_protocol::adapter::ServerVersion::V1_21_11
+                .ids()?
+                .particle_type
+                .down(p.id)?
+        } else {
+            p.id
+        };
         let name = self
             .remote
             .as_ref()?
             .builtin
             .get("minecraft:particle_type")?
-            .name(p.id)?
+            .name(particle_id)?
             .to_owned();
         let ty = ParticleType::from_name(&name)?;
         Some(match &p.data {
@@ -828,7 +832,7 @@ impl Game<'_> {
         let hub = &self.lan.as_ref()?.hub;
         let particle = |name: &str| {
             Some(Particle {
-                id: hub.registry_id("minecraft:particle_type", name)?,
+                id: hub.codec_particle_id(name)?,
                 data: None,
             })
         };

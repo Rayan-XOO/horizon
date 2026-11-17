@@ -297,7 +297,12 @@ impl Particle {
         Ok(Particle { id, data })
     }
     pub fn write(&self, w: &mut Writer) {
-        w.varint(self.id);
+        let id = if matches!(ids::active(), Some((_, ids::Way::NativeWrite))) {
+            ids::particle(self.id)
+        } else {
+            self.id
+        };
+        w.varint(id);
         let Some(data) = &self.data else { return };
         // Written for a client before 1.21.2: dust colors are three floats (the reverse of `legacy_rgb`).
         let legacy = matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.components_before_1_21_2);
@@ -572,10 +577,12 @@ impl Codec<Vec<(u8, i32, Value)>> for EntityData {
         for (index, kind, value) in v {
             // Written for an older client: its serializer ids, and nothing it has no serializer for.
             let wire = match ids::active() {
-                Some((ids, ids::Way::Down)) => match ids.entity_data_serializer.down(*kind) {
-                    Some(wire) => wire,
-                    None => continue,
-                },
+                Some((ids, ids::Way::Down | ids::Way::NativeWrite)) => {
+                    match ids.entity_data_serializer.down(*kind) {
+                        Some(wire) => wire,
+                        None => continue,
+                    }
+                }
                 _ => *kind,
             };
             w.u8(*index);
