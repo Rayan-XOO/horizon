@@ -218,31 +218,37 @@ impl SlotDisplay {
         Ok(())
     }
     pub fn write(&self, w: &mut Writer) {
+        let type_id = |id| match crate::adapter::ids::active() {
+            Some((ids, crate::adapter::ids::Way::Down | crate::adapter::ids::Way::NativeWrite)) => {
+                ids.slot_display.down(id).unwrap_or(-1)
+            }
+            _ => id,
+        };
         match self {
-            Self::Empty => w.varint(0),
-            Self::AnyFuel => w.varint(1),
+            Self::Empty => w.varint(type_id(0)),
+            Self::AnyFuel => w.varint(type_id(1)),
             Self::WithAnyPotion(d) => {
-                w.varint(2);
+                w.varint(type_id(2));
                 d.write(w);
             }
             Self::OnlyWithComponent(d, component) => {
-                w.varint(3);
+                w.varint(type_id(3));
                 d.write(w);
                 w.varint(*component);
             }
             Self::Item(id) => {
-                w.varint(4);
+                w.varint(type_id(4));
                 w.varint(crate::adapter::ids::item(*id));
             }
             Self::ItemStack(stack) => {
-                w.varint(5);
+                w.varint(type_id(5));
                 Template::write(stack, w);
             }
             Self::Tag(set) if crate::adapter::ids::quirks_written().tag_slot_display_is_id => {
                 match set {
                     // TagSlotDisplay of 26.2: the tag's bare id.
                     HolderSet::Tag(name) => {
-                        w.varint(6);
+                        w.varint(type_id(6));
                         w.string(name);
                     }
                     // A list of items has no such form: a composite of item displays shows the same.
@@ -253,11 +259,11 @@ impl SlotDisplay {
                 }
             }
             Self::Tag(set) => {
-                w.varint(6);
+                w.varint(type_id(6));
                 set.write(w);
             }
             Self::Dyed { dye, target } => {
-                w.varint(7);
+                w.varint(type_id(7));
                 dye.write(w);
                 target.write(w);
             }
@@ -266,7 +272,7 @@ impl SlotDisplay {
                 material,
                 pattern,
             } => {
-                w.varint(8);
+                w.varint(type_id(8));
                 base.write(w);
                 material.write(w);
                 match pattern {
@@ -284,12 +290,12 @@ impl SlotDisplay {
                 }
             }
             Self::WithRemainder { input, remainder } => {
-                w.varint(9);
+                w.varint(type_id(9));
                 input.write(w);
                 remainder.write(w);
             }
             Self::Composite(list) => {
-                w.varint(10);
+                w.varint(type_id(10));
                 w.varint(list.len() as i32);
                 list.iter().for_each(|d| d.write(w));
             }
