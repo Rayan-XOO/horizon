@@ -950,7 +950,7 @@ mod tests {
                     for y in surface..top {
                         sky_checked += 1;
                         let section = (y >> 4) + 5;
-                        if section < 0 || section >= 26 {
+                        if !(0..26).contains(&section) {
                             sky_missing += 1;
                             continue;
                         }
