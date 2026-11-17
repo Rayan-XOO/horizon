@@ -938,6 +938,48 @@ esources loaded in 2.2s; 29671
   22888 на 25568 не тронут. 26.3 не трогал (правка — только план), «ВСЁ ГОТОВО»
   не пишу: п.6 (пиксельная сверка с ванильным клиентом) за qa.
 
+- Прогон 25 (координация run8: настоящие кадры F5/вторых слоёв/Alex и взмаха/
+  покачивания руки на текущем бинаре; без тяжёлой пересборки). Слияния в начале:
+  `lane-net` и `lane-qa` уже были предками master, `lane-codex` влит как
+  `d2436a8` (конфликт только в плане, разделы всех ветвей сохранены; codex
+  `5e124e5` менял только генерацию/тесты, не зону п.1-3). `cargo check -p
+  horizon-client --lib -j 1` зелёный (3 dead_code в чужом `game/touch.rs`).
+  По координации run8 `release-coordinator-run8.log` закончен с BUILD_EXIT=1,
+  новый тяжёлый билд не поднимал: взят текущий `target\debug\horizon-client.exe`
+  от 17.11 18:29, содержащий код этапа 9 п.1-3 без последующих изменений.
+- Стенд только на своём порту **25566**: свежие scratch
+  `%TEMP%\opencode\main-run25` и `main-run25b`, копия ванильного сервера 1.21.11
+  с относительным classpath, сервер (Java 21, offline, creative) и окна
+  запущены через `Invoke-CimMethod -ClassName Win32_Process -MethodName Create`,
+  отдельные `HORIZON_HOME`, `HORIZON_LAUNCHER_HOME`, `XDG_*`,
+  `HORIZON_NO_AUDIO=1`, slim-скин `HORIZON_OFFLINE_SKIN_MODEL=slim`; не
+  `--offscreen`, кадр 1280x720. В логе: `resources loaded in 1.8s; 29671 block
+  states, 1505 items, 65 biomes`, `block sprites: 1112 layers at 32 px`,
+  `Joining 127.0.0.1:25566 as a 1.21.11 server`, сервер `MainWin joined the
+  game`; ни `adapt()`, ни папки 26.3, ни `missing texture`/`no sounds`/`not
+  loaded`. Регрессию 26.3 и п.3 в этом прогоне не повторял: они закрыты на том
+  же коде в прогонах 16/20/22.
+- Кадры: `player_model:true`, `own_body:false` в first person и `true` после F5;
+  front/back в F5 отличаются на 93608 px в области игрока. Выключение
+  `modelPart_hat/jacket/left_sleeve/right_sleeve/left_pants_leg/right_pants_leg`
+  изменило 9312 px в bbox игрока, включение вернуло кадр — вторые слои видны.
+  Взмах: `swings=1`, область руки до/после отличается на 18261 px. При ходьбе
+  четыре кадра с `w down` дают разницу нижней области 212807 px; это общая
+  динамика камеры/руки, а не изолированная оценка bob.
+- Alex: на текущем бинаре окна поднимались и со slim, и с classic моделью на
+  одной текстуре, `player_model:true` в обоих. Новая пиксельная оценка ширины
+  рук в этом прогоне недостоверна (разные spawn/камера/время в scratch-мире),
+  поэтому quantitative-доказательство остаётся из прогонов 18/24 для того же
+  неизменного кода: slim 0.72 от classic для own body, 0.63/0.59 для другого
+  игрока. Скины других игроков и outer layers идут через общие
+  `mobs/skin.rs`, `mobs/skin_layers.rs`, `skins.rs`, без ветвления по профилю.
+- Скриншоты только в scratch (в git нет): `%TEMP%\opencode\main-run25\f5_slim_outer.png`,
+  `f5_slim_no_outer.png`, `f5_slim_back.png`, `fp_before_swing.png`,
+  `fp_swing.png`, `fp_bob1.png`, `fp_bob2.png` и кадры `main-run25b`. Свои
+  процессы закрыты `taskkill /T /F`; 25566 свободен, чужой java QA 22888 на
+  25568 и порт 25569 не трогались. «ВСЁ ГОТОВО» не пишу: п.6 (сверка с
+  настоящим ванильным клиентом) за qa.
+
 ## Прогресс net
 
 
