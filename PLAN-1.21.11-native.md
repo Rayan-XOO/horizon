@@ -1227,6 +1227,45 @@ esources loaded in 2.2s; 29671
   (если `link.exe` появится).
 
 
+- Прогон 16 (этап 9 п.3/4/5). Слияния в начале прогона: master и lane-codex уже
+  предки `lane-net`; lane-qa влит (merge commit, добавил только этот план).
+  План читаю в CP866 (в git он лежит UTF-8+BOM; кириллица в редакторе видна
+  через GetEncoding(866)).
+- Этап 9 п.3 (ломание/установка/перемещение) закрыт ранее: serverbound
+  `PLAYER_ACTION` (start/stop/abort), `USE_ITEM_ON`, `MOVE_PLAYER_*` идут и
+  принимаются сервером 1.21.11 (`horizon-break-ok`, `horizon-place-ok`,
+  `Mismatch in destroy block pos` больше нет). Правок в этой зоне не требовал.
+- **Этап 9 п.4 (контейнеры всех типов).** Убедился, что в нативном 774-слое
+  есть кодеки для всех пакетов контейнеров: `ContainerClose`,
+  `ContainerSetContent/SetData/SetSlot`, `OpenScreen`, `MerchantOffers`,
+  `SetCursorItem`, `ContainerButtonClick`, `ContainerClick`, `SetCommandBlock`,
+  `BookEdit`. Окно (`game/remote.rs`) обрабатывает `ContainerSetContent`,
+  `ContainerSetSlot`, `ContainerSetData`, `OpenScreen`, `ContainerClose`,
+  `SetCursorItem`, `MerchantOffers`; `ContainerClick`/`ButtonClick` уходят
+  через `lan_actions`/`menu`. Пробел чтения был только в квирке
+  tag-slot-display (закрыт в прогоне 13) и в пределе `carried` (прогон 14).
+- **Этап 9 п.5 (книга рецептов).** `remote_recipe_book_add`,
+  `remote_place_recipe`, `update_recipes` в окне есть; кодексы
+  `RecipeBookAdd/Remove/Settings`, `PlaceRecipe`, `RecipeBookChangeSettings,
+  SeenRecipe` — в `packets/recipes.rs`, пара id проверена тестом
+  `every_1_21_11_packet_has_its_pinned_counterpart`.
+- **Пробник, новый в этом прогоне.** `examples/native_774_join.rs` расширен до
+  этапа 9: шаги 14-19 ставят сундук (`/setblock ... chest`), открывают его
+  правым кликом (`UseItemOn`), ловят `OpenScreen`/`ContainerSetContent`
+  сундучного меню, перекладывают стак `ContainerClick` (input QUICK_MOVE,
+  состояние — сундука), проверяют содержимое (`execute if data block ...
+  Items run say horizon-chest-ok`), затем просят книгу рецептов
+  (serverbound `PlaceRecipe` на первый `RecipeBookAdd`-id, плюс
+  `/recipe give @s *`). Пробник компилируется
+  (`cargo check -p horizon-protocol --example native_774_join` — ok), вход
+  на живой сервер 1.21.11 — следующий прогон, когда соберётся окно.
+- **Машинный упор:** этот прогон `cargo test -p horizon-protocol --lib` падает
+  на `horizon-world` (`0xc0000409` STATUS_STACK_BUFFER_OVERRUN) — другая сессия
+  держит rustc (1,3 ГБ) и пять java; commit limit ~31,7 ГБ, свободно 2 ГБ.
+  Код правок в этой зоне нет; тесты повторю в фоне, когда освободится память.
+  Свои процессы не запускал, чужие не трогал.
+
+
 ## Прогресс qa
 
 
