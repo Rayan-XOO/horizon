@@ -11,18 +11,18 @@ use horizon_client::{
     Result, blocks::Fluid, collisions::SceneCollisions, items::ItemStack, mobs::Who, text::Text,
 };
 use horizon_core::{
-    geometry::{Vec3, VoxelShape},
-    position::BlockPos,
+    geometry::Vec3,
     random::{LegacyRandom, RandomSource},
 };
 use horizon_world::{
     collision_context::{CollisionContext, CollisionEntity, CollisionItem},
     entity_obstruction::EntityIdentity,
     java_hash_map::{JavaHashMap, JavaKey},
-    registry::BlockStateId,
-    world_ray::{RayBlockMode, RayFluidMode, RayWorld, clip_world},
+    world_ray::{RayBlockMode, RayFluidMode, clip_world},
 };
 use std::{cmp::Ordering, io};
+mod rays;
+use rays::ColliderRays;
 
 /// The causing entity of an explicit explosion damage source. Minecart ignition
 /// keeps this in memory only, just like `MinecartTNT.ignitionSource`.
@@ -32,50 +32,6 @@ pub(super) struct ExplosionCause {
     pub player: bool,
     pub guest: Option<u32>,
     pub species: Option<horizon_client::mobs::Species>,
-}
-
-/// `Level.clip` with `ClipContext.Block.COLLIDER`, no fluids and the
-/// collision context of the entity whose exposure is measured.
-struct ColliderRays<'a, 'r> {
-    scene: SceneCollisions<'a, 'r>,
-    context: CollisionContext<'static>,
-}
-impl RayWorld for ColliderRays<'_, '_> {
-    type Error = io::Error;
-    type Block = BlockStateId;
-    type Fluid = ();
-    fn block_state(&mut self, p: BlockPos) -> io::Result<BlockStateId> {
-        Ok(self.scene.world.block(p.x, p.y, p.z))
-    }
-    fn fluid_state(&mut self, _: BlockPos) -> io::Result<()> {
-        Ok(())
-    }
-    fn block_shape(
-        &mut self,
-        state: BlockStateId,
-        p: BlockPos,
-        _: RayBlockMode,
-    ) -> io::Result<VoxelShape> {
-        let binding = self.scene.binding;
-        binding
-            .collision_shape_with_context(&mut self.scene, state, p, &self.context)
-            .map_err(|e| io::Error::other(format!("{e:?}")))
-    }
-    fn interaction_shape(&mut self, _: BlockStateId, _: BlockPos) -> io::Result<VoxelShape> {
-        Ok(VoxelShape::empty())
-    }
-    fn fluid_is_source(&mut self, _: ()) -> io::Result<bool> {
-        Ok(false)
-    }
-    fn fluid_is_empty(&mut self, _: ()) -> io::Result<bool> {
-        Ok(true)
-    }
-    fn fluid_is_water(&mut self, _: ()) -> io::Result<bool> {
-        Ok(false)
-    }
-    fn fluid_shape(&mut self, _: (), _: BlockPos) -> io::Result<VoxelShape> {
-        Ok(VoxelShape::empty())
-    }
 }
 
 /// `BlockPos` with Java `Vec3i.hashCode` / `compareTo`.
@@ -1654,6 +1610,7 @@ fn blast_resistance(base: f32, cap: Option<f32>, wither_immune: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_world::registry::BlockStateId;
 
     /// `exploded_positions` before rays reused their last block's lookup:
     /// every step looked its block up.
