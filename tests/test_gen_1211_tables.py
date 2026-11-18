@@ -4,6 +4,44 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_legacy_ice_spike_keeps_its_ground_and_replaceable_blocks(self):
+        source = {"type": "minecraft:ice_spike", "config": {}}
+        self.assertEqual(tables.feature_definition(source), {
+            "type": "minecraft:spike",
+            "state": "minecraft:packed_ice",
+            "can_place_on": {"type": "minecraft:matching_blocks", "blocks": "minecraft:snow_block"},
+            "can_replace": {"type": "minecraft:any_of", "predicates": [
+                {"type": "minecraft:matching_block_tag", "tag": "minecraft:dirt"},
+                {"type": "minecraft:matching_blocks", "blocks": ["minecraft:snow_block", "minecraft:ice"]},
+            ]},
+        })
+
+    def test_legacy_pointed_dripstone_preserves_the_nested_feature_probabilities(self):
+        source = {"type": "minecraft:simple_random_selector", "config": {"features": [{
+            "feature": {"type": "minecraft:pointed_dripstone", "config": {
+                "chance_of_taller_dripstone": 0.4,
+                "chance_of_directional_spread": 0.6,
+                "chance_of_spread_radius2": 0.3,
+                "chance_of_spread_radius3": 0.2,
+            }},
+            "placement": [],
+        }]}}
+        self.assertEqual(tables.feature_definition(source), {
+            "type": "minecraft:simple_random_selector", "features": [{
+                "feature": {
+                    "type": "minecraft:speleothem",
+                    "base_block": "minecraft:dripstone_block",
+                    "pointed_block": "minecraft:pointed_dripstone",
+                    "replaceable_blocks": "#minecraft:dripstone_replaceable_blocks",
+                    "chance_of_taller_generation": 0.4,
+                    "chance_of_directional_spread": 0.6,
+                    "chance_of_spread_radius2": 0.3,
+                    "chance_of_spread_radius3": 0.2,
+                },
+                "placement": [],
+            }],
+        })
+
     def test_legacy_lake_keeps_its_grid_origin_and_protected_blocks(self):
         fluid = {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:lava"}}
         barrier = {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:stone"}}
