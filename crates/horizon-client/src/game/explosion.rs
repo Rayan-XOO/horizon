@@ -21,7 +21,7 @@ use horizon_world::{
     java_hash_map::{JavaHashMap, JavaKey},
     world_ray::{RayBlockMode, RayFluidMode, clip_world},
 };
-use std::{cmp::Ordering, io};
+use std::{cmp::Ordering, io, sync::LazyLock};
 mod rays;
 use rays::ColliderRays;
 
@@ -53,6 +53,30 @@ impl JavaKey for Key {
         Ordering::Less
     }
 }
+
+struct BlastStep {
+    pos: [i32; 3],
+    resistance: f32,
+    spared: bool,
+    added: bool,
+}
+
+/// Ray directions and their step lengths do not depend on the world or radius.
+static BLAST_RAY_STEPS: LazyLock<Vec<[f64; 3]>> = LazyLock::new(|| {
+    let mut steps = Vec::with_capacity(16usize.pow(3) - 14usize.pow(3));
+    for x in 0..16 {
+        for y in 0..16 {
+            for z in 0..16 {
+                if [x, y, z].iter().any(|&v| v == 0 || v == 15) {
+                    let [dx, dy, dz] = [x, y, z].map(|v| f64::from(v as f32 / 15.0 * 2.0 - 1.0));
+                    let length = (dx * dx + dy * dy + dz * dz).sqrt();
+                    steps.push([dx, dy, dz].map(|v| v / length * f64::from(0.3f32)));
+                }
+            }
+        }
+    }
+    steps
+});
 
 /// `Explosion.BlockInteraction` for the explosions Horizon produces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,13 +345,13 @@ impl Game<'_> {
             return 0.0;
         }
         // ClipContext(..., entity): the entity standing at the box's bottom.
-        let mut rays = ColliderRays {
-            scene: SceneCollisions {
+        let mut rays = ColliderRays::new(
+            SceneCollisions {
                 world: &self.world,
                 binding: self.collision,
                 subject: None,
             },
-            context: CollisionContext::for_entity(
+            CollisionContext::for_entity(
                 CollisionEntity {
                     identity: EntityIdentity(0),
                     kind: horizon_world::collision_context::EntityContextKind::None,
@@ -337,7 +361,7 @@ impl Game<'_> {
                 },
                 false,
             ),
-        };
+        );
         let (mut hits, mut count) = (0, 0);
         let mut xx = 0.0;
         while xx <= 1.0 {
@@ -437,59 +461,44 @@ impl Game<'_> {
                 .cloned()
         });
         let mut set: JavaHashMap<Key, ()> = JavaHashMap::default();
-        for xx in 0..16 {
-            for yy in 0..16 {
-                for zz in 0..16 {
-                    if !(xx == 0 || xx == 15 || yy == 0 || yy == 15 || zz == 0 || zz == 15) {
-                        continue;
-                    }
-                    let mut xd = f64::from(xx as f32 / 15.0 * 2.0 - 1.0);
-                    let mut yd = f64::from(yy as f32 / 15.0 * 2.0 - 1.0);
-                    let mut zd = f64::from(zz as f32 / 15.0 * 2.0 - 1.0);
-                    let d = (xd * xd + yd * yd + zd * zd).sqrt();
-                    xd /= d;
-                    yd /= d;
-                    zd /= d;
-                    let mut power = radius * (0.7 + self.world.random.next_float() * 0.6);
-                    let (mut xp, mut yp, mut zp) = (center[0], center[1], center[2]);
-                    // A ray's steps are 0.3 long, about three to a block: a
-                    // step in the block the last one was in takes what that
-                    // one took (the level does not change while rays cast),
-                    // and that block is in `set` already if it is to be.
-                    let mut last: Option<([i32; 3], f32, bool)> = None;
-                    while power > 0.0 {
-                        let pos = [xp.floor() as i32, yp.floor() as i32, zp.floor() as i32];
-                        if pos[1] < min_y
-                            || pos[1] >= max_y
-                            || !(-30_000_000..30_000_000).contains(&pos[0])
-                            || !(-30_000_000..30_000_000).contains(&pos[2])
-                        {
-                            break;
-                        }
-                        let (taken, spared, again) = match last {
-                            Some((at, taken, spared)) if at == pos => (taken, spared, true),
-                            _ => {
-                                let (taken, spared) = self.blast_step(
-                                    pos,
-                                    resists,
-                                    cap,
-                                    portal_proof,
-                                    wither_immune.as_ref(),
-                                );
-                                last = Some((pos, taken, spared));
-                                (taken, spared, false)
-                            }
-                        };
-                        power -= taken;
-                        if power > 0.0 && !spared && !again {
-                            set.put(Key(pos), ());
-                        }
-                        xp += xd * f64::from(0.3f32);
-                        yp += yd * f64::from(0.3f32);
-                        zp += zd * f64::from(0.3f32);
-                        power -= 0.225_000_01;
-                    }
+        // Rays overlap most near the center. Cache that resistance and whether
+        // the position is already in the result, for this blast only. Slots wrap
+        // every eight blocks in each axis, so check the position before reuse.
+        let mut steps: [Option<BlastStep>; 512] = [const { None }; 512];
+        for &[dx, dy, dz] in BLAST_RAY_STEPS.iter() {
+            let mut power = radius * (0.7 + self.world.random.next_float() * 0.6);
+            let [mut xp, mut yp, mut zp] = center;
+            while power > 0.0 {
+                let pos @ [x, y, z] = [xp.floor() as i32, yp.floor() as i32, zp.floor() as i32];
+                if y < min_y
+                    || y >= max_y
+                    || !(-30_000_000..30_000_000).contains(&x)
+                    || !(-30_000_000..30_000_000).contains(&z)
+                {
+                    break;
                 }
+                let index = ((x & 7) | ((y & 7) << 3) | ((z & 7) << 6)) as usize;
+                let slot = &mut steps[index];
+                if slot.as_ref().is_none_or(|entry| entry.pos != pos) {
+                    let (resistance, spared) =
+                        self.blast_step(pos, resists, cap, portal_proof, wither_immune.as_ref());
+                    *slot = Some(BlastStep {
+                        pos,
+                        resistance,
+                        spared,
+                        added: false,
+                    });
+                }
+                let step = slot.as_mut().unwrap();
+                power -= step.resistance;
+                if power > 0.0 && !step.spared && !step.added {
+                    set.put(Key(pos), ());
+                    step.added = true;
+                }
+                xp += dx;
+                yp += dy;
+                zp += dz;
+                power -= 0.225_000_01;
             }
         }
         set.entries().map(|(k, _)| k.0).collect()
@@ -1250,12 +1259,16 @@ impl Game<'_> {
         // Explosion.explode: the blast is heard.
         let ctx = horizon_client::sculk::Context::default();
         self.post_game_event("minecraft:explode", center, ctx);
-        let mut targets = self.exploded_positions(center, radius, resists, source.portal_proof);
+        let mut targets = horizon_client::spans::time("blast_rays", || {
+            self.exploded_positions(center, radius, resists, source.portal_proof)
+        });
         let dimension = self.dim.id();
         self.native_explosion_detonate(dimension, center, source.entity, &mut targets);
-        let pushed =
-            self.explosion_hurt_entities(center, radius, damage_type, interaction, &targets);
+        let pushed = horizon_client::spans::time("blast_entities", || {
+            self.explosion_hurt_entities(center, radius, damage_type, interaction, &targets)
+        });
         if interaction != BlockInteraction::Keep {
+            let _span = horizon_client::spans::guard("blast_blocks");
             // Util.shuffle(list, level.random)
             for i in (2..=targets.len()).rev() {
                 let swap = self.world.random.next_int_bound(i as i32).unwrap_or(0) as usize;
@@ -1677,7 +1690,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
-    fn rays_reusing_their_last_block_explode_what_each_step_did() {
+    fn cached_blast_steps_preserve_the_positions_order_and_random_state() {
         let mut game = crate::game::native_machines::tests::server_game();
         let registry = &game.pack.assets.registry;
         let states: Vec<BlockStateId> = [
@@ -1707,10 +1720,12 @@ mod tests {
         for (radius, resists) in [(4.0, None), (6.0, None), (4.0, Some(([8, 64, 8], 1200.0)))] {
             game.world.random.set_seed(7);
             let expected = exploded_positions_stepwise(&mut game, center, radius, resists);
+            let next = game.world.random.next_long();
             game.world.random.set_seed(7);
             let got = game.exploded_positions(center, radius, resists, false);
             assert!(expected.len() > 20, "{radius}: {}", expected.len());
             assert_eq!(got, expected, "radius {radius}, {resists:?}");
+            assert_eq!(game.world.random.next_long(), next);
         }
     }
 
