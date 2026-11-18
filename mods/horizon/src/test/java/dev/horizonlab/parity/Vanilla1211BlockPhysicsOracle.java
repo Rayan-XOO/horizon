@@ -9,8 +9,13 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.StandingAndWallBlockItem;
+import net.minecraft.world.RandomizableContainer;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.PoweredBlock;
+import net.minecraft.world.level.block.Rotation;
 
 /** Query 1.21.11's block resistance, constant powered-block signals and block items. */
 public final class Vanilla1211BlockPhysicsOracle {
@@ -40,6 +45,56 @@ public final class Vanilla1211BlockPhysicsOracle {
         result.add("blocks", blocks);
         result.add("items", blockItems());
         Files.writeString(Path.of(args[0]), result.toString());
+        if (args.length > 1) {
+            Files.writeString(Path.of(args[1]), structureBlocks().toString());
+        }
+    }
+
+    private static JsonObject structureBlocks() {
+        var rotate = new JsonArray();
+        var mirror = new JsonArray();
+        var fullBlocks = new JsonArray();
+        var lootContainers = new JsonArray();
+        var entityTypes = new JsonObject();
+        var rotations = new Rotation[]{Rotation.CLOCKWISE_90, Rotation.CLOCKWISE_180, Rotation.COUNTERCLOCKWISE_90};
+        var mirrors = new Mirror[]{Mirror.LEFT_RIGHT, Mirror.FRONT_BACK};
+        for (var state : Block.BLOCK_STATE_REGISTRY) {
+            var rotated = new JsonArray();
+            for (var rotation : rotations) {
+                rotated.add(Block.getId(state.rotate(rotation)));
+            }
+            rotate.add(rotated);
+            var mirrored = new JsonArray();
+            for (var direction : mirrors) {
+                mirrored.add(Block.getId(state.mirror(direction)));
+            }
+            mirror.add(mirrored);
+            fullBlocks.add(!state.getBlock().hasDynamicShape()
+                    && state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO));
+            if (state.hasBlockEntity() && state.getBlock() instanceof EntityBlock block) {
+                var entity = block.newBlockEntity(BlockPos.ZERO, state);
+                if (entity == null) {
+                    continue;
+                }
+                int id = Block.getId(state);
+                if (entity instanceof RandomizableContainer) {
+                    lootContainers.add(id);
+                }
+                String type = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()).toString();
+                if (!entityTypes.has(type)) {
+                    entityTypes.add(type, new JsonArray());
+                }
+                entityTypes.getAsJsonArray(type).add(id);
+            }
+        }
+        var result = new JsonObject();
+        result.addProperty("states", Block.BLOCK_STATE_REGISTRY.size());
+        result.add("rotate", rotate);
+        result.add("mirror", mirror);
+        result.add("full_block", fullBlocks);
+        result.add("loot_containers", lootContainers);
+        result.add("block_entities", entityTypes);
+        return result;
     }
 
     private static JsonObject blockItems() throws ReflectiveOperationException {
