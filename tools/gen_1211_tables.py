@@ -2222,6 +2222,7 @@ def float_bits(value):
 
 PLAYER_ATTRIBUTES = {
     "minecraft:max_health": 20.0,
+    "minecraft:max_absorption": 0.0,
     "minecraft:movement_speed": 0.1,
     "minecraft:flying_speed": 0.05,
     "minecraft:attack_damage": 1.0,
