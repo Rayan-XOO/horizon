@@ -100,6 +100,22 @@ def feature_definition(doc):
                 {"type": "minecraft:matching_block_tag", "tag": "minecraft:base_stone_overworld"},
             ]},
         ]}
+    if kind == "minecraft:ice_spike":
+        return {
+            "type": "minecraft:spike",
+            "state": "minecraft:packed_ice",
+            "can_place_on": {"type": "minecraft:matching_blocks", "blocks": "minecraft:snow_block"},
+            "can_replace": {"type": "minecraft:any_of", "predicates": [
+                {"type": "minecraft:matching_block_tag", "tag": "minecraft:dirt"},
+                {"type": "minecraft:matching_blocks", "blocks": ["minecraft:snow_block", "minecraft:ice"]},
+            ]},
+        }
+    if kind == "minecraft:pointed_dripstone":
+        result["type"] = "minecraft:speleothem"
+        result["base_block"] = "minecraft:dripstone_block"
+        result["pointed_block"] = "minecraft:pointed_dripstone"
+        result["replaceable_blocks"] = "#minecraft:dripstone_replaceable_blocks"
+        result["chance_of_taller_generation"] = result.pop("chance_of_taller_dripstone")
     if kind == "minecraft:lake":
         # LakeFeature.place in 1.21.11 starts its grid at origin.below(4).
         # The shared feature centers its grid horizontally. Offset its input
