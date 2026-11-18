@@ -4,6 +4,28 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_legacy_noise_providers_preserve_their_octaves_and_normalization(self):
+        noise = {"firstOctave": -3, "amplitudes": [1.0, 0.0, 0.25]}
+        expected_noise = {
+            "base_octave": -3,
+            "amplitude_modifiers": [1.0, 0.0, 0.25],
+            "octave_count": 3,
+            "normalize": "legacy",
+        }
+        for kind in ("noise", "noise_threshold", "dual_noise"):
+            with self.subTest(kind=kind):
+                before = {"type": f"minecraft:{kind}_provider", "noise": noise, "seed": 2345}
+                after = {"type": f"minecraft:{kind}", "noise": expected_noise, "seed": 2345}
+                if kind == "dual_noise":
+                    before["slow_noise"] = {"firstOctave": -10, "amplitudes": [1.0]}
+                    after["slow_noise"] = {
+                        "base_octave": -10,
+                        "amplitude_modifiers": [1.0],
+                        "octave_count": 1,
+                        "normalize": "legacy",
+                    }
+                self.assertEqual(tables.feature_definition(before), after)
+
     def test_random_offset_places_xz_spread_on_both_horizontal_axes(self):
         spread = {"type": "minecraft:uniform", "min_inclusive": -2, "max_inclusive": 3}
         feature = {

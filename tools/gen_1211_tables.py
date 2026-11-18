@@ -40,6 +40,17 @@ def behaviour_state(is_full, solid, physics):
     return row
 
 
+def legacy_noise(parameters):
+    doc = dict(parameters)
+    doc["base_octave"] = doc.pop("firstOctave")
+    amplitudes = doc.pop("amplitudes")
+    doc["amplitude_modifiers"] = amplitudes
+    doc["octave_count"] = len(amplitudes)
+    # 1.21.11 scales by the span of nonzero octaves.
+    doc["normalize"] = "legacy"
+    return doc
+
+
 def feature_definition(doc):
     """Adapt legacy feature/provider JSON to the engine's bundle representation."""
     if isinstance(doc, list):
@@ -62,6 +73,15 @@ def feature_definition(doc):
         return {"type": "minecraft:offset", "x": horizontal, "y": result["y_spread"], "z": horizontal}
     if kind in provider_types:
         result["type"] = provider_types[kind]
+    if kind in (
+        "minecraft:noise_provider",
+        "minecraft:noise_threshold_provider",
+        "minecraft:dual_noise_provider",
+    ):
+        result["type"] = kind.removesuffix("_provider")
+        result["noise"] = legacy_noise(result["noise"])
+        if kind == "minecraft:dual_noise_provider":
+            result["slow_noise"] = legacy_noise(result["slow_noise"])
     if kind == "minecraft:disk":
         provider = result.get("state_provider")
         if isinstance(provider, dict) and "type" not in provider and "rules" in provider:
@@ -1916,14 +1936,7 @@ def main():
                     text = json.dumps(feature_definition(json.loads(text)), separators=(",", ":"))
                 elif folder == "worldgen/noise":
                     # The noise decoder reads the 26.3 export's field names.
-                    doc = json.loads(text)
-                    doc["base_octave"] = doc.pop("firstOctave")
-                    amplitudes = doc.pop("amplitudes")
-                    doc["amplitude_modifiers"] = amplitudes
-                    doc["octave_count"] = len(amplitudes)
-                    # 1.21.11 scales by the span of nonzero octaves; 26.3's
-                    # default variance normalization changes terrain amplitudes.
-                    doc["normalize"] = "legacy"
+                    doc = legacy_noise(json.loads(text))
                     text = json.dumps(doc, separators=(",", ":"))
                 elif folder == "worldgen/noise_settings":
                     doc = json.loads(text)
