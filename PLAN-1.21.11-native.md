@@ -1139,6 +1139,32 @@ esources loaded in 2.2s; 29671
 
 
 
+- Прогон 22 (координационный run 13: Tab и инвентарь в реальном 774-окне, свой порт 25567).
+  Слияния в начале: `git merge --no-edit master`, `lane-qa`, `lane-codex` — `Already up to date`,
+  HEAD `1630cf0`, `git status` чистый. Тяжёлых сборок не поднимал: у codex активна release-сборка,
+  использовал готовые `target\fast\horizon-client.exe` и `target\fast\horizon-ctl.exe`. Чужие
+  PID/порты 25566, 25568, 25569 не трогал.
+  Старый `%TEMP%\opencode\net-r23\shots\v-tab2.png` оказался не Tab, а GUI, поэтому снял новые
+  парные кадры в `%TEMP%\opencode\net-r25\shots\`: Horizon через `horizon-ctl screenshot` с
+  `key tab down` / `key e tap`, ваниль через Win32 `GetClientRect` + `ImageGrab` (PID 31380,
+  окно `0x6a0f78`). Оба клиента — на сервере 1.21.11 `127.0.0.1:25567`, 1280x720, GUI scale 3,
+  с одинаковыми стаками `diamond x7`, `dirt x3`, `oak_log x2`, выданными RCON.
+  Tab: в обоих кадрах две строки `NetVanilla23`, `NetWindow25` в одном порядке, без header/footer,
+  с одинаковыми пятью полосками пинга. Область изменений против base — строки 27..83 (Horizon)
+  и 30..80 (vanilla), столбцы 528..749 в обоих кадрах. 774-отличия не найдено.
+  Survival inventory: `screen:"inventory"`, `menu.slots` 0=`diamond x7`, 1=`dirt x3`,
+  2=`oak_log x2`; геометрия панели и слотов совпадает с ванилью: `(139,139,139)` строки
+  165..584 и столбцы 399..884, `(198,198,198)` строки 120..359 / 522..533 / 588..599 и
+  столбцы 384..893. Иконки стаков в hotbar совпадают; отличается только растр текста
+  (шрифт 26.3 против 1.21.11), что не является 774-багом. Книга рецептов в ванили закрыта,
+  в новом Horizon-клиенте тоже `recipe_book.open:false` — сравнение честное.
+  Первый игрок `NetWindow20` погиб от паука, а при повторном открытии инвентаря клиент получил
+  `graphics device was lost again after recovery`
+  (`%TEMP%\opencode\net-r23\home\crash-reports\crash-2026-11-18_06.34.59-client.txt`) — driver/environment,
+  не инвентарный паритет. Поднял свежего `NetWindow25` через `Invoke-CimMethod` из того же бинарника
+  со свежими scratch home/game-dir, без сборки. Код не менял, `ВСЁ ГОТОВО` не пишу: общая
+  скриншотная сверка п.6 остаётся за qa.
+
 - Прогон 21 (слияния + повторная проверка этапа 9 п.3/4/5 В ОКНЕ, свой порт 25567).
   Слияния в начале: `git merge --no-edit master` дал fast-forward `5edf15a..e18113c`,
   `lane-codex` и `lane-qa` — `Already up to date`. HEAD `e18113c`, `git status`
@@ -3771,3 +3797,13 @@ esources loaded in 2.2s; 29671
 - **Flight:** synthetic double-tap space не включил полёт ни в Horizon, ни в ванили (`horizon_flying=false`, `vanilla abilities.flying=0b`, оба у пола/тельца воды). `.local/qa_run22_keys.ps1` получил `-DoubleTap`, но это ограничение доставки синтетических нажатий, не подтверждённая клиентская регрессия; отдельно elytra-прыжок через тот же механизм работает.
 - **Фокус-регрессия 26.3 без `HORIZON_GAME_VERSION`:** `horizon-protocol` **516 passed, 0 failed, 1 ignored** (`.local/qa-run22-protocol.log`); `horizon-core` **165 passed, 0 failed, 4 ignored** (`.local/qa-run22-core.log`); `random_patch_1211` **1 passed** (`.local/qa-run22-random-patch.log`); `tests.test_gen_1211_tables` **33/33 OK** (`.local/qa-run22-gen-tables.log`). Windows/public-tree/PR-модули с GNU toolchain **50 tests OK (8 skipped)** (`.local/qa-run22-windows-gnu.log`); запуск с дефолтным MSVC дал один известный environmental failure из-за отсутствующего `link.exe` (`.local/qa-run22-windows.log`).
 - **Итог stage 9 p.6:** все сценарии, которые можно измерить через живые окна, сняты; единственное подтверждённое расхождение с ванилью — подъём по лестнице. Этап 9 остаётся открытым до починки этого бага; ложные красные результаты harness (смерть от падения, воронка TNT, отсутствие `Entity` в `entities`, ложный double-tap flight) зафиксированы и не принимаются за продуктовые регрессии.
+
+## Прогон main 31 (свежие парные окна для этапа 9 п.1–3)
+
+- **Слияния и автор:** в начале прогона `lane-net`, `lane-qa`, `lane-codex` — `Already up to date`, HEAD `1630cf0`. Локальные коммиты от `Rayan-XOO <Rayan-XOO@users.noreply.github.com>`, пушей нет. Код не правился: задача прогона — снять и зафиксировать настоящие парные кадры 9.1–9.3, а не повторять уже зелёные codec-проверки.
+- **Стенд:** scratch `C:\Users\Rayan\AppData\Local\Temp\opencode\main-run31`, ванильный сервер 1.21.11 на `25566`/RCON `25571`, Horizon `MainWin31d` на существующем `target/debug/horizon-client.exe`, ванильный клиент `Vanilla31` из отдельной копии профиля. Свои `HORIZON_HOME`, launcher/XDG, `--game-dir`; порты `25567/25568/25569` и чужие процессы не трогались. Первый старт сервера упал от JDK-heap (`insufficient memory`), после перезапуска с `-Xms128M -Xmx512M -XX:+UseSerialGC -XX:TieredStopAtLevel=1` сервер дошёл до `Done`, RCON поднялся. Ванильный клиент сначала не вошёл из-за пустой папки профиля; после копирования подготовленного профиля из прогона 30 вошёл нормально.
+- **9.1, F5/слои/Alex:** сняты Horizon `h31-f5-front.png`, `h31-f5-back.png`, `h31-f5-no-hat.png`, `h31-f5-hat-on.png`, `h31-f5-outer-on.png` и ванильные `v31-f5-front_win0.png`, `v31-f5-back_win0.png`. Переключатель `modelPart_hat` через ctl дал видимую разницу **64920 px / mean 34.94**; `threeDSkinLayers` в ctl-опциях отсутствует, поэтому Horizon-специфичный слой не заявляется проверенным через ctl. Скины у двух клиентов разные, поэтому попиксельное сравнение F5 между Horizon и ванилью не является доказательством расхождения геометрии Alex.
+- **9.2, рука/bob:** Horizon swing `h31-fp-swing1.png` против `h31-fp-idle.png` дал **54436 px / mean 17.37**, ванильный swing — **4108 px / mean 4.99** (кадр ванили пойман ближе к концу анимации, поэтому малая площадь не трактуется как отсутствие swings). Bob при движении: Horizon **1606 px / mean 0.41**, ваниль **1275 px / mean 0.32**. Наличие анимации дополнительно подтверждено работой ctl `attack` (`swings` вырос) и `key w down`.
+- **9.3, трещины и укладка:** при зажатой ЛКМ по камню сняты `h31-break-base/crack1/crack2.png`; разница по трещине **2897 px / mean 3.28**, в состоянии `mining.pos=[11,69,85]`, `progress≈0.178`, `swings=17`. Первый кадр укладки (`h31-place-anim.png`) дал 0 px: позже выяснилось, что кадр снят после окончания анимации и два игрока стояли в одной точке, сталкиваясь и сдвигая камеру. После разделения игроков и повторного снятия через `horizon-ctl screenshot` с `mouse right down` кадры `h31-place-ctl-base.png` / `h31-place-ctl-anim.png` дали **235321 px / mean 21.33**, `swings` вырос на 1, предмет в руке израсходован. Нулевой результат первого кадра — артефакт захвата/столкновения, а не отсутствие place-анимации.
+- **Ограничения проверок:** четыре parity-harness (`first_person`, `camera`, `crack_feedback`, `breaking_model`) сначала упёрлись в `javac 21` при требуемом `--release 25`; после временного добавления JDK 25 в PATH их Rust-пробники не собрались из-за `rustc-LLVM ERROR: out of memory / STATUS_STACK_BUFFER_OVERRUN` на машине с параллельными чужими клиентами. Это окружение, не продуктовый red; повтор тяжёлых сборок не делал. Картинки в этой сессии не отображаются, поэтому выводы основаны на status/RCON/пиксельных гистограммах, а не на визуальном просмотре «глазами».
+- **Процессы:** свои оболочки `28684` (сервер), `22288` (Horizon), `29672` (ваниль) и их дети закрыты `taskkill /T /F` по завершении. Чужие java/horizon-client/Cargo не трогались. Mojang-файлы, `.local/`, scratch-пути и бинарники в коммит не попали. Этап 9 остаётся открытым: свежие кадры 9.1–9.3 получены, но полная визуальная и физическая матрица и найденный QA-баг подъёма по лестнице не закрыты; «ВСЁ ГОТОВО» не пишу.
