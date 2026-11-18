@@ -4,6 +4,24 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_forest_rocks_use_the_existing_blob_with_legacy_ground_tags(self):
+        state = {"Name": "minecraft:mossy_cobblestone"}
+        feature = {"type": "minecraft:forest_rock", "config": {"state": state}}
+        self.assertEqual(tables.feature_definition(feature), {
+            "type": "minecraft:block_blob",
+            "state": state,
+            "can_place_on": {"type": "minecraft:all_of", "predicates": [
+                {"type": "minecraft:not", "predicate": {
+                    "type": "minecraft:matching_blocks",
+                    "blocks": ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"],
+                }},
+                {"type": "minecraft:any_of", "predicates": [
+                    {"type": "minecraft:matching_block_tag", "tag": "minecraft:dirt"},
+                    {"type": "minecraft:matching_block_tag", "tag": "minecraft:base_stone_overworld"},
+                ]},
+            ]},
+        })
+
     def test_legacy_noise_providers_preserve_their_octaves_and_normalization(self):
         noise = {"firstOctave": -3, "amplitudes": [1.0, 0.0, 0.25]}
         expected_noise = {
