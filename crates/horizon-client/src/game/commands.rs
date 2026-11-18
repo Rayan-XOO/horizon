@@ -34,6 +34,7 @@ use horizon_client::{
     },
     gamerules::{self, Value},
     items::ItemStack,
+    lang,
     text::{self, Style, Text},
 };
 use horizon_core::{geometry::Vec3, random::RandomSource};
@@ -2098,6 +2099,14 @@ impl Game<'_> {
                 .1
         }
     }
+    fn time_set_feedback(clock: &str, value: i64) -> Text {
+        if lang::has("commands.time.set.absolute") {
+            Text::tr("commands.time.set.absolute", &[&clock, &value])
+        } else {
+            Text::tr("commands.time.set", &[&value])
+        }
+    }
+
     /// `TimeCommand.getDefaultClock`: explicit registered clocks and dimension defaults are
     /// separate; built-in timelines and markers belong only to Overworld.
     fn cmd_time(&mut self, id: &str, ctx: &Context) -> R<i32> {
@@ -2122,7 +2131,7 @@ impl Game<'_> {
                     return Err(err("commands.time.set.already_at_time", &[&clock, &t]));
                 }
                 self.jump_clock(&clock, total, t, "command");
-                self.feedback(Text::tr("commands.time.set.absolute", &[&clock, &t]));
+                self.feedback(Self::time_set_feedback(&clock, t));
                 Ok(t as i32)
             }
             "time.set.marker" => {
@@ -2166,7 +2175,7 @@ impl Game<'_> {
                     self.set_command_clock_time(&clock, target);
                 }
                 let now = self.command_clock_time(&clock);
-                self.feedback(Text::tr("commands.time.set.absolute", &[&clock, &now]));
+                self.feedback(Self::time_set_feedback(&clock, now));
                 Ok((now % i64::from(i32::MAX)) as i32)
             }
             "time.pause" | "time.resume" => {
@@ -5121,6 +5130,54 @@ mod local_coordinate_command_tests {
             failures.is_empty(),
             "actual registered local-coordinate bit mismatches: {failures:#?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod time_feedback_tests {
+    use super::*;
+    use horizon_client::lang::{Language, ResourceSource, scoped};
+    use std::collections::HashMap;
+
+    struct Pack(HashMap<String, Vec<u8>>);
+
+    impl ResourceSource for Pack {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.0.get(path).cloned()
+        }
+    }
+
+    fn pack(entries: &[(&str, &str)]) -> Pack {
+        let body = format!(
+            "{{{}}}",
+            entries
+                .iter()
+                .map(|(key, value)| format!("\"{key}\": \"{value}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        Pack(HashMap::from([(
+            "assets/minecraft/lang/en_us.json".to_owned(),
+            body.into_bytes(),
+        )]))
+    }
+
+    #[test]
+    fn time_set_feedback_uses_the_key_the_loaded_language_has() {
+        let older = pack(&[("commands.time.set", "Set the time to %s")]);
+        let (older_text, _) = scoped(Language::load(&[&older], "en_us"), || {
+            Game::time_set_feedback("minecraft:overworld", 6000).plain()
+        });
+        assert_eq!(older_text, "Set the time to 6000");
+
+        let pinned = pack(&[
+            ("commands.time.set", "Set the time to %s"),
+            ("commands.time.set.absolute", "Set %s to %s tick(s)"),
+        ]);
+        let (pinned_text, _) = scoped(Language::load(&[&pinned], "en_us"), || {
+            Game::time_set_feedback("minecraft:overworld", 6000).plain()
+        });
+        assert_eq!(pinned_text, "Set minecraft:overworld to 6000 tick(s)");
     }
 }
 
