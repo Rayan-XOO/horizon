@@ -1137,6 +1137,40 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 31 (этап 9 п.3/4/5 на слитом дереве: все контейнеры, Shift-клик и книга рецептов в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master` уже предок, `lane-qa` дал merge `b92a100` (только план и общие
+  таблицы block physics), `lane-codex` уже предок через qa (`e74cfab` и его Java-oracle приняты);
+  конфликтов в коде нет. Перед заметкой HEAD `b92a100`. `cargo test -p horizon-protocol --lib
+  --offline -j 1`: 516 passed, 0 failed, 1 ignored (2.91s). Тяжёлых сборок не поднимал: у codex
+  активна release-сборка, поэтому использовал готовый release-бинарь `%TEMP%\opencode\net-r28`
+  и его `horizon-ctl.exe`; чужие PID, бинарники и порты 25566/25568/25569 не трогал.
+  Свежий scratch `%TEMP%\opencode\net-r31`: копия сервера 1.21.11 из r30 с RCON off, отдельные
+  home/launcher/XDG/game-dir, клиент и сервер созданы только через `Invoke-CimMethod`, окно
+  1280x720, `HORIZON_GAME_VERSION=1.21.11`, resources `.local\horizon-client\1.21.11`, вход на
+  127.0.0.1:25567 без `adapt()`. В окне `server.joined:true`, `server.address:"127.0.0.1:25567"`,
+  213 чанков, `decode_errors:0`, за прогон нет отключений и сообщений «Horizon cannot show».
+  П.4, контейнеры: на живом сервере по очереди открыты crafting_table, furnace, hopper, barrel,
+  chest, trapped_chest, dispenser, anvil, brewing_stand, blast_furnace, smoker, ender_chest,
+  white_shulker_box, crafter, grindstone, stonecutter, smithing_table, loom, cartography_table.
+  У всех корректные `screen` (`container`/`station`/`inventory`), заголовки («Chest», «Furnace»,
+  «Item Hopper», «Ender Chest», «Shulker Box», «Crafter», «Repair & Disenchant», «Stonecutter»,
+  «Upgrade Gear», «Loom», «Cartography Table» и т.д.) и слоты 300+ там, где они положены.
+  Lectern без книги и chiseled_bookshelf с пустой рукой не открывают экран — как в ванили, это не
+  пропуск меню. Часть попыток сначала упиралась в occlusion/out-of-reach соседних блоков; повтор
+  на одной и той же позиции `(-8,-60,-12)` со сбросом блока прошёл для всех.
+  Shift-клик в сундуке: 6 `oak_log` из слота 0 перешли в слот 300, серверный
+  `data get block -8 -60 -12 Items` → `[{count: 6, Slot: 0b, id: "minecraft:oak_log"}]`, после
+  `close` и повторного `interact` стак остался на месте. П.5, книга рецептов: в survival
+  `recipe_book.known:27`, клик по иконке рецепта в GUI `(116,80)` заполнил слоты 100/102
+  `oak_planks` и дал в результате `stick x4`; `click-slot 200 shift` записал в серверный
+  `data get entity NetH26 Inventory` `{count:4, id:"minecraft:stick", Slot:7b}`. П.3 ранее
+  закрыт пробником и окном; в этом прогоне отдельно не повторялся. Creative search через
+  `type diamond` требует сначала выбрать вкладку search и сфокусировать поле (огранение
+  control-socket, не 774-кодек); результат поиска уже проверен в прогоне 28.
+  Кадры в scratch (не в git): `shots\inventory-r31.png`, `recipe-r31.png`, `tab-r31.png`,
+  `creative-search-r31.png`. Код не менял, 26.3 не трогал. Свои процессы закрыты по PID
+  (`taskkill /T /F`: cmd 30856 с java 31100, horizon-client 27880; оболочка 2144 уже вышла),
+  порт 25567 свободен. «ВСЁ ГОТОВО» не пишу: парную пиксельную сверку п.6 ведёт qa.
 - Прогон 30 (координационный run 13: Tab и инвентарь в реальном 774-окне на слитом дереве, свой порт 25567).
   Слияния в начале прогона: `master` -> merge `708a40a`, `lane-qa` уже предок, `lane-codex` -> merge
   `db7e382`; конфликтов в коде нет (только план и таблицы). HEAD `db7e382`, дерево перед заметкой
