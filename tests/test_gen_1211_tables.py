@@ -4,6 +4,21 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_legacy_root_system_checks_only_the_tree_column(self):
+        places = {"feature": "minecraft:azalea_tree", "placement": []}
+        result = tables.feature_definition({
+            "type": "minecraft:root_system",
+            "config": {"feature": places, "required_vertical_space_for_tree": 3},
+        })
+        self.assertEqual(result, {
+            "type": "minecraft:root_system",
+            "feature": places,
+            "required_vertical_space_for_tree": 3,
+            "level_test_distance": 0,
+            "max_level_deviation": 0,
+            "stop_at_surface": False,
+        })
+
     def test_legacy_ice_spike_keeps_its_ground_and_replaceable_blocks(self):
         source = {"type": "minecraft:ice_spike", "config": {}}
         self.assertEqual(tables.feature_definition(source), {

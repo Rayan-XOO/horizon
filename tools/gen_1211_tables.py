@@ -119,6 +119,11 @@ def feature_definition(doc):
         result["pointed_block"] = "minecraft:pointed_dripstone"
         result["replaceable_blocks"] = "#minecraft:dripstone_replaceable_blocks"
         result["chance_of_taller_generation"] = result.pop("chance_of_taller_dripstone")
+    if kind == "minecraft:root_system":
+        # The legacy feature only tests the tree's vertical column.
+        result["level_test_distance"] = 0
+        result["max_level_deviation"] = 0
+        result["stop_at_surface"] = False
     if kind == "minecraft:lake":
         # LakeFeature.place in 1.21.11 starts its grid at origin.below(4).
         # The shared feature centers its grid horizontally. Offset its input
