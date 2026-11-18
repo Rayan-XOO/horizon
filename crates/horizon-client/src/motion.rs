@@ -6297,4 +6297,80 @@ mod tests {
                 .is_some()
         );
     }
+
+    #[test]
+    fn walking_into_a_ladder_climbs_without_jumping() {
+        let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../.local/horizon-client")
+                    .join(horizon_core::VANILLA_VERSION)
+            });
+        if !root.join("movement-properties.nbt").exists() {
+            eprintln!("skipped ladder regression: prepared resources unavailable");
+            return;
+        }
+        let assets = Assets::load(&root).unwrap();
+        let render = assets.reload(&root).unwrap();
+        let binding = crate::collisions::load(&root, assets.registry).unwrap();
+        let resources = MotionResources::load(&root, &assets).unwrap();
+        let state = |name: &str, properties: &[(&str, &str)]| {
+            let mut state = assets
+                .registry
+                .state(assets.registry.default_state(name).unwrap())
+                .unwrap()
+                .clone();
+            for (key, value) in properties {
+                state.properties.insert((*key).into(), (*value).into());
+            }
+            assets.registry.id(&state).unwrap()
+        };
+        let air = assets.registry.default_state("minecraft:air").unwrap();
+        let stone = assets.registry.default_state("minecraft:stone").unwrap();
+        let ladder = state("minecraft:ladder", &[("facing", "south")]);
+        let mut scene = World::test_scene(&assets, &render, 2).unwrap();
+        for x in 9..=12 {
+            for y in 7..=17 {
+                for z in 8..=11 {
+                    scene.set(x, y, z, air).unwrap();
+                }
+            }
+            for z in 8..=11 {
+                scene.set(x, 7, z, stone).unwrap();
+            }
+        }
+        for y in 8..=17 {
+            scene.set(10, y, 8, stone).unwrap();
+            scene.set(10, y, 9, ladder).unwrap();
+        }
+        let mut player = PlayerMotion::new(&resources, Vec3::new(10.5, 8.0, 9.5)).unwrap();
+        player.yaw = 180.0;
+        let mut w = MotionWorld {
+            entities: &[],
+            player: &mut player,
+            scene: &mut scene,
+            assets: &assets,
+            collision_binding: &binding,
+            resources: &resources,
+            health: &resources.health,
+        };
+        assert!(
+            w.climbable().unwrap(),
+            "the ladder underfoot must be climbable"
+        );
+        let start = w.player.position;
+        for _ in 0..90 {
+            w.controlled_simulation_tick(crate::sprint::Keys {
+                forward: true,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        assert!(
+            w.player.position.y > start.y + 1.0,
+            "walking into the ladder did not climb: {:?}",
+            w.player.position
+        );
+    }
 }
