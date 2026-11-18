@@ -1137,6 +1137,30 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 35 (этап 9 п.3/4/5, инвентарь и контейнеры в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master` → `f0581d2`, `lane-qa` → `82762f3`, `lane-codex` — Already up to date;
+  HEAD перед заметкой `82762f3`, дерево после слияний чистое. `cargo test -p horizon-protocol --lib --offline -j 1` после
+  слияний: 516 passed, 0 failed, 1 ignored (логи `%TEMP%\opencode\net-r35\protocol-tests.log`). Тяжёлых сборок не
+  поднимал: использовал готовые бинари/сервер из прогона 34, чужие PID, порты 25566/25568/25569 и 26.3 не трогал.
+  Свежий scratch `%TEMP%\opencode\net-r35`: сервер 1.21.11 на 25567 и клиент подняты только через
+  `Invoke-CimMethod`, отдельные home/launcher/XDG/game-dir, `HORIZON_GAME_VERSION=1.21.11`, resources
+  `.local\horizon-client\1.21.11`, 1280x720. Первый клиент попал в persistent death-состояние без death screen;
+  он закрыт, клиент перезапущен в свежем `game2` с `ctl2.sock`, после чего `respawn` через death screen вернул
+  игрока в мир. Дальше вход был без `adapt()`, `joined:true`, 213 чанков, отключений нет.
+  Фокус-проверка (`%TEMP%\opencode\net-r35\final.py`, `final8.out`, `net-r35-final-result.json`) — 21/21.
+  В survival `open-inventory` показал алмазную кирасу, щит и жемчуг; Shift-клик из hotbar надёл кирасу в GUI
+  слот 501, серверный `data get entity NetH26 equipment.chest` дал `{count: 1, id: "minecraft:diamond_chestplate"}`.
+  `key f down` → пауза → `key f up` (не мгновенный `tap`) поменял жемчуг с рукой на оффханд: GUI слот 504 и
+  серверный `equipment.offhand` содержат `minecraft:ender_pearl`. Для контейнеров `hopper`, `furnace`, `chest`,
+  `white_shulker_box`, `ender_chest` проверены открытие (`screen:"container"` + заголовок), Shift-клик/для печи
+  pickup+клик в слот 301, серверный NBT и сохранение после `close`/повторного `interact`. Важные нюансы стенда:
+  уголь в печь вставляется только после взятия стака из hotbar; Ender Chest хранит вещи не в блоке, а в
+  `entity NetH26 EnderItems`, и `/data remove` по игроку запрещён (`Unable to modify player data`), поэтому его
+  чистил через GUI; Tab и break/place/рецепт уже подтверждены в прогоне 34 и здесь не повторялись.
+  Кадры: `%TEMP%\opencode\net-r35\shots\{armor,offhand,hopper,furnace,chest,white_shulker_box,ender_chest}-r35-final.png`.
+  Код не менял, 26.3 не трогал. Свои процессы закрыты по PID (`taskkill /T /F`: server cmd 31588 с java 33080,
+  horizon-client 24324; более ранний client 36732 и cmd 3304 уже вышли), порт 25567 свободен.
+  «ВСЁ ГОТОВО» не пишу: 9.1/9.2 за main, 9.6 за qa, 8.2 за codex.
 - Прогон 34 (этап 9 п.3/4/5, матрица кликов инвентаря/сундука и Tab в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — `Already up to date`, HEAD `bdcb78f`, дерево перед
   заметкой чистое. `cargo test -p horizon-protocol --lib --offline -j 1`: 516 passed, 0 failed, 1 ignored
