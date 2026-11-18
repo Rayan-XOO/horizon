@@ -1137,6 +1137,45 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 29 (координационный run 13: Tab и инвентарь в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: заметка прогона 28 зафиксирована как `be78e83`; `master` дал конфликт
+  только в плане (merge `6d8bde1`), `lane-qa` — `Already up to date`, `lane-codex` дал конфликт
+  только в плане (merge `80b3a6a`, сохранена корректная UTF-8 запись; его
+  `tests/test_gen_1211_tables.py` и `tools/gen_1211_tables.py` приняты). HEAD `80b3a6a`, дерево
+  перед заметкой чистое. Чужие PID/порты 25566/25568/25569 не трогал.
+  `cargo test -p horizon-protocol --lib --offline -j 1`: 516 passed, 0 failed, 1 ignored (2.78s).
+  Свежую сборку `horizon-client` поднимал дважды; обе попытки упали с
+  `rustc-LLVM ERROR: out of memory` (вторая — на `horizon-protocol`, даже с `CARGO_INCREMENTAL=0`,
+  `CARGO_PROFILE_FAST_CODEGEN_UNITS=1`, `RUST_MIN_STACK=67108864`), лог `.local\net-r29b-build.log`.
+  Свой build tree (`taskkill /T /F /PID 14740`) закрыл. Поэтому для окон использовал готовые
+  `target\fast\horizon-client.exe` / `horizon-ctl.exe` от 17.11 20:43; путь `2cfe0ff`
+  (status exchange до login socket) в окне не перепроверен, но protocol tests зелёные.
+  Scratch `%TEMP%\opencode\net-r29`: внешний ванильный сервер 1.21.11 на **25567**; RCON `25579`
+  оказался занят клиентом чужого прогона, поэтому предметы и difficulty выставлял командами через
+  Horizon-клиента (ops `NetH26`). Оба процесса созданы только через `Invoke-CimMethod`, отдельные
+  home/launcher/XDG и game-dir, 1280x720. Имена `NetH26` / `NetV26`. Из-за нехватки памяти сервер
+  и ваниль сначала падали (`hs_err_pid24276.log`, `hs_err_pid14876.log`); перезапустил свои процессы
+  с `-XX:+UseSerialGC`, сервер `-Xmx512M`, ваниль `-Xmx256M -XX:-UseCompressedOops`, после чего оба
+  игрока стабильно вошли.
+  Перепроверка: `difficulty peaceful`, `give NetH26 diamond 7`, `give NetV26 diamond 7`,
+  `give NetH26 oak_log 3`, `give NetV26 oak_log 3` — серверный лог подтверждает выдачу обоим.
+  В Horizon `server.joined:true`, `server.address:"127.0.0.1:25567"`, `decode_errors:0`,
+  `screen:"inventory"`, слоты 0=`diamond x7`, 1=`oak_log x3`, `recipe_book.open:false`. В ванили
+  после исправления фокуса окна (Win32 `AttachThreadInput` к текущему/foreground/target-потокам в
+  `%TEMP%\opencode\net-r29\input.py`) E открыл инвентарь: детектор нашёл алмазные пиксели
+  bbox 518..792 x 334..428. Кадры `%TEMP%\opencode\net-r29\shots\net-r29-horizon-inv.png` и
+  `net-r29-vanilla-inv5.png`.
+  Tab: `key tab down` в обоих клиентах + `screenshot`; area diff к Playing дал bbox
+  `(0,0,1280,229)` в Horizon и изменения в верхних 300 строках в ванили (кадры
+  `net-r29-horizon-tab.png`, `net-r29-vanilla-tab.png` там же). Оба оверлея списка игроков
+  присутствуют, 774-отличия не найдено. Игрок `NetH26` сначала погиб до peaceful; после respawn
+  через `click-button Respawn` состояние нормальное (health 20). Recipe placement в этом прогоне
+  не повторял — он уже пройден в прогоне 28.
+  Свои процессы закрыты по PID (`taskkill /T /F`: 14740 build, 11368 server, 34384 vanilla,
+  25208 client; также 24276/22236/34692/20360 от первых попыток), порт 25567 свободен. Код не
+  менял, 26.3 не трогал. «ВСЁ ГОТОВО» не пишу: общая пиксельная сверка этапа 9 п.6 остаётся за
+  qa, а свежий бинарь сорван OOM при чужой тяжёлой сборке.
+
 - Прогон 28 (слияния + проверка этапа 9 п.3/4/5 в нативном интегрированном окне, без тяжёлой сборки).
   Слияния в начале прогона: `master` дал конфликт только в плане (сохранены оба блока, merge
   `7fc6843`), `lane-qa` — `Already up to date`, `lane-codex` дал конфликт только в плане
