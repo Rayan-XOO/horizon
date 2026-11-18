@@ -1137,6 +1137,33 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 34 (этап 9 п.3/4/5, матрица кликов инвентаря/сундука и Tab в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — `Already up to date`, HEAD `bdcb78f`, дерево перед
+  заметкой чистое. `cargo test -p horizon-protocol --lib --offline -j 1`: 516 passed, 0 failed, 1 ignored
+  (логи в scratch `%TEMP%\opencode\net-r34`). Тяжёлых сборок не поднимал: использовал готовый release-бинарь из прогона 33 и его
+  `horizon-ctl.exe`, чужие PID, порты 25566/25568/25569 и 26.3 не трогал.
+  Свежий scratch `%TEMP%\opencode\net-r34`: сервер 1.21.11 на **25567** с плоским миром (RCON off, `NetH26` op 4)
+  и нативный клиент подняты только через `Invoke-CimMethod`, отдельные home/launcher/XDG/game-dir,
+  `HORIZON_GAME_VERSION=1.21.11`, resources `.local\horizon-client\1.21.11`, 1280x720, вход на
+  `127.0.0.1:25567` без `adapt()`. В статусе `joined:true`, 213 чанков, `decode_errors:0`, отключений нет.
+  Матрица кликов (`%TEMP%\opencode\net-r34\net-r34-matrix3.log`, `net-r34-result3.json`): из 8 алмазов в hotbar
+  слоту 0 правый клик дал `carried x4` + `slot0 x4`, левый клик вернул `slot0 x8`; Shift-клик из hotbar перенёс
+  стак в основной инвентарь `slot 9`, обратный Shift-клик вернул его в `slot 0` — серверный
+  `data get entity NetH26 Inventory` совпал на каждом шаге. Сундук `5 -60 -6` после `tp` в зону досягаемости
+  открылся (`screen:"container"`, слоты 300..326), Shift-клик записал 8 алмазов в блок, `close`/повторный
+  `interact` сохранили стак в слоте 300. Кадры `shots\inventory-matrix-r34.png`, `shots\chest-shift-r34.png`.
+  П.3: `break 5 -60 -7` снял cobblestone → air, серверный `execute if block ... air` подтвердил;
+  `place 5 -60 -5 --item stone` дал `changed:true`, блок `minecraft:stone`, серверный `execute if block` тоже.
+  Ранние неудачные `place` были только из-за отсутствия камня/невидимого faces в стенде, не 774-кода.
+  П.5: книга открыта кликом `(229,98)`, вкладка/рецепт `(77,80)` заполнили `slot 100 = oak_log`,
+  `slot 200 = oak_planks x4`, `click-slot 200 shift` записал в серверный NBT `{count: 4, id: "minecraft:oak_planks"}`.
+  Кадры `shots\break-place-r34.png`, `shots\place-r34.png`, `shots\recipe-r34.png`.
+  Tab: пиксельная разница против кадра playing — bbox `(567,27)-(711,57)`, 2726 пикселей с разностью >40;
+  после `key tab up` кадр совпадает с исходным. В `ui` режима `playing` оверлей по-прежнему не светится,
+  поэтому признаком служит снимок (`shots\tab-base-r34.png`, `tab-on-r34.png`, `tab-off-r34.png`).
+  Код не менял, 26.3 не трогал. Свои процессы закрыты по PID (`taskkill /T /F`: server cmd 2900 с java 32432,
+  horizon-client 32480; launcher 29612 уже вышел), порт 25567 свободен (`connect_ex` → 10061).
+  «ВСЁ ГОТОВО» не пишу: 9.1/9.2 за main, 9.6 за qa, 8.2 за codex.
 - Прогон 33 (этап 9 п.3/4/5, Tab и инвентарь в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master` дал merge `33a9cf6` (инструмент подготовки звуков и его тесты),
   `lane-qa` и `lane-codex` — уже предки, конфликтов нет. HEAD `33a9cf6`, дерево перед заметкой
