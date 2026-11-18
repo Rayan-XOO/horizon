@@ -1137,6 +1137,38 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 30 (координационный run 13: Tab и инвентарь в реальном 774-окне на слитом дереве, свой порт 25567).
+  Слияния в начале прогона: `master` -> merge `708a40a`, `lane-qa` уже предок, `lane-codex` -> merge
+  `db7e382`; конфликтов в коде нет (только план и таблицы). HEAD `db7e382`, дерево перед заметкой
+  чистое. По расписанию до 08:22 тяжёлых сборок не поднимал: `cargo test -p horizon-protocol --lib
+  --offline -j 1` — 516 passed, 0 failed, 1 ignored (2.76s). Для окон взял готовый release-бинарь
+  codex run14 `%TEMP%\opencode\net-r28\horizon-client.exe` и его `horizon-ctl.exe`; чужие PID,
+  бинарники и порты 25566/25568/25569 не трогал. Свежий scratch `%TEMP%\opencode\net-r30`: копия
+  сервера 1.21.11 из r29 с отключённым RCON, отдельные home/launcher/XDG и game-dir, клиент и
+  сервер созданы только через `Invoke-CimMethod`, окно 1280x720, `HORIZON_GAME_VERSION=1.21.11`,
+  `--resources .local\horizon-client\1.21.11`, вход на 127.0.0.1:25567 без `adapt()`.
+  Клиент: `server.joined:true`, `address:"127.0.0.1:25567"`, `players:["NetH26"]`, 238 чанков,
+  `decode_errors:0` на протяжении прогона. Tab (снимки `shots\tab2-on.png`/`tab2-off.png`):
+  оверлей занимает строки 27..56 при пороге отличий >40, то есть строка игрока на месте; в р29
+  с двумя игроками та же область была 27..83. Survival-инвентарь (`shots\survival-inv.png`):
+  слот 0 `diamond x7`, слот 1 `dirt x3`, книга рецептов `open:true`, `known:16`.
+  Этап 9 п.4: сундук `(-8,-59,-10)` открыт через `interact`, `screen:"container"`, title «Chest»,
+  27 слотов 300..326; `click-slot 9 shift` перенёс 7 алмазов в слот 300, серверный
+  `data get block -8 -59 -10 Items` показал `{count: 7, Slot: 0b, id: "minecraft:diamond"}`
+  (`shots\chest-shift.png`). До этого первый вход без `--creative` погиб в void-лаве и был
+  переподнят со свежими каталогами; на паритет не влияет.
+  Этап 9 п.5: в survival `give oak_log 8`, книга рецептов, клик по вкладке и рецепту дали
+  `slot 100 = oak_log x1`, `slot 200 = oak_planks x4`; `click-slot 200 shift` — серверный NBT
+  `{oak_log:6, dirt:3, oak_planks:8}` в слотах 0/1/8, значит `PlaceRecipe` и крафт приняты
+  (`shots\recipe-place.png`).
+  Этап 9 п.3: `setblock` + `break (-8,-59,-12)` -> блок `air` после ACK; `place (-8,-60,-12)
+  --item stone` -> `minecraft:stone` и в клиенте, и в `block` (`shots\break-place.png`). Первые
+  `break`/`place` сразу после `command setblock`ответили «no block»/«holds cobblestone»: локальная
+  карта клиента обновляется на 2–3 секунды позже серверного ACK (уже отмечено в прогоне 21).
+  Код не менял, 26.3 не трогал. Свои процессы закрыты по PID (`taskkill /T /F`: 34076 cmd,
+  33500 java, 36632 horizon-client), порт 25567 свободен. «ВСЁ ГОТОВО» не пишу: общая пиксельная
+  сверка п.6 остаётся за qa, а creative search в этом прогоне не повторял (команда `type` требует
+  фокуса поля, это quirk control-socket; поиск проверен в прогоне 28).
 - Прогон 29 (координационный run 13: Tab и инвентарь в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: заметка прогона 28 зафиксирована как `be78e83`; `master` дал конфликт
   только в плане (merge `6d8bde1`), `lane-qa` — `Already up to date`, `lane-codex` дал конфликт
