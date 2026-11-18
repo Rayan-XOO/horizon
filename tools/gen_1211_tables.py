@@ -2165,12 +2165,14 @@ def main():
             stream,
             separators=(",", ":"),
         )
-    for source, target in (
-        (args.reports / "biome_parameters", worldgen / "biome_parameters"),
-        (root / "data/minecraft/structure", worldgen / "structure/minecraft"),
-    ):
-        if source.is_dir():
-            shutil.copytree(source, target, dirs_exist_ok=True)
+    biome_parameters = args.reports / "biome_parameters"
+    if biome_parameters.is_dir():
+        shutil.copytree(biome_parameters, worldgen / "biome_parameters", dirs_exist_ok=True)
+    template_source = root / "data/minecraft/structure"
+    if template_source.is_dir():
+        shutil.copytree(template_source, worldgen / "structure/minecraft", dirs_exist_ok=True)
+        # The loader reads packed paths before loose files and rebuilds a missing cache.
+        (root / "horizon-data.bin").unlink(missing_ok=True)
     # The data generator nests the reports under the namespace; the loader
     # reads one JSON file per preset at the top of the folder.
     nested = worldgen / "biome_parameters/minecraft"
