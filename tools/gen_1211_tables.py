@@ -87,6 +87,19 @@ def feature_definition(doc):
         if isinstance(provider, dict) and "type" not in provider and "rules" in provider:
             # 1.21.11 embeds RuleBasedBlockStateProvider without a type tag.
             result["state_provider"] = {"type": "minecraft:rule_based", **provider}
+    if kind == "minecraft:forest_rock":
+        # BlockBlobFeature in 1.21.11 searches down for non-air dirt or overworld stone.
+        result["type"] = "minecraft:block_blob"
+        result["can_place_on"] = {"type": "minecraft:all_of", "predicates": [
+            {"type": "minecraft:not", "predicate": {
+                "type": "minecraft:matching_blocks",
+                "blocks": ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"],
+            }},
+            {"type": "minecraft:any_of", "predicates": [
+                {"type": "minecraft:matching_block_tag", "tag": "minecraft:dirt"},
+                {"type": "minecraft:matching_block_tag", "tag": "minecraft:base_stone_overworld"},
+            ]},
+        ]}
     if kind == "minecraft:tree" and "dirt_provider" in result:
         dirt = result.pop("dirt_provider")
         if not result.pop("force_dirt", False):
