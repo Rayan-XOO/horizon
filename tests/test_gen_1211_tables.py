@@ -4,6 +4,40 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_legacy_lake_keeps_its_grid_origin_and_protected_blocks(self):
+        fluid = {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:lava"}}
+        barrier = {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:stone"}}
+        source = {"type": "minecraft:lake", "config": {"fluid": fluid, "barrier": barrier}}
+        result = tables.feature_definition(source)
+        self.assertEqual(result, {"type": "minecraft:sequence", "features": [{
+            "feature": {
+                "type": "minecraft:lake",
+                "fluid": {**fluid, "type": "minecraft:simple"},
+                "barrier": {**barrier, "type": "minecraft:simple"},
+                "can_place_feature": {"type": "minecraft:true"},
+                "can_replace_with_air_or_fluid": {"type": "minecraft:not", "predicate": {
+                    "type": "minecraft:matching_block_tag", "tag": "minecraft:features_cannot_replace",
+                }},
+                "can_replace_with_barrier": {"type": "minecraft:not", "predicate": {
+                    "type": "minecraft:matching_block_tag", "tag": "minecraft:lava_pool_stone_cannot_replace",
+                }},
+            },
+            "placement": [{"type": "minecraft:offset", "x": 8, "y": 0, "z": 8}],
+        }]})
+
+    def test_legacy_huge_mushrooms_use_dirt_or_mushroom_ground(self):
+        for kind in ("huge_red_mushroom", "huge_brown_mushroom"):
+            with self.subTest(kind=kind):
+                source = {"type": f"minecraft:{kind}", "config": {"foliage_radius": 2}}
+                self.assertEqual(tables.feature_definition(source), {
+                    "type": f"minecraft:{kind}",
+                    "foliage_radius": 2,
+                    "can_place_on": {"type": "minecraft:any_of", "predicates": [
+                        {"type": "minecraft:matching_block_tag", "tag": "minecraft:dirt"},
+                        {"type": "minecraft:matching_block_tag", "tag": "minecraft:mushroom_grow_block"},
+                    ]},
+                })
+
     def test_forest_rocks_use_the_existing_blob_with_legacy_ground_tags(self):
         state = {"Name": "minecraft:mossy_cobblestone"}
         feature = {"type": "minecraft:forest_rock", "config": {"state": state}}
