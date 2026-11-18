@@ -156,7 +156,7 @@ impl Stats {
             .collect();
         serde_json::json!({
             "stats": stats,
-            "DataVersion": horizon_world::DATA_VERSION,
+            "DataVersion": horizon_core::profile::GameProfile::selected().data_version(),
         })
     }
     /// `ServerStatsCounter.save`.
@@ -170,7 +170,7 @@ impl Stats {
         }
     }
 }
-/// `players/<dir>/<uuid>.json` of a world (advancements, stats).
+/// The profile's `<dir>/<uuid>.json` (1.21.11) or `players/<dir>/<uuid>.json`.
 pub(super) fn player_json(world: &Path, dir: &str, uuid: [i32; 4]) -> PathBuf {
     let hex: String = uuid.iter().map(|v| format!("{:08x}", *v as u32)).collect();
     let text = format!(
@@ -181,7 +181,14 @@ pub(super) fn player_json(world: &Path, dir: &str, uuid: [i32; 4]) -> PathBuf {
         &hex[16..20],
         &hex[20..32]
     );
-    world.join("players").join(dir).join(format!("{text}.json"))
+    let base = if horizon_core::profile::GameProfile::selected()
+        == horizon_core::profile::GameProfile::V1_21_11
+    {
+        world.to_path_buf()
+    } else {
+        world.join("players")
+    };
+    base.join(dir).join(format!("{text}.json"))
 }
 /// `FileUtil.isValidPathSegment`: not `.` or `..`, and only the characters
 /// `[-._a-z0-9]`. A player name with a capital letter in it is refused like any

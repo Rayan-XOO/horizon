@@ -31,6 +31,15 @@ import struct
 from pathlib import Path
 
 
+def behaviour_state(is_full, solid, physics):
+    row = [63 if is_full else 0, int(solid)]
+    if "signal_source" in physics:
+        if physics["signal_source"]:
+            row[1] |= 1 << 3
+        row.extend([0, 0, False, physics["weak"], physics["strong"]])
+    return row
+
+
 def feature_definition(doc):
     """Adapt legacy feature/provider JSON to the engine's bundle representation."""
     if isinstance(doc, list):
@@ -55,6 +64,22 @@ def feature_definition(doc):
         if isinstance(provider, dict) and "type" not in provider and "rules" in provider:
             # 1.21.11 embeds RuleBasedBlockStateProvider without a type tag.
             result["state_provider"] = {"type": "minecraft:rule_based", **provider}
+    if kind == "minecraft:tree" and "dirt_provider" in result:
+        dirt = result.pop("dirt_provider")
+        if not result.pop("force_dirt", False):
+            # TrunkPlacer.setDirtAt preserves dirt-tagged soil except grass and mycelium.
+            replace_soil = {"type": "minecraft:any_of", "predicates": [
+                {"type": "minecraft:not", "predicate": {
+                    "type": "minecraft:matching_block_tag", "tag": "minecraft:dirt",
+                }},
+                {"type": "minecraft:matching_blocks", "blocks": [
+                    "minecraft:grass_block", "minecraft:mycelium",
+                ]},
+            ]}
+            dirt = {"type": "minecraft:rule_based", "rules": [
+                {"if_true": replace_soil, "then": dirt},
+            ]}
+        result["below_trunk_provider"] = dirt
     if kind == "minecraft:spring_feature" and isinstance(result.get("state"), dict):
         state = result["state"]
         if "Name" in state:
@@ -657,7 +682,7 @@ TYPE_CLASSES = {
     "minecraft:dropper": ["DropperBlock", "Block"],
     "minecraft:dragon_egg": ["DragonEggBlock", "Block"],
     "minecraft:dried_ghast": ["DriedGhastBlock", "Block"],
-    "minecraft:enchantment_table": ["EnchantmentTableBlock", "Block"],
+    "minecraft:enchantment_table": ["EnchantingTableBlock", "Block"],
     "minecraft:end_gateway": ["EndGatewayBlock", "Block"],
     "minecraft:end_portal": ["EndPortalBlock", "Block"],
     "minecraft:end_portal_frame": ["EndPortalFrameBlock", "Block"],
@@ -698,6 +723,7 @@ TYPE_CLASSES = {
     "minecraft:sculk_catalyst": ["SculkCatalystBlock", "Block"],
     "minecraft:sculk_sensor": ["SculkSensorBlock", "Block"],
     "minecraft:sculk_shrieker": ["SculkShriekerBlock", "Block"],
+    "minecraft:shulker_box": ["ShulkerBoxBlock", "Block"],
     "minecraft:small_dripleaf": ["SmallDripleafBlock", "Block"],
     "minecraft:smithing_table": ["SmithingTableBlock", "Block"],
     "minecraft:sniffer_egg": ["SnifferEggBlock", "Block"],
@@ -716,6 +742,7 @@ TYPE_CLASSES = {
     "minecraft:target": ["TargetBlock", "Block"],
     "minecraft:tinted_glass": ["TintedGlassBlock", "Block"],
     "minecraft:tnt": ["TntBlock", "Block"],
+    "minecraft:powered": ["PoweredBlock", "Block"],
     "minecraft:torchflower_crop": ["CropBlock", "Block"],
     "minecraft:trial_spawner": ["TrialSpawnerBlock", "Block"],
     "minecraft:turtle_egg": ["TurtleEggBlock", "Block"],
@@ -1532,6 +1559,15 @@ def main():
     items = json.loads((args.reports / "items.json").read_text(encoding="utf-8"))
     registries = json.loads((args.reports / "registries.json").read_text(encoding="utf-8"))
     item_names = set(items)
+    physics_path = root / "block-physics.json"
+    block_physics = {}
+    item_bindings = {}
+    if physics_path.is_file():
+        physics = json.loads(physics_path.read_text(encoding="utf-8"))
+        if physics.get("version") != "1.21.11" or physics.get("data_version") != DATA_VERSION:
+            raise ValueError("block physics must come from 1.21.11 (DataVersion 4671)")
+        block_physics = physics["blocks"]
+        item_bindings = physics.get("items", {})
 
     # Registry order: state id -> everything else.
     state_count = 0
@@ -1606,7 +1642,7 @@ def main():
                 "offset": kind in OFFSET_TYPES and not is_full,
                 "full_collision": is_full,
                 "friction": FRICTION.get(name, 0.6),
-                "explosion_resistance": 0.0,
+                "explosion_resistance": block_physics.get(name, {}).get("explosion_resistance", 0.0),
                 "item": name if name in item_names else "minecraft:air",
                 "sound": sound_entry(name),
                 "outline": boxes,
@@ -1614,8 +1650,7 @@ def main():
                 "map_color": None,
             }
         )
-        flags = 0 if (air or liquid) else 1
-        behaviour_states.append([63 if is_full else 0, flags])
+        behaviour_states.append(behaviour_state(is_full, not (air or liquid), block_physics.get(name, {})))
 
     gameplay = {"states": facts}
     with (root / "gameplay-facts.json").open("w", encoding="utf-8") as stream:
@@ -1660,7 +1695,7 @@ def main():
         "blocks": behaviour_blocks,
         "states": behaviour_states,
         "fluids": fluids,
-        "items": {},
+        "items": item_bindings,
         "fire": {},
     }
     with (root / "block-behaviours.json").open("w", encoding="utf-8") as stream:

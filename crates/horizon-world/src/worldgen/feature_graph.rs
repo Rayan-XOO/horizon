@@ -765,7 +765,7 @@ impl FeatureDefinition {
                     _ => Self::RandomChoice(features),
                 })
             }
-            "minecraft:random_patch" => {
+            "minecraft:random_patch" | "minecraft:flower" | "minecraft:no_bonemeal_flower" => {
                 // RandomPatchConfiguration uses MapCodec.orElse for these fields.
                 let integer = |name, default, min| {
                     super::optional(&object, name)

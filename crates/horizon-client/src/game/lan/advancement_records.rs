@@ -14,9 +14,10 @@ impl Game<'_> {
             return;
         };
         let path = super::stats::player_json(&self.world_root, "advancements", uuid);
-        let json = guest
-            .advancements
-            .to_json(&self.adv.tree, horizon_world::DATA_VERSION);
+        let json = guest.advancements.to_json(
+            &self.adv.tree,
+            horizon_core::profile::GameProfile::selected().data_version(),
+        );
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }

@@ -22,8 +22,16 @@ fn hub_with_a_guest() -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
 
 /// [`hub_with_a_guest`] over a sync the test built.
 fn hub_with_sync(sync: SyncData) -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
+    hub_with_sync_and_profile(sync, None)
+}
+
+fn hub_with_sync_and_profile(
+    sync: SyncData,
+    profile: Option<horizon_core::profile::GameProfile>,
+) -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
     let config = crate::lan::NetConfig {
         announce: false,
+        profile,
         ..crate::lan::NetConfig::loopback(0, "EffectSyncTest".into(), 2)
     };
     let sync = std::sync::Arc::new(sync);
@@ -450,6 +458,36 @@ fn tick_guest_move(hub: &mut Hub, world: &mut World, to: [f64; 3], flags: u8) {
             flags,
         }),
     );
+}
+
+#[test]
+fn a_1211_guest_can_send_two_positions_before_client_tick_end() {
+    use horizon_core::profile::GameProfile;
+
+    for profile in [GameProfile::V1_21_11, GameProfile::Pinned] {
+        let (mut hub, _rx) = hub_with_sync_and_profile(SyncData::empty(), Some(profile));
+        let mut world = floor_at(1);
+        hub.guests[0].load_timeout = 0;
+        for x in [0.625, 0.75] {
+            tick_packet(
+                &mut hub,
+                &mut world,
+                S::MovePlayerPos(play::MovePlayerPos {
+                    x,
+                    y: 64.0,
+                    z: 0.5,
+                    flags: 1,
+                }),
+            );
+        }
+        let guest = &hub.guests[0];
+        if profile == GameProfile::V1_21_11 {
+            assert!(guest.left_reason.is_empty());
+            assert_eq!(guest.position, [0.75, 64.0, 0.5]);
+        } else {
+            assert!(!guest.left_reason.is_empty());
+        }
+    }
 }
 
 /// `ClientboundRespawnPacket.KEEP_ALL_DATA`: a level change keeps the client's copy of the

@@ -52,8 +52,8 @@ def main():
         env.update(game_env())
         sources = [ROOT / "mods/horizon/src/test/java" / (name.replace(".", "/") + ".java")
                    for name in (ORACLE, LEVEL_ORACLE)]
-        subprocess.run([args.javac, "-J-Xmx64M", "-J-XX:+UseSerialGC",
-                        "-J-XX:ActiveProcessorCount=2", "-cp", classpath,
+        subprocess.run([args.javac, "-J-Xmx128M", "-J-XX:+UseSerialGC",
+                        "-J-XX:ActiveProcessorCount=2", "-proc:none", "-cp", classpath,
                         "-d", str(run), *map(str, sources)],
                        cwd=run, env=env, check=True, timeout=60)
         level = gzip.decompress((args.world / "level.dat").read_bytes())

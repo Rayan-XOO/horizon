@@ -1,4 +1,6 @@
-use horizon_world::worldgen::{feature_catalog::FeatureCatalog, tags::TagDefinitions};
+use horizon_world::worldgen::{
+    feature_catalog::FeatureCatalog, feature_graph::FeatureDefinition, tags::TagDefinitions,
+};
 use std::collections::BTreeMap;
 fn map(values: &[(&str, &str)]) -> BTreeMap<String, String> {
     values
@@ -59,4 +61,25 @@ fn shared_reference_expansion_is_bounded_before_building_a_large_tree() {
         [r#""horizon:branch""#; 9].join(",")
     );
     assert!(catalog.feature(&root).is_err());
+}
+
+#[test]
+fn legacy_flower_patches_resolve_their_placed_feature_reference() {
+    let catalog = FeatureCatalog::from_resources(
+        &map(&[("horizon:leaf", r#"{"type":"no_op"}"#)]),
+        &map(&[(
+            "horizon:placed_leaf",
+            r#"{"feature":"horizon:leaf","placement":[]}"#,
+        )]),
+        &TagDefinitions::default(),
+    )
+    .unwrap();
+    for kind in ["random_patch", "flower", "no_bonemeal_flower"] {
+        let definition =
+            format!(r#"{{"type":"{kind}","tries":7,"feature":"horizon:placed_leaf"}}"#);
+        assert!(matches!(
+            catalog.feature(&definition).unwrap(),
+            FeatureDefinition::RandomPatch { tries: 7, .. }
+        ));
+    }
 }

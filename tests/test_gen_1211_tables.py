@@ -4,6 +4,22 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_powered_block_keeps_all_six_vanilla_signal_levels(self):
+        # PoweredBlock in the real 1.21.11 jar emits 15 in all six directions.
+        physics = {"signal_source": True, "weak": 0xFFFFFF, "strong": 0}
+        self.assertEqual(tables.behaviour_state(True, True, physics),
+                         [63, 9, 0, 0, False, 0xFFFFFF, 0])
+        self.assertEqual(tables.behaviour_state(False, False, {}), [0, 0])
+
+    def test_interactive_block_types_use_level_dispatch_classes(self):
+        expected_classes = {
+            "minecraft:enchantment_table": ["EnchantingTableBlock", "Block"],
+            "minecraft:shulker_box": ["ShulkerBoxBlock", "Block"],
+        }
+        for block_type, classes in expected_classes.items():
+            with self.subTest(block_type=block_type):
+                self.assertEqual(tables.TYPE_CLASSES.get(block_type), classes)
+
     def test_configured_feature_config_reaches_the_engine_decoder(self):
         ore = {
             "type": "minecraft:ore",
@@ -57,6 +73,24 @@ class FeatureBundleTests(unittest.TestCase):
         self.assertEqual(result, {"type": "minecraft:spring_feature",
                                  "state": {"id": "minecraft:water", "properties": {"falling": "true"}},
                                  "rock_count": 4})
+
+    def test_legacy_tree_dirt_provider_keeps_its_placement_condition(self):
+        dirt = {"type": "minecraft:simple_state_provider", "state": {"Name": "minecraft:dirt"}}
+        source = {"type": "minecraft:tree", "config": {"dirt_provider": dirt}}
+        expected_provider = {"type": "minecraft:simple", "state": {"Name": "minecraft:dirt"}}
+        self.assertEqual(tables.feature_definition(source)["below_trunk_provider"], {
+            "type": "minecraft:rule_based",
+            "rules": [{"if_true": {"type": "minecraft:any_of", "predicates": [
+                {"type": "minecraft:not", "predicate": {
+                    "type": "minecraft:matching_block_tag", "tag": "minecraft:dirt",
+                }},
+                {"type": "minecraft:matching_blocks", "blocks": [
+                    "minecraft:grass_block", "minecraft:mycelium",
+                ]},
+            ]}, "then": expected_provider}],
+        })
+        source["config"]["force_dirt"] = True
+        self.assertEqual(tables.feature_definition(source)["below_trunk_provider"], expected_provider)
 
 
 def empty_cells():

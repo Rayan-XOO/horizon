@@ -600,7 +600,7 @@ impl Component {
         match self {
             Self::Raw(bytes) => {
                 let legacy = if kind == component::CONTAINER
-                    && matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates)
+                    && ids::quirks_written().count_first_templates
                 {
                     write_legacy_container(bytes).ok()
                 } else {
@@ -1402,7 +1402,7 @@ impl Codec<Stack> for Template {
         })
     }
     fn write(s: &Stack, w: &mut Writer) {
-        if matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates) {
+        if ids::quirks_written().count_first_templates {
             write_slot(Some(s), w);
             return;
         }
