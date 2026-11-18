@@ -1137,6 +1137,39 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 28 (слияния + проверка этапа 9 п.3/4/5 в нативном интегрированном окне, без тяжёлой сборки).
+  Слияния в начале прогона: `master` дал конфликт только в плане (сохранены оба блока, merge
+  `7fc6843`), `lane-qa` — `Already up to date`, `lane-codex` дал конфликт только в плане
+  (сохранены оба блока, merge `2f67886`). HEAD `2f67886`, рабочее дерево перед заметкой чистое.
+  Код не менял; тяжёлые сборки не поднимал: использовал копию готового release-бинаря codex run14
+  в своём scratch `%TEMP%\opencode\net-r28` и готовый `horizon-ctl.exe`. Свои старые процессы
+  net-r27 закрыты по PID (`taskkill /T /F`: 3476, 30996 и его java 27840) до запуска; чужие
+  PID/порты 25566/25568/25569 не трогал.
+  Новый клиент поднят только через `Invoke-CimMethod` → `.local\net-r28-client.cmd` →
+  `horizon-ctl launch`, с отдельными home/launcher/XDG/game-dir, `HORIZON_GAME_VERSION=1.21.11`,
+  `--world NetR28 --seed 1 --creative`, resources `.local\horizon-client\1.21.11`,
+  1280x720. Это одиночная игра на server thread (не внешний сервер): `server.address:"local"`,
+  `server.joined:true`, `decode_errors:0`, 213 чанков, отключений нет.
+  Creative search: `type 'diamond'` и `type 'minecraft:diamond'` дают одинаковые 17 результатов
+  (`deepslate_diamond_ore`, `diamond`, ..., `netherite_upgrade_smithing_template`); полный алфавитный список
+  после сброса поиска — корректный. In-game `type --replace` не поддерживается, а `type '\b'`
+  вставляет литеральные `\b` в creative search (backspace работает отдельной клавишей, сброс —
+  `close` + `key e tap`); это quirk control-socket, не 774-баг. Запрос `#planks` вернул пусто:
+  в 1.21.11 `creative-tabs.json` пуст, search index строится из registry без тегов; это не зона
+  net, оставить за resources-side.
+  Этап 9 п.4: `setblock -2129 74 199 minecraft:chest` + `interact` открыли `screen:"container"`
+  с `title:"Chest"` и 27 слотами 300-326; `give diamond 7` + `click-slot 0 shift` перенесли
+  все 7 в слот 300, `menu` и `container -2129 74 199` подтвердили стак. Кадр
+  `%TEMP%\opencode\net-r28\shots\chest-shift.png`.
+  Этап 9 п.5: в survival `give oak_log 8`, открыл книгу кликом (239,107), вкладку (77,80) и
+  рецепт (41,53); крафт-сетка получила `slot 100 = oak_log x1`, `slot 200 = oak_planks x4`.
+  `click-slot 200 shift` дал `oak_planks x4` в слоте 8 и убавил бревно 8→7 — `PlaceRecipe` и крафт
+  приняты сервером. Кадр `%TEMP%\opencode\net-r28\shots\recipe-place.png`.
+  Этап 9 п.3: `setblock -2128 74 200 minecraft:cobblestone`, затем `break -2128 74 200 --timeout 12`
+  вернул `block_before:cobblestone`, `block:air`; повторный `block` тоже `air`. Отключений и
+  decode-ошибок за прогон нет.
+  Свои процессы закрыты по PID (`taskkill /T /F /PID 28732`), порт 25567 свободен. Код не менял,
+  26.3 не трогал. «ВСЁ ГОТОВО» не пишу: общая пиксельная сверка п.6 остаётся за qa.
 
 - Прогон 23 (интерактивный паритет инвентаря и контейнера в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — `Already up to date`, HEAD
@@ -3836,9 +3869,6 @@ esources loaded in 2.2s; 29671
 - **9.2, рука/bob:** Horizon swing `h31-fp-swing1.png` против `h31-fp-idle.png` дал **54436 px / mean 17.37**, ванильный swing — **4108 px / mean 4.99** (кадр ванили пойман ближе к концу анимации, поэтому малая площадь не трактуется как отсутствие swings). Bob при движении: Horizon **1606 px / mean 0.41**, ваниль **1275 px / mean 0.32**. Наличие анимации дополнительно подтверждено работой ctl `attack` (`swings` вырос) и `key w down`.
 - **9.3, трещины и укладка:** при зажатой ЛКМ по камню сняты `h31-break-base/crack1/crack2.png`; разница по трещине **2897 px / mean 3.28**, в состоянии `mining.pos=[11,69,85]`, `progress≈0.178`, `swings=17`. Первый кадр укладки (`h31-place-anim.png`) дал 0 px: позже выяснилось, что кадр снят после окончания анимации и два игрока стояли в одной точке, сталкиваясь и сдвигая камеру. После разделения игроков и повторного снятия через `horizon-ctl screenshot` с `mouse right down` кадры `h31-place-ctl-base.png` / `h31-place-ctl-anim.png` дали **235321 px / mean 21.33**, `swings` вырос на 1, предмет в руке израсходован. Нулевой результат первого кадра — артефакт захвата/столкновения, а не отсутствие place-анимации.
 - **Ограничения проверок:** четыре parity-harness (`first_person`, `camera`, `crack_feedback`, `breaking_model`) сначала упёрлись в `javac 21` при требуемом `--release 25`; после временного добавления JDK 25 в PATH их Rust-пробники не собрались из-за `rustc-LLVM ERROR: out of memory / STATUS_STACK_BUFFER_OVERRUN` на машине с параллельными чужими клиентами. Это окружение, не продуктовый red; повтор тяжёлых сборок не делал. Картинки в этой сессии не отображаются, поэтому выводы основаны на status/RCON/пиксельных гистограммах, а не на визуальном просмотре «глазами».
-
-
-
 ## Прогон main 32 (visual mismatch: `/time set` localization)
 
 - **Слияния и автор:** в начале прогона `lane-net` merge `c69dfab` добавил 26 строк плана, `lane-qa` уже был предком, `lane-codex` merge `391841b`; конфликтов не было. Локальные коммиты от `Rayan-XOO <Rayan-XOO@users.noreply.github.com>`, AI-следов нет, пушей нет.
