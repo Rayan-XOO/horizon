@@ -1110,7 +1110,7 @@ def outline_boxes(elements):
 
 # Block families whose vanilla `getCollisionShape` is empty even though their
 # model has geometry (flowers and torches are drawn, not walked into).  Blocks
-# whose model is flat (rails, wire, ladders, vines, crops) already come out
+# whose model is flat (rails, wire, vines, crops) already come out
 # empty from the voxel fill; listing them keeps the intent explicit.
 NO_COLLISION_TYPES = {
     "minecraft:air",
@@ -1141,7 +1141,6 @@ NO_COLLISION_TYPES = {
     "minecraft:waterlily",
     "minecraft:lily_pad",
     "minecraft:vine",
-    "minecraft:ladder",
     "minecraft:rail",
     "minecraft:powered_rail",
     "minecraft:detector_rail",
@@ -1351,7 +1350,7 @@ def gate_collision(properties):
 
 def collision_cells(kind, models, assets, name, properties):
     """The state's collision geometry, with the families whose collision
-    differs from their model (fences, walls, gates) answered by the vanilla
+    differs from their model answered by the vanilla
     rule.  Everything else is the state's own model geometry."""
     if kind == "minecraft:fence":
         return fence_collision(properties)
@@ -1359,6 +1358,17 @@ def collision_cells(kind, models, assets, name, properties):
         return wall_collision(properties)
     if kind == "minecraft:fence_gate":
         return gate_collision(properties)
+    if kind == "minecraft:ladder":
+        # LadderBlock has a three-pixel slab against the supporting face.
+        cells = _empty_grid([16, 16, 16])
+        box = {
+            "north": [0, 0, 13 / 16, 1, 1, 1],
+            "east": [0, 0, 0, 3 / 16, 1, 1],
+            "south": [0, 0, 0, 1, 1, 3 / 16],
+            "west": [13 / 16, 0, 0, 1, 1, 1],
+        }[properties["facing"]]
+        _fill_cells(cells, box)
+        return cells
     return state_collision_cells(models, assets, name, properties)
 
 

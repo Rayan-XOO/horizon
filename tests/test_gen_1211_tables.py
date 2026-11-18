@@ -240,6 +240,23 @@ class SoundTests(unittest.TestCase):
 
 
 class FamilyCollisionTests(unittest.TestCase):
+    def test_ladder_collision_reaches_three_pixels_from_its_support(self):
+        name = "minecraft:ladder"
+        directions = {
+            "north": [[0.0, 1.0], [0.0, 1.0], [0.8125, 1.0]],
+            "east": [[0.0, 0.1875], [0.0, 1.0], [0.0, 1.0]],
+            "south": [[0.0, 1.0], [0.0, 1.0], [0.0, 0.1875]],
+            "west": [[0.8125, 1.0], [0.0, 1.0], [0.0, 1.0]],
+        }
+        states = [(name, {"facing": facing, "waterlogged": "false"}) for facing in directions]
+        shapes, cached = tables.collision_shapes(
+            states, {name: False}, {name: name}, None, None, None, None
+        )
+        for (facing, coords), index in zip(directions.items(), cached, strict=True):
+            with self.subTest(facing=facing):
+                self.assertGreater(index, 1)
+                self.assertEqual(shapes[index], tables.grid_shape(coords, [1]))
+
     def test_a_fence_post_and_its_arm_are_one_and_a_half_blocks_tall(self):
         cells = tables.fence_collision(
             {"north": "true", "south": "false", "east": "false", "west": "false"}
