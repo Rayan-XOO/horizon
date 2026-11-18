@@ -478,5 +478,12 @@ class MovementCoefficientTests(unittest.TestCase):
             self.assertTrue(entry.startswith("minecraft:"), entry)
 
 
+class PlayerAttributeTests(unittest.TestCase):
+    """The player's own attributes, as 1.21.11 gives them."""
+
+    def test_the_third_person_camera_pulls_back_four_blocks(self):
+        self.assertEqual(tables.PLAYER_ATTRIBUTES["minecraft:camera_distance"], 4.0)
+
+
 if __name__ == "__main__":
     unittest.main()
