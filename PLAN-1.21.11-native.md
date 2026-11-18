@@ -1059,6 +1059,36 @@ esources loaded in 2.2s; 29671
   тестов выше остаются действительными на новой вершине. Парный кадр и физика
   qa (прогон qa 20) сняты, но п.6 ещё не закрыт: сценарии физики не полные.
 
+- Прогон 29 (координационный run13: 7.1/7.3 + парные 9.1-9.3). Слияния в начале
+  чистые: `lane-net` ff `8484df7..c9c97a4`, `lane-qa` ff `c9c97a4..ac1391e`,
+  `lane-codex` — `Already up to date`; head `ac1391e`. `RUST_MIN_STACK=67108864
+  CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo check -p horizon-client
+  --lib -j 1` — зелёный (EXIT=0, те же 3 dead_code в чужом `game/touch.rs`);
+  свежая `cargo build -p horizon-client --bin horizon-client -j 1` —
+  `BUILD_EXIT=0`, exe 18.11 5:34:42 (`%TEMP%\opencode\main-run29\build.log`).
+- Конкретные расхождения этого окна нашлись в стенде, не в коде зоны, и устранены
+  в scratch: `HORIZON_OFFLINE_SKIN_MODEL` в сгенерированном `start-slim.cmd`
+  испорчен заменой `MODE`; старый `skin-alex.png` имел всего 1040 непрозрачных
+  пикселей, поэтому переключатель outer layers менял 352 px; в `look` pitch
+  +80 — вниз, −90 — вверх; тестовое имя `MainWin29overlay` не было в `ops.json`,
+  из-за чего `gamemode`/`time` отвечали `Unknown or incomplete command`. После
+  правки скина с непрозрачными слоями и op-записи кадры стали валидными. Код
+  зоны из-за этого не менялся: продуктового расхождения в 9.1-9.3 не
+  подтвердилось.
+- Живые кадры 1.21.11 на 25566 со свежим бинарём (`r29-overlay-*.png` в
+  `%TEMP%\opencode\main-run29`): `decode_errors=0`; swing — 45 334 px diff,
+  bob — 221 142 px, F5 front/back — 86 668 px, outer on/off с настоящим
+  скином — 54 845 px, grass/biome — 232 021 px, place dirt — 30 629 px и
+  `block_before=air` → `minecraft:dirt`. Survival break dirt по `break 2 134 -3`
+  прошёл за 15 ticks с дропами; кадр снят, но `destroying` в `status` остаётся
+  `[]`, поэтому стадии `destroy_stage_*` пиксельно не подтверждены — их
+  регистрация в `assets.rs` и наличие всех 10 PNG проверены отдельно.
+- Остатки: п.6 (пиксельная сверка с настоящим ванильным клиентом) за qa;
+  7.1/7.3 частично — grass-кадр есть, полный аудит missing textures не
+  повторялся. Профиль 26.3 не трогался. Свои процессы закрыты по PID
+  (`taskkill /T /F`: клиент 26644/23396, сервер 28880/22368), 25566 свободен,
+  чужой сервер qa на 25568 (PID 19212) не тронут. «ВСЁ ГОТОВО» не пишу.
+
 ## Прогресс net
 
 
