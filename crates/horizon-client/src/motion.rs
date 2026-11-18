@@ -6355,7 +6355,10 @@ mod tests {
             resources: &resources,
             health: &resources.health,
         };
-        assert!(w.climbable().unwrap(), "the ladder underfoot must be climbable");
+        assert!(
+            w.climbable().unwrap(),
+            "the ladder underfoot must be climbable"
+        );
         let start = w.player.position;
         for _ in 0..90 {
             w.controlled_simulation_tick(crate::sprint::Keys {
