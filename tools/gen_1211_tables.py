@@ -2246,7 +2246,7 @@ PLAYER_ATTRIBUTES = {
     "minecraft:block_interaction_range": 4.5,
     "minecraft:entity_interaction_range": 3.0,
     "minecraft:block_break_speed": 1.0,
-    "minecraft:camera_distance": 1.0,
+    "minecraft:camera_distance": 4.0,
     "minecraft:oxygen_bonus": 0.0,
     "minecraft:submerged_mining_speed": 0.2,
 }
