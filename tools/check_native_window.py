@@ -135,14 +135,17 @@ def tnt(control, run, side):
     control("command fill -16 100 -16 16 115 16 minecraft:stone", timeout=10)
     control("command fill -16 116 -16 16 140 16 minecraft:air", timeout=10)
     wait_loaded(control, lambda p: True, 35)
-    baseline = control("bench 5 raw", timeout=15)
     control("profile start --seconds 60 --threads all --wall --timeline --gpu=detail", timeout=10)
+    control("profile mark tnt-baseline", timeout=8)
+    baseline = control("bench 5 raw", timeout=15)
     control(f"command fill 0 116 0 {side-1} {115+side} {side-1} minecraft:tnt", timeout=10)
     control("wait 1", timeout=10)
     placed = control("block 4 116 4", timeout=8)
     assert "minecraft:tnt" in json.dumps(placed), placed
+    control("profile mark tnt-ignition", timeout=8)
     control("command setblock 0 115 0 minecraft:redstone_block", timeout=8)
     control("wait 1", timeout=10)
+    control("profile mark tnt-stress", timeout=8)
     stress = control("bench 15 raw", timeout=40)
     # Keep the measurements even if saving the capture or checking the scene fails.
     result = {"count": side ** 3, "baseline": baseline, "stress": stress}

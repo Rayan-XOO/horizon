@@ -810,18 +810,23 @@ fn run(
                 (target.0, target.1, Vec::new())
             }
         };
+        let relayed = address.starts_with(FRIEND);
+        // Complete the status exchange before opening the login socket. A
+        // server may handle connections serially or limit pending logins.
+        let version = if relayed {
+            None
+        } else {
+            server_profile(address)
+        };
         let (mut c, host, port) =
-            connect_tcp(&host, port, address.starts_with(FRIEND), READ_TIMEOUT)
-                .map_err(Reason::plain)?;
+            connect_tcp(&host, port, relayed, READ_TIMEOUT).map_err(Reason::plain)?;
         // The tunnel's port takes only the client that sends its token first.
         if !token.is_empty() {
             c.writer
                 .write_raw(&token)
                 .map_err(|e| Reason::plain(e.to_string()))?;
         }
-        if !address.starts_with(FRIEND)
-            && let Some(version) = server_profile(address)
-        {
+        if let Some(version) = version {
             log::info!("Joining {address} as a {} server", version.name());
             if version == horizon_protocol::adapter::ServerVersion::V1_21_11
                 && horizon_core::profile::GameProfile::selected()
@@ -1633,6 +1638,8 @@ mod tests {
 
     #[test]
     fn direct_login_preserves_hostname_and_negotiates_brand() {
+        use horizon_protocol::packets::status;
+
         for server_brand in [
             b"\x07vanilla".as_slice(),
             b"\x07horizon",
@@ -1649,6 +1656,42 @@ mod tests {
                 Arc::new(Language::new()),
                 PathBuf::new(),
             );
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut probe = Connection::from_stream(stream).unwrap();
+            let (id, body) = probe.recv().unwrap();
+            assert!(matches!(
+                handshake::Serverbound::decode(id, &body).unwrap(),
+                handshake::Serverbound::Intention(packet) if packet.intent == handshake::STATUS
+            ));
+            let (id, body) = probe.recv().unwrap();
+            assert!(matches!(
+                status::Serverbound::decode(id, &body).unwrap(),
+                status::Serverbound::StatusRequest(_)
+            ));
+            probe
+                .send(
+                    &status::Clientbound::StatusResponse(status::StatusResponse {
+                        json: serde_json::json!({
+                            "version": { "protocol": horizon_protocol::PROTOCOL_VERSION }
+                        })
+                        .to_string(),
+                    })
+                    .encode(),
+                )
+                .unwrap();
+            let (id, body) = probe.recv().unwrap();
+            let status::Serverbound::PingRequest(ping) =
+                status::Serverbound::decode(id, &body).unwrap()
+            else {
+                panic!("expected status ping")
+            };
+            probe
+                .send(&status::Clientbound::PongResponse(ping).encode())
+                .unwrap();
+            drop(probe);
             let (stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))

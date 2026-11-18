@@ -29,8 +29,12 @@ impl SystemProbe {
             .ok()
             .and_then(|s| parse_cpu_stat(&s));
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+        #[cfg(windows)]
+        let rss = horizon_threads::process_memory::resident_bytes();
+        #[cfg(not(windows))]
+        let rss = horizon_bench::rss_bytes(pid);
         let mut g = Gauges {
-            rss_mb: horizon_bench::rss_bytes(pid).map_or(0.0, |b| (b >> 20) as f32),
+            rss_mb: rss.map_or(0.0, |b| (b >> 20) as f32),
             players: counts.players,
             chunks: counts.chunks,
             entities: counts.entities,

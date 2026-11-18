@@ -4,6 +4,63 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_forest_rocks_use_the_existing_blob_with_legacy_ground_tags(self):
+        state = {"Name": "minecraft:mossy_cobblestone"}
+        feature = {"type": "minecraft:forest_rock", "config": {"state": state}}
+        self.assertEqual(tables.feature_definition(feature), {
+            "type": "minecraft:block_blob",
+            "state": state,
+            "can_place_on": {"type": "minecraft:all_of", "predicates": [
+                {"type": "minecraft:not", "predicate": {
+                    "type": "minecraft:matching_blocks",
+                    "blocks": ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"],
+                }},
+                {"type": "minecraft:any_of", "predicates": [
+                    {"type": "minecraft:matching_block_tag", "tag": "minecraft:dirt"},
+                    {"type": "minecraft:matching_block_tag", "tag": "minecraft:base_stone_overworld"},
+                ]},
+            ]},
+        })
+
+    def test_legacy_noise_providers_preserve_their_octaves_and_normalization(self):
+        noise = {"firstOctave": -3, "amplitudes": [1.0, 0.0, 0.25]}
+        expected_noise = {
+            "base_octave": -3,
+            "amplitude_modifiers": [1.0, 0.0, 0.25],
+            "octave_count": 3,
+            "normalize": "legacy",
+        }
+        for kind in ("noise", "noise_threshold", "dual_noise"):
+            with self.subTest(kind=kind):
+                before = {"type": f"minecraft:{kind}_provider", "noise": noise, "seed": 2345}
+                after = {"type": f"minecraft:{kind}", "noise": expected_noise, "seed": 2345}
+                if kind == "dual_noise":
+                    before["slow_noise"] = {"firstOctave": -10, "amplitudes": [1.0]}
+                    after["slow_noise"] = {
+                        "base_octave": -10,
+                        "amplitude_modifiers": [1.0],
+                        "octave_count": 1,
+                        "normalize": "legacy",
+                    }
+                self.assertEqual(tables.feature_definition(before), after)
+
+    def test_random_offset_places_xz_spread_on_both_horizontal_axes(self):
+        spread = {"type": "minecraft:uniform", "min_inclusive": -2, "max_inclusive": 3}
+        feature = {
+            "feature": "minecraft:disk_grass",
+            "placement": [
+                {"type": "minecraft:random_offset", "xz_spread": spread, "y_spread": -1},
+                {"type": "minecraft:biome"},
+            ],
+        }
+        self.assertEqual(tables.feature_definition(feature), {
+            "feature": "minecraft:disk_grass",
+            "placement": [
+                {"type": "minecraft:offset", "x": spread, "y": -1, "z": spread},
+                {"type": "minecraft:biome"},
+            ],
+        })
+
     def test_powered_block_keeps_all_six_vanilla_signal_levels(self):
         # PoweredBlock in the real 1.21.11 jar emits 15 in all six directions.
         physics = {"signal_source": True, "weak": 0xFFFFFF, "strong": 0}
@@ -240,6 +297,23 @@ class SoundTests(unittest.TestCase):
 
 
 class FamilyCollisionTests(unittest.TestCase):
+    def test_ladder_collision_reaches_three_pixels_from_its_support(self):
+        name = "minecraft:ladder"
+        directions = {
+            "north": [[0.0, 1.0], [0.0, 1.0], [0.8125, 1.0]],
+            "east": [[0.0, 0.1875], [0.0, 1.0], [0.0, 1.0]],
+            "south": [[0.0, 1.0], [0.0, 1.0], [0.0, 0.1875]],
+            "west": [[0.8125, 1.0], [0.0, 1.0], [0.0, 1.0]],
+        }
+        states = [(name, {"facing": facing, "waterlogged": "false"}) for facing in directions]
+        shapes, cached = tables.collision_shapes(
+            states, {name: False}, {name: name}, None, None, None, None
+        )
+        for (facing, coords), index in zip(directions.items(), cached, strict=True):
+            with self.subTest(facing=facing):
+                self.assertGreater(index, 1)
+                self.assertEqual(shapes[index], tables.grid_shape(coords, [1]))
+
     def test_a_fence_post_and_its_arm_are_one_and_a_half_blocks_tall(self):
         cells = tables.fence_collision(
             {"north": "true", "south": "false", "east": "false", "west": "false"}

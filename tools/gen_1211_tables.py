@@ -40,6 +40,17 @@ def behaviour_state(is_full, solid, physics):
     return row
 
 
+def legacy_noise(parameters):
+    doc = dict(parameters)
+    doc["base_octave"] = doc.pop("firstOctave")
+    amplitudes = doc.pop("amplitudes")
+    doc["amplitude_modifiers"] = amplitudes
+    doc["octave_count"] = len(amplitudes)
+    # 1.21.11 scales by the span of nonzero octaves.
+    doc["normalize"] = "legacy"
+    return doc
+
+
 def feature_definition(doc):
     """Adapt legacy feature/provider JSON to the engine's bundle representation."""
     if isinstance(doc, list):
@@ -57,13 +68,38 @@ def feature_definition(doc):
         "minecraft:randomized_int_state_provider": "minecraft:randomized_int",
     }
     kind = result.get("type")
+    if kind == "minecraft:random_offset":
+        horizontal = result["xz_spread"]
+        return {"type": "minecraft:offset", "x": horizontal, "y": result["y_spread"], "z": horizontal}
     if kind in provider_types:
         result["type"] = provider_types[kind]
+    if kind in (
+        "minecraft:noise_provider",
+        "minecraft:noise_threshold_provider",
+        "minecraft:dual_noise_provider",
+    ):
+        result["type"] = kind.removesuffix("_provider")
+        result["noise"] = legacy_noise(result["noise"])
+        if kind == "minecraft:dual_noise_provider":
+            result["slow_noise"] = legacy_noise(result["slow_noise"])
     if kind == "minecraft:disk":
         provider = result.get("state_provider")
         if isinstance(provider, dict) and "type" not in provider and "rules" in provider:
             # 1.21.11 embeds RuleBasedBlockStateProvider without a type tag.
             result["state_provider"] = {"type": "minecraft:rule_based", **provider}
+    if kind == "minecraft:forest_rock":
+        # BlockBlobFeature in 1.21.11 searches down for non-air dirt or overworld stone.
+        result["type"] = "minecraft:block_blob"
+        result["can_place_on"] = {"type": "minecraft:all_of", "predicates": [
+            {"type": "minecraft:not", "predicate": {
+                "type": "minecraft:matching_blocks",
+                "blocks": ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"],
+            }},
+            {"type": "minecraft:any_of", "predicates": [
+                {"type": "minecraft:matching_block_tag", "tag": "minecraft:dirt"},
+                {"type": "minecraft:matching_block_tag", "tag": "minecraft:base_stone_overworld"},
+            ]},
+        ]}
     if kind == "minecraft:tree" and "dirt_provider" in result:
         dirt = result.pop("dirt_provider")
         if not result.pop("force_dirt", False):
@@ -1110,7 +1146,7 @@ def outline_boxes(elements):
 
 # Block families whose vanilla `getCollisionShape` is empty even though their
 # model has geometry (flowers and torches are drawn, not walked into).  Blocks
-# whose model is flat (rails, wire, ladders, vines, crops) already come out
+# whose model is flat (rails, wire, vines, crops) already come out
 # empty from the voxel fill; listing them keeps the intent explicit.
 NO_COLLISION_TYPES = {
     "minecraft:air",
@@ -1141,7 +1177,6 @@ NO_COLLISION_TYPES = {
     "minecraft:waterlily",
     "minecraft:lily_pad",
     "minecraft:vine",
-    "minecraft:ladder",
     "minecraft:rail",
     "minecraft:powered_rail",
     "minecraft:detector_rail",
@@ -1351,7 +1386,7 @@ def gate_collision(properties):
 
 def collision_cells(kind, models, assets, name, properties):
     """The state's collision geometry, with the families whose collision
-    differs from their model (fences, walls, gates) answered by the vanilla
+    differs from their model answered by the vanilla
     rule.  Everything else is the state's own model geometry."""
     if kind == "minecraft:fence":
         return fence_collision(properties)
@@ -1359,6 +1394,17 @@ def collision_cells(kind, models, assets, name, properties):
         return wall_collision(properties)
     if kind == "minecraft:fence_gate":
         return gate_collision(properties)
+    if kind == "minecraft:ladder":
+        # LadderBlock has a three-pixel slab against the supporting face.
+        cells = _empty_grid([16, 16, 16])
+        box = {
+            "north": [0, 0, 13 / 16, 1, 1, 1],
+            "east": [0, 0, 0, 3 / 16, 1, 1],
+            "south": [0, 0, 0, 1, 1, 3 / 16],
+            "west": [13 / 16, 0, 0, 1, 1, 1],
+        }[properties["facing"]]
+        _fill_cells(cells, box)
+        return cells
     return state_collision_cells(models, assets, name, properties)
 
 
@@ -1899,18 +1945,11 @@ def main():
                             else:
                                 doc["y_scale"] = scale
                         text = json.dumps(doc, separators=(",", ":"))
-                elif folder == "worldgen/configured_feature":
+                elif folder in ("worldgen/configured_feature", "worldgen/placed_feature"):
                     text = json.dumps(feature_definition(json.loads(text)), separators=(",", ":"))
                 elif folder == "worldgen/noise":
                     # The noise decoder reads the 26.3 export's field names.
-                    doc = json.loads(text)
-                    doc["base_octave"] = doc.pop("firstOctave")
-                    amplitudes = doc.pop("amplitudes")
-                    doc["amplitude_modifiers"] = amplitudes
-                    doc["octave_count"] = len(amplitudes)
-                    # 1.21.11 scales by the span of nonzero octaves; 26.3's
-                    # default variance normalization changes terrain amplitudes.
-                    doc["normalize"] = "legacy"
+                    doc = legacy_noise(json.loads(text))
                     text = json.dumps(doc, separators=(",", ":"))
                 elif folder == "worldgen/noise_settings":
                     doc = json.loads(text)
@@ -2196,6 +2235,7 @@ def float_bits(value):
 
 PLAYER_ATTRIBUTES = {
     "minecraft:max_health": 20.0,
+    "minecraft:max_absorption": 0.0,
     "minecraft:movement_speed": 0.1,
     "minecraft:flying_speed": 0.05,
     "minecraft:attack_damage": 1.0,
@@ -2219,7 +2259,7 @@ PLAYER_ATTRIBUTES = {
     "minecraft:block_interaction_range": 4.5,
     "minecraft:entity_interaction_range": 3.0,
     "minecraft:block_break_speed": 1.0,
-    "minecraft:camera_distance": 1.0,
+    "minecraft:camera_distance": 4.0,
     "minecraft:oxygen_bonus": 0.0,
     "minecraft:submerged_mining_speed": 0.2,
 }
