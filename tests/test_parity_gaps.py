@@ -4,7 +4,10 @@ from pathlib import Path
 
 from tools import parity_gaps as pg
 
-README = Path(__file__).resolve().parents[1] / "README.md"
+ROOT = Path(__file__).resolve().parents[1]
+README = ROOT / "README.upstream.md"
+if not README.is_file():
+    README = ROOT / "README.md"
 
 
 def lists(*opens):

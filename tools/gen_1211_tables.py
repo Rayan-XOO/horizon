@@ -100,6 +100,27 @@ def feature_definition(doc):
                 {"type": "minecraft:matching_block_tag", "tag": "minecraft:base_stone_overworld"},
             ]},
         ]}
+    if kind == "minecraft:lake":
+        # LakeFeature.place in 1.21.11 starts its grid at origin.below(4).
+        # The shared feature centers its grid horizontally. Offset its input
+        # with constants so the legacy grid and random stream stay the same.
+        result["can_place_feature"] = {"type": "minecraft:true"}
+        result["can_replace_with_air_or_fluid"] = {"type": "minecraft:not", "predicate": {
+            "type": "minecraft:matching_block_tag", "tag": "minecraft:features_cannot_replace",
+        }}
+        result["can_replace_with_barrier"] = {"type": "minecraft:not", "predicate": {
+            "type": "minecraft:matching_block_tag", "tag": "minecraft:lava_pool_stone_cannot_replace",
+        }}
+        return {"type": "minecraft:sequence", "features": [{
+            "feature": result,
+            "placement": [{"type": "minecraft:offset", "x": 8, "y": 0, "z": 8}],
+        }]}
+    if kind in ("minecraft:huge_red_mushroom", "minecraft:huge_brown_mushroom"):
+        # AbstractHugeMushroomFeature.isValidPosition checks the block below.
+        result["can_place_on"] = {"type": "minecraft:any_of", "predicates": [
+            {"type": "minecraft:matching_block_tag", "tag": "minecraft:dirt"},
+            {"type": "minecraft:matching_block_tag", "tag": "minecraft:mushroom_grow_block"},
+        ]}
     if kind == "minecraft:tree" and "dirt_provider" in result:
         dirt = result.pop("dirt_provider")
         if not result.pop("force_dirt", False):

@@ -2,12 +2,15 @@ import re
 import unittest
 from pathlib import Path
 
-README = Path(__file__).resolve().parents[1] / 'README.md'
+ROOT = Path(__file__).resolve().parents[1]
+README = ROOT / 'README.upstream.md'
+if not README.is_file():
+    README = ROOT / 'README.md'
 
 
 class ParityTableTests(unittest.TestCase):
     def test_every_row_has_a_score(self):
-        text = README.read_text()
+        text = README.read_text(encoding='utf-8')
         heading = re.search(r'^### What the harnesses compare$', text, re.MULTILINE)
         self.assertIsNotNone(heading, 'README harness table heading is missing')
         table = text[heading.end():].split('| Subsystem | Score | Main gaps |', 1)[1].split('\n\n', 1)[0]
@@ -17,7 +20,7 @@ class ParityTableTests(unittest.TestCase):
 
     def test_no_parity_percentage(self):
         # Decided 2026-11-09: the README describes what the harnesses compare, never a parity percentage.
-        text = README.read_text()
+        text = README.read_text(encoding='utf-8')
         self.assertNotIn('badge/vanilla%20parity-', text)
         self.assertNotRegex(text, r'(?i)parity:? \d+%')
 
