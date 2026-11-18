@@ -13,6 +13,9 @@ same file names the loader expects:
   cached-collision.nbt     per-state collision shape (model geometry; full cube / empty kept canonical)
   attributes.json          the entity attribute registry and player bases
 
+For structure generation, also export worldgen/blocks/structure-blocks.json
+with export_1211_block_physics.py --structure-output.
+
 Geometry and gameplay values are approximated from the reports and models:
 only the values needed to load a world and draw it are derived, and the
 output says so in its own way (no invented registry ids). It never reads the
@@ -2164,7 +2167,7 @@ def main():
         )
     for source, target in (
         (args.reports / "biome_parameters", worldgen / "biome_parameters"),
-        (root / "data/minecraft/structure", worldgen / "structure"),
+        (root / "data/minecraft/structure", worldgen / "structure/minecraft"),
     ):
         if source.is_dir():
             shutil.copytree(source, target, dirs_exist_ok=True)
