@@ -57,6 +57,9 @@ def feature_definition(doc):
         "minecraft:randomized_int_state_provider": "minecraft:randomized_int",
     }
     kind = result.get("type")
+    if kind == "minecraft:random_offset":
+        horizontal = result["xz_spread"]
+        return {"type": "minecraft:offset", "x": horizontal, "y": result["y_spread"], "z": horizontal}
     if kind in provider_types:
         result["type"] = provider_types[kind]
     if kind == "minecraft:disk":
@@ -1909,7 +1912,7 @@ def main():
                             else:
                                 doc["y_scale"] = scale
                         text = json.dumps(doc, separators=(",", ":"))
-                elif folder == "worldgen/configured_feature":
+                elif folder in ("worldgen/configured_feature", "worldgen/placed_feature"):
                     text = json.dumps(feature_definition(json.loads(text)), separators=(",", ":"))
                 elif folder == "worldgen/noise":
                     # The noise decoder reads the 26.3 export's field names.

@@ -4,6 +4,23 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_random_offset_places_xz_spread_on_both_horizontal_axes(self):
+        spread = {"type": "minecraft:uniform", "min_inclusive": -2, "max_inclusive": 3}
+        feature = {
+            "feature": "minecraft:disk_grass",
+            "placement": [
+                {"type": "minecraft:random_offset", "xz_spread": spread, "y_spread": -1},
+                {"type": "minecraft:biome"},
+            ],
+        }
+        self.assertEqual(tables.feature_definition(feature), {
+            "feature": "minecraft:disk_grass",
+            "placement": [
+                {"type": "minecraft:offset", "x": spread, "y": -1, "z": spread},
+                {"type": "minecraft:biome"},
+            ],
+        })
+
     def test_powered_block_keeps_all_six_vanilla_signal_levels(self):
         # PoweredBlock in the real 1.21.11 jar emits 15 in all six directions.
         physics = {"signal_source": True, "weak": 0xFFFFFF, "strong": 0}
