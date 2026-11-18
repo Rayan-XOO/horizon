@@ -1137,6 +1137,36 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 33 (этап 9 п.3/4/5, Tab и инвентарь в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master` дал merge `33a9cf6` (инструмент подготовки звуков и его тесты),
+  `lane-qa` и `lane-codex` — уже предки, конфликтов нет. HEAD `33a9cf6`, дерево перед заметкой
+  чистое. `cargo test -p horizon-protocol --lib --offline -j 1`: 516 passed, 0 failed, 1 ignored;
+  `python tools/check_public_tree.py` — зелёный. Тяжёлых сборок не поднимал: с 08:30 в
+  `horizon-protocol` и игровом коде изменений нет, поэтому для окна взят готовый бинарь из
+  `%TEMP%\opencode\net-r32b` (release-кандидат codex), чужие PID и порты не трогал.
+  Свежий scratch `%TEMP%\opencode\net-r33`: сервер 1.21.11 (плоский мир, RCON off, `NetH26` op 4)
+  и клиент подняты только через `Invoke-CimMethod`, отдельные home/launcher/XDG/game-dir,
+  `HORIZON_GAME_VERSION=1.21.11`, resources `.local\horizon-client\1.21.11`, 1280x720, вход на
+  `127.0.0.1:25567` без `adapt()`. В статусе `joined:true`, 213 чанков, `decode_errors:0`.
+  Tab проверен пиксельно: `key tab down` дал область отличий от кадра playing bbox
+  (567,27)-(711,57), строки 27..56, 3405 пикселей с разностью >40; после `key tab up` кадр
+  совпадает с исходным (bbox пуст). В `ui` режима `playing` виджет оверлея не светится, поэтому
+  признаком служит снимок, а не JSON.
+  Инвентарь: в creative `open-inventory` → `screen:"creative"`, счётчики `diamond 7`, `dirt 3`,
+  `oak_log 2`; после `gamemode survival` → `screen:"inventory"`, `recipe_book.known:41`, те же
+  стаки в слотах 1/2/3. Сундук `5 -60 -6`: `interact` → `screen:"container"`, 27 слотов 300..326;
+  `click-slot 0 shift` перенёс `stone x1` в слот 300, серверный `data get block 5 -60 -6 Items`
+  дал `[{count: 1, Slot: 0b, id: "minecraft:stone"}]`. Кадры `shots\inventory-r33.png`,
+  `shots\survival-inv-r33.png`, `shots\chest-r33.png`.
+  П.3: `break 5 -60 -6` → `block_before:stone`, `block:air` и серверный `NATIVE_BREAK_AIR`;
+  `place 5 -60 -6 --item stone` → `changed:true`, серверный `NATIVE_PLACE_STONE`.
+  П.5: в survival клик по рецепту `(77,80)` заполнил слоты 100=`oak_log x1` и 200=`oak_planks x4`,
+  `click-slot 200 shift` оставил серверный NBT `[{oak_log, Slot:3b, count:1},
+  {oak_planks, Slot:8b, count:4}]` — `PlaceRecipe` и крафт приняты. Кадры
+  `shots\base-r33.png`, `shots\tab-r33.png`, `shots\after-tab-r33.png`,
+  `shots\recipe-filled-r33.png`. Код не менял, 26.3 не трогал. Свои процессы закрыты по PID
+  (`taskkill /T /F`: cmd 16516 с java 36168, horizon-client 9632), порт 25567 свободен.
+  «ВСЁ ГОТОВО» не пишу: 9.1/9.2 за main, 9.6 за qa, 8.2 за codex.
 - Прогон 32 (этап 9 п.3/4/5 на слитом дереве: break/place, контейнер, creative search, книга рецептов и Tab в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master` -> `e505a26`, `lane-qa` -> `c909338`, `lane-codex` -> `46eec0a`; конфликтов в коде нет, HEAD перед заметкой `46eec0a`. `cargo test -p horizon-protocol --lib --offline -j 1`: 516 passed, 0 failed, 1 ignored (2.80s, `.local/net-r32-protocol.log`). Тяжёлых сборок не поднимал: пока codex собирал release, использовал готовый `%TEMP%\opencode\net-r32b\horizon-client.exe` из release-candidate-run16-6fe7451e0ede и его `horizon-ctl.exe`. Свежие scratch `%TEMP%\opencode\net-r32` (сервер) и `%TEMP%\opencode\net-r32b` (клиент), отдельные home/launcher/XDG/game-dir, процессы созданы только через `Invoke-CimMethod`, окно 1280x720, `HORIZON_GAME_VERSION=1.21.11`, resources `.local\horizon-client\1.21.11`, вход на `127.0.0.1:25567` как `NetH26` (op level 4), RCON off. Чужие порты и 26.3 не трогал.
   П.3, break/place: первая попытка из 12.1 блока корректно отвергнута (`out of reach (4.5); goto it first`). После `tp 5 -60 -3` и `look-at-block 5 -60 -6 south` в creative `break 5 -60 -6` дал `block_before=minecraft:stone`, `block=minecraft:air`, ticks 1; серверный `execute if block 5 -60 -6 air run say AIR_HERE` подтвердил air. `place 5 -60 -6 --item stone` дал `block_before=air`, `block=minecraft:stone`, `changed=true`, серверный `execute if block 5 -60 -6 stone` подтвердил stone. В survival на той же дистанции 2.4 блока `break` вернул ok, но сервер ещё держал камень: голыми руками за 2.5 с ломание не завершилось; code-багом не считал. Запрос `getblock` разбирается с ошибкой, для обычных блоков использовал `execute if block`, для block entity — `data get block`. Кадры `shots\break-final-r32b.png` и `shots\place-final-r32b.png`.
