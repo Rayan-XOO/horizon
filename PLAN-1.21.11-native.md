@@ -1138,6 +1138,36 @@ esources loaded in 2.2s; 29671
 ## Прогресс net
 
 
+- Прогон 23 (интерактивный паритет инвентаря и контейнера в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — `Already up to date`, HEAD
+  `9922565`, рабочее дерево чистое. Тяжёлых сборок не поднимал: у codex активна release-сборка,
+  использовал готовые `target\fast\horizon-client.exe` и `target\fast\horizon-ctl.exe` от
+  17.11 20:43; с этого момента в `crates/horizon-protocol` изменений нет, поэтому сетевой путь
+  в бинаре соответствует слитому дереву. Чужие PID, порты 25566/25568/25569 не трогал.
+  Прошлые свои процессы этого worktree (клиент 21736, ваниль 31380, сервер 25048 и его cmd 812)
+  закрыты по PID через `taskkill /T /F` перед новым прогоном.
+  Свежие scratch-папки `%TEMP%\opencode\net-r26`: сервер 1.21.11 на **25567**/RCON `25579`
+  с плоским миром, отдельные home/launcher/XDG и game-dir для Horizon, отдельный game-dir для
+  ванили. Оба процесса созданы только через `Invoke-CimMethod` (`horizon-ctl launch` и java
+  `-cp ... net.minecraft.client.main.Main`), оба игрока вписаны в `ops.json` через RCON.
+  Имена `NetH26` (нативный клиент) и `NetV26` (ваниль 1.21.11), difficulty peaceful,
+  1280x720, GUI scale 3 у обоих.
+  Инвентарь, паритет click+shift: RCON положил по 7 алмазов в `inventory.9` обоих игроков
+  (серверный NBT `Slot: 18b`). В Horizon `open-inventory` + `click-slot 18 shift`, в ванили
+  клавиша E и Shift+клик по иконке алмаза, найденной по пикселям кадра. После этого сервер
+  показал у обоих ровно `{count: 7, Slot: 0b, id: "minecraft:diamond"}`; меню Horizon и
+  серверный NBT сошлись. Кадры `%TEMP%\opencode\net-r26\shots\h-inventory.png`,
+  `v-inventory.png`, `v-inventory-shift.png`. Это реальный подтверждённый паритет обработки
+  Shift-клика в инвентаре между нативным 774-клиентом и ванилью на одном сервере.
+  Сундук со стороны натива: `setblock 0 -58 0 chest`, 7 алмазов в слоте 18, `interact 0 -58 0`
+  открыл `screen:"container"` с 27 слотами 300-326, `click-slot 18 shift` перенёс стак в сундук:
+  `data get block 0 -58 0 Items` → `{count: 7, Slot: 0b, id: "minecraft:diamond"}`,
+  `data get entity NetH26 Inventory` → `[]`. Кадр `%TEMP%\opencode\net-r26\shots\h-chest-shift.png`.
+  Попытка такого же сравнения с ванильным GUI сундука осталась не доказательной: синтетический
+  ввод и перекрытие двух окон на рабочем столе не дали надёжно попасть crosshair в сундук, поэтому
+  расхождение не фиксируется и в парителе не учитывается. Код не менял, 26.3 не трогал.
+  Все свои процессы прогона закрыты по PID; порт 25567 свободен. `ВСЁ ГОТОВО` не пишу:
+  общая скриншотная сверка этапа 9 п.6 остаётся за qa, а ванильный GUI сундука не подтверждён.
 
 - Прогон 22 (координационный run 13: Tab и инвентарь в реальном 774-окне, свой порт 25567).
   Слияния в начале: `git merge --no-edit master`, `lane-qa`, `lane-codex` — `Already up to date`,
