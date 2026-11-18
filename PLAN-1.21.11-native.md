@@ -1139,6 +1139,32 @@ esources loaded in 2.2s; 29671
 
 
 
+- Прогон 22 (координационный run 13: Tab и инвентарь в реальном 774-окне, свой порт 25567).
+  Слияния в начале: `git merge --no-edit master`, `lane-qa`, `lane-codex` — `Already up to date`,
+  HEAD `1630cf0`, `git status` чистый. Тяжёлых сборок не поднимал: у codex активна release-сборка,
+  использовал готовые `target\fast\horizon-client.exe` и `target\fast\horizon-ctl.exe`. Чужие
+  PID/порты 25566, 25568, 25569 не трогал.
+  Старый `%TEMP%\opencode\net-r23\shots\v-tab2.png` оказался не Tab, а GUI, поэтому снял новые
+  парные кадры в `%TEMP%\opencode\net-r25\shots\`: Horizon через `horizon-ctl screenshot` с
+  `key tab down` / `key e tap`, ваниль через Win32 `GetClientRect` + `ImageGrab` (PID 31380,
+  окно `0x6a0f78`). Оба клиента — на сервере 1.21.11 `127.0.0.1:25567`, 1280x720, GUI scale 3,
+  с одинаковыми стаками `diamond x7`, `dirt x3`, `oak_log x2`, выданными RCON.
+  Tab: в обоих кадрах две строки `NetVanilla23`, `NetWindow25` в одном порядке, без header/footer,
+  с одинаковыми пятью полосками пинга. Область изменений против base — строки 27..83 (Horizon)
+  и 30..80 (vanilla), столбцы 528..749 в обоих кадрах. 774-отличия не найдено.
+  Survival inventory: `screen:"inventory"`, `menu.slots` 0=`diamond x7`, 1=`dirt x3`,
+  2=`oak_log x2`; геометрия панели и слотов совпадает с ванилью: `(139,139,139)` строки
+  165..584 и столбцы 399..884, `(198,198,198)` строки 120..359 / 522..533 / 588..599 и
+  столбцы 384..893. Иконки стаков в hotbar совпадают; отличается только растр текста
+  (шрифт 26.3 против 1.21.11), что не является 774-багом. Книга рецептов в ванили закрыта,
+  в новом Horizon-клиенте тоже `recipe_book.open:false` — сравнение честное.
+  Первый игрок `NetWindow20` погиб от паука, а при повторном открытии инвентаря клиент получил
+  `graphics device was lost again after recovery`
+  (`%TEMP%\opencode\net-r23\home\crash-reports\crash-2026-11-18_06.34.59-client.txt`) — driver/environment,
+  не инвентарный паритет. Поднял свежего `NetWindow25` через `Invoke-CimMethod` из того же бинарника
+  со свежими scratch home/game-dir, без сборки. Код не менял, `ВСЁ ГОТОВО` не пишу: общая
+  скриншотная сверка п.6 остаётся за qa.
+
 - Прогон 21 (слияния + повторная проверка этапа 9 п.3/4/5 В ОКНЕ, свой порт 25567).
   Слияния в начале: `git merge --no-edit master` дал fast-forward `5edf15a..e18113c`,
   `lane-codex` и `lane-qa` — `Already up to date`. HEAD `e18113c`, `git status`
