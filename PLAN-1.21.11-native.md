@@ -1089,6 +1089,52 @@ esources loaded in 2.2s; 29671
   (`taskkill /T /F`: клиент 26644/23396, сервер 28880/22368), 25566 свободен,
   чужой сервер qa на 25568 (PID 19212) не тронут. «ВСЁ ГОТОВО» не пишу.
 
+- Прогон 30 (координационный run13: парные 9.1-9.3 в настоящем окне vanilla).
+  Слияния в начале на head `5d5de2c`: `lane-net`, `lane-qa`, `lane-codex` —
+  `Already up to date`. `RUST_MIN_STACK=67108864 CARGO_PROFILE_DEV_DEBUG=0
+  CARGO_INCREMENTAL=0 cargo check -p horizon-client --lib -j 1` — зелёный.
+  Пока шёл прогон, `lane-qa` ушёл на `111e804` (qa run 22); догон в конце —
+  fast-forward в `master`, `lane-net`/`lane-codex` уже вошли в него, Rust-кода
+  в догоне нет, поэтому check остаётся действительным.
+- Подъём только на своём порту: `%TEMP%\opencode\main-run30\start-server.cmd`
+  (сервер 1.21.11, `server-port=25566`, `rcon.port=25571`, изолированный
+  `world`), `start-horizon-default.cmd` (`MainWin30d`, отдельные
+  `HORIZON_HOME`/`HORIZON_LAUNCHER_HOME`/`XDG_*`, `HORIZON_NO_AUDIO=1`,
+  `--game-dir ...\game-default`, `--control-socket ...\ctl-default.json`) и
+  `start-vanilla.cmd` (`Vanilla30`, `--quickPlayMultiplayer 127.0.0.1:25566`).
+  Запуск/закрытие только через `Invoke-CimMethod Win32_Process.Create` и
+  `taskkill /T /F`. Оба клиента в игре, `server.joined=true`,
+  `decode_errors:0`, `player_model:true`, `own_body:false` до F5.
+- Парные кадры в `%TEMP%\opencode\main-run30`: `h30-fp-idle/v30-fp-idle_win0`,
+  `h30-fp-swing/v30-fp-swing2_win0`, `h30-fp-bob1..2/v30-fp-bob1..2_win0`,
+  `h30-f5-front/v30-f5-front_win0`, `h30-f5-back/v30-f5-back_win0`,
+  `h30-f5-no-outer`, `h30-f5-outer-on`, `h30-break-crack1..2/v30-break-crack1..2_win0`,
+  `h30-obs-c1..2/v30-obs-c1..2_win0`, `h30-place-anim2/v30-place-anim2_win0`.
+  для vanilla использован `capture.ps1` (PrintWindow, PID 31392); кадры
+  Horizon сняты через `horizon-ctl screenshot`.
+- Пиксельная проверка: F5 front/back — 339 703 px (Horizon) и 257 123 px
+  (vanilla) в области игрока; outer layers off/on — 73 160 px; swing —
+  191 416 / 196 701 px; bob — 67 306 / 2 216 px (короткое удержание W,
+  сильнее evidence остаётся в прогоне 29). `place 15 70 84 --item dirt`
+  дал `block_before=air` → `minecraft:dirt`, diff кадра 45 994 / 37 125 px.
+  Survival `break 14 70 84` завершился, блок стал `air`, записаны
+  `block.stone.hit` и `block.stone.break`; на обсидиане стадии трещин
+  подтверждены парой кадров c1→c2 с выровненным временем: 592 px в области
+  блока у Horizon и 274 px у vanilla, плюс 5 790 px анимации руки. `status`
+  по-прежнему показывает только чужие cracks (`destroying: []`), поэтому
+  опирались на кадры; 10 `destroy_stage_*.png` и обе ветки имён в
+  `frame_geometry.rs` на месте.
+- Продуктового расхождения в 9.1-9.3 не подтвердилось: все найденные сбои
+  были в стенде (старый `rcon.py`, опечатка порта 25568 в vanilla-скрипте,
+  отсутствие op у тестового имени, неверный порядок pitch/yaw, слишком
+  далёкая цель для place). Alex не повторялся: валидный slim-скин и
+  сравнение с classic зафиксированы в прогонах 18/24/26/29. Профиль 26.3
+  и чужие порты 25568/25569 не трогались.
+- Остатки: п.6 (пиксельная сверка полного набора сцен) и 7.1/7.3 за qa;
+  «ВСЁ ГОТОВО» не пишу. Свои процессы закрыты по PID (`taskkill /T /F`:
+  cmd 17380/12696/7900, 26308/31392/31580, 21440/30728/20520), порт 25566
+  свободен (`connect_ex` → 10061).
+
 ## Прогресс net
 
 
