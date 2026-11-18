@@ -4,6 +4,23 @@ from tools import gen_1211_tables as tables
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_random_offset_places_xz_spread_on_both_horizontal_axes(self):
+        spread = {"type": "minecraft:uniform", "min_inclusive": -2, "max_inclusive": 3}
+        feature = {
+            "feature": "minecraft:disk_grass",
+            "placement": [
+                {"type": "minecraft:random_offset", "xz_spread": spread, "y_spread": -1},
+                {"type": "minecraft:biome"},
+            ],
+        }
+        self.assertEqual(tables.feature_definition(feature), {
+            "feature": "minecraft:disk_grass",
+            "placement": [
+                {"type": "minecraft:offset", "x": spread, "y": -1, "z": spread},
+                {"type": "minecraft:biome"},
+            ],
+        })
+
     def test_powered_block_keeps_all_six_vanilla_signal_levels(self):
         # PoweredBlock in the real 1.21.11 jar emits 15 in all six directions.
         physics = {"signal_source": True, "weak": 0xFFFFFF, "strong": 0}
@@ -240,6 +257,23 @@ class SoundTests(unittest.TestCase):
 
 
 class FamilyCollisionTests(unittest.TestCase):
+    def test_ladder_collision_reaches_three_pixels_from_its_support(self):
+        name = "minecraft:ladder"
+        directions = {
+            "north": [[0.0, 1.0], [0.0, 1.0], [0.8125, 1.0]],
+            "east": [[0.0, 0.1875], [0.0, 1.0], [0.0, 1.0]],
+            "south": [[0.0, 1.0], [0.0, 1.0], [0.0, 0.1875]],
+            "west": [[0.8125, 1.0], [0.0, 1.0], [0.0, 1.0]],
+        }
+        states = [(name, {"facing": facing, "waterlogged": "false"}) for facing in directions]
+        shapes, cached = tables.collision_shapes(
+            states, {name: False}, {name: name}, None, None, None, None
+        )
+        for (facing, coords), index in zip(directions.items(), cached, strict=True):
+            with self.subTest(facing=facing):
+                self.assertGreater(index, 1)
+                self.assertEqual(shapes[index], tables.grid_shape(coords, [1]))
+
     def test_a_fence_post_and_its_arm_are_one_and_a_half_blocks_tall(self):
         cells = tables.fence_collision(
             {"north": "true", "south": "false", "east": "false", "west": "false"}
