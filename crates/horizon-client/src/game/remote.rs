@@ -11529,6 +11529,55 @@ mod tests {
         assert_eq!(original.name(53), Some("minecraft:written_book_content"));
     }
 
+    /// A lectern's book reaches the book screen through a wire slot whose
+    /// `written_book_content` is numbered with the pinned codec id. With the
+    /// native profile's own component names the stack loses its pages and the
+    /// screen opens on page 0 of 0; naming the pinned ids keeps both pages.
+    #[test]
+    fn a_native_774_book_slot_keeps_its_pages_after_component_renumbering() {
+        use super::component_name_registry;
+        use horizon_core::profile::GameProfile;
+        use horizon_protocol::item::component::WRITTEN_BOOK_CONTENT;
+        use horizon_protocol::item::{Component, Stack, WrittenBook};
+        use horizon_protocol::registry::{Builtin, Dynamic, Ids};
+        use horizon_world::nbt::Tag;
+
+        let mut native = vec![String::new(); 58];
+        native[53] = "minecraft:written_book_content".into();
+        native[57] = "minecraft:bucket_entity_data".into();
+        let builtin = Builtin {
+            registries: [(
+                "minecraft:data_component_type".into(),
+                Ids::from_names(native),
+            )]
+            .into(),
+        };
+        let book = WrittenBook {
+            title: "T".into(),
+            title_filtered: None,
+            author: "A".into(),
+            generation: 1,
+            pages: vec![Tag::String("One".into()), Tag::String("Two".into())],
+            pages_filtered: Vec::new(),
+            resolved: true,
+        };
+        let wire_stack = || {
+            let mut s = Stack::new(0, 1);
+            s.added
+                .push((WRITTEN_BOOK_CONTENT, Component::WrittenBook(book.clone())));
+            s
+        };
+        let synced = Dynamic::default();
+
+        let unnamed = horizon_client::item_sync::from_network(&wire_stack(), &builtin, &synced);
+        assert!(unnamed.data().and_then(|d| d.written.as_ref()).is_none());
+
+        let mapped = component_name_registry(&builtin, GameProfile::V1_21_11);
+        let decoded = horizon_client::item_sync::from_network(&wire_stack(), &mapped, &synced);
+        let written = decoded.data().unwrap().written.as_ref().unwrap();
+        assert_eq!(written.pages, ["One", "Two"]);
+    }
+
     #[test]
     #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
     fn joining_a_server_empties_the_off_hand_too() {

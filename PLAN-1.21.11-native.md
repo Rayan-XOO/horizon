@@ -1137,6 +1137,30 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 57 (этап 9 п.9.4, дефект run 19 «кафедра показывает 0 страниц»: подтверждение серверного слота и
+  регрессионный тест, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — `Already up to date`, HEAD `695ad9c`,
+  конфликтов нет. `git log --oneline -15` и план прочитаны. Порт 25567 был свободен, чужие cargo/rustc и
+  java (1.19.2 лаунчера) не трогались, тяжёлых сборок не поднимал: использован готовый
+  `target/fast/horizon-client`, собранный после правок `6cd8781`/`9b0ce34`.
+  Код: добавлен точечный тест `a_native_774_book_slot_keeps_its_pages_after_component_renumbering` в
+  `game/remote.rs`: нативный реестр компонентов держит `written_book_content` под id 53, а кодек 774 кладёт
+  страницы под закреплённым id 57; до `component_name_registry` слот теряет страницы, после — decode даёт
+  `pages == ["One", "Two"]`. Это и есть подтверждение данных слота «сервер → клиент» для кафедры.
+  Окно: свежая фикстура `.local/net-r57.py`, scratch `.local/net-r57-x3fqbc4o`, лог
+  `.local/net-r57-fixture2.log`, `result.json` `pass:true`: ванильный сервер 1.21.11 `data get block`
+  показал `minecraft:written_book` со страницами `One`/`Two` (`resolved:1b`), клиент после `interact` открыл
+  `screen:"book"` с кнопками Done/Take Book и `book` вернул `pages:2, page:0`; `next` → `page:1`, повторный
+  `next` остался на 1, `back` → `page:0`, `done` закрыл экран (`screen:"playing"`). В `status`: `joined:true`,
+  `decode_errors:0`, звук `minecraft:item.book.page_turn` два события, End of stream нет. Кадры
+  `lectern-open.png` (79695 B) и `lectern-next.png` (78470 B). Свои процессы закрыты фикстурой по группам PID,
+  порт 25567 свободен. Дефект нулевых страниц не воспроизводится: исправление уже в дереве.
+  Проверки (логи `.local/net-r57-*.log`): `cargo test -p horizon-client --lib game::remote::tests
+  --offline -j 1` — 38 passed, 9 ignored (обе проверки pinned-id/книги зелёные);
+  `rustfmt --edition 2024 --check crates/horizon-client/src/game/remote.rs` — чистый (общие 216 diff `cargo fmt
+  --check` в чужих файлах — не этого прогона); `python3 tools/check_public_tree.py` — зелёный.
+  «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 56 (этап 9 п.9.4, свежая проверка дефекта run 19 на текущем дереве в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже предки HEAD `7e1240d`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: правки `6cd8781`/`9b0ce34` (pinned-id компонентов
