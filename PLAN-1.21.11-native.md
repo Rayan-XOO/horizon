@@ -1137,6 +1137,27 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 45 (этап 9 п.9.4, трёхстраничная книга и навигация вперёд/назад через кафедру в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `b62845f`.
+  `git log --oneline -15` и план прочитаны. Код не менял, тяжёлых сборок не поднимал: готовый `target/fast/horizon-client`.
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored;
+  `cargo test -p horizon-client --lib component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1` — 1 passed;
+  `python3 tools/check_public_tree.py` — зелёный.
+  Фикстура `.local/net-r45.py` (свежий scratch `.local/net-r45-_nl939jm`, лог `.local/net-r45-fixture2.log`):
+  ванильный сервер 1.21.11 и нативный клиент с отдельными home/launcher/XDG/game-dir, `joined:true`.
+  Книга с тремя страницами One/Two/Three пришла в клиент с корректным `written_book_content`; после вставки в кафедру
+  серверный `data get block 2 119 2 Book` показал все три страницы и `resolved:1b`. Чтение дало `screen:"book"`,
+  `pages:3`, `page:0`; после `book next` дважды — `page:1` и `page:2`, после `book back` — `page:1`, `book done`
+  закрыл экран в `playing`. Команда `book take` вернула книгу: серверный маркер `BOOK_PRESENT_AFTER_TAKE` не пришёл,
+  в инвентаре клиента книга вернулась с `resolved:1b`. Кадры `insert.png`, `reading.png`, `recovered.png` и
+  `result.json` (`pass:true`) — в scratch.
+  Нюанс стенда для следующих прогонов: у кафедры страница меняется сервером (data slot и level event 1043),
+  поэтому ответ самой команды `book next`/`book back` может показывать ещё старую страницу; читать состояние надо
+  отдельным `book` после `wait 2`. Первый черновой замер, который верил ответу команды, дал `pass:false` только
+  из-за этого, продуктового дефекта нет. Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен.
+  Coordination-файл `/home/rayan/terminals/progress-status.json` по-прежнему stale — оставить координатору.
+  «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 44 (этап 9 п.9.4, новый двухсторонний обмен компонентами книги через кафедру в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `c373250`.
   `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`;
