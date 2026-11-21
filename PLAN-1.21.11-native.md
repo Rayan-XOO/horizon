@@ -1137,6 +1137,26 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 51 (этап 9 п.9.4, свежее подтверждение server-to-client данных кафедры и двухстраничной книги в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `cee0ec5`.
+  `git log --oneline -15` и план прочитаны. Код игры не менял: дефект run 19 закрыт правками `6cd8781`/`9b0ce34`
+  (pinned-id компонентов 774), использован готовый `target/fast/horizon-client`, тяжёлых сборок не поднимал.
+  Новая фикстура `.local/net-r51.py` (свежий scratch `.local/net-r51-jf91och_`, лог `.local/net-r51-fixture.log`,
+  PID-файл `.local/net-r51-fixture.pid`): ванильный сервер 1.21.11 и нативный клиент с отдельными
+  home/launcher/XDG/game-dir, `joined:true`, `decode_errors:0`. Серверный `data get block 2 119 2 Book` в чате
+  показал `minecraft:written_book` со страницами `One`/`Two` и `resolved:1b`; после `interact 2 119 2 north`
+  клиент открыл `screen:"book"` с кнопками Done/Take Book, `book` вернул `pages:2, page:0`. Перелистывание:
+  `book next` → `page:1`, повторный `next` остался на 1, `book back` → `page:0`, `book done` закрыл экран
+  (`screen:"playing"`). В `status` зафиксирован звук `minecraft:item.book.page_turn` (2 события). Кадры
+  `lectern-open.png` (78458 B) и `lectern-next.png` (77436 B) в scratch, `result.json` — `pass:true`.
+  Отключений и «End of stream» не было, свои процессы закрыты фикстурой по группам PID, порт `25567` свободен
+  (единственный java в системе — чужой лаунчерный процесс, не трогался).
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored;
+  `cargo test -p horizon-client --lib component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1`
+  — 1 passed; `python3 tools/check_public_tree.py` — зелёный. Coordination-файл
+  `/home/rayan/terminals/progress-status.json` по-прежнему stale (запись про нулевые страницы и 9.4 `wip`) —
+  оставить координатору. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 50 (этап 9 п.9.4, свежее подтверждение server-to-client данных кафедры и двухстраничной книги в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `ae20485`.
   `git log --oneline -15` и план прочитаны. Код игры не менял: дефект run 19 закрыт правками `6cd8781`/`9b0ce34`
