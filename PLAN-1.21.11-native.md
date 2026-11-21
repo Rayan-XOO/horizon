@@ -1137,6 +1137,26 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 48 (этап 9 п.9.4/9.5, свежая проверка сундука со сдвигом, станции и creative search в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `5a14e6d`.
+  `git log --oneline -15` и план прочитаны. Код игры не менял: использован готовый `target/fast/horizon-client`,
+  собранный из текущего дерева, тяжёлых сборок не поднимал (по координации codex собирает release).
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored;
+  `cargo test -p horizon-client --lib component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1`
+  — 1 passed; `python3 tools/check_public_tree.py` — зелёный.
+  Новая фикстура `.local/net-r48.py` (свежий scratch `.local/net-r48-atmb64pd`, лог
+  `.local/net-r48-fixture2.log`): ванильный сервер 1.21.11 и нативный клиент с отдельными home/launcher/XDG/game-dir,
+  `joined:true`, `decode_errors:0`. В survival сервер выдал 7 алмазов, клиент показал их в слоте 0; сундук
+  `2 119 2` открылся как `screen:"container"` (63 слота, заголовок «Chest»). `click-slot 0 shift` перенёс стак
+  в клиентский слот 300, а серверный чат подтвердил `2, 119, 2 has the following block data:
+  [{count: 7, Slot: 0b, id: "minecraft:diamond"}]`; после `close` и повторного `interact` стак остался в слоте 300.
+  Печь открылась как `screen:"container"` с 39 слотами и заголовком «Furnace»; creative search по `diamond`
+  дал 17 результатов в `slot-900..`, включая `minecraft:diamond`, и поле `field-0`. Отключений и «End of stream»
+  не было, `result.json` — `pass:true`. Кадры `chest-before.png`, `chest-after.png`, `furnace.png`, `creative.png`
+  лежат в scratch. Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен. Coordination-файл
+  `/home/rayan/terminals/progress-status.json` по-прежнему stale (запись про нулевые страницы книги на кафедре и 9.4 `wip`) —
+  оставить координатору. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 46/47 (этап 9 п.9.4, сверка инвентаря сервера и клиента вокруг кафедры в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `740ae8a`.
   `git log --oneline -15` и план прочитаны. Код не менял: дефект run 19 закрыт правками `6cd8781`/`9b0ce34`
