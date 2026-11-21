@@ -1137,6 +1137,23 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 44 (этап 9 п.9.4, новый двухсторонний обмен компонентами книги через кафедру в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `c373250`.
+  `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`;
+  тяжёлых сборок не поднимал. Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed,
+  0 failed, 1 ignored; `python3 tools/check_public_tree.py` — зелёный.
+  Фикстура `.local/net-r44.py` (свежий scratch `.local/net-r44-i1c4g3c_`, лог `.local/net-r44-fixture6.log`):
+  ванильный сервер 1.21.11 и нативный клиент с отдельными home/launcher/XDG/game-dir, `joined:true`.
+  В отличие от прогонов 39–43, проверен не только чтение готовой книги, а полный круговорот: серверный
+  `give @s minecraft:written_book[written_book_content=...]` дошёл до клиента со страницами One/Two;
+  клиент правой кнопкой вставил книгу в пустую кафедру, серверный `data get block 2 119 2 Book` показал
+  `minecraft:written_book` с `pages:[{raw:"One"},{raw:"Two"}]`; окно показало `screen:"book"`, `pages:2`,
+  `book next` — `page:1`; `book take` убрал книгу из блока (маркер `BOOK_PRESENT_AFTER_TAKE` не пришёл),
+  и клиент получил её обратно в слот 1 с `resolved:1b`. Кадры `insert.png`, `reading.png`, `recovered.png`
+  и `result.json` (`pass:true`) — в scratch. Свои процессы закрыты фикстурой по группам PID, порт `25567`
+  свободен. Coordination-файл `/home/rayan/terminals/progress-status.json` по-прежнему stale — оставить
+  координатору. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 43 (этап 9 п.9.4, свежая проверка дефекта run 19 на текущем дереве и порту 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `20b968d`.
   `git log --oneline -15` и план прочитаны. Код не менял: исправление pinned-id компонентов 774 уже в дереве
