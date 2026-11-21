@@ -1137,6 +1137,24 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 42 (этап 9 п.9.4, повторная проверка дефекта run 19 на текущем дереве и порту 25567 после слияний).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `cad700c`.
+  `git log --oneline -15` и план прочитаны. Код не менял: исправление уже в дереве (pinned id компонентов
+  774 для нативного профиля в `6cd8781`/`9b0ce34`); использован готовый `target/fast/horizon-client`,
+  собранный после последней правки `remote.rs`. Фикстура `.local/net-r41.py` запущена в фоне,
+  лог `.local/net-r42-fixture.log`, свежий scratch `.local/net-r41-2ukezv0x`: ванильный сервер 1.21.11
+  и нативный клиент с отдельными home/launcher/XDG/game-dir, `joined:true`, `25567` свободен после прогона.
+  На сервере `data get block 2 119 2 Book` дал валидную книгу; клиент показал `screen:"book"`, `pages:2`
+  сразу и после ожидания, `book next` — `page:1`, `book done` — `screen:"playing"`; таким образом
+  server-to-client слотовые данные кафедры доходят и дефект нулевых страниц не воспроизводится.
+  Заодно подтверждены `crafter` 46 слотов, `ender-chest` 63, `double-chest` 90 (`large:true`),
+  печь 39 слотов и creative search: 17 результатов, включая `minecraft:diamond`, поле `field-0`.
+  Проверки: `cargo test -p horizon-client --lib component_names_use_the_pinned_ids_a_native_client_decodes
+  --offline -j 1` — 1 passed; `python3 tools/check_public_tree.py` — зелёный (лог `.local/net-r42-checks.log`).
+  Свои процессы закрыты фикстурой по группам PID, порт `25567` больше не слушается. Coordination-файл
+  `/home/rayan/terminals/progress-status.json` всё ещё stale — оставить координатору. «ВСЁ ГОТОВО» не пишу:
+  8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 41 (этап 9 п.9.4/9.5, расширенная проверка run 19 в реальном 774-окне: кафедра, контейнеры, станция и creative search, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `6f7facd`.
   Таргетный тест `component_names_use_the_pinned_ids_a_native_client_decodes` зелёный; тяжёлых сборок не поднимал,
