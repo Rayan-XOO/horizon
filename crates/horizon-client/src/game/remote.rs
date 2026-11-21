@@ -91,21 +91,22 @@ pub(super) fn builtin_registries(root: &std::path::Path) -> Option<Arc<Builtin>>
 /// server's own ids, while `item_sync` reads the pinned ids the codecs
 /// renumbered. Name each pinned id with the release's own component so a
 /// stack decoded outside a packet still keeps its written book, container and
-/// trim. A pinned profile's resources are already numbered the way its client
-/// reads them, even when an older server is on the wire: leave those alone.
+/// trim. The session has not published its negotiated version when this state
+/// is made, but the native profile always speaks 774; a pinned profile's
+/// resources are already numbered the way its client reads them, even when an
+/// older server is on the wire: leave those alone.
 fn component_name_registry(
     builtin: &Builtin,
-    version: horizon_protocol::adapter::ServerVersion,
     profile: horizon_core::profile::GameProfile,
 ) -> Arc<Builtin> {
     use horizon_protocol::adapter::ids::{self, Way};
     if profile != horizon_core::profile::GameProfile::V1_21_11 {
         return Arc::new(builtin.clone());
     }
-    let Some((table, native)) = version
-        .ids()
-        .zip(builtin.get("minecraft:data_component_type").cloned())
-    else {
+    let Some(table) = horizon_protocol::adapter::ServerVersion::V1_21_11.ids() else {
+        return Arc::new(builtin.clone());
+    };
+    let Some(native) = builtin.get("minecraft:data_component_type").cloned() else {
         return Arc::new(builtin.clone());
     };
     let mut names = vec![String::new(); native.names.len()];
@@ -1193,11 +1194,8 @@ impl Game<'_> {
                     }
                 };
             });
-        let builtin_components = component_name_registry(
-            &builtin,
-            session.server_version(),
-            horizon_core::profile::GameProfile::selected(),
-        );
+        let builtin_components =
+            component_name_registry(&builtin, horizon_core::profile::GameProfile::selected());
         self.remote = Some(Remote {
             session,
             save_folder: None,
@@ -1445,7 +1443,6 @@ impl Game<'_> {
             builtin: builtin.clone(),
             builtin_components: component_name_registry(
                 &builtin,
-                horizon_protocol::adapter::ServerVersion::Current,
                 horizon_core::profile::GameProfile::selected(),
             ),
             status: "Playing Studio Replay".into(),
@@ -11513,10 +11510,7 @@ mod tests {
     fn component_names_use_the_pinned_ids_a_native_client_decodes() {
         use super::component_name_registry;
         use horizon_core::profile::GameProfile;
-        use horizon_protocol::{
-            adapter::ServerVersion,
-            registry::{Builtin, Ids},
-        };
+        use horizon_protocol::registry::{Builtin, Ids};
         let mut native = vec![String::new(); 58];
         native[53] = "minecraft:written_book_content".into();
         native[57] = "minecraft:bucket_entity_data".into();
@@ -11527,14 +11521,10 @@ mod tests {
             )]
             .into(),
         };
-        let mapped = component_name_registry(
-            &builtin,
-            ServerVersion::V1_21_11,
-            GameProfile::V1_21_11,
-        );
+        let mapped = component_name_registry(&builtin, GameProfile::V1_21_11);
         let names = mapped.get("minecraft:data_component_type").unwrap();
         assert_eq!(names.name(57), Some("minecraft:written_book_content"));
-        let pinned = component_name_registry(&builtin, ServerVersion::V26_2, GameProfile::Pinned);
+        let pinned = component_name_registry(&builtin, GameProfile::Pinned);
         let original = pinned.get("minecraft:data_component_type").unwrap();
         assert_eq!(original.name(53), Some("minecraft:written_book_content"));
     }
