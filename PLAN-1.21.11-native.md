@@ -1358,6 +1358,23 @@ esources loaded in 2.2s; 29671
   Coordination-файл `/home/rayan/terminals/progress-status.json` по-прежнему stale — оставить координатору.
   «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
 
+- Прогон 58 (этап 9 п.9.4/9.5, независимое подтверждение станций и creative search в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже предки HEAD `d2fdf6f`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код игры не менял: использован готовый `target/fast/horizon-client`
+  (тот же бинари/ресурсы, что в недавних прогонах), тяжёлых сборок не поднимал; собственные java/horizon-client
+  не трогал.
+  Свежий стенд через `.local/net-r41.py` (scratch `.local/net-r41-r0obr_ti`, лог в выводе прогона): ванильный
+  сервер 1.21.11 и нативный клиент с отдельными home/launcher/XDG/game-dir, `joined:true`, `address 127.0.0.1:25567`,
+  `decode_errors` по логу клиента не фиксировались как потоковые сбои (сессия не падала), End of stream не было.
+  Проверено: `crafter` → `screen:"container", slots:46, pass:true`; `lectern` с двухстраничной книгой →
+  `screen:"book", pages:2`, `book next` дал `page:1` после ожидания, `book done` вернул `screen:"playing"`, `pass:true`;
+  `ender-chest` → 63 слота; `double-chest` → 90 слотов (`large:true`); `furnace` после summon → `screen:"container"`,
+  39 слотов, `pass:true`. Creative search (вкладка поиск, ввод `diamond`) дал `screen:"creative"`,
+  `results:17`, найден `minecraft:diamond` и др., `field-0` присутствует в `ui`. Кадры/`result.json` лежат в
+  scratch каталоге прогона.
+  Свои процессы закрыты сценарием (quit/stop по группам PID), порт `25567` свободен. «ВСЁ ГОТОВО» не пишу:
+  8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 44 (этап 9 п.9.4, новый двухсторонний обмен компонентами книги через кафедру в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `c373250`.
   `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`;
