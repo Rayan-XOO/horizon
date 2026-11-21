@@ -1137,6 +1137,27 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 46/47 (этап 9 п.9.4, сверка инвентаря сервера и клиента вокруг кафедры в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `740ae8a`.
+  `git log --oneline -15` и план прочитаны. Код не менял: дефект run 19 закрыт правками `6cd8781`/`9b0ce34`
+  (pinned-id компонентов 774), использован готовый `target/fast/horizon-client`, тяжёлых сборок не поднимал.
+  Новые фикстуры `.local/net-r46.py` (creative) и `.local/net-r47.py` (survival), свежие scratch
+  `.local/net-r46-mx0lwgj5` и `.local/net-r47-*`, логи `.local/net-r46-fixture.log`/`.local/net-r47-fixture.log`:
+  ванильный сервер 1.21.11 и нативный клиент с отдельными home/launcher/XDG/game-dir, `joined:true`.
+  Маркеры через `execute if/unless data entity @s Inventory[{id:"minecraft:written_book"}]` сверяли серверный
+  инвентарь с клиентским до и после вставки/изъятия книги. В creative сервер и клиент оба сохраняют исходную книгу
+  (`ItemStack.consumeAndReturn` не укорачивает стек у игрока с `hasInfiniteMaterials`), после `book take` у обоих
+  по две книги — расхождения нет; черновой `pass:false` в r46 был только из-за survival-ожидания в фикстуре.
+  В survival после вставки маркер `BOOK_GONE_FROM_SERVER_INV` пришёл и клиентский слот 0 опустел; серверный
+  `data get block 2 119 2 Book` показал страницы One/Two; клиент прочитал `screen:"book"`, `pages:2`, `page:0`;
+  `book take` вернул книгу в слот 0 с `resolved:1b`, `result.json` — `pass:true`. Кадры `insert.png`,
+  `reading.png`, `taken.png` лежат в scratch. Проверки: `cargo test -p horizon-protocol --lib --offline -j 1`
+  — 516 passed, 0 failed, 1 ignored; `cargo test -p horizon-client --lib
+  component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1` — 1 passed;
+  `python3 tools/check_public_tree.py` — зелёный. Свои процессы закрыты фикстурами по группам PID, порт
+  `25567` свободен. Coordination-файл `/home/rayan/terminals/progress-status.json` по-прежнему stale —
+  оставить координатору. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 45 (этап 9 п.9.4, трёхстраничная книга и навигация вперёд/назад через кафедру в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `b62845f`.
   `git log --oneline -15` и план прочитаны. Код не менял, тяжёлых сборок не поднимал: готовый `target/fast/horizon-client`.
