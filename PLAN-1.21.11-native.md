@@ -1137,6 +1137,28 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 52 (этап 9 п.9.4/9.5, новые сценарии «полного инвентаря» в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже предки HEAD `321fe57`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`
+  (собран из текущего дерева), тяжёлых сборок не поднимал.
+  Новая фикстура `.local/net-r52.py` (свежий scratch `.local/net-r52-18jwnkv8`, лог
+  `.local/net-r52-fixture.log`, PID-файл `.local/net-r52-fixture.pid`): ванильный сервер 1.21.11 и нативный
+  клиент с отдельными home/launcher/XDG/game-dir, `joined:true`, `decode_errors:0`, End of stream не было.
+  Survival: сервер выдал 7 алмазов, сундук `2 119 2` открылся как `screen:"container"` (63 слота),
+  `click-slot 0 shift` перенес стак в слот 300 (серверный `data get block` confirms 7 diamonds в слоте 0);
+  `click-slot 300 right` дал ванильный раздел 3 в сундуке и 4 на курсоре (показали и `screen`, и `menu`).
+  `key 2 tap` при непустом курсоре не сделал SWAP — это верно: `container_screen::hotbar_swap` отражает
+  ванильную проверку `getCarried().isEmpty()`, фикстура не прошла только из-за неверной предпосылки.
+  Книга рецептов в 3x3 верстаке (`crafting_table`) открылась: `recipe_book.known:16, open:true`, но клик
+  по первой иконке после поиска `oak_planks` не заполнил сетку 100-108 — нужен отдельный прогон с полным
+  логом состояния поиска/рецепта, продуктовой дефект пока не заявлен. Кадры `chest-*.png`, `table-open.png`,
+  `table-book.png`, `table-placed.png` и `result.json` в scratch (`pass:false` из-за двух указанных сценариев).
+  Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен.
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored;
+  `cargo test -p horizon-client --lib component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1`
+  — 1 passed; `python3 tools/check_public_tree.py` — зелёный (лог `.local/net-r52-checks.log`).
+  «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 51 (этап 9 п.9.4, свежее подтверждение server-to-client данных кафедры и двухстраничной книги в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `cee0ec5`.
   `git log --oneline -15` и план прочитаны. Код игры не менял: дефект run 19 закрыт правками `6cd8781`/`9b0ce34`
