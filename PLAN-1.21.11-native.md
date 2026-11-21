@@ -1137,6 +1137,19 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 39 (этап 9 п.9.4, повторная проверка лектора на текущем дереве, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет.
+  Таргетный тест `component_names_use_the_pinned_ids_a_native_client_decodes` зелёный; бинар
+  `target/fast/horizon-client` пересобран из закоммиченного исходника (`cargo build --profile fast
+  -p horizon-client --offline -j 4`, `.local/net-r39-build.log`). Свежий scratch `.local/net-r37-ob3ipw40`:
+  ванильный сервер 1.21.11 и нативный клиент с отдельными home/game-dir, `joined:true`,
+  `decode_errors:0`. На сервере `data get block` показал книгу с страницами One/Two; клиент сразу
+  показал `screen:"book"`, `pages:2`; после `book next` и ожидания `page:1` (без ожидания ответа
+  сервера страница ещё не успевала обновиться); `book done` закрыл экран в `playing`. Клад
+  `crafter` — `screen:"container"`, 46 слотов. Кадры `lectern.png`/`crafter.png` и `result.json`
+  лежат в scratch, лог `.local/net-r39-fixture.log`. Свои процессы закрыты, порт 25567 свободен.
+  «ВСЁ ГОТОВО» не пишу: 9.1/9.2 за main, 9.6 за qa, 8.2 за codex.
+
 - Прогон 38 (этап 9 п.4, координация run 19: реестр компонентов лектора на внешнем 774).
   Слияния в начале прогона: `master`, `lane-qa` — конфликт только в `crates/horizon-client/src/game/remote.rs`
   (lane-qa несла `version` в `component_name_registry`, но внешняя 774-сессия ещё не публиковала версию при
