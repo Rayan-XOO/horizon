@@ -1137,6 +1137,28 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 37 (этап 9 п.9.4, реальное внешнее 774-окно: кафедра с валидной книгой, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет.
+  Найдена причина, по которой предыдущая правка не работала на внешнем сервере: `Remote` создаётся сразу
+  после старта сетевого потока, когда `shared_writer` ещё пуст, и `session.server_version()` возвращает
+  `Current`; проверка `version.ids()` прекращала переименование, поэтому pinned-id 57 оставался
+  `minecraft:bucket_entity_data` и содержание книги терялось. Теперь `component_name_registry` не берёт
+  версию из сессии: для нативного профиля он всегда использует таблицу `ServerVersion::V1_21_11`, потому что
+  такой профиль говорит только 774; вызов в Studio Replay и юнит-тест обновлены.
+  `cargo test -p horizon-client --lib component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1`
+  зелёный (`.local/net-r37-unit-final.log`), `cargo build --profile fast -p horizon-client --offline -j 1` —
+  `.local/net-r37-final-build.log`, `python3 tools/check_public_tree.py` — зелёный.
+  Свежий scratch `.local/net-r37-s3m8jk80`: vanilla 1.21.11 сервер поднят с classpath из
+  `.local/vanilla-1.21.11/cp-main.txt` (все 40 записей существуют), `java -cp ... net.minecraft.server.Main
+  --port 25567 nogui`; клиент с `HORIZON_GAME_VERSION=1.21.11`, resources `.local/horizon-client/1.21.11`,
+  960x540, отдельные home/launcher/XDG/game-dir, вход на `127.0.0.1:25567`, `joined:true`, `decode_errors:0`.
+  Позицию у блока держал отдельный `Control` с `fly 2.5 119 0.5 ...`. `data get block 2 119 2 Book` на сервере
+  показал книгу со страницами One/Two; `crafter` — `screen:"container"`, 46 слотов, `pass:true`; `lectern` —
+  `screen:"book"`, `pages:2` сразу, после ожидания и после `book next`, `page:0`, `done` закрывает экран,
+  `pass:true`. Кадры `.local/net-r37-s3m8jk80/{crafter,lectern}.png`, лог `.local/net-r37-fixture-final2.log`,
+  результат `.local/net-r37-s3m8jk80/result.json`. Свои процессы закрыты, порт 25567 свободен.
+  Debug-инструментация (`HORIZON_NET_STACK_DEBUG`, `COMPONENT_GATE`, `NET_STACK`) убрана перед коммитом.
+  «ВСЁ ГОТОВО» не пишу: 9.1/9.2 за main, 9.6 за qa, 8.2 за codex.
 - Прогон 35 (этап 9 п.3/4/5, инвентарь и контейнеры в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master` → `f0581d2`, `lane-qa` → `82762f3`, `lane-codex` — Already up to date;
   HEAD перед заметкой `82762f3`, дерево после слияний чистое. `cargo test -p horizon-protocol --lib --offline -j 1` после
