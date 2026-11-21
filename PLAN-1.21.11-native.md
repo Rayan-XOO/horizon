@@ -1137,6 +1137,27 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 59 (этап 9 п.9.4/9.5, координационный run 19: свежая проверка кафедры, станций и creative search в реальном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `8fc3f39`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: правка `d2fdf6f` (pinned-id компонентов 774) уже в дереве,
+  использован готовый `target/fast/horizon-client`, тяжёлых сборок не поднимал; чужие java/horizon-client не трогал.
+  Кафедра: фикстура `.local/net-r57.py`, scratch `.local/net-r57-jyguh529`, лог `.local/net-r59-lectern-fixture.log`,
+  `result.json` `pass:true`. Ванильный сервер 1.21.11 `data get block 2 119 2 Book` показал `minecraft:written_book`
+  со страницами `One`/`Two`; клиент открыл `screen:"book"` с кнопками Done/Take Book, `book` вернул `pages:2, page:0`,
+  `next` → `page:1`, повторный `next` остался на 1, `back` → `page:0`, `done` → `screen:"playing"`. В `status`:
+  `joined:true`, `decode_errors:0`, адрес `127.0.0.1:25567`, End of stream нет. Кадры `lectern-open.png` (79150 B)
+  и `lectern-next.png` (79090 B). Дефект нулевых страниц не воспроизводится.
+  Станции и поиск: фикстура `.local/net-r41.py`, scratch `.local/net-r41-iis92xfl`, лог
+  `.local/net-r59-stations-fixture.log`, все `pass:true` — `crafter` 46 слотов, `lectern` две страницы и закрытие Done,
+  `ender-chest` 63, `double-chest` 90 (`large:true`), `furnace` 39 слотов; creative search по `diamond` дал
+  `screen:"creative"`, 17 результатов, среди них `minecraft:diamond`, поле `field-0` присутствует в `ui`.
+  Свои процессы закрыты фикстурами по группам PID, порт `25567` свободен, посторонних процессов не трогал.
+  Проверки (лог `.local/net-r59-tests.log`): `cargo test -p horizon-client --lib component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1`
+  и `cargo test -p horizon-client --lib a_native_774_book_slot_keeps_its_pages_after_component_renumbering --offline -j 1`
+  — по 1 passed, 0 failed; `python3 tools/check_public_tree.py` — зелёный.
+  Координационный `/home/rayan/terminals/progress-status.json` по-прежнему stale (нулевые страницы, 9.4 `wip`) —
+  оставить координатору. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 57 (этап 9 п.9.4, дефект run 19 «кафедра показывает 0 страниц»: подтверждение серверного слота и
   регрессионный тест, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — `Already up to date`, HEAD `695ad9c`,
