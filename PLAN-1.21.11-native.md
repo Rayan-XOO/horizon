@@ -1137,6 +1137,24 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 41 (этап 9 п.9.4/9.5, расширенная проверка run 19 в реальном 774-окне: кафедра, контейнеры, станция и creative search, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет, HEAD `6f7facd`.
+  Таргетный тест `component_names_use_the_pinned_ids_a_native_client_decodes` зелёный; тяжёлых сборок не поднимал,
+  использован готовый `target/fast/horizon-client`. Фикстура `.local/net-r41.py` адаптирована из `.local/net-r40.py`
+  и codex-фикстуры `.local/check-extra-menus-run19.py`; черновые запуски показали, что вкладку search надёжнее
+  открывать `key t tap`, а результаты читать из `ui`-слотов `slot-900..`, а не из `screen`. Итоговый scratch
+  `.local/net-r41-4onc4jl3`, лог `.local/net-r41-fixture6.log`, сервер 1.21.11 и нативный клиент с отдельными
+  home/launcher/XDG/game-dir, `joined:true`. На сервере `data get block 2 119 2 Book` подтверждена валидная книга;
+  клиент показал `screen:"book"`, `pages:2`, после ожидания `page:0`, после `book next` и ожидания `page:1`,
+  `book done` закрыл экран в `playing`. Контейнеры: `crafter` — 46 слотов, `ender-chest` — 63,
+  double-chest — 90 (`large:true`), печь — `screen:"container"`, 39 слотов. Creative: `key t tap` +
+  `type diamond` дал `screen:"creative"`, 17 результатов в `slot-900..slot-916`, включая `minecraft:diamond`;
+  `field-0` присутствует в `ui`. Кадры `lectern.png`, `crafter.png`, `ender-chest.png`, `double-chest.png`,
+  `furnace.png`, `creative.png` и `result.json` лежат в scratch. Свои процессы закрыты, порт 25567 свободен.
+  Кода в этом прогоне не менял: дефект run 19 уже закрыт реестром компонентов из прогонов 37–38. Coordination-файл
+  `/home/rayan/terminals/progress-status.json` всё ещё stale (`The lectern opens but displays zero pages for a two-page book.`, 9.4 `wip`) —
+  оставить координатору. «ВСЁ ГОТОВО» не пишу: 9.1/9.2 за main, 9.6 за qa, 8.2 за codex.
+
 - Прогон 40 (этап 9 п.9.4, координационный run 19: независимое подтверждение данных слота кафедры в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — уже актуально, конфликтов нет.
   Таргетный тест `component_names_use_the_pinned_ids_a_native_client_decodes` зелёный; готовый бинар
