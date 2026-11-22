@@ -1137,6 +1137,27 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 64 (этап 9 п.9.4: кнопка `Take Book` на кафедре 1.21.11, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `24677d6`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: правка component-id `d2fdf6f` уже в дереве;
+  использован готовый `target/fast/horizon-client` (22.11 05:02), тяжёлых сборок не поднимал, чужие
+  java/horizon-client/Cargo не трогал.
+  Новая локальная фикстура `.local/net-r64.py` (импорт `.local/net-r57.py`), scratch `.local/net-r57-q6erixwn`
+  и повтор `.local/net-r57-*`, логи `.local/net-r64-fixture{,2}.log`: ванильный сервер 1.21.11 и нативный
+  клиент с отдельными home/launcher/XDG/game-dir на `127.0.0.1:25567`.
+  Серверный `data get block 2 119 2 Book` до взятия вернул `minecraft:written_book` со страницами
+  `One`/`Two`; `interact 2 119 2 north` открыл `screen:"book"`, `book` → `pages:2, page:0`, `book next` → `page:1`.
+  Впервые проверена кнопка `Take Book`: `book take` закрыл книгу (`screen:"playing"`, `book: no book is open`),
+  серверный путь `Book` исчез (`Found no elements matching Book`), а клиентский `inventory` показал в слоте 0
+  `minecraft:written_book` с компонентом `written_book_content` и страницами `One`/`Two`. Кадры
+  `lectern-open.png` (79026 B) и `lectern-taken.png` (134361 B), `result.json` — `pass:true`.
+  В `status`: `joined:true`, `decode_errors:0`, End of stream нет; сообщений об ошибке нет.
+  Проверки (логи `.local/net-r64-test{1,2}.log`): `cargo test -p horizon-client --lib
+  a_native_774_book_slot_keeps_its_pages_after_component_renumbering --offline -j 1` — 1 passed;
+  `cargo test -p horizon-protocol --lib v1_21_11 --offline -j 1` — 45 passed;
+  `python3 tools/check_public_tree.py` — зелёный. Свои процессы закрыты фикстурой по группам PID,
+  порт `25567` свободен. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 63 (этап 9 п.9.4, координационный run 19: воспроизведение дефекта «кафедра показывает 0 страниц» на текущем дереве, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `c60ef24`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: правка `d2fdf6f` (pinned-id компонентов 774 для слота книги)
