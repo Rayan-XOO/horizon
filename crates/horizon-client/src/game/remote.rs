@@ -7819,7 +7819,8 @@ impl Game<'_> {
         };
         let done = done + progress;
         self.tutorial_destroy(state, done.clamp(0.0, 1.0));
-        let ticks = self.mining.as_ref().map_or(0, |m| m.ticks) + 1;
+        let prev_ticks = self.mining.as_ref().map_or(0, |m| m.ticks);
+        let ticks = prev_ticks + 1;
         if done >= 1.0 {
             let seq = self.next_sequence();
             // DebugStickItem.canDestroyBlock: the server selects the property
@@ -7854,6 +7855,21 @@ impl Game<'_> {
             if let Some(r) = self.remote.as_mut() {
                 r.destroying = Some((pos, face, done));
             }
+            // Minecraft.continueAttack: continueDestroyBlock plays the hit
+            // sound every fourth tick since the break began, then
+            // ClientLevel.addBreakingBlockEffect leaves a crumb on the face
+            // each tick. The server sends the digger no 2019/2020 of its own,
+            // so the window predicts both here.
+            if crate::game::block_breaking::hit_sound_tick(prev_ticks) {
+                let sounds = self.res.facts().get(state).sounds.clone();
+                self.audio.play(
+                    &sounds.hit,
+                    Some(pos.map(|v| f64::from(v) + 0.5)),
+                    (sounds.volume + 1.0) / 8.0,
+                    sounds.pitch * 0.5,
+                );
+            }
+            self.crack_particle(pos, hit.face, state);
             self.mining = Some(Mining {
                 pos,
                 progress: done,
