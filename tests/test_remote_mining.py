@@ -54,9 +54,15 @@ impl World {
         u32::from(!self.broken.contains(&[x, y, z]))
     }
 }
-struct Audio { played: Vec<String> }
+struct Audio { played: Vec<String>, captured: Vec<String> }
 impl Audio {
+    // Level.playSound: captured for the LAN guests.
     fn play(&mut self, name: &str, _: Option<[f64; 3]>, _: f32, _: f32) {
+        self.played.push(name.to_string());
+        self.captured.push(name.to_string());
+    }
+    // ClientLevel.playLocalSound: only the digger hears it.
+    fn play_local(&mut self, name: &str, _: Option<[f64; 3]>, _: f32, _: f32) {
         self.played.push(name.to_string());
     }
 }
@@ -68,6 +74,9 @@ mod play {
 }
 enum S { PlayerAction(play::PlayerAction) }
 fn face_direction(face: u8) -> u8 { face }
+// Game/block_breaking.rs: continueDestroyBlock's hit-sound cadence, keyed on
+// the tick count before this one (#2277), shared with the local hand.
+fn hit_sound_tick(ticks_before: u32) -> bool { ticks_before.is_multiple_of(4) }
 struct Game {
     remote: Option<Remote>, mining: Option<Mining>, creative: bool,
     world: World, res: Resources, player: Option<Player>, audio: Audio,
@@ -83,7 +92,7 @@ impl Game {
             res: Resources { facts: Facts { hardness, name: "block".into(),
                 requires_tool: false, sounds: Sounds { hit: "hit".into(), volume: 1.0, pitch: 1.0 } }, speed, tool_allows_creative: true },
             player: Some(Player { ground: Ground { on_ground: true } }),
-            audio: Audio { played: Vec::new() },
+            audio: Audio { played: Vec::new(), captured: Vec::new() },
             hit: Hit { pos: [0, 64, 0], face: 1 }, sequence: 0, packets: vec![],
             restricted: false,
         }
@@ -103,10 +112,11 @@ impl Game {
     // RedStoneOreBlock.attack's dust (sculk.rs): no particles in this fixture.
     fn redstone_ore_particles(&mut self, _: [i32; 3]) {}
     // ClientLevel.addBreakingBlockEffects: the hit sound once, when the dig
-    // starts; the server's level events play it while the block is mined.
+    // starts, as ClientLevel.playLocalSound; the server's level events play it
+    // for others while the block is mined.
     fn breaking_block_effects(&mut self, _: [i32; 3], _: u8, play_sound: bool) {
         if play_sound {
-            self.audio.play("hit", None, 1.0, 1.0);
+            self.audio.play_local("hit", None, 1.0, 1.0);
         }
     }
     // Tutorial.onDestroyBlock (tutorial.rs): the hints play no part in mining.
@@ -139,11 +149,19 @@ fn main() {
     // The dig plays the hit sound once, when it starts (#2277): the server's
     // destroy progress level events play it while the block is mined.
     assert_eq!(game.audio.played, ["hit"]);
+    assert!(game.audio.captured.is_empty(), "the start's own hit sound is local too");
     game.remote_mining(false);
     assert!(game.world.broken.is_empty());
     game.remote_mining(false);
     assert_eq!(game.world.broken.len(), 1);
-    assert_eq!(game.audio.played, ["hit"], "the client must not play the mining sound in the loop");
+    // continueDestroyBlock's own hit sound (the fourth tick): the client-side
+    // prediction only the digger hears, so a LAN host's guests never get it
+    // twice on top of the server's 2020 level event.
+    assert_eq!(game.audio.played, ["hit", "hit"]);
+    assert!(
+        game.audio.captured.is_empty(),
+        "predicted hit sounds must not be captured for the guests"
+    );
     assert_eq!(game.packets.iter().map(|p| p.action).collect::<Vec<_>>(), [0, 3]);
     assert_eq!(game.remote.as_ref().unwrap().destroy_delay, 5);
     game.hit.pos[0] = 1;
@@ -206,7 +224,8 @@ fn main() {
         assert!(game.remote.as_ref().unwrap().destroying.is_none());
     }
 }
-'''.replace("METHOD", source[start:end].replace("pub(super) fn", "fn"))
+'''.replace("METHOD", source[start:end].replace("pub(super) fn", "fn")
+               .replace("crate::game::block_breaking::", ""))
         with tempfile.TemporaryDirectory(prefix="remote-mining-") as directory:
             path = Path(directory)
             (path / "main.rs").write_text(fixture)

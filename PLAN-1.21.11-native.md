@@ -5085,3 +5085,9 @@ esources loaded in 2.2s; 29671
 - Пробел 9.3: `status.destroying` содержит только чужие трещины; для парного кадра ломания агент не видит своего прогресса. `Game/mining.rs` теперь отдаёт `status.mining` (`pos`, `progress`, `stage = floor(progress*10).min(9)`) через helper `mining_status` с тестом `game::control::tests::mining_status_maps_progress_to_the_drawn_crack_stage` (1/1).
 - 9.4 шалкер: тест `menu::tests::a_shulker_box_cannot_nest_inside_a_shulker_box` — ни один шалкер (все краски) не кладётся в шалкер, прочие предметы кладутся (vanilla `ShulkerBoxSlot.mayPlace`), через `fits_inside_container_items` и `Menu::may_place` (1/1, `horizon-client-lib`).
 - Полный `cargo test --workspace --offline -j 2` на Linux: 251 цель, 0 failed, **10437 passed**, все doctests (`all doctests ran`), лог `.local/qa-r33-workspace.log`. Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — **Ran 1009, OK (skipped=8)**, лог `.local/qa-r33-python.log`.
+
+## Прогресс lane-qa — прогон 33 (22.11.2026, двойной хит-звук у LAN-хоста)
+- Слияния `master`/`lane-net`/`lane-codex` — `Already up to date`; дерево было чистым.
+- Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, 1 red: `test_remote_mining` (`.local/qa-r34-python.log`).
+- Красный: net-коммит 985eedb добавил в `remote_mining` `crate::game::block_breaking::hit_sound_tick`, а Python-фикстура компилирует метод отдельно и `crate::game` не видит. Починено в `tests/test_remote_mining.py` (свой `hit_sound_tick`, срез пути).
+- Продуктовый дефект рядом: `remote_mining` играл предсказанный хит через `audio.play` — звук попадал в LAN-капчер, гость слышал его вдобавок к серверному 2020. `Audio::play_local` (как `ClientLevel.playLocalSound`) теперь используется там; тест `audio::tests::a_local_prediction_is_not_captured_for_guests` 1/1, фикстура 1/1.

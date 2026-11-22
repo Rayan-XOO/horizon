@@ -7862,7 +7862,11 @@ impl Game<'_> {
             // so the window predicts both here.
             if crate::game::block_breaking::hit_sound_tick(prev_ticks) {
                 let sounds = self.res.facts().get(state).sounds.clone();
-                self.audio.play(
+                // ClientLevel.playLocalSound: only the digger hears the prediction, and a
+                // lan host's own window is the client of its server thread. The server's
+                // 2020 level event is what every other player (and a guest) gets, so the
+                // capture stays empty rather than broadcasting this a second time.
+                self.audio.play_local(
                     &sounds.hit,
                     Some(pos.map(|v| f64::from(v) + 0.5)),
                     (sounds.volume + 1.0) / 8.0,
