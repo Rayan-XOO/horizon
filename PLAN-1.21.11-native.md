@@ -5059,3 +5059,9 @@ esources loaded in 2.2s; 29671
 - 7.1: болотная трава (swamp) теперь смешивает фиксированный цвет с собственным цветом биома из colormap на 20% (Swift `SwampColor`), а не заменяет его целиком. Проверка: `biome::pack_tests` 4/4.
 - 7.3: аудит ресурсов 1.21.11 — у блока `blockstates` 1168, моделей 3673, текстур 3625; битых ссылок нет, кроме намеренных `trims/items/*` (шейдер брони) и `block/air` `missingno`. `model-states.json` использует порядок состояний игры: `grass_block` snowy=true идёт первым, тест `block_states::tests` ждёт 26.3-порядок — это расхождение теста, не краш в окне.
 - 9.3 частицы ломания: код `Particle::terrain` есть, но окно 1.21.11 не передаёт `destroying` в `status`, поэтому парный кадр ещё нужен.
+
+## Прогресс lane-qa — прогон 31 (22.11.2026, полный workspace на Linux)
+- Слияния в начале прогона: `master`, `lane-net`, `lane-codex` уже предки `lane-qa` (0 своих коммитов), сливать нечего; рабочее дерево чистое (правки `tests/test_parity_runner.py`/`tools/parity_shim.py` уже в коммитах `3274550`).
+- Полный `cargo test --workspace --offline -j 2` на Linux: 251 цель, 0 failed, 10434 passed (`grep` по 251 `test result: ok`), единственный SIGSEGV старого прогона `qa-workspace-test3.log` в `horizon-client-render` не повторился; красный `the_menu_blur_keeps_the_light_it_blurs` из того же лога в изоляции зелёный (артефакт конкуренции GPU/Mesa, лог `.local/qa-isolated-blur.log`).
+- Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1009 tests`, `OK (skipped=8)` (`.local/qa-run32-python.log`), 0 fail/error.
+- Добавлен тест `sampler::tests::a_sleeping_thread_keeps_no_cpu_samples`: после `019a94e` таймер CPU на Linux стоит на монотонных часах и продолжает стрелять во сне, поэтому сигнал без израсходованного CPU обязан отбрасываться — спящий поток даёт почти нуль CPU-сэмплов против стенных. 5 повторов и весь `horizon-threads` (70 passed, 3 ignored) зелёные.
