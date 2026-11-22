@@ -77,6 +77,8 @@ pub enum FeatureDefinition {
     Tree(Box<super::tree::TreeFeature>),
     VegetationPatch(Box<super::vegetation::VegetationPatchFeature>),
     Coral(Box<super::vegetation::CoralFeature>),
+    /// 1.21.11's coral tree/claw/mushroom with the empty config.
+    Coral1211(Box<super::marine::Coral1211Feature>),
     HugeMushroom(Box<super::vegetation::HugeMushroomFeature>),
     MultifaceGrowth(Box<super::vegetation::MultifaceGrowthFeature>),
     Lake(Box<super::cave::LakeFeature>),
@@ -609,12 +611,33 @@ impl FeatureDefinition {
                 )
                 .map(|f| Self::RootSystem(Box::new(f)))
             }
-            "minecraft:coral_tree" | "minecraft:coral_claw" => {
-                let nested = |json: &str, depth: usize, remaining: &mut usize| {
-                    PlacedFeatureDefinition::decode(json, depth, remaining, empty_tags, blocks)
-                };
-                super::vegetation::CoralFeature::decode(json, depth, remaining, &nested)
-                    .map(|f| Self::Coral(Box::new(f)))
+            "minecraft:coral_tree" | "minecraft:coral_claw" | "minecraft:coral_mushroom" => {
+                // 1.21.11 carries an empty config and picks a random coral
+                // block from the tags; 26.3 nests a placed feature.
+                let object: Object = serde_json::from_str(json)?;
+                if object.contains_key("feature") {
+                    let nested = |json: &str, depth: usize, remaining: &mut usize| {
+                        PlacedFeatureDefinition::decode(json, depth, remaining, empty_tags, blocks)
+                    };
+                    super::vegetation::CoralFeature::decode(json, depth, remaining, &nested)
+                        .map(|f| Self::Coral(Box::new(f)))
+                } else {
+                    let kind =
+                        match serde_json::from_str::<String>(required(&object, "type")?.get())?
+                            .as_str()
+                        {
+                            "minecraft:coral_tree" => super::marine::CoralShape::Tree,
+                            "minecraft:coral_claw" => super::marine::CoralShape::Claw,
+                            "minecraft:coral_mushroom" => super::marine::CoralShape::Mushroom,
+                            _ => return Err(DecodeError::Field("coral feature type")),
+                        };
+                    super::marine::Coral1211Feature::decode(
+                        json,
+                        blocks.ok_or(DecodeError::Field("coral bindings"))?,
+                        kind,
+                    )
+                    .map(|f| Self::Coral1211(Box::new(f)))
+                }
             }
             "minecraft:huge_red_mushroom" | "minecraft:huge_brown_mushroom" => {
                 super::vegetation::HugeMushroomFeature::decode(
@@ -1108,6 +1131,7 @@ impl FeatureDefinition {
             Self::Coral(feature) => feature.place(world, random, origin, &mut |f, w, r, p| {
                 f.place_in(&mut placer, w, r, p, run)
             }),
+            Self::Coral1211(feature) => feature.place(world, random, origin),
             Self::HugeMushroom(feature) => feature.place(world, random, origin),
             Self::MultifaceGrowth(feature) => feature.place(world, random, origin),
             Self::Lake(feature) => feature.place(world, random, origin),

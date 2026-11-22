@@ -83,3 +83,30 @@ fn legacy_flower_patches_resolve_their_placed_feature_reference() {
         ));
     }
 }
+
+#[test]
+fn one_twenty_one_empty_coral_configs_expand_without_a_nested_feature() {
+    // The bundle's flattened form: `simple_random_selector` holding inline
+    // coral placed features whose 1.21.11 configs are empty (no `feature`).
+    let selector = r#"{"type":"simple_random_selector","features":[
+        {"feature":{"type":"coral_tree"},"placement":[]},
+        {"feature":{"type":"coral_claw"},"placement":[]},
+        {"feature":{"type":"coral_mushroom"},"placement":[]}]}"#;
+    let catalog = FeatureCatalog::from_resources(
+        &map(&[("horizon:empty", r#"{"type":"no_op"}"#)]),
+        &map(&[(
+            "horizon:empty",
+            r#"{"feature":"horizon:empty","placement":[]}"#,
+        )]),
+        &TagDefinitions::default(),
+    )
+    .unwrap();
+    // Expansion must not ask for a `feature` field; without block bindings the
+    // coral decoder stops on them instead, which proves expansion passed.
+    match catalog.feature(selector) {
+        Err(horizon_world::worldgen::DecodeError::Field(field)) => {
+            assert_ne!(field, "feature", "expansion demanded a nested feature");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}

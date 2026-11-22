@@ -1164,6 +1164,14 @@ esources loaded in 2.2s; 29671
   `marine::tests` 3/3 (seagrass/kelp/pickle); desert_well подтверждён по исходнику 1.21.11,
   отдельного теста не завёл (нужны настоящие `TreeBlocks`/блок-энтити — зона codex, проверить в мире).
 
+- 8.2 (main): `warm_ocean_vegetation` больше не пропускается. Причина была в
+  `feature_catalog.rs::expand_feature`: ветка `coral_tree`/`coral_claw` требовала `feature`,
+  которого в 1.21.11 нет (у кораллов пустой config, 26.3 вкладывает placed feature). Теперь
+  `feature` раскрывается только если он есть (добавлен `coral_mushroom`), а `marine.rs` даёт
+  `Coral1211Feature`: случайный `coral_blocks` + `corals`/`wall_corals`/sea pickle как в
+  `CoralFeature.placeCoralBlock`. Тест `feature_catalog` (пустые coral-config раскрываются без
+  `feature`) и `marine::tests` 3/3; окно 1.21.11: 0 пропусков (было 1). `26.3` не задет.
+
 ## Прогресс net
 
 - Прогон 85 (этап 9 п.9.4: оставшиеся контейнеры — лошадь/лама и торговля жителя, порт 25567). Фикстура `.local/net-r84-mount-trade.py` (ванильный сервер 1.21.11 + нативный клиент): лошадь и лама с сундуком открывают инвентарь по клавише E (OPEN_INVENTORY → серверный MountScreenOpen, слоты 38/40), торговля жителя открывает станцию Merchant с реальной сделкой `minecraft:wheat x20 → minecraft:emerald x1` (uses 0/max 4), `decode_errors:0`, `pass:true` (`.local/net-r84-7qyxzbdl`). Для проверки предложений `station_info` теперь отдаёт `trades` (пары cost/result/uses) — раньше `menu` их не показывал.

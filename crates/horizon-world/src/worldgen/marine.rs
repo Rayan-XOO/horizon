@@ -497,6 +497,280 @@ impl DesertWellFeature {
     }
 }
 
+/// Every distinct block in `tag`, as its default state, in registry order: the
+/// order `getRandomElementOf` (a uniform pick over the tag's holders) sees.
+fn tag_default_states<E>(
+    bindings: &FeatureBlockBindings<'_>,
+    tag: &str,
+) -> TreeResult<Vec<BlockStateId>, E> {
+    let registry = bindings.registry();
+    let states = bindings
+        .tags
+        .get(tag)
+        .ok_or(FeatureExecutionError::InvalidState)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for &state in states.iter() {
+        let Some(name) = registry.state(state).map(|s| s.name.clone()) else {
+            continue;
+        };
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let default = registry
+            .default_state(&name)
+            .ok_or(FeatureExecutionError::InvalidState)?;
+        out.push(default);
+    }
+    Ok(out)
+}
+
+/// `CoralTreeFeature`, `CoralClawFeature` and `CoralMushroomFeature` with the
+/// 1.21.11 empty config: they pick a random `coral_blocks` block, then decorate
+/// with `corals`, `wall_corals` and sea pickles (`CoralFeature.placeCoralBlock`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CoralShape {
+    Tree,
+    Claw,
+    Mushroom,
+}
+
+#[derive(Clone, Debug)]
+pub struct Coral1211Feature {
+    shape: CoralShape,
+    coral_blocks: Vec<BlockStateId>,
+    corals: Vec<BlockStateId>,
+    wall_corals: Vec<BlockStateId>,
+    sea_pickle: BlockStateId,
+    water: BlockStateId,
+    tree: Arc<TreeBlocks>,
+}
+
+impl Coral1211Feature {
+    pub(crate) fn decode(
+        json: &str,
+        bindings: &FeatureBlockBindings<'_>,
+        kind: CoralShape,
+    ) -> Result<Self, DecodeError> {
+        let object: Object = serde_json::from_str(json)?;
+        // The 1.21.11 config is empty (NoneFeatureConfiguration); the 26.3 nested
+        // form is handled by `vegetation::CoralFeature`.
+        if object.contains_key("feature") {
+            return Err(DecodeError::Field("coral feature"));
+        }
+        let infallible =
+            MarineBlocks::from_registry::<std::convert::Infallible>(bindings.registry())
+                .map_err(|_| DecodeError::Field("coral blocks"))?;
+        let coral_blocks =
+            tag_default_states::<std::convert::Infallible>(bindings, "minecraft:coral_blocks")
+                .map_err(|_| DecodeError::Field("coral blocks tag"))?;
+        let corals = tag_default_states::<std::convert::Infallible>(bindings, "minecraft:corals")
+            .map_err(|_| DecodeError::Field("corals tag"))?;
+        let wall_corals =
+            tag_default_states::<std::convert::Infallible>(bindings, "minecraft:wall_corals")
+                .map_err(|_| DecodeError::Field("wall corals tag"))?;
+        Ok(Self {
+            shape: kind,
+            coral_blocks,
+            corals,
+            wall_corals,
+            sea_pickle: infallible.sea_pickle[0],
+            water: infallible.water,
+            tree: bindings.tree_blocks()?,
+        })
+    }
+
+    pub(crate) fn place<W: FeatureWorld + PlacementContext, R: RandomSource>(
+        &self,
+        world: &mut W,
+        random: &mut R,
+        origin: [i32; 3],
+    ) -> TreeResult<bool, W::Error> {
+        if self.coral_blocks.is_empty() {
+            return Ok(false);
+        }
+        let pick = random
+            .next_int_bound(self.coral_blocks.len() as i32)
+            .map_err(rng)? as usize;
+        let coral = self.coral_blocks[pick];
+        match self.shape {
+            CoralShape::Tree => self.tree_shape(world, random, origin, coral),
+            CoralShape::Claw => self.claw_shape(world, random, origin, coral),
+            CoralShape::Mushroom => self.mushroom_shape(world, random, origin, coral),
+        }
+    }
+
+    /// `CoralFeature.placeCoralBlock`: place `state` when the cell is water or
+    /// coral and the cell above is water, then decorate.
+    fn place_coral_block<W: FeatureWorld + PlacementContext, R: RandomSource>(
+        &self,
+        world: &mut W,
+        random: &mut R,
+        p: [i32; 3],
+        state: BlockStateId,
+    ) -> TreeResult<bool, W::Error> {
+        let here = read(world, p)?;
+        let above = read(world, [p[0], p[1] + 1, p[2]])?;
+        if !(self.is_water(here) || self.is_corals(here)) || !self.is_water(above) {
+            return Ok(false);
+        }
+        write(world, p, state, 3)?;
+        if random.next_float() < 0.25 {
+            if !self.corals.is_empty() {
+                let pick = random
+                    .next_int_bound(self.corals.len() as i32)
+                    .map_err(rng)? as usize;
+                write(world, [p[0], p[1] + 1, p[2]], self.corals[pick], 2)?;
+            }
+        } else if random.next_float() < 0.05 {
+            write(world, [p[0], p[1] + 1, p[2]], self.sea_pickle, 2)?;
+        }
+        for dir in tb::HORIZONTAL {
+            if random.next_float() < 0.2 {
+                let at = tb::relative(p, dir, 1);
+                if self.is_water(read(world, at)?) && !self.wall_corals.is_empty() {
+                    let pick = random
+                        .next_int_bound(self.wall_corals.len() as i32)
+                        .map_err(rng)? as usize;
+                    let base = self.wall_corals[pick];
+                    let state = self
+                        .tree
+                        .with(base, "facing", tb::direction_name(dir))
+                        .unwrap_or(base);
+                    write(world, at, state, 2)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn is_water(&self, state: BlockStateId) -> bool {
+        state == self.water
+    }
+
+    fn is_corals(&self, state: BlockStateId) -> bool {
+        self.corals.contains(&state)
+    }
+
+    fn tree_shape<W: FeatureWorld + PlacementContext, R: RandomSource>(
+        &self,
+        world: &mut W,
+        random: &mut R,
+        origin: [i32; 3],
+        coral: BlockStateId,
+    ) -> TreeResult<bool, W::Error> {
+        let mut p = origin;
+        let trunk = random.next_int_bound(3).map_err(rng)? + 1;
+        for _ in 0..trunk {
+            if !self.place_coral_block(world, random, p, coral)? {
+                return Ok(true);
+            }
+            p = tb::offset(p, 0, 1, 0);
+        }
+        let top = p;
+        let branches = random.next_int_bound(3).map_err(rng)? + 2;
+        let mut directions = tb::HORIZONTAL;
+        tb::shuffle(&mut directions, random).map_err(rng)?;
+        for &direction in directions.iter().take(branches as usize) {
+            let mut q = tb::relative(top, direction, 1);
+            let height = random.next_int_bound(5).map_err(rng)? + 2;
+            let mut segment = 0;
+            let mut j = 0;
+            while j < height && self.place_coral_block(world, random, q, coral)? {
+                segment += 1;
+                q = tb::offset(q, 0, 1, 0);
+                if j == 0 || (segment >= 2 && random.next_float() < 0.25) {
+                    q = tb::relative(q, direction, 1);
+                    segment = 0;
+                }
+                j += 1;
+            }
+        }
+        Ok(true)
+    }
+
+    fn claw_shape<W: FeatureWorld + PlacementContext, R: RandomSource>(
+        &self,
+        world: &mut W,
+        random: &mut R,
+        origin: [i32; 3],
+        coral: BlockStateId,
+    ) -> TreeResult<bool, W::Error> {
+        if !self.place_coral_block(world, random, origin, coral)? {
+            return Ok(false);
+        }
+        let claw = tb::HORIZONTAL[random.next_int_bound(4).map_err(rng)? as usize];
+        let branches = random.next_int_bound(2).map_err(rng)? + 2;
+        let mut possible = [
+            claw,
+            tb::clockwise(claw),
+            super::vegetation::counter_clockwise(claw),
+        ];
+        tb::shuffle(&mut possible, random).map_err(rng)?;
+        for &branch in possible.iter().take(branches as usize) {
+            let mut q = origin;
+            let sideways = random.next_int_bound(2).map_err(rng)? + 1;
+            q = tb::relative(q, branch, 1);
+            let (segment, inway) = if branch == claw {
+                (claw, random.next_int_bound(3).map_err(rng)? + 2)
+            } else {
+                q = tb::offset(q, 0, 1, 0);
+                let options = [branch, Direction::Up];
+                let segment = options[random.next_int_bound(2).map_err(rng)? as usize];
+                (segment, random.next_int_bound(3).map_err(rng)? + 3)
+            };
+            let mut i = 0;
+            while i < sideways && self.place_coral_block(world, random, q, coral)? {
+                q = tb::relative(q, segment, 1);
+                i += 1;
+            }
+            q = tb::relative(q, segment.opposite(), 1);
+            q = tb::offset(q, 0, 1, 0);
+            for _ in 0..inway {
+                q = tb::relative(q, claw, 1);
+                if !self.place_coral_block(world, random, q, coral)? {
+                    break;
+                }
+                if random.next_float() < 0.25 {
+                    q = tb::offset(q, 0, 1, 0);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn mushroom_shape<W: FeatureWorld + PlacementContext, R: RandomSource>(
+        &self,
+        world: &mut W,
+        random: &mut R,
+        origin: [i32; 3],
+        coral: BlockStateId,
+    ) -> TreeResult<bool, W::Error> {
+        let dx = random.next_int_bound(3).map_err(rng)? + 3;
+        let dy = random.next_int_bound(3).map_err(rng)? + 3;
+        let dz = random.next_int_bound(3).map_err(rng)? + 3;
+        let down = random.next_int_bound(3).map_err(rng)? + 1;
+        for i in 0..=dy {
+            for j in 0..=dx {
+                for k in 0..=dz {
+                    let p = [origin[0] + j, origin[1] + i - down, origin[2] + k];
+                    if ((j != 0 && j != dx) || (i != 0 && i != dy))
+                        && ((k != 0 && k != dz) || (i != 0 && i != dy))
+                        && ((j != 0 && j != dx) || (k != 0 && k != dz))
+                        && (j == 0 || j == dx || i == 0 || i == dy || k == 0 || k == dz)
+                        && random.next_float() >= 0.1
+                    {
+                        let _ = self.place_coral_block(world, random, p, coral)?;
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// `CoralFeature.placeCoralBlock` `is(CORALS)` covers coral plants and fans
+/// through the tag sets above.
 #[cfg(test)]
 mod tests {
     use super::*;
