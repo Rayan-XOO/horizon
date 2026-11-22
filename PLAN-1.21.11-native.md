@@ -4817,6 +4817,12 @@ esources loaded in 2.2s; 29671
 - **Регрессия 26.3 свежим бинаром:** отдельный scratch `qa-run21-26`, ванильный сервер 26.3 на Java 25, `25568`/RCON `25578`, Horizon без `HORIZON_GAME_VERSION` вошёл как `QAWin263`: `screen:playing`, 894 тика, `on_ground:true`, `y=135.0`, `health=20`, `server.decode_errors:0`, сервер подтвердил логин; кадр `.local/qa-run21-26-world.png`. Повторных `standing on air`/falls в логе нет. Этап 6 после слияний зелёный.
 - **Процессы закрыты:** свои оболочки и дети `taskkill /T /F`: 1.21.11 — 27780/28164, 27272/28480, server 28172; 26.3 — 23300, server 23908. `25568` больше не слушается. Чужие java/horizon-client/Cargo, порты `25566/25567/25569` и main-дерево не трогались. Этап 9 остаётся открытым: найденный лестничный баг и неполная визуальная/физическая матрица требуют продолжения.
 
+## Прогон qa 22 (Linux: полный workspace и починка Python-проверок)
+
+- **Слияния:** `master`, `lane-net`, `lane-codex` уже предки `lane-qa` (все на `6e7254c`), сливать нечего; рабочее дерево чистое. Прочитаны план и `git log`. Перенос на Linux: Windows-ограничения нет, гоняю полный `cargo test --workspace`.
+- **Python-набор (1009 тестов) дал 2 failures, обе починены кодом/тестом:** (1) `test_parity_runner.test_a_real_path_that_holds_the_shim_skips_it` — прошлый прогон заменил симлинк шима на launcher-скрипт, и `parity_shim.real()` перестал узнавать шим по resolved-пути. Вернул симлинк как в `tools/parity.py`, а тест ставит бит +x на модуль (git держит 100755, но `core.filemode=false` оставляет на диске 644) и снимает его в cleanup. (2) `test_game_home.test_nobody_sets_the_audio_switch_by_hand` — `tools/check_native_menus.py` вручную писал `HORIZON_NO_AUDIO`; `lab.game_env` уже ставит его, лишнюю строку удалил.
+- Полный `cargo test --workspace` запущен в фоне (`.local/qa-run22-workspace.log`), итог и разбор падений — следующим коммитом.
+
 ## Прогресс lane-codex — продолжение координационного прогона 8
 
 - Получены слияния до `03478b7`, включая QA `36372e2`: тест LAN теперь сравнивает правильный tuple из двух Option, а тест коэффициентов движения запускает отдельный процесс с профилем 1.21.11 вместо запрещённого unsafe set_var. Производственный native reader `c4e1084` уже есть и в master; его дерево во время чужого прогона принудительно не менялось.

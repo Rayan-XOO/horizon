@@ -130,7 +130,6 @@ def main():
             folders[key] = str(folder)
         env = game_env(**folders, HORIZON_WORKER_THREADS="2", HORIZON_SAVE_THREADS="1")
         env["HORIZON_GAME_VERSION"] = "1.21.11"
-        env["HORIZON_NO_AUDIO"] = "1"
         (game / "options.txt").write_text(
             "renderDistance:2\nsimulationDistance:2\nenableVsync:false\nmaxFps:120\n"
             "tutorialStep:none\nparticles:0\npauseOnLostFocus:false\n", encoding="utf-8")
