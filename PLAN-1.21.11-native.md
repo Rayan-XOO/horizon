@@ -5160,3 +5160,14 @@ esources loaded in 2.2s; 29671
   `a_served_move_carries_the_deltas_after_the_id` (проверяет пиновым ридером); `horizon-protocol --lib` 518/518.
 - Окно 1.21.11 на 25566 (синглплеер, seed 7): ресурсы 29671, кадр 1280x720 без magenta (0 px missingno,
   5536 цветов), крафт-ошибок packet 51 больше нет. Свои PID закрыты, 25566 свободен.
+
+## Прогон main 45 (22.11.2026, 8.2 — nether: glowstone_blob)
+- Нашёл незакрытую дыру 8.2 вне overworld: в nether `chunkgen_bench --dimension the_nether` давал 32 unsupported
+  root (было не записано никем). Реализовал `BasicFeature::GlowstoneBlob` (`GlowstoneFeature.place` по исходнику
+  1.21.11: потолок netherrack/basalt/blackstone, 1500 попыток x-затем-y-затем-z, glowstone только к ровно одной
+  соседней светящейся). `FeatureBlocks` теперь несёт glowstone/netherrack/basalt/blackstone и `airs` (air/cave_air/void_air).
+- Проверка: `worldgen::feature::tests` 3/3 (потолок+распространение, отказы, порядок RNG x→y→z);
+  `horizon-world --lib` 527/527. Nether bench seeds 0/7/42/12345: glowstone больше не пропускается,
+  `unsupported 0` (кроме 8 прочих nether-типов). Overworld чист (`unsupported 0`).
+- Остаток nether для codex (зона генерации, разные типы): basalt_pillar, weeping/twisting_vines,
+  nether_forest_vegetation (sprouts+crimson/warped), basalt_columns (small/large) — каждый нужен canSurvive/state_provider.
