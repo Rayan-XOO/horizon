@@ -448,7 +448,17 @@ class OracleReuseTests(unittest.TestCase):
                         "runs.write_text(str(int(runs.read_text() or 0) + 1) if runs.exists() else '1')\n"
                         "pathlib.Path(sys.argv[2]).write_text(pathlib.Path(sys.argv[1]).read_text())\nprint('done')\n")
         fake.chmod(0o755)
-        (self.shim / "java").symlink_to(Path(parity.__file__).with_name("parity_shim.py"))
+        # A launcher, not a symlink: the shim's mode is 100644 in git, so a link is not executable here.
+        # It keeps this launcher as argv[0] (so the shim still sees the name `java`) while __file__ stays
+        # the real tools/parity_shim.py, which is how the shim recognises itself on PATH.
+        shim = self.shim / "java"
+        target = Path(parity.__file__).with_name("parity_shim.py")
+        shim.write_text(f"#!{sys.executable}\nimport sys\n"
+                        f"sys.argv[0] = {str(shim)!r}\n"
+                        f"with open({str(target)!r}, 'rb') as stream:\n"
+                        f"    exec(compile(stream.read(), {str(target)!r}, 'exec'), "
+                        f"{{'__name__': '__main__', '__file__': {str(target)!r}}})\n")
+        shim.chmod(0o755)
         self.input, self.output = root / "work" / "in.txt", root / "work" / "out.txt"
         self.input.parent.mkdir()
         self.input.write_text("a")
