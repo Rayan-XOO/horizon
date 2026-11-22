@@ -5089,16 +5089,15 @@ esources loaded in 2.2s; 29671
 - 9.4 шалкер: тест `menu::tests::a_shulker_box_cannot_nest_inside_a_shulker_box` — ни один шалкер (все краски) не кладётся в шалкер, прочие предметы кладутся (vanilla `ShulkerBoxSlot.mayPlace`), через `fits_inside_container_items` и `Menu::may_place` (1/1, `horizon-client-lib`).
 - Полный `cargo test --workspace --offline -j 2` на Linux: 251 цель, 0 failed, **10437 passed**, все doctests (`all doctests ran`), лог `.local/qa-r33-workspace.log`. Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — **Ran 1009, OK (skipped=8)**, лог `.local/qa-r33-python.log`.
 
+## Прогон main 39 (22.11.2026, инструмент worldgen под профиль)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; только локальные коммиты, автор Rayan-XOO.
+- 7.2/7.3/9.3 в коде закрыты и проверены ранее; новый дефект — `chunkgen_bench` был жёстко привязан к `DATA_VERSION` 26.3, поэтому не открывал ресурсы 1.21.11 (`block registry DataVersion mismatch`). Теперь берёт `GameProfile::selected().data_version()` (4671), как загрузчик игры.
+- Проверка: на ресурсах 1.21.11 `unsupported 0, failed 0` на seeds 0/12345/-1/42/7 (8.2-провайдер чист). Тест `registry::tests::a_registry_tag_is_accepted_only_for_the_playing_profile` зелёный в обоих профилях; `registry::` 8/8.
 ## Прогресс lane-qa — прогон 33 (22.11.2026, двойной хит-звук у LAN-хоста)
 - Слияния `master`/`lane-net`/`lane-codex` — `Already up to date`; дерево было чистым.
 - Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, 1 red: `test_remote_mining` (`.local/qa-r34-python.log`).
 - Красный: net-коммит 985eedb добавил в `remote_mining` `crate::game::block_breaking::hit_sound_tick`, а Python-фикстура компилирует метод отдельно и `crate::game` не видит. Починено в `tests/test_remote_mining.py` (свой `hit_sound_tick`, срез пути).
 - Продуктовый дефект рядом: `remote_mining` играл предсказанный хит через `audio.play` — звук попадал в LAN-капчер, гость слышал его вдобавок к серверному 2020. `Audio::play_local` (как `ClientLevel.playLocalSound`) теперь используется там; тест `audio::tests::a_local_prediction_is_not_captured_for_guests` 1/1, фикстура 1/1.
-## Прогон main 39 (22.11.2026, инструмент worldgen под профиль)
-- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; только локальные коммиты, автор Rayan-XOO.
-- 7.2/7.3/9.3 в коде закрыты и проверены ранее; новый дефект — `chunkgen_bench` был жёстко привязан к `DATA_VERSION` 26.3, поэтому не открывал ресурсы 1.21.11 (`block registry DataVersion mismatch`). Теперь берёт `GameProfile::selected().data_version()` (4671), как загрузчик игры.
-- Проверка: на ресурсах 1.21.11 `unsupported 0, failed 0` на seeds 0/12345/-1/42/7 (8.2-провайдер чист). Тест `registry::tests::a_registry_tag_is_accepted_only_for_the_playing_profile` зелёный в обоих профилях; `registry::` 8/8.
-
 ## Прогресс lane-qa — прогон 35 (22.11.2026, тесты 9.4 и полный workspace)
 - Слияния `master` (конфликт только в этом плане — сохранены оба раздела), `lane-net`, `lane-codex` — уже предки.
 - Полный `cargo test --workspace --offline -j 2`: 251 цель, 0 failed, 10443 passed, все doctests (`.local/qa-r35-workspace.log`). Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, `OK (skipped=8)` (`.local/qa-r35-python.log`).
