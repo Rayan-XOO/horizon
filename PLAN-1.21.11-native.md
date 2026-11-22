@@ -1137,6 +1137,27 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 61 (этап 9 п.9.4, координационный run 19: свежая проверка дефекта «кафедра показывает 0 страниц» на текущем дереве, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `6651696`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: правка `d2fdf6f` (pinned-id компонентов 774) уже в дереве;
+  использован готовый `target/fast/horizon-client` (собран 22.11 05:02), тяжёлых сборок не поднимал, чужие
+  java/horizon-client не трогал (Systems java 1.19.2 не затронут).
+  Свежая фикстура `.local/net-r57.py`, scratch `.local/net-r57-4nx41r3v`, лог `.local/net-r61-lectern-fixture.log`,
+  PID-файл `.local/net-r61-lectern-fixture.pid`: ванильный сервер 1.21.11 и нативный клиент с отдельными
+  home/launcher/XDG/game-dir. Серверный `data get block 2 119 2 Book` показал `minecraft:written_book` со страницами
+  `One`/`Two` (`resolved:1b`); после `interact 2 119 2 north` клиент открыл `screen:"book"` с кнопками Done/Take Book,
+  `book` вернул `pages:2, page:0`; `book next` → `page:1`, повторный `next` остался на 1, `book back` → `page:0`,
+  `book done` закрыл экран (`screen:"playing"`). В `status`: `joined:true`, `decode_errors:0`, адрес
+  `127.0.0.1:25567`, звук `minecraft:item.book.page_turn` (2 события), End of stream нет. Кадры
+  `lectern-open.png` (79563 B) и `lectern-next.png` (78996 B), `result.json` — `pass:true`. Дефект нулевых страниц
+  не воспроизводится. Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен.
+  Проверки (логи `.local/net-r61-*.log`): `cargo test -p horizon-client --lib
+  a_native_774_book_slot_keeps_its_pages_after_component_renumbering --offline -j 1` и
+  `cargo test -p horizon-client --lib component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1`
+  — по 1 passed, 0 failed; `python3 tools/check_public_tree.py` — зелёный. Визуальный осмотр кадров в этом прогоне
+  недоступен (модель без image input), состояние экрана подтверждено структурированным `screen`/`book` из ctl.
+  «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 60 (этап 9 п.9.4, координационный run 19: повторная проверка дефекта «кафедра показывает 0 страниц» на текущем слитом дереве, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `c64aa8b`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: правка `d2fdf6f` (pinned-id компонентов 774) уже в дереве;
