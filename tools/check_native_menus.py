@@ -242,6 +242,11 @@ def main():
                 control(f"command give @s {probe} 1", timeout=10)
                 time.sleep(0.5)
                 ensure_playing(control)
+                # Park the cursor in the top-left corner before the screen opens:
+                # the previous case can leave it over an offer rectangle (the
+                # enchanting table reads a press there as an enchant click), so a
+                # fresh screen would take a stray click it never asked for.
+                control("click-at 1 1", timeout=10)
                 last_error = None
                 for face in ("north", "up", "south", "east", "west", "down"):
                     try:
@@ -280,6 +285,65 @@ def main():
             result["cases"][label] = entry
             print(json.dumps({label: entry.get("pass")}), flush=True)
             close_screen(control, label, result)
+
+        # The enchanting table's offers are buttons, not slots: clicking one
+        # sends a ContainerButtonClick the vanilla server runs as
+        # EnchantmentMenu.clickMenuButton. A sword in the input must come back
+        # enchanted from the server, so the offer path is exercised, not only
+        # the input's shift-click above.
+        entry = {}
+        try:
+            for offset in (1, 2, 3):
+                control(f"command setblock {x} {y} {z + offset} minecraft:air", timeout=10)
+                control(f"command setblock {x} {y + 1} {z + offset} minecraft:air", timeout=10)
+            control(f"command setblock {x} {y} {z + 2} minecraft:enchanting_table", timeout=10)
+            time.sleep(1.5)
+            control("command clear", timeout=10)
+            control("command give @s minecraft:diamond_sword[minecraft:damage=0] 1", timeout=10)
+            control("command give @s minecraft:lapis_lazuli 8", timeout=10)
+            control("command xp set @s 30 points", timeout=10)
+            time.sleep(0.6)
+            ensure_playing(control)
+            control("click-at 1 1", timeout=10)
+            for face in ("north", "up", "south", "east", "west", "down"):
+                try:
+                    control(f"interact {x} {y} {z + 2} {face}", timeout=10)
+                    break
+                except RuntimeError as error:
+                    if "no face of block" not in str(error):
+                        raise
+            time.sleep(1.2)
+            entry["opened"] = control("screen", timeout=8).get("screen")
+            # Sword then lapis into the two inputs (hotbar 0, then 1).
+            for hotbar in (0, 1):
+                try:
+                    control(f"click-slot {hotbar} shift", timeout=10)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+                time.sleep(0.7)
+            before = control("menu", timeout=8)
+            info = before.get("info") or {}
+            entry["costs"] = info.get("costs")
+            # Offer 0 is the 108x19 rectangle at GUI-local (60,14); the screen
+            # is 176x166 and centered in the 960x540 window (GUI scale 2, so
+            # 480x270 GUI pixels), which puts its click at (266,75).
+            control("click-at 266 75", timeout=10)
+            time.sleep(1.2)
+            after = control("menu", timeout=8)
+            enchanted = any(
+                (s.get("stack") or {}).get("enchantments")
+                for s in after.get("slots") or [] if isinstance(s.get("slot"), int)
+                and 600 <= s["slot"] < 650)
+            entry["enchanted"] = enchanted
+            entry["pass"] = entry["opened"] == "station" and enchanted
+            if not entry["pass"]:
+                control(f"screenshot {run / 'enchanting_offer.png'}", timeout=12)
+        except Exception as error:
+            entry["error"] = str(error)
+            entry["pass"] = False
+        result["cases"]["enchanting_offer"] = entry
+        print(json.dumps({"enchanting_offer": entry.get("pass")}), flush=True)
+        close_screen(control, "enchanting_offer", result)
 
         # The grindstone's result is the client's own (`GrindstoneMenu.createResult`):
         # two damaged swords of one type must show a repaired sword in the
