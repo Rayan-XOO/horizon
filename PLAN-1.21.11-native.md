@@ -1137,6 +1137,27 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 66 (этап 9 п.9.4: редактирование и подпись книги в нативном 774-окне, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `0bf993a`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`
+  от 07:20 с правкой `6585e7d`, тяжёлых сборок не поднимал, чужие java/horizon-client/Cargo не трогал.
+  Новая локальная фикстура `.local/net-r66.py` (импорт `.local/net-r57.py`), scratch `.local/net-r57-7pcfwov4`,
+  логи `.local/net-r66-fixture{,2}.log`: ванильный сервер 1.21.11 и нативный клиент с отдельными
+  home/launcher/XDG/game-dir на `127.0.0.1:25567`. В выживании через `give` выданы две книги, первая
+  открыта `use-item` → `book` вернул `pages:1, lectern:null`; `type Hello 774` и `book done` закрыли экран,
+  а серверный `data get entity @s Inventory[0]` показал `minecraft:writable_book_content` с текстом
+  `Hello 774`. Вторая книга: `type Second page`, `book sign` (режим подписи сохранил одну страницу),
+  `type Diary`, повторный `book sign`; серверный `Inventory[1]` содержит `minecraft:written_book` с
+  `written_book_content`, заголовком `Diary`, страницей `Second page` и `resolved:1b`. Клиентские слоты
+  совпадают с серверными, `joined:true`, `decode_errors:0`, `End of stream` нет, кадр
+  `book-edit-signed.png` (140626 B), `result.json` — `pass:true`. Промежуточный отказ `book: no book
+  is open` после кнопок Done/Sign — ожидание фикстуры: кнопки закрывают экран, как в ванили.
+  Проверки: `cargo test -p horizon-client --lib game::remote::tests --offline -j 1` — 38 passed, 9 ignored;
+  `game::books::pause_tests` — 2 passed (логи `.local/net-r66-tests.log` и вывод прогона);
+  `python3 tools/check_public_tree.py` — зелёный.
+  Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен. «ВСЁ ГОТОВО» не пишу: 8.2 за codex,
+  9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 65 (этап 9 п.9.4, координационный run 19: книжный компонент в client-originated creative-слоте, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `393fc66`, конфликтов нет.
   Найден смежный дефект: нативный 774-клиент перенумеровывает component ID в pinned, а host читал слот через
