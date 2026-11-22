@@ -61,12 +61,27 @@ impl Game<'_> {
         }) {
             return;
         }
+        // The loom recomputes its selectable patterns on every input change
+        // (`LoomMenu.slotsChanged`): keep what the menu session derived so a
+        // push from the server fills the pattern buttons, not just a local click.
+        let mut loom = None;
+        let loom_open = self.station.as_ref().is_some_and(|s| s.kind == Kind::Loom);
         self.menu_session(|menu, env, to_menu| {
             let i = to_menu(internal)?;
             let stack = menu.slot(i).cloned();
             menu.set_slot(env, i, stack);
+            if loom_open {
+                loom = Some((menu.data[0], menu.loom_patterns.clone()));
+            }
             Some(true)
         });
+        if let Some((selected, patterns)) = loom {
+            if let Some(s) = self.station.as_mut() {
+                s.loom.selected = usize::try_from(selected).ok();
+                s.loom.patterns = patterns;
+            }
+            self.loom_screen_changed();
+        }
         if internal == super::stations::INPUT
             && self
                 .station
