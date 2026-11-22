@@ -1137,6 +1137,32 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 65 (этап 9 п.9.4, координационный run 19: книжный компонент в client-originated creative-слоте, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `393fc66`, конфликтов нет.
+  Найден смежный дефект: нативный 774-клиент перенумеровывает component ID в pinned, а host читал слот через
+  `self.sync.builtin`, где id `57` — `minecraft:bucket_entity_data`; поэтому `written_book_content` из
+  `SetCreativeModeSlot` терялся. Добавлен красный тест `a_native_client_book_keeps_its_pages_when_the_host_reads_it`.
+  Общий `component_name_registry` перенесён из `game/remote.rs` в `item_sync.rs`, а `Hub::stack_from_network`
+  берёт registry по `self.lan.shared.profile()`. Коммит `6585e7d Read native client books with the server's pinned component ids`.
+  Инкрементальная сборка `cargo build --profile fast -p horizon-client --offline -j 2` (лог `.local/net-r65-build.log`,
+  PID 412346) — `Finished 'fast' profile [optimized] target(s) in 3m 23s`; новый `target/fast/horizon-client` от 07:20:02.
+  Фикстура `.local/net-r65.py` (импорт `.local/net-r57.py`), scratch `.local/net-r57-59m8jzly`, логи
+  `.local/net-r65-fixture{,2,3}.log`: ванильный сервер 1.21.11 и нативный клиент с отдельными home/launcher/XDG/game-dir
+  на `127.0.0.1:25567`. `book_open` → `pages:2`; `book take` → книга в слоте 0 со страницами `One`/`Two`; после
+  `enchant minecraft:unbreaking 1` серверный `data get entity @s Inventory[0]` показал одновременно
+  `minecraft:written_book_content` (`One`/`Two`) и `minecraft:enchantments` (`minecraft:unbreaking: 1`),
+  без `bucket_entity_data`; `decode_errors:0`, `joined:true`, `pass:true`, кадр `creative-book.png` (141302 B).
+  Промежуточный отказ `book: no book is open` после `use-item` оказался ожиданием фикстуры, не дефектом продукта:
+  серверные данные книжного слота зафиксированы в `result.json` всех трёх прогонов.
+  Проверки: новый тест и `a_native_774_book_slot_keeps_its_pages_after_component_renumbering` — по 1 passed;
+  `component_names_use_the_pinned_ids_a_native_client_decodes` — 1 passed; `lan::hub` — 42 passed, 1 ignored;
+  `horizon-protocol v1_21_11` — 45 passed; `cargo check -p horizon-client --lib --offline -j 1` — зелёный
+  (3 старых warnings в `game/touch.rs`); `cargo clippy -p horizon-client-lib --lib --offline -j 1` — exit 0
+  (одно старое `collapsible_if` в `save/storage.rs:67`); `rustfmt --check` затронутых файлов и
+  `python3 tools/check_public_tree.py` — зелёные. Полный `cargo fmt --check` имеет посторонние diffs.
+  Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен. «ВСЁ ГОТОВО» не пишу: 8.2 за codex,
+  9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 64 (этап 9 п.9.4: кнопка `Take Book` на кафедре 1.21.11, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `24677d6`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: правка component-id `d2fdf6f` уже в дереве;
