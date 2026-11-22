@@ -10,5 +10,12 @@ pub(crate) fn instance() -> wgpu::Instance {
     if cfg!(windows) {
         descriptor.backends = wgpu::Backends::PRIMARY;
     }
+    // Debug builds default to `InstanceFlags::DEBUG`, which turns on `VK_EXT_debug_utils`. Its
+    // `vkSetDebugUtilsObjectNameEXT` is not re-entrant across the test threads' many devices: on
+    // Mesa's loader two tests naming a command buffer at once jump through a null dispatch pointer
+    // and the test binary segfaults. Keep validation, which checks behavior, and drop the naming.
+    let mut flags = wgpu::InstanceFlags::from_build_config();
+    flags.remove(wgpu::InstanceFlags::DEBUG);
+    descriptor.flags = flags;
     wgpu::Instance::new(descriptor.with_env())
 }
