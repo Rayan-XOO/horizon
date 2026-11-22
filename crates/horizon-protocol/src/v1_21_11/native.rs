@@ -2415,3 +2415,39 @@ mod tests {
         assert_eq!((n.reading(), n.writing()), (State::Login, State::Login));
     }
 }
+
+#[cfg(test)]
+mod interact_tests {
+    use super::*;
+
+    // The client's pinned INTERACT carries a low-precision location; 1.21.11 has
+    // no such packet. A right-click on a mob becomes 1.21.11's INTERACT_AT (the
+    // point as floats, then the hand) followed by INTERACT (the hand), both
+    // ending with the sneaking boolean, as ServerboundInteractPacket read them.
+    #[test]
+    fn a_pinned_interact_becomes_a_1_21_11_interact_at_and_interact() {
+        let mut w = Writer::new();
+        w.varint(12); // entity
+        w.varint(1); // hand: off hand
+        crate::buf::LpVec3::write(&[0.5, 1.0, -0.25], &mut w);
+        w.bool(true); // sneaking
+        let ((first_id, first), then) = interact(&w.data).unwrap();
+
+        assert_eq!(first_id, nids::play::serverbound::INTERACT);
+        let mut r = Reader::new(&first);
+        assert_eq!(r.varint().unwrap(), 12); // entity
+        assert_eq!(r.varint().unwrap(), 2); // INTERACT_AT action
+        r.f32().unwrap(); // the hit point, as floats
+        r.f32().unwrap();
+        r.f32().unwrap();
+        assert_eq!(r.varint().unwrap(), 1); // hand, as an enum
+        assert!(r.bool().unwrap()); // sneaking
+        assert_eq!(r.remaining(), 0);
+
+        // The follow-up plain INTERACT, framed with its id as `send` does.
+        assert_eq!(
+            then,
+            vec![nids::play::serverbound::INTERACT as u8, 12, 0, 1, 1]
+        );
+    }
+}
