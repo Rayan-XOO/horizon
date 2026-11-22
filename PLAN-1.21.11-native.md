@@ -1145,6 +1145,15 @@ esources loaded in 2.2s; 29671
   задет). Тесты `environment_attributes/…timeline::tests` 4/4, check зелёный,
   окно 1.21.11: 65 биомов, ни `no clock`, ни `attributes are not an object`.
 
+- 8.2 (main 22.11): 1.21.11 `dripstone_cluster` и `large_dripstone` больше не пропускаются
+  (было «basic feature type» и «replaceable_blocks»). В 1.21.11 у их конфигов нет
+  `replaceable_blocks`, базовых блоков и полей `speleothem_*`; заменяемый набор берётся из
+  тега `dripstone_replaceable_blocks` (как `DripstoneUtils.placeDripstoneBlockIfPossible`),
+  имена полей принимаются в обеих редакциях, `column_radius` по ванили 1..60. Тесты
+  `dripstone_replaceable_tests` 2/2; окно 1.21.11: 13 пропусков вместо 15. Осталось
+  `seagrass`/`kelp`/`sea_pickle`/`desert_well`/`warm_ocean_vegetation` — передаю codex (его зона
+  генерации): все пять требуют height/`canSurvive` и набора базовых feature-типов.
+
 ## Прогресс net
 
 - Прогон 84 (этап 9 п.9.4: мобы в нативном 1.21.11). Корневая причина: `.local/horizon-client/1.21.11/entity-types.json` не было, `MobTypes::load_with_models` на пустом файле пропускал все типы, поэтому сервер трекал мобов, а клиент держал `mobs:0` — не работали лошади/лама/торговля. Добавлен `tools/export_1211_entity_types.py` (по образцу `export_1211_entity_models.py`, тот же remapped `client.jar`), на выходе 157 типов с размерами/категориями/атрибутами. После генерации `entities` в окне показывает осла/кур/кроликов.

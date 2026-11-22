@@ -638,13 +638,15 @@ impl FeatureDefinition {
                 remaining,
             )
             .map(|f| Self::Geode(Box::new(f))),
-            "minecraft:speleothem_cluster" => super::dripstone::SpeleothemClusterFeature::decode(
-                json,
-                blocks.ok_or(DecodeError::Field("speleothem cluster bindings"))?,
-                depth,
-                remaining,
-            )
-            .map(|f| Self::SpeleothemCluster(Box::new(f))),
+            "minecraft:speleothem_cluster" | "minecraft:dripstone_cluster" => {
+                super::dripstone::SpeleothemClusterFeature::decode(
+                    json,
+                    blocks.ok_or(DecodeError::Field("speleothem cluster bindings"))?,
+                    depth,
+                    remaining,
+                )
+                .map(|f| Self::SpeleothemCluster(Box::new(f)))
+            }
             "minecraft:large_dripstone" => super::dripstone::LargeDripstoneFeature::decode(
                 json,
                 blocks.ok_or(DecodeError::Field("large dripstone bindings"))?,
