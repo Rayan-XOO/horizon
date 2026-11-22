@@ -764,7 +764,13 @@ impl std::fmt::Debug for AttributeMap {
 
 impl AttributeMap {
     /// `EnvironmentAttributeMap.CODEC`: a JSON object from attribute id to entry.
+    ///
+    /// The field is optional in biome and dimension-type JSON (`optionalFieldOf("attributes",
+    /// EMPTY)`), so a missing or `null` value is the empty map rather than an error.
     pub fn parse(json: &Json) -> Result<Self, String> {
+        if json.is_null() {
+            return Ok(Self::default());
+        }
         let map = json.as_object().ok_or("attributes are not an object")?;
         map.iter()
             .map(|(id, entry)| {
@@ -875,5 +881,24 @@ impl Attribute {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A biome or dimension type without an `attributes` field (the End biomes) decodes to the
+    /// empty map, as vanilla's `optionalFieldOf("attributes", EMPTY)` does, not an error.
+    #[test]
+    fn an_absent_attributes_field_is_the_empty_map() {
+        let map = AttributeMap::parse(&Json::Null).unwrap();
+        assert_eq!(format!("{map:?}"), "[]");
+    }
+
+    /// A field that is present but not an object is still a decode error.
+    #[test]
+    fn a_non_object_attributes_field_is_an_error() {
+        assert!(AttributeMap::parse(&serde_json::json!([])).is_err());
     }
 }
