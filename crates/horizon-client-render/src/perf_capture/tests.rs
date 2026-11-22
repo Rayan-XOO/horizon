@@ -391,9 +391,33 @@ fn ticks_with_one_slow() {
     }
 }
 
+/// Under load the sampler's stack copy occasionally fails to unwind a sample
+/// past libc, leaving a slow-weighted row with no Rust frame. The slow
+/// attribution is still right (the sample landed in the slow tick), but the
+/// frame names cannot be checked. Profile again until the slow tick resolved
+/// to a Rust frame so the name checks stay strict; a capture that never
+/// resolves would otherwise mask a real stack-attribution bug.
+fn slow_resolved(c: &Converted) -> bool {
+    let w = c.samples.weights.as_ref().unwrap();
+    (0..w.node.len()).any(|i| {
+        w.slow[i]
+            && c.path(w.node[i])
+                .into_iter()
+                .map(short)
+                .any(|name| name == "spin_slow" || name == "spin_fast")
+    })
+}
+
 #[test]
 fn only_the_slow_ticks_function_is_in_the_slow_weights() {
-    let c = convert(&profiled("perf-capture-slow", ticks_with_one_slow));
+    let mut c = convert(&profiled("perf-capture-slow", ticks_with_one_slow));
+    for _ in 0..4 {
+        if slow_resolved(&c) {
+            break;
+        }
+        c = convert(&profiled("perf-capture-slow", ticks_with_one_slow));
+    }
+    assert!(slow_resolved(&c), "the slow tick never resolved to a Rust frame");
     let w = c.samples.weights.as_ref().unwrap();
     let (mut slow, mut fast) = (0, 0);
     for i in 0..w.node.len() {

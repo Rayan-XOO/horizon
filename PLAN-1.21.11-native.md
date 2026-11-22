@@ -5123,6 +5123,12 @@ esources loaded in 2.2s; 29671
 - Реальный дефект из `.local/play-home-1211/logs/latest.log`: «attempt to subtract with overflow» в `streaming.rs:1346` — украшение (decoration), ещё бывшее в работе, доставляет `Done::Decorated` уже после `abort_generation` (выход/сброс мира обнуляет `decorating`), а `receive_decorated` делал `self.decorating -= 1`. Окно падало в `integrated server panicked`.
 - Починено: `receive_decorated` при `decorating == 0` (задача от прерванного прогона) отбрасывает результат, не трогая счётчик.
 - Тест `forced_chunks::a_decoration_finishing_after_abort_is_dropped`: гейт в `decorate`, abort в полёте, догрузка через `poll_save` — без фикса падает на 1346:9, с фиксом зелёный. 3/3 `forced_chunks`, 37/37 `horizon-client-render --lib streaming`. 7.3 missing-текстуры в свежих логах не воспроизводятся (фикс `try_insert` от 16.11).
+
+## Прогресс lane-qa — прогон 36 (22.11.2026, флейк сэмплера perf_capture на Linux)
+- Слияния `master` (конфликт только в этом плане — оба раздела сохранены), `lane-net` (`8f20018`), `lane-codex` — `Already up to date`.
+- Полный `cargo test --workspace --offline -j 6`: 1 флейк — `perf_capture::tests::only_the_slow_ticks_function_is_in_the_slow_weights` (`.local/qa-r36-workspace.log`). В изоляции 5/5 зелёный; падал под параллельной нагрузкой: stack-copy сэмплера иногда не разворачивает медленный сэмпл дальше libc, и строка помечена slow, но без Rust-кадра `spin_slow`.
+- Починено в `perf_capture/tests.rs`: `slow_resolved` + до 4 повторов профилирования, пока медленный тик не развернётся в Rust-кадр; проверка имён остаётся строгой. Под 14 CPU-спиннерами 4/4 зелёный (72–92 с).
+
 ## Прогон main 41 (22.11.2026, 7.3 — грань без текстуры в аудите моделей)
 - Слияния: `lane-net`/`lane-qa`/`lane-codex` — разрешены дубли одноимённых разделов плана, head `a668a91`, дерево чистое.
 - 7.3: `model_audit` считал только «нет модели / 0 квадов», но не ловил случай, когда модель печётся, а её спрайта нет в атласе — грань уходила в `minecraft:missingno` (в `bake.rs` фолбэк при пустом material). Добавлена проверка `faces[].quad.material.sprite == missingno || !sprites.layers.contains_key(sprite)`.
