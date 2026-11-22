@@ -1137,6 +1137,28 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 77 (этап 9 п.9.4, координационный run 19: свежая проверка дефекта кафедры и server-to-client данных слота на своём порту 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `babd56c`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: исправление `d2fdf6f`/`6585e7d` (pinned-id компонентов 774
+  для слота книги) уже в дереве и слито во все ветки, использован готовый `target/fast/horizon-client`; тяжёлых
+  сборок не поднимал, чужие java/horizon-client/cargo не трогал.
+  Фикстура `.local/net-r75.py` (по образцу codex `.local/check-extra-menus-run19.py`), scratch
+  `.local/net-r75-6_k223gd`, лог `.local/net-r77-fixture.log`: ванильный сервер 1.21.11 и нативный клиент с
+  отдельными home/launcher/XDG/game-dir на `127.0.0.1:25567`. Серверный `data get block 2 119 2 Book` вернул
+  `minecraft:written_book` со страницами `One`/`Two` и `resolved:1b`. После `interact 2 119 2 north` клиент
+  открыл `screen:"book"` с `lectern:[2,119,2]`, `book` вернул `pages:2, page:0`; `book next` → `page:1`,
+  `book back` → `page:0`, `book take` закрыл экран в `playing` и положил в слот 0 ту же книгу со страницами
+  `One`/`Two`; серверный `data get entity @s Inventory[0]` подтвердил тот же item. Кадры `lectern-page1.png`
+  и `lectern-page2.png` различаются на 275033 пикселя (`compare -metric AE`), то есть страницы реально рисуются.
+  В `status`: `joined:true`, `decode_errors:0`; в client.log нет End of stream, invalid packet, киков и ошибок
+  декодирования (только системное предупреждение Vulkan о GPU Headless). `result.json` — `pass:true`. Свои
+  процессы закрыты фикстурой по группам PID, порт `25567` свободен. Дефект нулевых страниц не воспроизводится.
+  Проверки (логи `.local/net-r77-*.log`): `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed,
+  0 failed, 1 ignored; `cargo test -p horizon-client --lib
+  a_native_774_book_slot_keeps_its_pages_after_component_renumbering --offline -j 1` — 1 passed;
+  `python3 tools/check_public_tree.py` — зелёный. Stale-заметку run 19 в coordination-файле оставил
+  координатору. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 76 (этап 9 п.9.4, координационный run 19: повтор дефекта кафедры в реальном 774-окне через check_native_window, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `2c762cf`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: дефект нулевых страниц закрыт `d2fdf6f`/`6585e7d`,
