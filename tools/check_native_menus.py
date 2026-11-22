@@ -24,19 +24,19 @@ CP_FILE = Path("/home/rayan/Рабочий стол/1.21.11/.local/vanilla-1.21.
 PLAYER = "NetMenus"
 
 CASES = [
-    ("beacon", "minecraft:beacon"),
-    ("anvil", "minecraft:anvil[facing=north]"),
-    ("enchanting", "minecraft:enchanting_table"),
-    ("loom", "minecraft:loom[facing=north]"),
-    ("stonecutter", "minecraft:stonecutter[facing=north]"),
-    ("grindstone", "minecraft:grindstone[face=floor,facing=north]"),
-    ("cartography", "minecraft:cartography_table"),
-    ("smithing", "minecraft:smithing_table"),
-    ("brewing", "minecraft:brewing_stand"),
-    ("hopper", "minecraft:hopper[facing=north]"),
-    ("dispenser", "minecraft:dispenser[facing=north]"),
-    ("dropper", "minecraft:dropper[facing=north]"),
-    ("shulker", "minecraft:shulker_box"),
+    ("beacon", "minecraft:beacon", "minecraft:iron_ingot"),
+    ("anvil", "minecraft:anvil[facing=north]", "minecraft:stone_sword"),
+    ("enchanting", "minecraft:enchanting_table", "minecraft:diamond_sword"),
+    ("loom", "minecraft:loom[facing=north]", "minecraft:white_banner"),
+    ("stonecutter", "minecraft:stonecutter[facing=north]", "minecraft:diamond"),
+    ("grindstone", "minecraft:grindstone[face=floor,facing=north]", "minecraft:stone_sword"),
+    ("cartography", "minecraft:cartography_table", "minecraft:filled_map"),
+    ("smithing", "minecraft:smithing_table", "minecraft:diamond_sword"),
+    ("brewing", "minecraft:brewing_stand", "minecraft:glass_bottle"),
+    ("hopper", "minecraft:hopper[facing=north]", "minecraft:redstone"),
+    ("dispenser", "minecraft:dispenser[facing=north]", "minecraft:arrow"),
+    ("dropper", "minecraft:dropper[facing=north]", "minecraft:stone"),
+    ("shulker", "minecraft:shulker_box", "minecraft:diamond"),
 ]
 
 
@@ -53,6 +53,20 @@ def server_classpath():
             entries.append(item.replace("\\", "/"))
     assert all(Path(e).exists() for e in entries), "missing cp entries"
     return ":".join(entries + [str(JAR)])
+
+
+def menu_stacks(menu):
+    """The item ids the client shows in the open menu's non-empty slots."""
+    out = []
+    for slot in (menu or {}).get("slots") or []:
+        stack = slot.get("stack") if isinstance(slot, dict) else None
+        if isinstance(stack, dict):
+            out.append(str(stack.get("item")))
+    return out
+
+
+def contains(items, needle):
+    return any(needle in item for item in items)
 
 
 def stop(proc):
@@ -85,6 +99,27 @@ def close_screen(control, label, result):
         except (OSError, ValueError, RuntimeError):
             pass
     result["cases"][label]["close_error"] = current
+
+
+def ensure_playing(control):
+    """Leave any open screen (chat, pause, a previous menu) so a click lands."""
+    for _ in range(6):
+        try:
+            current = control("screen", timeout=8).get("screen")
+        except (OSError, ValueError, RuntimeError):
+            current = None
+        if current in (None, "playing"):
+            return
+        try:
+            if current == "paused":
+                control("resume", timeout=8)
+            elif current == "chat":
+                control("key esc tap", timeout=8)
+            else:
+                control("close", timeout=8)
+        except (OSError, ValueError, RuntimeError):
+            pass
+        time.sleep(0.3)
 
 
 def main():
@@ -169,14 +204,25 @@ def main():
         x, y, z = (int(value) for value in position)
         result["origin"] = [x, y, z]
         control("command gamemode creative", timeout=10)
-        for label, block in CASES:
-            entry = {"block": block}
+        # A lit room around the player, as the containers are placed in front.
+        control(f"command fill {x-5} {y-1} {z-5} {x+5} {y-1} {z+5} minecraft:stone", timeout=10)
+        control(f"command fill {x-5} {y} {z-5} {x+5} {y+5} {z+5} minecraft:air", timeout=10)
+        time.sleep(0.8)
+        for label, block, probe in CASES:
+            entry = {"block": block, "probe": probe}
             try:
                 for offset in (1, 2, 3):
                     control(f"command setblock {x} {y} {z + offset} minecraft:air", timeout=10)
                     control(f"command setblock {x} {y + 1} {z + offset} minecraft:air", timeout=10)
                 control(f"command setblock {x} {y} {z + 2} {block}", timeout=10)
                 time.sleep(1.5)
+                # A known item the player carries: the shift-click sends a real
+                # ContainerClick and the server's answer must carry the item back
+                # to the client's menu, not just open the screen.
+                control("command clear", timeout=10)
+                control(f"command give @s {probe} 1", timeout=10)
+                time.sleep(0.5)
+                ensure_playing(control)
                 last_error = None
                 for face in ("north", "up", "south", "east", "west", "down"):
                     try:
@@ -189,12 +235,21 @@ def main():
                         last_error = error
                 if last_error is not None:
                     raise last_error
-                time.sleep(1.5)
+                time.sleep(1.2)
+                try:
+                    control("click-slot 0 shift", timeout=10)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+                time.sleep(1.2)
                 entry["screen"] = control("screen", timeout=8)
                 entry["menu"] = control("menu", timeout=8)
                 slots = entry["screen"].get("slots") or []
                 entry["slot_count"] = len(slots) if isinstance(slots, list) else slots
-                entry["pass"] = entry["screen"].get("screen") in ("inventory", "container", "station") and entry["slot_count"] > 30
+                shown = menu_stacks(entry["menu"])
+                entry["shown"] = shown
+                entry["pass"] = (entry["screen"].get("screen") in ("inventory", "container", "station")
+                                 and entry["slot_count"] > 30
+                                 and contains(shown, probe.split("[", 1)[0]))
                 if not entry["pass"]:
                     control(f"screenshot {run / (label + '.png')}", timeout=12)
             except Exception as error:
