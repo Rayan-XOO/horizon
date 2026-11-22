@@ -448,17 +448,15 @@ class OracleReuseTests(unittest.TestCase):
                         "runs.write_text(str(int(runs.read_text() or 0) + 1) if runs.exists() else '1')\n"
                         "pathlib.Path(sys.argv[2]).write_text(pathlib.Path(sys.argv[1]).read_text())\nprint('done')\n")
         fake.chmod(0o755)
-        # A launcher, not a symlink: the shim's mode is 100644 in git, so a link is not executable here.
-        # It keeps this launcher as argv[0] (so the shim still sees the name `java`) while __file__ stays
-        # the real tools/parity_shim.py, which is how the shim recognises itself on PATH.
-        shim = self.shim / "java"
+        # A symlink, as tools/parity.py installs it. The target is the module itself so the shim
+        # recognises itself on PATH by resolved path; its git mode is 100755, but a checkout whose
+        # filesystem does not keep the bit (core.filemode=false) leaves it 100644, so make it
+        # executable for the length of the test.
         target = Path(parity.__file__).with_name("parity_shim.py")
-        shim.write_text(f"#!{sys.executable}\nimport sys\n"
-                        f"sys.argv[0] = {str(shim)!r}\n"
-                        f"with open({str(target)!r}, 'rb') as stream:\n"
-                        f"    exec(compile(stream.read(), {str(target)!r}, 'exec'), "
-                        f"{{'__name__': '__main__', '__file__': {str(target)!r}}})\n")
-        shim.chmod(0o755)
+        if not os.access(target, os.X_OK):
+            target.chmod(target.stat().st_mode | 0o111)
+            self.addCleanup(target.chmod, 0o644)
+        (self.shim / "java").symlink_to(target)
         self.input, self.output = root / "work" / "in.txt", root / "work" / "out.txt"
         self.input.parent.mkdir()
         self.input.write_text("a")

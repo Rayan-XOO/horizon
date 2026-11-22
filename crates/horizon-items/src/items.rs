@@ -705,6 +705,13 @@ fn set_villager_food(items: &HashMap<Arc<str>, ItemInfo>) {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(food);
 }
+
+/// Tests that load an item registry share the process-wide `VILLAGER_FOOD` table
+/// the last load set, so they must not run at the same time: a test that reads the
+/// table after loading can otherwise see another test's registry. Each such test
+/// holds this for as long as the table must reflect its own load.
+#[cfg(test)]
+pub(crate) static ITEMS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// `item`'s `villager_food` nutrition (`DataComponents.VILLAGER_FOOD`): its
 /// value in the loaded registry (0 for an item without the component), or
 /// `None` while no registry is loaded or the loaded one lacks the item (a
@@ -3001,6 +3008,9 @@ mod tests {
 
     #[test]
     fn weapon_disable_blocking_comes_from_the_stack() {
+        let _guard = ITEMS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = std::env::temp_dir().join(format!(
             "horizon-weapon-disable-blocking-{}",
             std::process::id()
@@ -3054,6 +3064,9 @@ mod tests {
 
     #[test]
     fn loot_table_ids_list_the_roots_and_the_packs_tables() {
+        let _guard = ITEMS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = std::env::temp_dir().join(format!("horizon-loot-ids-{}", std::process::id()));
         fs::create_dir_all(root.join("data/mymod/loot_table/rooms")).unwrap();
         fs::write(root.join("items.json"), "{}").unwrap();
@@ -3077,6 +3090,9 @@ mod tests {
     /// a root without the mods' marker reads `minecraft` only.
     #[test]
     fn content_mod_songs_load_under_their_namespace() {
+        let _guard = ITEMS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = std::env::temp_dir().join(format!("horizon-songs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for ns in ["minecraft", "mymod"] {
@@ -3150,6 +3166,9 @@ mod tests {
 
     #[test]
     fn admitted_tool_rules_override_defaults_and_removals_survive_saving() {
+        let _guard = ITEMS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root =
             std::env::temp_dir().join(format!("horizon-tool-components-{}", std::process::id()));
         fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();
@@ -4023,6 +4042,9 @@ mod tests {
     /// A content root's remainders reach the mods' items; vanilla's stay its own.
     #[test]
     fn mod_items_take_their_crafting_remainders() {
+        let _guard = ITEMS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root =
             std::env::temp_dir().join(format!("horizon-craft-remainders-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -4111,6 +4133,9 @@ mod villager_food_tests {
     /// vanilla's four (bread 4, the rest 1) and nothing else.
     #[test]
     fn the_registry_tells_a_villagers_food() {
+        let _guard = ITEMS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(items) = prepared_items() else {
             return;
         };
