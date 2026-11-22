@@ -1137,6 +1137,32 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 79 (этап 9 п.9.4: подтверждение починки кафедры 774 после свежего воспроизведения на release 3b182a083021, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `9158c3d`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: дефект «0 страниц» закрыт коммитами 22.11
+  `6cd87816`/`4ecdfe0d` (имена компонентов по pinned-ID), `9b0ce34c` (стабильность для внешних сессий),
+  `d2fdf6fe` (фокусный тест слота кафедры) и `6585e7d` (общая карта в `item_sync`, серверный путь).
+  Готовый Linux-бинар `target/fast/horizon-client` собран в 07:20 сразу после `6585e7d` (07:19); все
+  последующие коммиты меняли только план/заметки, код в `crates/`/`tools/` не менялся. Тяжёлых сборок не
+  поднимал, чужие java/horizon-client/cargo не трогал.
+  Причина старого красного результата: release `3b182a083021` в codex имеет mtime `horizon-client.exe`
+  18.11, т.е. собран до правок 22.11; потому `book` давал `pages:0` и не менялся после Next. Старый
+  предикат фикстуры проверял только `screen`, поэтому `pass` оставался `true` при нулевых страницах.
+  Новая локальная фикстура `.local/net-r79-lectern.py` (импорт `.local/net-r62.py`), scratch
+  `.local/net-r79-nll9alb8`, лог `.local/net-r79-lectern2.log`: ванильный сервер 1.21.11 и нативный
+  клиент `NetR79` с отдельными home/launcher/XDG/game-dir на `127.0.0.1:25567`.
+  Server-to-client slot data: `data get block 2 119 2 Book` в серверном чате —
+  `{components: {"minecraft:written_book_content": {pages: [{raw: "One"}, {raw: "Two"}], author: "A", title: {raw: "T"}, resolved: 1b}}, count: 1, id: "minecraft:written_book"}`.
+  Клиент: `screen:"book"`, `book` → `pages:2, page:0`; `book next` → `page:1`; `book back` → `page:0`;
+  `book done` → `closed:true`, `screen:"playing"`. `joined:true`, `decode_errors:0`, End of stream нет.
+  Кадр `lectern.png` 80 434 B, `result.json` — `pass:true`. Дефект run 19 на текущем дереве не
+  воспроизводится: страницы читаются, листаются в обе стороны, «Готово» закрывает книгу.
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored
+  (лог `.local/net-r79-protocol.log`); `python3 tools/check_public_tree.py` — зелёный.
+  Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен. Stale-заметку в
+  `progress-status.json` не трогал (файл вне зоны net): для снятия нужно пересобрать release с текущего
+  дерева. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 78 (этап 9 п.4/creative search: парная проверка нативного 774-клиента и ванили 1.21.11 на одном внешнем сервере, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `4f58b83`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`;
