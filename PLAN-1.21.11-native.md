@@ -1137,6 +1137,31 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 71 (этап 9 п.9.4, координационный run 19: повтор кафедры и новая проверка печи, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `afbb956`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: правка компонентов `6585e7d` уже в дереве;
+  использован готовый `target/fast/horizon-client` от 07:20, тяжёлых сборок не поднимал, чужие java/horizon-client не трогал.
+  Новая локальная фикстура `.local/net-r71.py` (импорт `.local/net-r55.py`), scratch
+  `.local/net-r71-47sho2lf`, логи `.local/net-r71{,b,c,d,e,f}.log`: ванильный сервер 1.21.11 и нативный
+  клиент с отдельными home/launcher/XDG/game-dir на `127.0.0.1:25567`. Первые запуски служили настройке
+  фикстуры: неверная ссылка на `Control`, слишком короткие `wait` (это тики, не секунды), ранняя
+  проверка страницы и ошибочный предикат результата — продукт не правился.
+  Кафедра: серверный `data get block 2 119 2 Book` дал `minecraft:written_book` с `written_book_content`
+  и страницами `One`/`Two` (`resolved:1b`); клиент открыл `screen:"book"`, `book` → `pages:2, page:0`,
+  после `book next` и ожидания — `page:1`; `book done` закрыл книгу. Дефект run 19 «нулевые страницы»
+  на текущем дереве не воспроизводится.
+  Печь (новый сценарий): через `interact 2 119 2 north` открылся `screen:"container"` с 39 слотами;
+  shift-кликами в слоты 300/301 перенесены 3 сырого железа и 3 угля. Через 300 тиков
+  клиентский слот 302 показал `minecraft:iron_ingot` с количеством 1, серверный
+  `data get block 2 119 2 Items` дал то же (`2 raw_iron`, `2 coal`, `1 iron_ingot` в слоте `2b`). `click-slot 302`
+  перенёс слиток в курсор и инвентарь; серверный `data get entity @s Inventory`
+  и достижение `Acquire Hardware` это подтвердили. В `status`: `joined:true`, `decode_errors:0`, End of stream нет.
+  `result.json` — `pass:true`; кадры `lectern.png` (67911 B), `furnace-loaded.png` (36499 B), `furnace-cooked.png` (27406 B).
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored
+  (лог `.local/net-r71-protocol.log`); `python3 tools/check_public_tree.py` — зелёный. Свои процессы закрыты
+  фикстурой по группам PID, порт `25567` свободен. «ВСЂ ГОТОВО» не пишу: 8.2 за codex,
+  9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 70 (этап 9 п.9.4: перетаскивание по слотам сундука в нативном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `21083d4`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`
