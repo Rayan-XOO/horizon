@@ -2196,8 +2196,10 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         hdr.keep_world(&mut encoder, None);
         let hud = hdr.hud().unwrap().clone();
         // The blurred world keeps its light, and the HUD's backdrop starts again from it.
+        // The blur's f16 accumulation rounds a uniform field by a few ULPs (step 2^-8 ≈ 0.004 near
+        // 4.0), differing by GPU: Intel's Vulkan backend lands ~3 ULPs low where others are exact.
         let [r, ..] = texel(&device, &queue, encoder, &frame);
-        assert!((r - 4.0).abs() < 0.01, "{r}");
+        assert!((r - 4.0).abs() < 0.05, "{r}");
         let encoder = device.create_command_encoder(&Default::default());
         assert_eq!(texel(&device, &queue, encoder, &hud), [1.0, 1.0, 1.0, 0.0]);
     }

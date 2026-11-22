@@ -28,15 +28,24 @@ impl Target {
 }
 
 pub fn arm(target: &Target, hz: u32) -> io::Result<Timer> {
-    arm_clock(target, hz, None)
+    // A CLOCK_THREAD_CPUTIME_ID timer advances only at the scheduler tick (CONFIG_HZ, 250 on many
+    // kernels), so it cannot reach rates above a few hundred hertz. Arm the high-resolution
+    // monotonic clock instead and keep SIGPROF: `on_sample`'s CPU branch then drops the signals
+    // of an interval the thread did not spend running, leaving the CPU-sample meaning intact.
+    arm_clock(target, hz, Some(libc::CLOCK_MONOTONIC), libc::SIGPROF)
 }
 
 /// A timer on the monotonic clock, signalling SIGRTMIN: it queues, so it never merges with a CPU-time SIGPROF.
 pub fn arm_wall(target: &Target, hz: u32) -> io::Result<Timer> {
-    arm_clock(target, hz, Some(libc::CLOCK_MONOTONIC))
+    arm_clock(target, hz, Some(libc::CLOCK_MONOTONIC), libc::SIGRTMIN())
 }
 
-fn arm_clock(target: &Target, hz: u32, wall: Option<libc::clockid_t>) -> io::Result<Timer> {
+fn arm_clock(
+    target: &Target,
+    hz: u32,
+    wall: Option<libc::clockid_t>,
+    signal: libc::c_int,
+) -> io::Result<Timer> {
     let period = 1_000_000_000 / u64::from(hz.max(1));
     let tick = libc::timespec {
         tv_sec: (period / 1_000_000_000) as _,
@@ -53,11 +62,7 @@ fn arm_clock(target: &Target, hz: u32, wall: Option<libc::clockid_t>) -> io::Res
         }
         let mut event: libc::sigevent = std::mem::zeroed();
         event.sigev_notify = libc::SIGEV_THREAD_ID;
-        event.sigev_signo = if wall.is_some() {
-            libc::SIGRTMIN()
-        } else {
-            libc::SIGPROF
-        };
+        event.sigev_signo = signal;
         event.sigev_notify_thread_id = target.tid;
         let mut id = std::ptr::null_mut();
         if libc::timer_create(clock, &mut event, &mut id) != 0 {
