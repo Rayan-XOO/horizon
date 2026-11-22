@@ -500,5 +500,53 @@ class PlayerAttributeTests(unittest.TestCase):
         self.assertEqual(tables.PLAYER_ATTRIBUTES["minecraft:camera_distance"], 4.0)
 
 
+class EmissionTests(unittest.TestCase):
+    """Light emission the server report does not carry."""
+
+    def test_a_light_block_shines_its_own_level(self):
+        self.assertEqual(
+            tables.state_emission("minecraft:light", "minecraft:light", {"level": "15"}), 15
+        )
+        self.assertEqual(
+            tables.state_emission("minecraft:light", "minecraft:light", {"level": "0"}), 0
+        )
+
+    def test_a_named_lamp_still_reads_the_emission_table(self):
+        self.assertEqual(
+            tables.state_emission("minecraft:block", "minecraft:glowstone", {}), 15
+        )
+        self.assertEqual(tables.state_emission("minecraft:block", "minecraft:stone", {}), 0)
+
+
+class MapColorTests(unittest.TestCase):
+    """Re-running the table tool over a prepared root keeps exported map colors."""
+
+    def _facts(self, states):
+        import json, tempfile
+        from pathlib import Path
+
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8"
+        )
+        json.dump({"states": states}, handle)
+        handle.close()
+        return Path(handle.name)
+
+    def test_a_preserved_export_keeps_its_map_colors(self):
+        path = self._facts([
+            {"id": 0, "map_color": None},
+            {"id": 1, "map_color": 8368696},
+            {"id": 2, "map_color": 0},
+        ])
+        self.assertEqual(tables.preserved_map_colors(path, 3), [None, 8368696, None])
+        path.unlink()
+
+    def test_a_missing_or_bad_export_leaves_every_state_blank(self):
+        from pathlib import Path
+        self.assertEqual(
+            tables.preserved_map_colors(Path("/nonexistent/facts.json"), 2), [None, None]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
