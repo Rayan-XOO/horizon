@@ -49,6 +49,7 @@ pub mod height_provider;
 pub mod iceberg;
 pub mod live;
 mod long_set;
+pub mod marine;
 pub mod material_condition;
 pub mod material_extensions;
 pub mod material_stage;
