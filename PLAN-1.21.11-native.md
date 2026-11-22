@@ -1137,6 +1137,25 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 60 (этап 9 п.9.4, координационный run 19: повторная проверка дефекта «кафедра показывает 0 страниц» на текущем слитом дереве, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `c64aa8b`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: правка `d2fdf6f` (pinned-id компонентов 774) уже в дереве;
+  использован готовый `target/fast/horizon-client`, тяжёлых сборок не поднимал, чужие java/horizon-client не трогал.
+  Свежая фикстура `.local/net-r57.py`, scratch `.local/net-r57-w_aams8i`, лог `.local/net-r60-lectern-fixture.log`,
+  PID-файл `.local/net-r60-lectern-fixture.pid`: ванильный сервер 1.21.11 и нативный клиент с отдельными
+  home/launcher/XDG/game-dir. Серверный `data get block 2 119 2 Book` показал `minecraft:written_book` со страницами
+  `One`/`Two` (`resolved:1b`); после `interact 2 119 2 north` клиент открыл `screen:"book"` с кнопками Done/Take Book,
+  `book` вернул `pages:2, page:0`; `book next` → `page:1`, повторный `next` остался на 1, `book back` → `page:0`,
+  `book done` закрыл экран (`screen:"playing"`). В `status`: `joined:true`, `decode_errors:0`, адрес
+  `127.0.0.1:25567`, звук `minecraft:item.book.page_turn` (2 события), End of stream нет. Кадры
+  `lectern-open.png` (79126 B) и `lectern-next.png` (79059 B), `result.json` — `pass:true`. Дефект нулевых страниц
+  не воспроизводится. Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен.
+  Проверки (логи `.local/net-r60-*.log`): `cargo test -p horizon-client --lib
+  component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1` и `cargo test -p horizon-client --lib
+  a_native_774_book_slot_keeps_its_pages_after_component_renumbering --offline -j 1` — по 1 passed, 0 failed;
+  `python3 tools/check_public_tree.py` — зелёный.
+  «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 59 (этап 9 п.9.4/9.5, координационный run 19: свежая проверка кафедры, станций и creative search в реальном 774-окне, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `8fc3f39`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: правка `d2fdf6f` (pinned-id компонентов 774) уже в дереве,
