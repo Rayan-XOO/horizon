@@ -2745,7 +2745,7 @@ mod tests {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = backends;
         desc.backend_options.dx12.shader_compiler = compiler;
-        let instance = wgpu::Instance::new(desc);
+        let instance = crate::gfx::test_gpu::with_descriptor(desc);
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         let needed =
             wgpu::Features::MULTI_DRAW_INDIRECT_COUNT | wgpu::Features::INDIRECT_FIRST_INSTANCE;
