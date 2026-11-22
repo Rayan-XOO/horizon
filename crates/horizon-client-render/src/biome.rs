@@ -463,11 +463,14 @@ impl Biomes {
         match b.modifier {
             GrassModifier::None => b.grass,
             GrassModifier::DarkForest => ((b.grass & 0xFE_FEFE) + 0x28_340A) >> 1,
+            // `SwampColor.modifyGrassColor`: the noise tints the biome's own
+            // colormap-sampled grass, the fixed colours only bound it.
             GrassModifier::Swamp => {
+                let (dark, light) = (0x4C_763C, 0x6A_7039);
                 if f64::from(self.info_noise.get2(x * 0.0225, z * 0.0225)) < -0.1 {
-                    0x4C_763C
+                    blend_colors(dark, b.grass, 0.2)
                 } else {
-                    0x6A_7039
+                    blend_colors(light, b.grass, 0.2)
                 }
             }
         }
@@ -604,6 +607,17 @@ pub fn blend_rgb(weights: &[(u16, f64)], mut value: impl FnMut(u16) -> [f32; 3])
     result.unwrap_or([0.0; 3])
 }
 
+/// `ARGB.lerp(t, from, to)` on two 0xRRGGBB colours: one component-wise
+/// linear blend of the 8-bit values, the sRGB space vanilla blends in.
+pub fn blend_colors(from: u32, to: u32, t: f32) -> u32 {
+    let mix = |shift: u32| {
+        let a = ((from >> shift) & 0xFF) as f32;
+        let b = ((to >> shift) & 0xFF) as f32;
+        (a + (b - a) * t).clamp(0.0, 255.0) as u32
+    };
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
 #[cfg(test)]
 mod pack_tests {
     use super::*;
@@ -642,6 +656,57 @@ mod pack_tests {
         assert_eq!(identifier_order("b:same", "a:same"), Greater);
         assert_eq!(identifier_order("minecraft:a", "minecraft:a_b"), Less);
         assert_eq!(identifier_order("minecraft:a-b", "minecraft:a"), Greater);
+    }
+
+    #[test]
+    fn a_swamp_layers_its_fixed_colour_over_the_biomes_own_grass() {
+        // Vanilla's swamp: the colormap-sampled grass blended 20% toward the
+        // fixed swamp colour, one side for each sign of the noise.
+        let mut swamp = BiomeInfo::from_json(
+            "minecraft:swamp".to_owned(),
+            &json!({"temperature": 0.8, "downfall": 0.9,
+                "effects": {"grass_color_modifier": "swamp"}}),
+            &Colormaps {
+                grass: vec![0xB4E184; 65536],
+                foliage: Vec::new(),
+                dry: Vec::new(),
+            },
+        );
+        assert_eq!(swamp.modifier, GrassModifier::Swamp);
+        assert_eq!(swamp.grass, 0xB4E184);
+        let dark = blend_colors(0x4C_763C, 0xB4E184, 0.2);
+        let light = blend_colors(0x6A_7039, 0xB4E184, 0.2);
+        assert_eq!((dark, light), (0x60_8B4A, 0x78_8648));
+        for grass in [0xB4E184, 0x00FF00] {
+            swamp.grass = grass;
+            let table = builtin_from(vec![swamp.clone()]);
+            let got = table.grass(0, 1e5, 1e5);
+            assert!(
+                [blend_colors(0x4C_763C, grass, 0.2), blend_colors(0x6A_7039, grass, 0.2)]
+                    .contains(&got),
+                "{got:#08x} for grass {grass:#08x}"
+            );
+        }
+    }
+
+    /// A table holding these biomes as its built-ins.
+    fn builtin_from(list: Vec<BiomeInfo>) -> Biomes {
+        Biomes {
+            builtin: Arc::new(list.clone()),
+            index: list
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (b.name.clone(), i as u16))
+                .collect(),
+            list,
+            info_noise: SimplexNoise::with_skipped_offsets(&mut LegacyRandom::new(2345), true),
+            colormaps: Arc::new(Colormaps {
+                grass: Vec::new(),
+                foliage: Vec::new(),
+                dry: Vec::new(),
+            }),
+            packs: BTreeMap::new(),
+        }
     }
 
     #[test]
