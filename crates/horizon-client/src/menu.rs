@@ -3493,6 +3493,37 @@ pub(crate) mod tests {
         });
     }
 
+    /// The slots a station input refuses: `BeaconMenu.PaymentSlot`, the
+    /// enchanting lapis slot, the cartography extra and the grindstone's two
+    /// inputs each take only their own kind of item.
+    #[test]
+    fn a_station_input_takes_only_its_own_items() {
+        with_menu(Kind::Beacon, |env, menu| {
+            assert!(menu.may_place(env, 0, &stack("iron_ingot", 1).unwrap()));
+            assert!(menu.may_place(env, 0, &stack("diamond", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("stone", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("paper", 1).unwrap()));
+        });
+        with_menu(Kind::Enchanting, |env, menu| {
+            assert!(menu.may_place(env, 1, &stack("lapis_lazuli", 1).unwrap()));
+            assert!(!menu.may_place(env, 1, &stack("diamond", 1).unwrap()));
+        });
+        with_menu(Kind::Cartography, |env, menu| {
+            for extra in ["paper", "map", "glass_pane"] {
+                assert!(menu.may_place(env, 1, &stack(extra, 1).unwrap()), "{extra}");
+            }
+            assert!(!menu.may_place(env, 1, &stack("stone", 1).unwrap()));
+            // The result slot takes nothing, from either input.
+            assert!(!menu.may_place(env, 2, &stack("paper", 1).unwrap()));
+        });
+        with_menu(Kind::Grindstone, |env, menu| {
+            // A damageable or an enchanted item, and only those.
+            assert!(menu.may_place(env, 0, &stack("diamond_pickaxe", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("stone", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("paper", 1).unwrap()));
+        });
+    }
+
     /// `LoomMenu.slotsChanged`: a banner and a dye in the inputs, with no
     /// pattern item, list the patterns that need no pattern item — the list a
     /// server push to the remote loom must fill, not only a local click.
