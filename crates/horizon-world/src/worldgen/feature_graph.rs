@@ -92,6 +92,11 @@ pub enum FeatureDefinition {
     ProjectedPatchySquare(Box<super::projected::ProjectedPatchySquareFeature>),
     SteppedColumnCluster(Box<super::projected::SteppedColumnClusterFeature>),
     FallenTree(Box<super::tree::FallenTreeFeature>),
+    /// 1.21.11's native marine features, which 26.3 replaces with compositions.
+    Seagrass(Box<super::marine::SeagrassFeature>),
+    Kelp(Box<super::marine::KelpFeature>),
+    SeaPickle(Box<super::marine::SeaPickleFeature>),
+    DesertWell(Box<super::marine::DesertWellFeature>),
     NoOp,
     Template(Box<super::structure::features::TemplateFeature>),
     Fossil(Box<super::structure::features::FossilFeature>),
@@ -654,6 +659,26 @@ impl FeatureDefinition {
                 remaining,
             )
             .map(|f| Self::LargeDripstone(Box::new(f))),
+            "minecraft:seagrass" => super::marine::SeagrassFeature::decode(
+                json,
+                blocks.ok_or(DecodeError::Field("seagrass bindings"))?,
+            )
+            .map(|f| Self::Seagrass(Box::new(f))),
+            "minecraft:kelp" => super::marine::KelpFeature::decode(
+                json,
+                blocks.ok_or(DecodeError::Field("kelp bindings"))?,
+            )
+            .map(|f| Self::Kelp(Box::new(f))),
+            "minecraft:sea_pickle" => super::marine::SeaPickleFeature::decode(
+                json,
+                blocks.ok_or(DecodeError::Field("sea pickle bindings"))?,
+            )
+            .map(|f| Self::SeaPickle(Box::new(f))),
+            "minecraft:desert_well" => super::marine::DesertWellFeature::decode(
+                json,
+                blocks.ok_or(DecodeError::Field("desert well bindings"))?,
+            )
+            .map(|f| Self::DesertWell(Box::new(f))),
             "minecraft:projected_random_patchy_square" => {
                 super::projected::ProjectedPatchySquareFeature::decode(
                     json,
@@ -1091,6 +1116,10 @@ impl FeatureDefinition {
             Self::Iceberg(feature) => feature.place(world, random, origin),
             Self::SpeleothemCluster(feature) => feature.place(world, random, origin),
             Self::LargeDripstone(feature) => feature.place(world, random, origin),
+            Self::Seagrass(feature) => feature.place(world, random, origin),
+            Self::Kelp(feature) => feature.place(world, random, origin),
+            Self::SeaPickle(feature) => feature.place(world, random, origin),
+            Self::DesertWell(feature) => feature.place(world, random, origin),
             Self::HugeFungus(feature) => feature.place(world, random, origin),
             Self::SculkPatch(feature) => feature.place(world, random, origin),
             Self::EndSpike(feature) => feature.place(world, random, origin),

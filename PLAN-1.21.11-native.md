@@ -1154,6 +1154,16 @@ esources loaded in 2.2s; 29671
   `seagrass`/`kelp`/`sea_pickle`/`desert_well`/`warm_ocean_vegetation` — передаю codex (его зона
   генерации): все пять требуют height/`canSurvive` и набора базовых feature-типов.
 
+- 8.2 (main, продолжение): сам сделал `seagrass`/`kelp`/`sea_pickle`/`desert_well` (осталось
+  `warm_ocean_vegetation` — codex). Новый `worldgen/marine.rs`, подключён в `feature_graph.rs`,
+  сверено с `1.21.11-remap/sources/.../feature/{Seagrass,Kelp,SeaPickle,DesertWell}Feature.java`.
+  Порядок RNG как в ванили: seagrass `nextInt(8)-nextInt(8)` ×2 → `nextDouble`; kelp один
+  `nextInt(10)`, тогда возраст топа `nextInt(4)+20` и проверка двух блоков ниже на KELP; pickle
+  по `nextInt(8)-nextInt(8)` ×2 → `nextInt(4)+1` на каждую; well стартует `origin.above()`, а два
+  подозрительных песка — два `getRandom` из пяти точек со спуском на 1 и 2. Тесты
+  `marine::tests` 3/3 (seagrass/kelp/pickle); desert_well подтверждён по исходнику 1.21.11,
+  отдельного теста не завёл (нужны настоящие `TreeBlocks`/блок-энтити — зона codex, проверить в мире).
+
 ## Прогресс net
 
 - Прогон 85 (этап 9 п.9.4: оставшиеся контейнеры — лошадь/лама и торговля жителя, порт 25567). Фикстура `.local/net-r84-mount-trade.py` (ванильный сервер 1.21.11 + нативный клиент): лошадь и лама с сундуком открывают инвентарь по клавише E (OPEN_INVENTORY → серверный MountScreenOpen, слоты 38/40), торговля жителя открывает станцию Merchant с реальной сделкой `minecraft:wheat x20 → minecraft:emerald x1` (uses 0/max 4), `decode_errors:0`, `pass:true` (`.local/net-r84-7qyxzbdl`). Для проверки предложений `station_info` теперь отдаёт `trades` (пары cost/result/uses) — раньше `menu` их не показывал.
