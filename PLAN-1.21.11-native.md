@@ -5115,4 +5115,5 @@ esources loaded in 2.2s; 29671
 - Слияния: `lane-net`/`lane-qa`/`lane-codex` — разрешены дубли одноимённых разделов плана, head `a668a91`, дерево чистое.
 - 7.3: `model_audit` считал только «нет модели / 0 квадов», но не ловил случай, когда модель печётся, а её спрайта нет в атласе — грань уходила в `minecraft:missingno` (в `bake.rs` фолбэк при пустом material). Добавлена проверка `faces[].quad.material.sprite == missingno || !sprites.layers.contains_key(sprite)`.
 - Прогон на настоящих ресурсах 1.21.11: 29671 состояние — **0 без модели, 0 без спрайта**, 2965 нулевых квадов (все 187 блоков — block-entity/жидкость/air/barrier/light/structure_void/moving_piston/pitcher_crop stage<3 без элементов), т.е. 7.3 в моделях блоков чисто. Свежее окно 1.21.11 (`--offscreen`, seed по умолчанию): 0 `missing texture` в логе.
+- Тот же чек добавлен в ignore-тест `catalog::tests::every_block_state_of_prepared_resources_names_a_model` (фейл на спрайте-фолбэке `missingno`), на ресурсах 1.21.11 зелёный. `chunkgen_bench` на текущем дереве: seeds 0/12345/… — `unsupported 0, failed 0`, пропущенных placed features нет.
 
