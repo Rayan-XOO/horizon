@@ -1,0 +1,97 @@
+//! Every block state's baked models, for the states no blockstate file gives a
+//! model: those blocks are invisible in the world (a "hole", a block without a
+//! texture) though the registry, blockstate file and models all load.
+//!
+//! model_audit RESOURCES
+//!
+//! RESOURCES is a prepared root (`--resources`). Prints the number of block
+//! states, how many have no model at all, how many bake to zero quads, and one
+//! line per such state. Exits nonzero when any state is invisible so a check
+//! can gate on it.
+extern crate horizon_client_lib as horizon_client;
+use horizon_client::{assets::Assets, models, sprites::Sprites};
+use horizon_core::position::BlockPos;
+use std::{collections::BTreeMap, path::PathBuf};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn main() -> Result<()> {
+    let root = PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .ok_or("usage: model_audit RESOURCES")?,
+    );
+    let assets = Assets::load(&root)?;
+    let registry = assets.registry;
+    let mut sprites = Sprites::default();
+    let prepared = models::prepare(&root, registry, &mut sprites)?;
+    let catalog = &prepared.catalog;
+
+    // Group the invisible states by block name so the output names the block
+    // once, then the properties of each state without a model.
+    let mut invisible: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut zero_quads: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut total = 0usize;
+    for index in 0..registry.len() {
+        let id = horizon_world::registry::BlockStateId(index as u32);
+        let Some(state) = registry.state(id) else {
+            continue;
+        };
+        total += 1;
+        let properties = state
+            .properties
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let position = BlockPos::new(0, 0, 0);
+        match catalog.collect(id, position) {
+            Ok(models) if models.is_empty() => {
+                zero_quads
+                    .entry(state.name.to_string())
+                    .or_default()
+                    .push(properties);
+            }
+            Ok(models) => {
+                let quads: usize = models.iter().map(|(_, model)| model.faces.len()).sum();
+                if quads == 0 {
+                    zero_quads
+                        .entry(state.name.to_string())
+                        .or_default()
+                        .push(properties);
+                }
+            }
+            Err(_) => {
+                invisible
+                    .entry(state.name.to_string())
+                    .or_default()
+                    .push(properties);
+            }
+        }
+    }
+
+    let hidden: usize = invisible.values().map(Vec::len).sum();
+    let empty: usize = zero_quads.values().map(Vec::len).sum();
+    println!(
+        "{total} block states; {hidden} with no model ({} blocks); {empty} baking to zero quads ({} blocks)",
+        invisible.len(),
+        zero_quads.len()
+    );
+    for (block, states) in &invisible {
+        println!(
+            "no-model {block}: {} states [{}, ...]",
+            states.len(),
+            states[0]
+        );
+    }
+    for (block, states) in &zero_quads {
+        println!(
+            "zero-quad {block}: {} states [{}, ...]",
+            states.len(),
+            states[0]
+        );
+    }
+    if hidden > 0 || empty > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}

@@ -5,8 +5,8 @@
 //!     [--dimension overworld|the_nether|the_end]
 //!     [--warmup] [--json] [--no-map] [--snapshot PATH]
 use horizon_core::position::ChunkPos;
+use horizon_core::profile::GameProfile;
 use horizon_world::{
-    DATA_VERSION,
     heightmap::HeightmapType,
     nbt::Tag,
     registry::BlockRegistry,
@@ -42,8 +42,14 @@ fn tag(v: &Value) -> Tag {
 }
 fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
     let facts: Value = serde_json::from_str(&fs::read_to_string(resources.join("facts.json"))?)?;
+    // The registry tag must carry the playing profile's version, exactly as the
+    // game's own loader writes it; `DATA_VERSION` is the pinned 26.3 one and is
+    // wrong for a 1.21.11 resource directory (4671).
     let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
+        (
+            "DataVersion",
+            Tag::Int(GameProfile::selected().data_version()),
+        ),
         (
             "states",
             Tag::List(

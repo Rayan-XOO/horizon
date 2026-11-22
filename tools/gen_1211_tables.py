@@ -43,6 +43,48 @@ def behaviour_state(is_full, solid, physics):
     return row
 
 
+def state_emission(kind, name, properties):
+    """Vanilla light emission of one state, as `getLightEmission` reads it.
+
+    `LightBlock` keeps its level in `level` (0..15), not in a table; every
+    other block comes from `EMISSION` by name. The server report has no
+    emission at all.
+    """
+    if kind == "minecraft:light":
+        try:
+            return int(properties.get("level", "0"))
+        except (TypeError, ValueError):
+            return 0
+    for suffix, value in EMISSION.items():
+        if name == suffix or name.endswith(":" + suffix.split(":", 1)[1]):
+            return value
+    return 0
+
+
+def preserved_map_colors(path, state_count):
+    """Map colors per state id from a `gameplay-facts.json` a proper export already wrote.
+
+    The server's own report (`blocks.json`) carries no MapColor, so this dev
+    tool cannot read one from the reports. `horizon-prepare` runs
+    `VanillaGameplayFactsExporter`, which does emit `map_color` through
+    `BlockState.getMapColor`; re-running this tool over such a prepared root
+    must keep those colors instead of dropping every block to a blank map.
+    A missing file, a bad shape or a null color leaves that state `None`.
+    """
+    try:
+        facts = json.loads(path.read_text(encoding="utf-8"))["states"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return [None] * state_count
+    colors = [None] * state_count
+    for entry in facts:
+        index = entry.get("id")
+        if isinstance(index, int) and 0 <= index < state_count:
+            color = entry.get("map_color")
+            if isinstance(color, int) and color != 0:
+                colors[index] = color
+    return colors
+
+
 def legacy_noise(parameters):
     doc = dict(parameters)
     doc["base_octave"] = doc.pop("firstOctave")
@@ -1660,11 +1702,14 @@ def main():
         block_physics = physics["blocks"]
         item_bindings = physics.get("items", {})
 
+    # Map colors are not in the server report; keep the ones an earlier
+    # `horizon-prepare` export (Java `VanillaGameplayFactsExporter`) wrote.
     # Registry order: state id -> everything else.
     state_count = 0
     for block in blocks.values():
         for state in block.get("states", []):
             state_count = max(state_count, state["id"] + 1)
+    preserved_colors = preserved_map_colors(root / "gameplay-facts.json", state_count)
     states = [None] * state_count
     blocks_by_name = {}
     for name, block in blocks.items():
@@ -1692,7 +1737,10 @@ def main():
         # name in `NON_FULL_TYPES`: a full cube is never a plant, whatever its
         # type says.
         plant = kind in PLANT_TYPES and not is_full
-        invisible = kind in INVISIBLE_TYPES and kind != "minecraft:light"
+        # `LightBlock` draws nothing; its light level comes from the block, not
+        # the report (`getLightEmission` = `state.level`), so `light[level=15]`
+        # is as bright as glowstone and still invisible like air.
+        invisible = kind in INVISIBLE_TYPES
         air = kind == "minecraft:air"
         liquid = kind == "minecraft:liquid"
         leaves = kind in SKYLIGHT_DOWN
@@ -1707,11 +1755,7 @@ def main():
                 is_full = state_is_full(cells, is_full)
                 if is_full or state_boxes:
                     boxes = outline_for_state(kind, properties, is_full, state_boxes)
-        emission = 0
-        for suffix, value in EMISSION.items():
-            if name == suffix or name.endswith(":" + suffix.split(":", 1)[1]):
-                emission = value
-                break
+        emission = state_emission(kind, name, properties)
         facts.append(
             {
                 "id": state_id,
@@ -1738,7 +1782,7 @@ def main():
                 "sound": sound_entry(name),
                 "outline": boxes,
                 "outline_edges": [],
-                "map_color": None,
+                "map_color": preserved_colors[state_id],
             }
         )
         behaviour_states.append(behaviour_state(is_full, not (air or liquid), block_physics.get(name, {})))

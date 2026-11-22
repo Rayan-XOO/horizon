@@ -5072,6 +5072,8 @@ esources loaded in 2.2s; 29671
 - 9.3 частицы ломания: код `Particle::terrain` есть, но окно 1.21.11 не передаёт `destroying` в `status`, поэтому парный кадр ещё нужен.
 - 9.3 (22.11): у гостя-окна не было предсказания своего ломания по тику — сервер не шлёт добытчику его 2019/2020, а `remote_mining(false)` только рос `self.mining` (трещина) без удара/осколка. Добавлены `block_breaking::hit_sound_tick` (звук удара на тиках 0,4,8…, как `continueDestroyBlock`) и `crack_particle` каждый тик (как `Minecraft.continueAttack` → `addBreakingBlockEffect`); тот же хелпер в `tick_local_hand`. Тест `breaking_feedback_tests` зелёный. Парный кадр всё ещё нужен.
 - 7.2 (22.11): локальный пак 1.21.11 декодирует все placed features (0 пропусков на seeds 0/12345), так что текущий провайдер 83 строит чисто; ранее найденные дыры (OffsetType, `Timeline.clock`, биомы `attributes`) закрыты.
+- 7.3 (22.11): аудит `model_audit` по всем 29671 состояниям 1.21.11 — 0 без модели; все 2965 «нулевых» состояний это блок-энтити/жидкость/воздух или `up=false`-забор без плеч, т.е. намеренно пустые. Инвариант закреплён ignore-тестом `every_block_state_of_prepared_resources_names_a_model` (зелёный на 1.21.11).
+- 7.3 (22.11) генератор `gen_1211_tables.py`: `light[level]` теперь светит числом `level` и невидим (было emission 0, видимый куб); `map_color` больше не затирается на `None` — сохраняется из уже подготовленного `gameplay-facts.json`. 4 новых теста, 47/47 `test_gen_1211_tables`. Проверено end-to-end на temp-root: `light[level=15]` → emission 15, INVISIBLE; инъекция цвета id0 сохранилась после регенерации.
 
 ## Прогресс lane-qa — прогон 31 (22.11.2026, полный workspace на Linux)
 - Слияния в начале прогона: `master`, `lane-net`, `lane-codex` уже предки `lane-qa` (0 своих коммитов), сливать нечего; рабочее дерево чистое (правки `tests/test_parity_runner.py`/`tools/parity_shim.py` уже в коммитах `3274550`).
@@ -5083,3 +5085,10 @@ esources loaded in 2.2s; 29671
 - Слияния `master`/`lane-net`/`lane-codex` — `Already up to date`; дерево чистое.
 - Проверки 1.21.11 (зелёные): `feature_catalog` 4/4, `random_patch_1211` 1/1, игнорируемый `blocks::decode::tests::one_twenty_one_eleven_tables_decode_in_registry_order` на настоящих ресурсах (29671 состояние) 1/1.
 - Пробел 9.3: `status.destroying` содержит только чужие трещины; для парного кадра ломания агент не видит своего прогресса. `Game/mining.rs` теперь отдаёт `status.mining` (`pos`, `progress`, `stage = floor(progress*10).min(9)`) через helper `mining_status` с тестом `game::control::tests::mining_status_maps_progress_to_the_drawn_crack_stage` (1/1).
+- 9.4 шалкер: тест `menu::tests::a_shulker_box_cannot_nest_inside_a_shulker_box` — ни один шалкер (все краски) не кладётся в шалкер, прочие предметы кладутся (vanilla `ShulkerBoxSlot.mayPlace`), через `fits_inside_container_items` и `Menu::may_place` (1/1, `horizon-client-lib`).
+- Полный `cargo test --workspace --offline -j 2` на Linux: 251 цель, 0 failed, **10437 passed**, все doctests (`all doctests ran`), лог `.local/qa-r33-workspace.log`. Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — **Ran 1009, OK (skipped=8)**, лог `.local/qa-r33-python.log`.
+
+## Прогон main 39 (22.11.2026, инструмент worldgen под профиль)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; только локальные коммиты, автор Rayan-XOO.
+- 7.2/7.3/9.3 в коде закрыты и проверены ранее; новый дефект — `chunkgen_bench` был жёстко привязан к `DATA_VERSION` 26.3, поэтому не открывал ресурсы 1.21.11 (`block registry DataVersion mismatch`). Теперь берёт `GameProfile::selected().data_version()` (4671), как загрузчик игры.
+- Проверка: на ресурсах 1.21.11 `unsupported 0, failed 0` на seeds 0/12345/-1/42/7 (8.2-провайдер чист). Тест `registry::tests::a_registry_tag_is_accepted_only_for_the_playing_profile` зелёный в обоих профилях; `registry::` 8/8.

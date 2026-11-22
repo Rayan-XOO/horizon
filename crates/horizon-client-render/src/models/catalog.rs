@@ -255,7 +255,10 @@ pub(crate) fn derive_model_states(registry: &BlockRegistry) -> BTreeMap<String, 
     let mut by_name: BTreeMap<&str, Vec<&Properties>> = BTreeMap::new();
     for index in 0..registry.len() {
         if let Some(state) = registry.state(BlockStateId(index as u32)) {
-            by_name.entry(state.name.as_str()).or_default().push(&state.properties);
+            by_name
+                .entry(state.name.as_str())
+                .or_default()
+                .push(&state.properties);
         }
     }
     by_name
@@ -264,7 +267,10 @@ pub(crate) fn derive_model_states(registry: &BlockRegistry) -> BTreeMap<String, 
             let mut domains: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
             for properties in &states {
                 for (key, value) in properties.iter() {
-                    domains.entry(key.as_str()).or_default().insert(value.as_str());
+                    domains
+                        .entry(key.as_str())
+                        .or_default()
+                        .insert(value.as_str());
                 }
             }
             let schema: serde_json::Map<String, Value> = domains
@@ -728,6 +734,41 @@ mod tests {
         assert_eq!(
             states["minecraft:oak_leaves"]["states"][1],
             serde_json::json!({"persistent": "true", "waterlogged": "false"})
+        );
+    }
+
+    /// §7.3: a block whose blockstate binds no model is invisible in the
+    /// world though the registry, its blockstate file and its models all load.
+    /// Every state of the prepared registry must therefore name a model; the
+    /// ones that bake to no quads (signs, beds, chests, fluids, air, walls with
+    /// `up=false` and no arms) are drawn by a block-entity renderer, the fluid
+    /// mesher or vanilla's own empty blockstate, not a hole.
+    #[test]
+    #[ignore = "requires prepared resources in HORIZON_TEST_RESOURCES"]
+    fn every_block_state_of_prepared_resources_names_a_model() {
+        use crate::sprites::Sprites;
+        let root = std::path::PathBuf::from(
+            std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
+        );
+        let assets = crate::assets::Assets::load(&root).unwrap();
+        let mut sprites = Sprites::default();
+        let prepared = crate::models::prepare(&root, assets.registry, &mut sprites).unwrap();
+        let position = horizon_core::position::BlockPos::new(0, 0, 0);
+        let mut missing = Vec::new();
+        for index in 0..assets.registry.len() {
+            let id = BlockStateId(index as u32);
+            let Some(state) = assets.registry.state(id) else {
+                continue;
+            };
+            if prepared.catalog.collect(id, position).is_err() {
+                missing.push(format!("{}", state.name));
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "{} block states bind no model (invisible): {:?}",
+            missing.len(),
+            &missing[..missing.len().min(20)]
         );
     }
 

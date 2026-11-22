@@ -616,4 +616,22 @@ mod tests {
             Some(BlockStateId(0))
         );
     }
+    /// The registry tag carries the playing profile's `DataVersion` (26.3
+    /// `5023`, 1.21.11 `4671`). A tag written for the other profile is refused,
+    /// so a 26.3 table can never be misread while 1.21.11 plays (`chunkgen_bench`
+    /// and the launcher rely on this gate; the bench used to pin 26.3).
+    #[test]
+    fn a_registry_tag_is_accepted_only_for_the_playing_profile() {
+        let selected = horizon_core::profile::GameProfile::selected().data_version();
+        let tag = |version| {
+            Tag::compound([
+                ("DataVersion", Tag::Int(version)),
+                ("states", Tag::List(vec![state("minecraft:air", &[])])),
+                ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+            ])
+        };
+        assert!(BlockRegistry::from_nbt(&tag(selected)).is_ok());
+        let foreign = if selected == 4671 { 5023 } else { 4671 };
+        assert!(BlockRegistry::from_nbt(&tag(foreign)).is_err());
+    }
 }

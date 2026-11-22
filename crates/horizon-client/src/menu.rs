@@ -3470,6 +3470,29 @@ pub(crate) mod tests {
         });
     }
 
+    /// `ShulkerBoxSlot.mayPlace` / `Item.canFitInsideContainerItems`: no shulker
+    /// box, plain or dyed, fits inside another; any other item does.
+    #[test]
+    fn a_shulker_box_cannot_nest_inside_a_shulker_box() {
+        for box_name in [
+            "shulker_box",
+            "white_shulker_box",
+            "purple_shulker_box",
+            "black_shulker_box",
+        ] {
+            let nest = stack(box_name, 1).unwrap();
+            assert!(!fits_inside_container_items(&nest), "{box_name}");
+        }
+        for item in ["stone", "oak_shulker_case", "shulker_shell"] {
+            assert!(fits_inside_container_items(&stack(item, 1).unwrap()), "{item}");
+        }
+        with_menu(Kind::Shulker, |env, menu| {
+            assert!(menu.may_place(env, 0, &stack("stone", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("shulker_box", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("lime_shulker_box", 1).unwrap()));
+        });
+    }
+
     /// A menu over the game's data (`.local/horizon-client`); skipped without it.
     pub(crate) fn with_menu(kind: Kind, test: impl FnOnce(&Env, &mut Menu)) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
