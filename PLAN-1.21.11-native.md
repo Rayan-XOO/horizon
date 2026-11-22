@@ -1137,6 +1137,10 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 80 (этап 8 п.8.1/8.3 и этап 9 п.9.4, свой порт 25567). Ванильный клиент 1.21.11 через `--quickPlayMultiplayer 127.0.0.1:25567` зашёл на Horizon-хост как `NetLan80`: чат, `/say`, `/gamemode survival`, выход и повторный вход прошли, хост остался в игре, `decode_errors:0`.
+  Добавлен `tools/check_native_menus.py`: ванильный сервер 1.21.11 и нативный клиент открывают 13 оставшихся станций/контейнеров (beacon, anvil, enchanting, loom, stonecutter, grindstone, cartography, smithing, brewing, hopper, dispenser, dropper, shulker), все `pass:true` в `.local/native-menus-b2dpevjw`.
+  Отдельного продуктового дефекта не найдено; исправление X11-ввода `/` в локальной фикстуре в репозиторий не попало. `cargo test -p horizon-client --lib --offline -j 4` — 1427 passed, 0 failed (лог `.local/net-r80-client-tests.log`), `python3 tools/check_public_tree.py` зелёный.
+  Свои процессы закрыты фикстурами по группам PID, порт `25567` свободен. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
 - Прогон 79 (этап 9 п.9.4: подтверждение починки кафедры 774 после свежего воспроизведения на release 3b182a083021, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `9158c3d`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: дефект «0 страниц» закрыт коммитами 22.11
