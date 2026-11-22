@@ -1137,6 +1137,30 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 78 (этап 9 п.4/creative search: парная проверка нативного 774-клиента и ванили 1.21.11 на одном внешнем сервере, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `4f58b83`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`;
+  тяжёлых сборок не поднимал, чужие java/horizon-client/cargo не трогал.
+  Новая локальная фикстура `.local/net-r78.py` (импорт `.local/net-r62.py`, шаблон парного стенда `.local/net-r73.py`),
+  scratch `.local/net-r78-a0djynu1`, лог `.local/net-r78d-fixture.log`: ванильный сервер 1.21.11, нативный клиент
+  `NetR78` и настоящий ванильный клиент `NetVan78` одновременно онлайн с отдельными home/launcher/XDG/game-dir.
+  Нативный клиент после `open-inventory` показал `screen:"creative"`; `key t tap` и ввод `diamond` дали 17
+  результатов в `slot-9xx`, включая `minecraft:diamond`. Клик по `slot-901` и перенос в хотбар дали серверный
+  `data get entity NetR78 Inventory[0]` = `{count: 1, Slot: 0b, id: "minecraft:diamond"}`. Ванильный клиент
+  открыл креативный инвентарь клавишей E, ввод `diamond` в поле поиска изменил 400630 пикселей кадра
+  (`vanilla-creative.png` → `vanilla-search.png`); нативный поиск изменил 237231 пиксель
+  (`native-creative.png` → `native-search.png`). Кадры 48–157 КБ, `status`: `joined:true`, `decode_errors:0`,
+  End of stream, invalid packet и киков в логах нет, `result.json` — `pass:true`. Первые три запуска дали
+  `pass:false` только из-за ошибок фикстуры: креативный клик требует второго клика по хотбару, первый результат
+  поиска — `deepslate_diamond_ore`, а кавычки в серверном чате экранируются JSON; продукт не правился.
+  Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен (`connect_ex` → 111). Stale-заметку
+  run 19 о нулевых страницах кафедры оставил координатору: на текущем дереве дефект не воспроизводится
+  с прогона 63.
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored
+  (лог `.local/net-r78-protocol.log`); `python3 tools/check_public_tree.py` — зелёный. Просмотр PNG «глазами»
+  в этой модели недоступен, поэтому выводы основаны на состояниях ctl/RCON и метриках кадров.
+  «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 77 (этап 9 п.9.4, координационный run 19: свежая проверка дефекта кафедры и server-to-client данных слота на своём порту 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `babd56c`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: исправление `d2fdf6f`/`6585e7d` (pinned-id компонентов 774
