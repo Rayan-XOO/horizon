@@ -1137,6 +1137,29 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 73 (этап 7 п.6, отдельная парная проверка чата 774: нативный клиент → ванильный сервер → ванильный клиент, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `3c7f876`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`;
+  тяжёлых сборок не поднимал, чужие java/horizon-client не трогал.
+  Новая локальная фикстура `.local/net-r73.py` (импорт `.local/net-r62.py`), scratch
+  `.local/net-r73-i2q53x_s`, логи `.local/net-r73-fixture{,2}.log`: ванильный сервер 1.21.11, нативный
+  клиент и настоящий ванильный клиент одновременно онлайн с отдельными home/launcher/XDG/game-dir.
+  Первый запуск дал все сетевые данные, но `pass:false` из-за предиката `/list`: совпадение нашло
+  раннее сообщение `NetVan73 joined the game`; после уточнения предиката до строки `players online`
+  второй запуск дал `pass:true`. Продукт не правился.
+  Нативный `chat net-r73 native to server` дошёл до сервера: в логе `[Not Secure] <NetR73> net-r73
+  native to server`; клиент получил эхо `<NetR73> net-r73 native to server`. Серверная команда `say`
+  пришла в клиент как `[Server] net-r73 server to both`; нативный `chat /list` получил ответ
+  `There are 2 of a max of 2 players online: NetR73, NetVan73`. Кадры до/после сохранены для обоих
+  клиентов (`native-after.png` 45955 B, `vanilla-after.png` 246235 B), область чата изменилась
+  (разница пикселей 412956 и 456216 соответственно). В `status`: `joined:true`, `decode_errors:0`,
+  `screen:"playing"`, End of stream нет; серверный лог подтверждает доставку обеих строк.
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored
+  (лог `.local/net-r73-protocol.log`); `python3 tools/check_public_tree.py` — зелёный. Свои процессы
+  закрыты фикстурой по группам PID, порт `25567` свободен. Общий `progress-status.json` не трогал:
+  в нём всё ещё stale-заметка run 19 о нулевых страницах кафедры, но на текущем дереве дефект не
+  воспроизводится с прогона 63. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 72 (этап 7 п.5/п.7 и этап 9 п.9.4: парная проверка Tab и инвентаря в реальных 774-окнах, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `9d4c279`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`;
