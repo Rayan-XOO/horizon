@@ -5085,3 +5085,8 @@ esources loaded in 2.2s; 29671
 - Пробел 9.3: `status.destroying` содержит только чужие трещины; для парного кадра ломания агент не видит своего прогресса. `Game/mining.rs` теперь отдаёт `status.mining` (`pos`, `progress`, `stage = floor(progress*10).min(9)`) через helper `mining_status` с тестом `game::control::tests::mining_status_maps_progress_to_the_drawn_crack_stage` (1/1).
 - 9.4 шалкер: тест `menu::tests::a_shulker_box_cannot_nest_inside_a_shulker_box` — ни один шалкер (все краски) не кладётся в шалкер, прочие предметы кладутся (vanilla `ShulkerBoxSlot.mayPlace`), через `fits_inside_container_items` и `Menu::may_place` (1/1, `horizon-client-lib`).
 - Полный `cargo test --workspace --offline -j 2` на Linux: 251 цель, 0 failed, **10437 passed**, все doctests (`all doctests ran`), лог `.local/qa-r33-workspace.log`. Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — **Ran 1009, OK (skipped=8)**, лог `.local/qa-r33-python.log`.
+
+## Прогон main 39 (22.11.2026, инструмент worldgen под профиль)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; только локальные коммиты, автор Rayan-XOO.
+- 7.2/7.3/9.3 в коде закрыты и проверены ранее; новый дефект — `chunkgen_bench` был жёстко привязан к `DATA_VERSION` 26.3, поэтому не открывал ресурсы 1.21.11 (`block registry DataVersion mismatch`). Теперь берёт `GameProfile::selected().data_version()` (4671), как загрузчик игры.
+- Проверка: на ресурсах 1.21.11 `unsupported 0, failed 0` на seeds 0/12345/-1/42/7 (8.2-провайдер чист). Тест `registry::tests::a_registry_tag_is_accepted_only_for_the_playing_profile` зелёный в обоих профилях; `registry::` 8/8.
