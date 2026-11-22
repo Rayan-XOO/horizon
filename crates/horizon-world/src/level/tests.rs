@@ -992,6 +992,21 @@ fn walls_and_panes_connect() {
 }
 
 #[test]
+fn an_isolated_wall_keeps_its_post() {
+    // `WallBlock.shouldRaisePost`: with every side NONE the post is raised
+    // (`nn && sn && wn && en` returns true), so the all-sides-none states with
+    // `up=false` are unreachable and their empty baked models are never drawn.
+    let mut w = world!();
+    let wall = w.id("cobblestone_wall", &[]);
+    let p = BlockPos::new(0, 1, 0);
+    w.set(p, wall);
+    for side in ["north", "south", "east", "west"] {
+        assert_eq!(w.prop(p, side), "none", "no neighbour on {side}");
+    }
+    assert_eq!(w.prop(p, "up"), "true", "an isolated wall raises its post");
+}
+
+#[test]
 fn stairs_form_corners() {
     let mut w = world!();
     let north = w.id("oak_stairs", &[("facing", "north")]);
