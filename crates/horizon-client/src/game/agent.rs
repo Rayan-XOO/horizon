@@ -289,6 +289,9 @@ struct Break {
     collect_until: Option<u64>,
     broke_tick: u64,
     drops: BTreeMap<u32, ItemStack>,
+    /// The break's crumb particles seen on `pos` since it started: what a
+    /// window's crack effect draws each dig tick.
+    particles: u64,
 }
 /// A right click made while sneaking (placing against a crafting table or a
 /// chest instead of opening it): the sneak key is held for a couple of ticks
@@ -1444,6 +1447,7 @@ impl Game<'_> {
                     collect_until: None,
                     broke_tick: 0,
                     drops: BTreeMap::new(),
+                    particles: 0,
                 };
                 self.agent_mouse(MouseButton::Left, true)?;
                 self.start_task("break", TaskKind::Break(Box::new(task)), reply, timeout)
@@ -2347,6 +2351,9 @@ impl Game<'_> {
                 return None;
             }
         }
+        // The crack's crumbs: terrain particles the window spawned in the
+        // block while it was mined (`ClientLevel.addBreakingParticles`).
+        b.particles = self.particles.count_terrain_within(b.pos, 1.0) as u64;
         // New item entities near the block are its drops.
         let centre = b.pos.map(|v| f64::from(v) + 0.5);
         for item in &self.dropped {
@@ -2371,6 +2378,7 @@ impl Game<'_> {
             "block_before": self.state_string(b.before),
             "block": self.state_string(state),
             "ticks": b.broke_tick - b.started_tick,
+            "crack_particles": b.particles,
             "drops": counts(b.drops.values().cloned()),
             "picked_up": delta(&b.inventory, &self.inventory_counts()),
             "held": self.held().map(|s| self.stack_value(s)),

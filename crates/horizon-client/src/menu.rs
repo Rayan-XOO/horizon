@@ -3493,6 +3493,25 @@ pub(crate) mod tests {
         });
     }
 
+    /// `LoomMenu.slotsChanged`: a banner and a dye in the inputs, with no
+    /// pattern item, list the patterns that need no pattern item — the list a
+    /// server push to the remote loom must fill, not only a local click.
+    #[test]
+    fn a_loom_lists_the_patterns_its_inputs_allow() {
+        with_menu(Kind::Loom, |env, menu| {
+            let allowed = env.banners.selectable(None);
+            assert!(!allowed.is_empty());
+            assert!(menu.loom_patterns.is_empty());
+            menu.set_slot(env, 0, stack("white_banner", 1));
+            menu.set_slot(env, 1, stack("red_dye", 1));
+            // Both inputs together list the patterns that need no item.
+            assert_eq!(menu.loom_patterns, allowed);
+            // A cleared banner empties the list again.
+            menu.set_slot(env, 0, None);
+            assert!(menu.loom_patterns.is_empty());
+        });
+    }
+
     /// A menu over the game's data (`.local/horizon-client`); skipped without it.
     pub(crate) fn with_menu(kind: Kind, test: impl FnOnce(&Env, &mut Menu)) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

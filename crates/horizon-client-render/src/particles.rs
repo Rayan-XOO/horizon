@@ -1599,6 +1599,20 @@ impl ParticleEngine {
     pub fn len(&self) -> usize {
         self.particles.len()
     }
+    /// How many terrain crumbs sit within `radius` of the centre of the
+    /// block at `pos`: the block's own break/dig particles, for a probe that
+    /// cannot see the frame.
+    pub fn count_terrain_within(&self, pos: [i32; 3], radius: f64) -> usize {
+        let centre = pos.map(|v| f64::from(v) + 0.5);
+        self.particles
+            .iter()
+            .filter(|p| p.ty == ParticleType::Block)
+            .filter(|p| {
+                let d: f64 = (0..3).map(|k| (p.position[k] - centre[k]).powi(2)).sum();
+                d <= radius * radius
+            })
+            .count()
+    }
     pub fn is_empty(&self) -> bool {
         self.particles.is_empty()
     }
