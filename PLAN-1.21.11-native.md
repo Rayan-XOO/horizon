@@ -5100,7 +5100,15 @@ esources loaded in 2.2s; 29671
 - Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, 1 red: `test_remote_mining` (`.local/qa-r34-python.log`).
 - Красный: net-коммит 985eedb добавил в `remote_mining` `crate::game::block_breaking::hit_sound_tick`, а Python-фикстура компилирует метод отдельно и `crate::game` не видит. Починено в `tests/test_remote_mining.py` (свой `hit_sound_tick`, срез пути).
 - Продуктовый дефект рядом: `remote_mining` играл предсказанный хит через `audio.play` — звук попадал в LAN-капчер, гость слышал его вдобавок к серверному 2020. `Audio::play_local` (как `ClientLevel.playLocalSound`) теперь используется там; тест `audio::tests::a_local_prediction_is_not_captured_for_guests` 1/1, фикстура 1/1.
-## Прогон main 39 (22.11.2026, инструмент worldgen под профиль)
-- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; только локальные коммиты, автор Rayan-XOO.
-- 7.2/7.3/9.3 в коде закрыты и проверены ранее; новый дефект — `chunkgen_bench` был жёстко привязан к `DATA_VERSION` 26.3, поэтому не открывал ресурсы 1.21.11 (`block registry DataVersion mismatch`). Теперь берёт `GameProfile::selected().data_version()` (4671), как загрузчик игры.
-- Проверка: на ресурсах 1.21.11 `unsupported 0, failed 0` на seeds 0/12345/-1/42/7 (8.2-провайдер чист). Тест `registry::tests::a_registry_tag_is_accepted_only_for_the_playing_profile` зелёный в обоих профилях; `registry::` 8/8.
+## Прогресс lane-qa — прогон 35 (22.11.2026, тесты 9.4 и полный workspace)
+- Слияния `master` (конфликт только в этом плане — сохранены оба раздела), `lane-net`, `lane-codex` — уже предки.
+- Полный `cargo test --workspace --offline -j 2`: 251 цель, 0 failed, 10443 passed, все doctests (`.local/qa-r35-workspace.log`). Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, `OK (skipped=8)` (`.local/qa-r35-python.log`).
+- 9.4: тест `menu::tests::a_station_input_takes_only_its_own_items` фиксирует per-slot `mayPlace` маяка (только `beacon_payment_items`), лапис-слота зачарования, второго слота картографа (`paper`/`map`/`glass_pane`) и входов точила (damageable/зачарованное) на настоящих данных 26.3.
+- 9.4 дальше: `a_brewing_stand_sorts_its_three_input_kinds` (три бутылочных слота/реагент/топливо `blaze_powder`) и `a_smithing_table_sorts_template_base_and_addition` (шаблон/база/добавка рецепта и отказ результатного слота), тоже на настоящих данных.
+
+## Прогон main 40 (22.11.2026, краш при выходе из мира — 7.2/7.3)
+- Слияния: `lane-codex`/`lane-net` `Already up to date`, `lane-qa` влит с конфликтом в плане (оба раздела сохранены), head `9dfc192`.
+- Реальный дефект из `.local/play-home-1211/logs/latest.log`: «attempt to subtract with overflow» в `streaming.rs:1346` — украшение (decoration), ещё бывшее в работе, доставляет `Done::Decorated` уже после `abort_generation` (выход/сброс мира обнуляет `decorating`), а `receive_decorated` делал `self.decorating -= 1`. Окно падало в `integrated server panicked`.
+- Починено: `receive_decorated` при `decorating == 0` (задача от прерванного прогона) отбрасывает результат, не трогая счётчик.
+- Тест `forced_chunks::a_decoration_finishing_after_abort_is_dropped`: гейт в `decorate`, abort в полёте, догрузка через `poll_save` — без фикса падает на 1346:9, с фиксом зелёный. 3/3 `forced_chunks`, 37/37 `horizon-client-render --lib streaming`. 7.3 missing-текстуры в свежих логах не воспроизводятся (фикс `try_insert` от 16.11).
+

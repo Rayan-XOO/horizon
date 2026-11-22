@@ -3493,6 +3493,72 @@ pub(crate) mod tests {
         });
     }
 
+    /// The slots a station input refuses: `BeaconMenu.PaymentSlot`, the
+    /// enchanting lapis slot, the cartography extra and the grindstone's two
+    /// inputs each take only their own kind of item.
+    #[test]
+    fn a_station_input_takes_only_its_own_items() {
+        with_menu(Kind::Beacon, |env, menu| {
+            assert!(menu.may_place(env, 0, &stack("iron_ingot", 1).unwrap()));
+            assert!(menu.may_place(env, 0, &stack("diamond", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("stone", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("paper", 1).unwrap()));
+        });
+        with_menu(Kind::Enchanting, |env, menu| {
+            assert!(menu.may_place(env, 1, &stack("lapis_lazuli", 1).unwrap()));
+            assert!(!menu.may_place(env, 1, &stack("diamond", 1).unwrap()));
+        });
+        with_menu(Kind::Cartography, |env, menu| {
+            for extra in ["paper", "map", "glass_pane"] {
+                assert!(menu.may_place(env, 1, &stack(extra, 1).unwrap()), "{extra}");
+            }
+            assert!(!menu.may_place(env, 1, &stack("stone", 1).unwrap()));
+            // The result slot takes nothing, from either input.
+            assert!(!menu.may_place(env, 2, &stack("paper", 1).unwrap()));
+        });
+        with_menu(Kind::Grindstone, |env, menu| {
+            // A damageable or an enchanted item, and only those.
+            assert!(menu.may_place(env, 0, &stack("diamond_pickaxe", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("stone", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("paper", 1).unwrap()));
+        });
+    }
+
+    /// The brewing stand's three bottle slots, its reagent slot and its fuel
+    /// slot each take only a bottle, a reagent, and a fuel (`BrewingStandMenu`).
+    #[test]
+    fn a_brewing_stand_sorts_its_three_input_kinds() {
+        with_menu(Kind::Brewing, |env, menu| {
+            // Bottle slots: a glass bottle or a potion, not a reagent.
+            assert!(menu.may_place(env, 0, &stack("glass_bottle", 1).unwrap()));
+            assert!(menu.may_place(env, 0, &stack("potion", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("blaze_powder", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("stone", 1).unwrap()));
+            // Reagent slot (3): blaze powder, not a bottle.
+            assert!(menu.may_place(env, 3, &stack("blaze_powder", 1).unwrap()));
+            assert!(!menu.may_place(env, 3, &stack("glass_bottle", 1).unwrap()));
+            // Fuel slot (4): blaze powder is fuel, stone is not.
+            assert!(menu.may_place(env, 4, &stack("blaze_powder", 1).unwrap()));
+            assert!(!menu.may_place(env, 4, &stack("stone", 1).unwrap()));
+        });
+    }
+
+    /// `SmithingMenu`: each input takes the item its recipe names for that
+    /// slot, and the result slot takes nothing.
+    #[test]
+    fn a_smithing_table_sorts_template_base_and_addition() {
+        with_menu(Kind::Smithing, |env, menu| {
+            // Template, base, addition for the netherite sword recipe.
+            assert!(menu.may_place(env, 0, &stack("netherite_upgrade_smithing_template", 1).unwrap()));
+            assert!(menu.may_place(env, 1, &stack("diamond_sword", 1).unwrap()));
+            assert!(menu.may_place(env, 2, &stack("netherite_ingot", 1).unwrap()));
+            // A base is not a template, and the result slot refuses all.
+            assert!(!menu.may_place(env, 0, &stack("diamond_sword", 1).unwrap()));
+            assert!(!menu.may_place(env, 2, &stack("stone", 1).unwrap()));
+            assert!(!menu.may_place(env, 3, &stack("diamond_sword", 1).unwrap()));
+        });
+    }
+
     /// `LoomMenu.slotsChanged`: a banner and a dye in the inputs, with no
     /// pattern item, list the patterns that need no pattern item — the list a
     /// server push to the remote loom must fill, not only a local click.
