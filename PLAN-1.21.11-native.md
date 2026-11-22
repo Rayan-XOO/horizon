@@ -5104,6 +5104,7 @@ esources loaded in 2.2s; 29671
 - 9.4: тест `menu::tests::a_station_input_takes_only_its_own_items` фиксирует per-slot `mayPlace` маяка (только `beacon_payment_items`), лапис-слота зачарования, второго слота картографа (`paper`/`map`/`glass_pane`) и входов точила (damageable/зачарованное) на настоящих данных 26.3.
 - 9.4 дальше: `a_brewing_stand_sorts_its_three_input_kinds` (три бутылочных слота/реагент/топливо `blaze_powder`) и `a_smithing_table_sorts_template_base_and_addition` (шаблон/база/добавка рецепта и отказ результатного слота), тоже на настоящих данных.
 - 9.4 ткацкий станок: `a_loom_pattern_item_narrows_the_list_and_makes_a_result` — предмет-шаблон в слоте 2 сужает список до его узора, выбирает его и заполняет результат (`LoomMenu.setupResultSlot`).
+- 9.4 картограф: в `a_station_input_takes_only_its_own_items` добавлено, что слот карты берёт только стек с `map_id` (поле `StackData::map_id`), а карта без данных — нет.
 - После слияния master/lane-net полный workspace снова зелёный: 251 цель, 0 failed, 10446 passed; 26.3 Python `Ran 1013, OK (skipped=8)`.
 ## Прогон main 39 (22.11.2026, инструмент worldgen под профиль)
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; только локальные коммиты, автор Rayan-XOO.

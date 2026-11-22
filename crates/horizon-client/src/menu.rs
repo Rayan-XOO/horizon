@@ -3513,6 +3513,12 @@ pub(crate) mod tests {
                 assert!(menu.may_place(env, 1, &stack(extra, 1).unwrap()), "{extra}");
             }
             assert!(!menu.may_place(env, 1, &stack("stone", 1).unwrap()));
+            // The map slot (0) takes only a stack that carries a map id,
+            // which a plain map without map data does not.
+            assert!(!menu.may_place(env, 0, &stack("map", 1).unwrap()));
+            let mut with_id = stack("map", 1).unwrap();
+            with_id.data_mut().map_id = Some(0);
+            assert!(menu.may_place(env, 0, &with_id));
             // The result slot takes nothing, from either input.
             assert!(!menu.may_place(env, 2, &stack("paper", 1).unwrap()));
         });
