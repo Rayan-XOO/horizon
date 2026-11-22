@@ -5132,3 +5132,13 @@ esources loaded in 2.2s; 29671
 - 7.3: 187 нулевых состояний `model_audit` проверены по ванили — стены с `up=false` и всеми сторонами `none` недостижимы: `WallBlock.shouldRaisePost` при `nn && sn && wn && en` всегда поднимает столб (`up=true`). Закреплено тестом `level::tests::an_isolated_wall_keeps_its_post` (`crates/horizon-world/src/level/tests.rs`); `horizon-world --lib` 2/2.
 - 8.2: `chunkgen_bench` на ресурсах 1.21.11, seeds 0/1/42/7/-1/777/12345/99 — везде `unsupported 0, failed 0`, `skipped roots` нет; провайдер placed features чист в overworld.
 - Окно: `tools/check_native_window.py --profile 1.21.11 --port 25566` (debug-бинарь) — smoke `pass`, LAN 774/25566, сохранение `stats`/`advancements` в корне мира, в логе нет `missing texture`/`skip undecoded`. Свой процесс закрыт по PID через `quit`.
+
+## Прогон main 43 (22.11.2026, 7.2 — точный OffsetType блоков)
+- 7.2: offset-функция 1.21.11 бралась по типу (`OFFSET_TYPES`), из-за чего лишний jitter получали
+  грибы, кораллы, sea_pickle, azalea, bush, cactus_flower, waterlily (сдвиг до ±0.25 создаёт дыры не как в ванили),
+  а `bamboo`/`tall_seagrass` — наоборот молчали, вертикальный сдвиг был неверным у fern/dry-grass.
+- Теперь `block_offset_kind(name)` = точный список `OffsetType.XZ/XYZ` из `Blocks.java` 1.21.11; `gameplay-facts.json`
+  несёт `offset_kind`, `StateFacts::max_offset` его учитывает (XYZ→0.2, small_dripleaf 0.1, XZ→0; без поля — старый фолбэк для 26.3).
+- Проверка: `test_gen_1211_tables` 49/49, `horizon-items --lib` 128/128, ignored `one_twenty_one_eleven_tables_decode_in_registry_order`
+  на настоящих ресурсах (short_grass (0.25,0.2), dandelion (0.25,0), small_dripleaf (0.25,0.1), cobweb/coral/mushroom None);
+  `cargo check -p horizon-client-render` зелёный. Таблицы перегенерированы.

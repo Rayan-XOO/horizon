@@ -31,6 +31,14 @@ pub struct Sounds {
     pub hit: Arc<str>,
     pub fall: Arc<str>,
 }
+/// `BlockBehaviour.OffsetType`: which axes a block's model jitter moves along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffsetKind {
+    /// `OffsetType.XZ`: horizontal only.
+    Xz,
+    /// `OffsetType.XYZ`: horizontal and vertical.
+    Xyz,
+}
 #[derive(Clone, Debug)]
 pub struct StateFacts {
     pub name: Arc<str>,
@@ -58,6 +66,10 @@ pub struct StateFacts {
     pub waterlogged: bool,
     /// `hasOffsetFunction`: the model is jittered per column.
     pub random_offset: bool,
+    /// Which offset function the facts name when the table pins it (`XZ` or
+    /// `XYZ`); `None` falls back to the runtime's class-and-name guess. The
+    /// prepared 1.21.11 tables pin it, so the jitter matches vanilla exactly.
+    pub offset_kind: Option<OffsetKind>,
     /// Whether the outline, not just the model, follows BlockState.getOffset.
     pub outline_offset: bool,
     /// `BlockState.isSolid()` (legacy solidity; fluid surfaces read it).
@@ -131,10 +143,23 @@ impl StateFacts {
             } else {
                 0.25
             };
-            let vertical = match self.name.strip_prefix("minecraft:").unwrap_or(&self.name) {
-                "small_dripleaf" => 0.1,
-                "short_grass" | "fern" | "short_dry_grass" | "tall_dry_grass" => 0.2,
-                _ => 0.0,
+            let vertical = match self.offset_kind {
+                // The prepared tables name the function: `XZ` never moves
+                // vertically, `XYZ` uses `getMaxVerticalOffset` (0.2, or the
+                // block's own override below).
+                Some(OffsetKind::Xz) => 0.0,
+                Some(OffsetKind::Xyz) => {
+                    if self.name.strip_prefix("minecraft:") == Some("small_dripleaf") {
+                        0.1
+                    } else {
+                        0.2
+                    }
+                }
+                None => match self.name.strip_prefix("minecraft:").unwrap_or(&self.name) {
+                    "small_dripleaf" => 0.1,
+                    "short_grass" | "fern" | "short_dry_grass" | "tall_dry_grass" => 0.2,
+                    _ => 0.0,
+                },
             };
             (horizontal, vertical)
         })
@@ -524,6 +549,11 @@ impl BlockFacts {
                 fluid_falling,
                 waterlogged: prop("waterlogged") == Some("true"),
                 random_offset: entry.offset,
+                offset_kind: match entry.offset_kind.as_deref() {
+                    Some("xz") => Some(OffsetKind::Xz),
+                    Some("xyz") => Some(OffsetKind::Xyz),
+                    _ => None,
+                },
                 outline_offset: entry.outline_offset.unwrap_or(entry.offset),
                 legacy_solid: behaviour_states[index][1].as_u64().unwrap_or(0) & 1 != 0,
                 sturdy_full: (behaviour_states[index][0].as_u64().unwrap_or(0) & 63) as u8,

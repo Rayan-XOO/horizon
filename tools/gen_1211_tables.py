@@ -627,33 +627,65 @@ NON_FULL_TYPES = {
 # into the blocks around them. `minecraft:grass` is GrassBlock's type and is
 # left out for the same reason (`PLANT_TYPES` also holds it via
 # `NON_FULL_TYPES`).
-OFFSET_TYPES = {
-    "minecraft:flower",
-    "minecraft:tall_flower",
-    "minecraft:flower_bed",
-    "minecraft:sapling",
-    "minecraft:tall_grass",
-    "minecraft:double_plant",
-    "minecraft:mushroom",
-    "minecraft:fungus",
-    "minecraft:roots",
-    "minecraft:nether_sprouts",
-    "minecraft:coral_plant",
-    "minecraft:coral_fan",
-    "minecraft:base_coral_plant",
-    "minecraft:base_coral_fan",
-    "minecraft:sea_pickle",
-    "minecraft:mangrove_propagule",
-    "minecraft:azalea",
-    "minecraft:bush",
-    "minecraft:cactus_flower",
-    "minecraft:eyeblossom",
-    "minecraft:short_dry_grass",
-    "minecraft:tall_dry_grass",
-    "minecraft:dry_vegetation",
-    "minecraft:firefly_bush",
-    "minecraft:waterlily",
+#
+# The two sets below are the exact `Properties.offsetType(OffsetType.X..)` calls
+# in 1.21.11 `Blocks`, by block name. They name the offset for real: a type in
+# `OFFSET_TYPES` but not here (mushroom, coral, sea_pickle, azalea, bush, ...)
+# must not jitter, and `bamboo`/`tall_seagrass` jitter though their type is not
+# a plant type. `block_offset_kind(name)` is the source of truth; `offset` is
+# `kind is not None`.
+OFFSET_XZ = {
+    "allium",
+    "azure_bluet",
+    "bamboo",
+    "bamboo_sapling",
+    "blue_orchid",
+    "closed_eyeblossom",
+    "cornflower",
+    "crimson_roots",
+    "dandelion",
+    "hanging_roots",
+    "large_fern",
+    "lilac",
+    "lily_of_the_valley",
+    "mangrove_propagule",
+    "nether_sprouts",
+    "open_eyeblossom",
+    "orange_tulip",
+    "oxeye_daisy",
+    "peony",
+    "pink_tulip",
+    "pitcher_plant",
+    "pointed_dripstone",
+    "poppy",
+    "red_tulip",
+    "rose_bush",
+    "sunflower",
+    "tall_grass",
+    "tall_seagrass",
+    "torchflower",
+    "warped_roots",
+    "white_tulip",
+    "wither_rose",
 }
+OFFSET_XYZ = {
+    "fern",
+    "short_dry_grass",
+    "short_grass",
+    "small_dripleaf",
+    "tall_dry_grass",
+}
+
+
+def block_offset_kind(name):
+    """`OffsetType` of `name` in 1.21.11, or None for no offset function."""
+    short = name.removeprefix("minecraft:")
+    if short in OFFSET_XYZ:
+        return "xyz"
+    if short in OFFSET_XZ:
+        return "xz"
+    return None
+
 
 # definition types whose block has a block entity, so the renderer draws more
 # than the block model. 1.21.11 draws beds with `BedRenderer` (its block model
@@ -1721,9 +1753,11 @@ def main():
     kinds = {}
     full = {}
     outlines = {}
+    offset_kinds = {}
     for name, block in blocks.items():
         definition = block.get("definition") or {}
         kinds[name] = definition.get("type", "minecraft:block")
+        offset_kinds[name] = block_offset_kind(name)
         is_full, boxes, _ = classify(models, assets, name, definition)
         full[name] = is_full
         outlines[name] = boxes or ([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]] if is_full else [])
@@ -1733,6 +1767,7 @@ def main():
     for state_id, (name, properties) in enumerate(states):
         kind = kinds[name]
         is_full = full[name]
+        offset_kind = offset_kinds[name]
         # `minecraft:grass` is both GrassBlock's type and the plant family's
         # name in `NON_FULL_TYPES`: a full cube is never a plant, whatever its
         # type says.
@@ -1774,7 +1809,8 @@ def main():
                 "liquid": liquid,
                 "ignited_by_lava": False,
                 "push": "NORMAL",
-                "offset": kind in OFFSET_TYPES and not is_full,
+                "offset": offset_kind is not None and not is_full,
+                "offset_kind": offset_kind if not is_full else None,
                 "full_collision": is_full,
                 "friction": FRICTION.get(name, 0.6),
                 "explosion_resistance": block_physics.get(name, {}).get("explosion_resistance", 0.0),

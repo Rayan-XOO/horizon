@@ -548,5 +548,21 @@ class MapColorTests(unittest.TestCase):
         )
 
 
+class BlockOffsetTests(unittest.TestCase):
+    # The exact `Properties.offsetType(OffsetType.X..)` calls in 1.21.11
+    # `Blocks`: a block whose type used to pass as a plant (mushroom, coral,
+    # sea pickle, azalea, bush, ...) must not jitter, while `bamboo` and
+    # `tall_seagrass` do though their type is not a plant type.
+    def test_xyz_blocks_are_exactly_vanillas_vertical_jitter(self):
+        for name in ("short_grass", "fern", "tall_dry_grass", "short_dry_grass", "small_dripleaf"):
+            self.assertEqual(tables.block_offset_kind(f"minecraft:{name}"), "xyz", name)
+        for name in ("red_mushroom", "tube_coral", "sea_pickle", "azalea", "bush", "cactus_flower"):
+            self.assertIsNone(tables.block_offset_kind(f"minecraft:{name}"), name)
+
+    def test_xz_blocks_jitter_horizontally_but_not_vertically(self):
+        for name in ("dandelion", "poppy", "tall_grass", "bamboo", "tall_seagrass", "hanging_roots"):
+            self.assertEqual(tables.block_offset_kind(f"minecraft:{name}"), "xz", name)
+
+
 if __name__ == "__main__":
     unittest.main()
