@@ -1164,6 +1164,14 @@ esources loaded in 2.2s; 29671
   `marine::tests` 3/3 (seagrass/kelp/pickle); desert_well подтверждён по исходнику 1.21.11,
   отдельного теста не завёл (нужны настоящие `TreeBlocks`/блок-энтити — зона codex, проверить в мире).
 
+- 8.2 (main): `warm_ocean_vegetation` больше не пропускается. Причина была в
+  `feature_catalog.rs::expand_feature`: ветка `coral_tree`/`coral_claw` требовала `feature`,
+  которого в 1.21.11 нет (у кораллов пустой config, 26.3 вкладывает placed feature). Теперь
+  `feature` раскрывается только если он есть (добавлен `coral_mushroom`), а `marine.rs` даёт
+  `Coral1211Feature`: случайный `coral_blocks` + `corals`/`wall_corals`/sea pickle как в
+  `CoralFeature.placeCoralBlock`. Тест `feature_catalog` (пустые coral-config раскрываются без
+  `feature`) и `marine::tests` 3/3; окно 1.21.11: 0 пропусков (было 1). `26.3` не задет.
+
 ## Прогресс net
 
 - Прогон 87 (этап 9 п.9.4: камнерез в нативном 774, порт 25567). Дефект: клиент получал от сервера вход камнереза, сервер выдавал результат, но `Station.stone.recipes` оставался пуст — `remote_station_slot_changed` на слое `INPUT` только сбрасывал прокрутку и не вызывал `setupRecipeList` (в отличие от клиентского меню, которое не переносится в окно). Добавлен `stone_setup_recipes` + вызов в `game/remote_stations.rs`; в окне камнерез с камнем во входе теперь отдаёт полный список (`stone_brick_*_from_stone_stonecutting` и др.), фикстура `.local/net-r87-stonecutter.py`, `pass:true`. Юнит-тест `stonecutter_lists_the_recipes_of_the_pushed_input` зелёный. Наковальня (cost=2) и стол зачарований ([5,11,24]) на этом дереве тоже отдают реальные серверные данные через клики.
