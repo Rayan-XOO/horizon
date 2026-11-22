@@ -755,13 +755,24 @@ mod tests {
         let prepared = crate::models::prepare(&root, assets.registry, &mut sprites).unwrap();
         let position = horizon_core::position::BlockPos::new(0, 0, 0);
         let mut missing = Vec::new();
+        let mut untextured = Vec::new();
         for index in 0..assets.registry.len() {
             let id = BlockStateId(index as u32);
             let Some(state) = assets.registry.state(id) else {
                 continue;
             };
-            if prepared.catalog.collect(id, position).is_err() {
-                missing.push(format!("{}", state.name));
+            match prepared.catalog.collect(id, position) {
+                Err(_) => missing.push(format!("{}", state.name)),
+                // A baked face whose sprite is absent from the atlas draws
+                // vanilla's missing texture (a "block without a texture").
+                Ok(models) => {
+                    if models.iter().flat_map(|(_, model)| &model.faces).any(|face| {
+                        let sprite = &face.quad.material.sprite;
+                        sprite == "minecraft:missingno" || !sprites.layers.contains_key(sprite)
+                    }) {
+                        untextured.push(format!("{}", state.name));
+                    }
+                }
             }
         }
         assert!(
@@ -769,6 +780,12 @@ mod tests {
             "{} block states bind no model (invisible): {:?}",
             missing.len(),
             &missing[..missing.len().min(20)]
+        );
+        assert!(
+            untextured.is_empty(),
+            "{} block states bake a face with no atlas sprite (missing texture): {:?}",
+            untextured.len(),
+            &untextured[..untextured.len().min(20)]
         );
     }
 

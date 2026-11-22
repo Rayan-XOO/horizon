@@ -3513,6 +3513,12 @@ pub(crate) mod tests {
                 assert!(menu.may_place(env, 1, &stack(extra, 1).unwrap()), "{extra}");
             }
             assert!(!menu.may_place(env, 1, &stack("stone", 1).unwrap()));
+            // The map slot (0) takes only a stack that carries a map id,
+            // which a plain map without map data does not.
+            assert!(!menu.may_place(env, 0, &stack("map", 1).unwrap()));
+            let mut with_id = stack("map", 1).unwrap();
+            with_id.data_mut().map_id = Some(0);
+            assert!(menu.may_place(env, 0, &with_id));
             // The result slot takes nothing, from either input.
             assert!(!menu.may_place(env, 2, &stack("paper", 1).unwrap()));
         });
@@ -3575,6 +3581,23 @@ pub(crate) mod tests {
             // A cleared banner empties the list again.
             menu.set_slot(env, 0, None);
             assert!(menu.loom_patterns.is_empty());
+        });
+    }
+
+    /// `LoomMenu.slotsChanged` with a pattern item in slot 2: the list narrows
+    /// to that item's pattern, it is auto-selected, and the result slot shows
+    /// the banner recolored and patterned (`LoomMenu.setupResultSlot`).
+    #[test]
+    fn a_loom_pattern_item_narrows_the_list_and_makes_a_result() {
+        with_menu(Kind::Loom, |env, menu| {
+            menu.set_slot(env, 0, stack("white_banner", 1));
+            menu.set_slot(env, 1, stack("red_dye", 1));
+            menu.set_slot(env, 2, stack("flower_banner_pattern", 1));
+            // Narrowed to the one pattern the item names, and auto-selected.
+            assert_eq!(menu.loom_patterns, vec![Arc::<str>::from("minecraft:flower")]);
+            assert_eq!(menu.data[0], 0);
+            let result = menu.slot(3).expect("a result");
+            assert_eq!(&*result.item, "minecraft:white_banner");
         });
     }
 

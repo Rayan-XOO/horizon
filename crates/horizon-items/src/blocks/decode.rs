@@ -176,6 +176,7 @@ object!(Entry<'a> {
     item: Option<String> = None => value(text),
     sound: Sound<'a> = Sound::default() => typed,
     offset: bool = false => value(flag),
+    offset_kind: Option<String> = None => value(text),
     outline_offset: Option<bool> = None => value(|v: Value| v.as_bool()),
     map_color: Option<u64> = None => value(unsigned),
     outline: Option<&'a RawValue> = None => typed,

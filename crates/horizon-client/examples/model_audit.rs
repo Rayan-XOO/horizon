@@ -30,6 +30,10 @@ fn main() -> Result<()> {
     // once, then the properties of each state without a model.
     let mut invisible: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut zero_quads: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // States whose baked faces name a sprite the atlas could not load: those
+    // faces draw vanilla's magenta/black missing texture (a "block without a
+    // texture") even though the model and blockstate files are present.
+    let mut missing_sprite: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut total = 0usize;
     for index in 0..registry.len() {
         let id = horizon_world::registry::BlockStateId(index as u32);
@@ -57,6 +61,16 @@ fn main() -> Result<()> {
                     zero_quads
                         .entry(state.name.to_string())
                         .or_default()
+                        .push(properties.clone());
+                }
+                let broken = models.iter().flat_map(|(_, model)| &model.faces).any(|face| {
+                    let sprite = &face.quad.material.sprite;
+                    sprite == "minecraft:missingno" || !sprites.layers.contains_key(sprite)
+                });
+                if broken {
+                    missing_sprite
+                        .entry(state.name.to_string())
+                        .or_default()
                         .push(properties);
                 }
             }
@@ -71,10 +85,12 @@ fn main() -> Result<()> {
 
     let hidden: usize = invisible.values().map(Vec::len).sum();
     let empty: usize = zero_quads.values().map(Vec::len).sum();
+    let untextured: usize = missing_sprite.values().map(Vec::len).sum();
     println!(
-        "{total} block states; {hidden} with no model ({} blocks); {empty} baking to zero quads ({} blocks)",
+        "{total} block states; {hidden} with no model ({} blocks); {empty} baking to zero quads ({} blocks); {untextured} with a missing sprite ({} blocks)",
         invisible.len(),
-        zero_quads.len()
+        zero_quads.len(),
+        missing_sprite.len()
     );
     for (block, states) in &invisible {
         println!(
@@ -90,7 +106,14 @@ fn main() -> Result<()> {
             states[0]
         );
     }
-    if hidden > 0 || empty > 0 {
+    for (block, states) in &missing_sprite {
+        println!(
+            "missing-sprite {block}: {} states [{}, ...]",
+            states.len(),
+            states[0]
+        );
+    }
+    if hidden > 0 || empty > 0 || untextured > 0 {
         std::process::exit(1);
     }
     Ok(())
