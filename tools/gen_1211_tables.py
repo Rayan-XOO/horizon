@@ -1129,8 +1129,14 @@ FALL_DISTANCE_REDUCTION = {
     )},
 }
 
-# blocks that let sky light straight through (LeavesBlock.propagatesSkylightDown)
-SKYLIGHT_DOWN = {"minecraft:tinted_particle_leaves", "minecraft:untinted_particle_leaves"}
+# Every 1.21.11 leaf block: `Blocks.leavesProperties` is shared by the tinted,
+# untinted and mangrove classes, so all of them are `LeavesBlock` subclasses
+# with `.noOcclusion()` and `getLightBlock` 1.
+LEAVES_TYPES = {
+    "minecraft:tinted_particle_leaves",
+    "minecraft:untinted_particle_leaves",
+    "minecraft:mangrove_leaves",
+}
 
 # Block types that vanilla builds with `.noOcclusion()` (or its `ofFullCopy`
 # descendants): their occlusion shape stays empty, so `state.canOcclude()` and
@@ -1161,16 +1167,19 @@ NO_OCCLUSION_TYPES = {
     "minecraft:test_instance",
 }
 # Blocks that call `.noOcclusion()` on their own registration rather than
-# sharing a whole type (`oak_leaves`, by contrast, does not and stays
-# solid, as vanilla distinguishes them).
-NO_OCCLUSION_NAMES = {
-    "minecraft:cherry_leaves",
-    "minecraft:pale_oak_leaves",
-}
+# sharing a whole type. Leaves are covered by `LEAVES_TYPES` instead: 1.21.11's
+# `Blocks.leavesProperties` calls `.noOcclusion()` for every leaf block, so no
+# leaf stays solid however full its model is.
+NO_OCCLUSION_NAMES = set()
 # `TransparentBlock.propagatesSkylightDown` is true, and `StainedGlassBlock`
 # inherits it; every other no-occlusion cube keeps `BlockBehaviour`'s default
 # (full shape -> false). Matched by type so every coloured pane is covered.
 PROPAGATES_SKYLIGHT_TYPES = {"minecraft:transparent", "minecraft:stained_glass"}
+
+# `TintedGlassBlock.getLightBlock` returns 15 and `propagatesSkylightDown`
+# false, while its occlusion shape stays empty like glass: it is see-through
+# but blocks all light instead of dimming it by one.
+LIGHT_BLOCKING_NAMES = {"minecraft:tinted_glass"}
 
 PLANT_TYPES = NON_FULL_TYPES
 
@@ -1587,12 +1596,24 @@ def occlusion_facts(kind, name, is_full, liquid, leaves):
     ice, honey, slime, copper grates). `isSolidRender == getLightBlock == 15`
     only for a solid cube; a see-through cube dims the sky by 1 (0 when it
     propagates sky light, as glass does)."""
-    no_occlusion = kind in NO_OCCLUSION_TYPES or name in NO_OCCLUSION_NAMES
+    no_occlusion = (
+        kind in NO_OCCLUSION_TYPES or name in NO_OCCLUSION_NAMES or leaves
+    )
     can_occlude = is_full and not no_occlusion
     solid_render = can_occlude
     if solid_render:
         dampening = 15
-        skylight_down = leaves
+        skylight_down = False
+    elif name in LIGHT_BLOCKING_NAMES:
+        dampening = 15
+        skylight_down = False
+    elif leaves:
+        # `LeavesBlock.getLightBlock` returns 1, and its full collision shape
+        # leaves `BlockBehaviour.propagatesSkylightDown` at its default false:
+        # a canopy dims the sky by one per leaf instead of hiding it, but does
+        # not let it pass straight down.
+        dampening = 1
+        skylight_down = False
     else:
         # `BlockBehaviour.propagatesSkylightDown`: a non-full shape propagates,
         # TransparentBlock forces it, TintedGlassBlock denies it.
@@ -1605,7 +1626,7 @@ def occlusion_facts(kind, name, is_full, liquid, leaves):
         dampening = 0 if propagates else 1
         if liquid:
             dampening = 1
-        skylight_down = propagates or (not is_full) or leaves
+        skylight_down = propagates or (not is_full)
     return can_occlude, solid_render, dampening, skylight_down
 
 
@@ -1851,7 +1872,7 @@ def main():
         invisible = kind in INVISIBLE_TYPES
         air = kind == "minecraft:air"
         liquid = kind == "minecraft:liquid"
-        leaves = kind in SKYLIGHT_DOWN
+        leaves = kind in LEAVES_TYPES
         boxes = outlines[name]
         if not invisible:
             # The block's `full` is true when any variant is a full cube (a

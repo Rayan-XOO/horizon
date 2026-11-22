@@ -572,7 +572,6 @@ class OcclusionTests(unittest.TestCase):
         cases = [
             ("minecraft:transparent", "minecraft:glass"),
             ("minecraft:stained_glass", "minecraft:white_stained_glass"),
-            ("minecraft:tinted_glass", "minecraft:tinted_glass"),
             ("minecraft:ice", "minecraft:ice"),
             ("minecraft:slime", "minecraft:slime_block"),
             ("minecraft:honey", "minecraft:honey_block"),
@@ -595,6 +594,33 @@ class OcclusionTests(unittest.TestCase):
             else:
                 self.assertEqual(dampening, 1, name)
                 self.assertFalse(sky, name)
+
+    # Every 1.21.11 leaf block is built by `Blocks.leavesProperties`, which
+    # calls `.noOcclusion()`; `LeavesBlock.getLightBlock` then returns 1 and
+    # its full collision shape keeps `propagatesSkylightDown` false. Marking a
+    # leaf solid would dim the sky under a canopy like stone.
+    def test_every_leaf_block_dims_the_sky_by_one_and_never_occludes(self):
+        for kind in ("minecraft:tinted_particle_leaves",
+                     "minecraft:untinted_particle_leaves",
+                     "minecraft:mangrove_leaves"):
+            for name in ("minecraft:oak_leaves", "minecraft:cherry_leaves",
+                         "minecraft:mangrove_leaves"):
+                self.assertEqual(
+                    tables.occlusion_facts(kind, name, True, False, True),
+                    (False, False, 1, False),
+                    (kind, name),
+                )
+
+    # `TintedGlassBlock.getLightBlock` returns 15 and denies sky light even
+    # though it is see-through like glass: it must block light, not dim it by
+    # one.
+    def test_tinted_glass_blocks_all_light_without_occluding(self):
+        self.assertEqual(
+            tables.occlusion_facts(
+                "minecraft:tinted_glass", "minecraft:tinted_glass", True, False, False
+            ),
+            (False, False, 15, False),
+        )
 
     def test_an_opaque_full_cube_still_occludes(self):
         self.assertEqual(

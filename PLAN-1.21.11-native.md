@@ -1186,6 +1186,12 @@ esources loaded in 2.2s; 29671
   стал `_TYPES` (`transparent`/`stained_glass` = TransparentBlock, пропускают небо). Перегенерация
   меняет ровно 16 состояний (только stained_glass): occl/solid 0, damp 0, sky_down true — как у стекла.
   Тест `OcclusionTests` дополнен stained_glass, 3/3.
+- 7.2/7.3 (main, листва и тонированное стекло): все 11 листьев 1.21.11 строит `Blocks.leavesProperties`
+  с `.noOcclusion()`, а `LeavesBlock.getLightBlock`=1 при полной коллизии (`propagatesSkylightDown`=false).
+  Было верно только у cherry/pale_oak; oak/spruce/birch/jungle/acacia/dark_oak/mangrove/azalea оставались
+  solid с damp=15 (тьма под кроной), у mangrove ещё `random_ticks`=false. `TintedGlassBlock.getLightBlock`=15:
+  tinted_glass был damp=1 вместо 15 (пропускал свет). Исправлено в `occlusion_facts` (`LEAVES_TYPES`,
+  `LIGHT_BLOCKING_NAMES`); тесты Python 54/54 и контент-тест `horizon-items` зелёные после перегенерации.
 
 ## Прогресс net
 

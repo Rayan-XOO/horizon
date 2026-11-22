@@ -236,7 +236,16 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
     );
     assert_eq!(state("minecraft:water").fluid, super::super::Fluid::Water);
     assert!(!state("minecraft:water").full_collision);
-    assert!(state("minecraft:oak_leaves").can_occlude);
+    // `TintedGlassBlock.getLightBlock` returns 15: see-through, but no light.
+    assert!(!state("minecraft:tinted_glass").can_occlude);
+    assert_eq!(state("minecraft:tinted_glass").dampening, 15);
+    // `Blocks.leavesProperties` calls `.noOcclusion()` for every leaf block and
+    // `LeavesBlock.getLightBlock` returns 1, so a canopy dims the sky by one
+    // instead of occluding like stone.
+    assert!(!state("minecraft:oak_leaves").can_occlude);
+    assert!(!state("minecraft:oak_leaves").solid_render);
+    assert_eq!(state("minecraft:oak_leaves").dampening, 1);
+    assert!(!state("minecraft:oak_leaves").skylight_down);
     assert!(state("minecraft:short_grass").skylight_down);
     assert!(!state("minecraft:short_grass").solid_render);
     // The tables name vanilla's offset function: short grass jitters on all
