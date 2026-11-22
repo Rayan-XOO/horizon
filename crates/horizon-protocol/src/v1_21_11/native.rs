@@ -1204,23 +1204,32 @@ fn light_data_to_client(light: &LightData, w: &mut Writer) {
 /// 1.21.11 reads it: three Short deltas then on-ground, or the angles then
 /// on-ground.
 fn move_entity_to_client(payload: &[u8], pos: bool, rot: bool) -> Result<Vec<u8>> {
-    let m = match (pos, rot) {
-        (true, false) => play::MoveEntityPos::read(&mut Reader::new(payload))?.0,
-        (true, true) => play::MoveEntityPosRot::read(&mut Reader::new(payload))?.0,
-        _ => play::MoveEntityRot::read(&mut Reader::new(payload))?.0,
+    // 1.21.11 lays a move out as the VarInt id, three Short deltas (1/4096 of
+    // a block) when it moves, two Byte angles when it turns, then on-ground
+    // as a Bool. It sends no step-count VarInt, so the pinned reader must not
+    // see these bytes: reading them as the 26.3 form (id, step VarInt, delta)
+    // runs off the end of a move that fits.
+    let mut r = Reader::new(payload);
+    let id = r.varint()?;
+    let delta = if pos {
+        Some(play::VecDelta::Linear([r.i16()?, r.i16()?, r.i16()?]))
+    } else {
+        None
+    };
+    let rotation = if rot { Some((r.i8()?, r.i8()?)) } else { None };
+    let on_ground = r.bool()?;
+    let m = play::MoveEntity {
+        id,
+        delta,
+        rotation,
+        on_ground,
     };
     let mut w = Writer::new();
-    w.varint(m.id);
-    if let Some(play::VecDelta::Linear([x, y, z])) = m.delta {
-        w.i16(x);
-        w.i16(y);
-        w.i16(z);
+    match (pos, rot) {
+        (true, false) => play::MoveEntityPos::write(&play::MoveEntityPos(m), &mut w),
+        (true, true) => play::MoveEntityPosRot::write(&play::MoveEntityPosRot(m), &mut w),
+        _ => play::MoveEntityRot::write(&play::MoveEntityRot(m), &mut w),
     }
-    if let Some((yaw, pitch)) = m.rotation {
-        w.i8(yaw);
-        w.i8(pitch);
-    }
-    w.bool(m.on_ground);
     Ok(w.data)
 }
 
@@ -1526,6 +1535,65 @@ mod tests {
         );
         let packet = ContainerSetContent::read(&mut Reader::new(&body)).unwrap();
         assert_eq!(packet.items[0].as_ref().unwrap().item, 300);
+    }
+
+    #[test]
+    fn a_1_21_11_entity_move_reads_its_own_layout_not_the_pinned_one() {
+        use crate::packets::play::{MoveEntity, MoveEntityPos, VecDelta};
+        // 1.21.11 `move_entity_pos`: VarInt id, three Short deltas, on-ground
+        // Bool. Eight bytes in all; the pinned reader (id, step VarInt, delta)
+        // used to run off the end of exactly this payload.
+        let mut w = Writer::new();
+        w.varint(42);
+        for d in [16i16, -8, 512] {
+            w.i16(d);
+        }
+        w.bool(true);
+        let body = move_entity_to_client(&w.data, true, false).unwrap();
+        let m = MoveEntityPos::read(&mut Reader::new(&body)).unwrap().0;
+        assert_eq!(m.id, 42);
+        assert_eq!(m.delta, Some(VecDelta::Linear([16, -8, 512])));
+        assert_eq!(m.rotation, None);
+        assert!(m.on_ground);
+        // The Turn-only variant has the two angles then on-ground (1.21.11's
+        // order is id, [deltas], [angles], on-ground last, for every move).
+        let mut w = Writer::new();
+        w.varint(7);
+        w.i8(90);
+        w.i8(-10);
+        w.bool(false);
+        let body = move_entity_to_client(&w.data, false, true).unwrap();
+        let MoveEntity { id, delta, rotation, on_ground } =
+            match crate::packets::play::MoveEntityRot::read(&mut Reader::new(&body)) {
+                Ok(p) => p.0,
+                Err(_) => panic!("turn move"),
+            };
+        assert_eq!(id, 7);
+        assert_eq!(delta, None);
+        assert_eq!(rotation, Some((90, -10)));
+        assert!(!on_ground);
+    }
+
+    #[test]
+    fn a_1_21_11_entity_move_accepts_every_1_21_11_delta_width() {
+        // The pinned form reads the id, the step VarInt (0) and the deltas the
+        // 1.21.11 form wrote, whatever their sign or magnitude.
+        for d in [-4096i16, -1, 0, 1, 2048, 4095] {
+            let mut w = Writer::new();
+            w.varint(3);
+            for _ in 0..3 {
+                w.i16(d);
+            }
+            w.i8(5);
+            w.i8(6);
+            w.bool(false);
+            let body = move_entity_to_client(&w.data, true, true).unwrap();
+            let m = crate::packets::play::MoveEntityPosRot::read(&mut Reader::new(&body))
+                .unwrap()
+                .0;
+            assert_eq!(m.delta, Some(crate::packets::play::VecDelta::Linear([d, d, d])), "{d}");
+            assert_eq!(m.rotation, Some((5, 6)), "{d}");
+        }
     }
 
     #[test]
@@ -1930,23 +1998,21 @@ mod tests {
 
     #[test]
     fn a_served_move_carries_the_deltas_after_the_id() {
-        let p = play::MoveEntity {
-            id: 7,
-            delta: Some(play::VecDelta::Linear([16, -32, 48])),
-            rotation: None,
-            on_ground: true,
-        };
+        // 1.21.11 wire: the id, the three Short deltas, on-ground last.
         let mut w = Writer::new();
-        play::MoveEntityPos::write(&play::MoveEntityPos(p), &mut w);
+        w.varint(7);
+        w.i16(16);
+        w.i16(-32);
+        w.i16(48);
+        w.bool(true);
         let body = move_entity_to_client(&w.data, true, false).unwrap();
-        let mut r = Reader::new(&body);
-        assert_eq!(r.varint().unwrap(), 7);
-        assert_eq!(
-            (r.i16().unwrap(), r.i16().unwrap(), r.i16().unwrap()),
-            (16, -32, 48)
-        );
-        assert!(r.bool().unwrap());
-        assert_eq!(r.remaining(), 0);
+        // The translate emits the pinned form (id, step VarInt, deltas, ...)
+        // the 26.3 reader it feeds downstream expects.
+        let m = play::MoveEntityPos::read(&mut Reader::new(&body)).unwrap().0;
+        assert_eq!(m.id, 7);
+        assert_eq!(m.delta, Some(play::VecDelta::Linear([16, -32, 48])));
+        assert_eq!(m.rotation, None);
+        assert!(m.on_ground);
     }
 
     #[test]

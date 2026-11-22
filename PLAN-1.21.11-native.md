@@ -5142,3 +5142,13 @@ esources loaded in 2.2s; 29671
 - Проверка: `test_gen_1211_tables` 49/49, `horizon-items --lib` 128/128, ignored `one_twenty_one_eleven_tables_decode_in_registry_order`
   на настоящих ресурсах (short_grass (0.25,0.2), dandelion (0.25,0), small_dripleaf (0.25,0.1), cobweb/coral/mushroom None);
   `cargo check -p horizon-client-render` зелёный. Таблицы перегенерированы.
+
+## Прогон main 44 (22.11.2026, кодеки — move_entity в окне 1.21.11)
+- Найдено в живом окне 1.21.11: `could not translate 1.21.11 Play packet 51: needed 2 bytes, 1 left`
+  (140 раз) и `52` — это `move_entity_pos/_rot`. `move_entity_to_client` разбирал 1.21.11-байты
+  пиновским ридером 26.3 (id, step-VarInt, delta), которого в 1.21.11 нет, поэтому движение сущностей
+  падало. Теперь читает раскладку 1.21.11 (id, [3 Short], [2 Byte], on-ground Bool) и пишет пиновую форму.
+- Тесты: новые `a_1_21_11_entity_move_*` (pos/turn/pos-rot, все ширины delta), обновлён
+  `a_served_move_carries_the_deltas_after_the_id` (проверяет пиновым ридером); `horizon-protocol --lib` 518/518.
+- Окно 1.21.11 на 25566 (синглплеер, seed 7): ресурсы 29671, кадр 1280x720 без magenta (0 px missingno,
+  5536 цветов), крафт-ошибок packet 51 больше нет. Свои PID закрыты, 25566 свободен.
