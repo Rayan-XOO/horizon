@@ -1179,6 +1179,13 @@ esources loaded in 2.2s; 29671
   Добавлены `NO_OCCLUSION_TYPES`/`_NAMES` и `occlusion_facts()`; `cherry/pale_oak_leaves` тоже
   `noOcclusion` (oak_leaves — нет, как в ванили). Перегенерация меняет ровно 21 блок, `oak_leaves`,
   stone, slabs без изменений. Тесты `tests/test_gen_1211_tables.py::OcclusionTests` 3/3 (52 всего).
+- 7.2/7.3 (main, стекло): цветное стекло всех 16 цветов осталось `can_occlude=true`/`solid_render=true`
+  при полной модели — `StainedGlassBlock extends TransparentBlock`, в `Blocks.registerStainedGlass`
+  стоит `.noOcclusion()`, а тип `minecraft:stained_glass` не был в `NO_OCCLUSION_TYPES`. Это те же
+  дыры у цветных стёкол (отсекались соседние грани, свет как у камня). Тип добавлен, `PROPAGATES_SKYLIGHT`
+  стал `_TYPES` (`transparent`/`stained_glass` = TransparentBlock, пропускают небо). Перегенерация
+  меняет ровно 16 состояний (только stained_glass): occl/solid 0, damp 0, sky_down true — как у стекла.
+  Тест `OcclusionTests` дополнен stained_glass, 3/3.
 
 ## Прогресс net
 

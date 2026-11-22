@@ -1141,8 +1141,12 @@ SKYLIGHT_DOWN = {"minecraft:tinted_particle_leaves", "minecraft:untinted_particl
 # terrain, sky seen through glass) and dampen light like stone.
 # `waxed_*copper_grate` copies `copper_grate`'s properties, so its type
 # (`waterlogged_transparent`) carries the same answer.
+# `stained_glass` is `StainedGlassBlock extends TransparentBlock`, registered
+# with `.noOcclusion()` too, so a coloured pane of glass keeps its neighbours'
+# faces exactly like clear glass.
 NO_OCCLUSION_TYPES = {
     "minecraft:transparent",
+    "minecraft:stained_glass",
     "minecraft:tinted_glass",
     "minecraft:ice",
     "minecraft:frosted_ice",
@@ -1163,9 +1167,10 @@ NO_OCCLUSION_NAMES = {
     "minecraft:cherry_leaves",
     "minecraft:pale_oak_leaves",
 }
-# `TransparentBlock.propagatesSkylightDown` is true; every other no-occlusion
-# cube keeps `BlockBehaviour`'s default (full shape -> false).
-PROPAGATES_SKYLIGHT = {"minecraft:glass"}
+# `TransparentBlock.propagatesSkylightDown` is true, and `StainedGlassBlock`
+# inherits it; every other no-occlusion cube keeps `BlockBehaviour`'s default
+# (full shape -> false). Matched by type so every coloured pane is covered.
+PROPAGATES_SKYLIGHT_TYPES = {"minecraft:transparent", "minecraft:stained_glass"}
 
 PLANT_TYPES = NON_FULL_TYPES
 
@@ -1591,7 +1596,7 @@ def occlusion_facts(kind, name, is_full, liquid, leaves):
     else:
         # `BlockBehaviour.propagatesSkylightDown`: a non-full shape propagates,
         # TransparentBlock forces it, TintedGlassBlock denies it.
-        if name in PROPAGATES_SKYLIGHT:
+        if kind in PROPAGATES_SKYLIGHT_TYPES:
             propagates = True
         elif no_occlusion:
             propagates = False

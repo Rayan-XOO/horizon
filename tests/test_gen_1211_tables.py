@@ -571,6 +571,7 @@ class OcclusionTests(unittest.TestCase):
     def test_no_occlusion_full_cubes_never_occlude_or_block_light(self):
         cases = [
             ("minecraft:transparent", "minecraft:glass"),
+            ("minecraft:stained_glass", "minecraft:white_stained_glass"),
             ("minecraft:tinted_glass", "minecraft:tinted_glass"),
             ("minecraft:ice", "minecraft:ice"),
             ("minecraft:slime", "minecraft:slime_block"),
@@ -578,6 +579,9 @@ class OcclusionTests(unittest.TestCase):
             ("minecraft:weathering_copper_grate", "minecraft:copper_grate"),
             ("minecraft:waterlogged_transparent", "minecraft:waxed_copper_grate"),
         ]
+        # `TransparentBlock` (and `StainedGlassBlock` under it) is the only
+        # see-through cube that passes the sky straight down; the rest dim it.
+        propagates = {"minecraft:transparent", "minecraft:stained_glass"}
         for kind, name in cases:
             can_occlude, solid_render, dampening, sky = tables.occlusion_facts(
                 kind, name, True, False, False
@@ -585,9 +589,7 @@ class OcclusionTests(unittest.TestCase):
             self.assertFalse(can_occlude, name)
             self.assertFalse(solid_render, name)
             self.assertLessEqual(dampening, 1, name)
-            # Glass (TransparentBlock) is the only see-through cube that passes
-            # the sky straight down; the rest dim it by one.
-            if name == "minecraft:glass":
+            if kind in propagates:
                 self.assertEqual(dampening, 0, name)
                 self.assertTrue(sky, name)
             else:
