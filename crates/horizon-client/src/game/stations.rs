@@ -2558,6 +2558,37 @@ impl Game<'_> {
             };
         };
         let recipes = &self.stations().recipes.stonecutting;
+        // A villager's menu: the offers the server sent it, so a harness can
+        // see they arrived (the trade buttons draw from them).
+        let trades: Option<Vec<serde_json::Value>> = s.merchant.as_ref().map(|m| {
+            m.session
+                .offers
+                .iter()
+                .map(|o| {
+                    let mut row = serde_json::Map::new();
+                    row.insert(
+                        "cost_a".into(),
+                        serde_json::Value::from(format!(
+                            "{} x{}",
+                            o.base_cost_a.stack.item, o.base_cost_a.stack.count
+                        )),
+                    );
+                    if let Some(b) = o.cost_b.as_ref() {
+                        row.insert(
+                            "cost_b".into(),
+                            serde_json::Value::from(format!("{} x{}", b.stack.item, b.stack.count)),
+                        );
+                    }
+                    row.insert(
+                        "result".into(),
+                        serde_json::Value::from(format!("{} x{}", o.result.item, o.result.count)),
+                    );
+                    row.insert("uses".into(), serde_json::Value::from(o.uses));
+                    row.insert("max_uses".into(), serde_json::Value::from(o.max_uses));
+                    serde_json::Value::Object(row)
+                })
+                .collect::<Vec<_>>()
+        });
         serde_json::json!({
             "costs": s.offers.costs,
             "clues": s.offers.clues.iter().map(|c| c.as_ref().map(|(e, l)| format!("{e} {l}"))).collect::<Vec<_>>(),
@@ -2566,6 +2597,7 @@ impl Game<'_> {
             "result": s.result.as_ref().map(|r| format!("{} x{}", r.item, r.count)),
             "recipes": s.stone.recipes.iter().map(|&i| recipes[i].id.clone()).collect::<Vec<_>>(),
             "selected": s.selected,
+            "trades": trades,
         })
     }
     /// Options.advancedItemTooltips (F3+H).
