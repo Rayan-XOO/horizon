@@ -1137,6 +1137,24 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 74 (этап 9 п.9.4, свежая проверка дефекта run 19 на текущем дереве и своём порту 25567).
+  Слияния в начале прогона: `master`, `lane-codex`, `lane-qa` — «Уже актуально», HEAD `35e0450`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: дефект закрыт правками `d2fdf6f`/`6585e7d`
+  (pinned-id компонентов 774), готовый `target/fast/horizon-client` от 07:20 их содержит; тяжёлых сборок
+  не поднимал, чужие java/horizon-client не трогал.
+  Новая фикстура `.local/net-r74.py` (импорт `.local/net-r55.py`), scratch `.local/net-r74-59ok4yj4`, лог
+  `.local/net-r74-fixture.log`: ванильный сервер 1.21.11 и нативный клиент с отдельными home/launcher/XDG/game-dir.
+  Серверный `data get block 2 119 2 Book` дал `minecraft:written_book` со страницами `One`/`Two` и
+  `resolved:1b`; клиент открыл `screen:"book"` с `lectern:[2,119,2]`, `pages:2, page:0`; `book next` дал
+  `page:1`, `book back` вернул `page:0`, `book done` закрыл экран в `playing`. Кадры `lectern-page1.png`
+  и `lectern-page2.png` (960x540, 57502/57884 B): `compare -metric AE` нашёл 275034 изменённых пикселей
+  между страницами, то есть текст рисуется, а не только меняется состояние. `status`: `joined:true`,
+  `decode_errors:0`; End of stream, invalid packet и киков в логе клиента нет. `result.json` — `pass:true`.
+  Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен.
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored
+  (лог `.local/net-r74-protocol.log`); `python3 tools/check_public_tree.py` — зелёный. Coordination-файл
+  не трогал. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 73 (этап 7 п.6, отдельная парная проверка чата 774: нативный клиент → ванильный сервер → ванильный клиент, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `3c7f876`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`;
