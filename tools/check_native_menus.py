@@ -28,9 +28,10 @@ CASES = [
     ("anvil", "minecraft:anvil[facing=north]", "minecraft:stone_sword"),
     ("enchanting", "minecraft:enchanting_table", "minecraft:diamond_sword"),
     ("loom", "minecraft:loom[facing=north]", "minecraft:white_banner"),
-    ("stonecutter", "minecraft:stonecutter[facing=north]", "minecraft:diamond"),
+    ("stonecutter", "minecraft:stonecutter[facing=north]", "minecraft:stone"),
     ("grindstone", "minecraft:grindstone[face=floor,facing=north]", "minecraft:stone_sword"),
-    ("cartography", "minecraft:cartography_table", "minecraft:filled_map"),
+    ("cartography", "minecraft:cartography_table",
+     "minecraft:filled_map[minecraft:map_id=1]"),
     ("smithing", "minecraft:smithing_table", "minecraft:diamond_sword"),
     ("brewing", "minecraft:brewing_stand", "minecraft:glass_bottle"),
     ("hopper", "minecraft:hopper[facing=north]", "minecraft:redstone"),
@@ -61,6 +62,24 @@ def menu_stacks(menu):
     for slot in (menu or {}).get("slots") or []:
         stack = slot.get("stack") if isinstance(slot, dict) else None
         if isinstance(stack, dict):
+            out.append(str(stack.get("item")))
+    return out
+
+
+def container_stacks(menu):
+    """The stacks the client draws in the container/menu area, not the hotbar.
+
+    The ``menu`` reply lists internal slot ids: the player inventory is 0..44,
+    a station's inputs start at 600 and a block's container at 300, so anything
+    at 300 and up is the part of the screen the server fills.
+    """
+    out = []
+    for slot in (menu or {}).get("slots") or []:
+        if not isinstance(slot, dict):
+            continue
+        stack = slot.get("stack")
+        index = slot.get("slot")
+        if isinstance(stack, dict) and isinstance(index, int) and index >= 300:
             out.append(str(stack.get("item")))
     return out
 
@@ -246,10 +265,13 @@ def main():
                 slots = entry["screen"].get("slots") or []
                 entry["slot_count"] = len(slots) if isinstance(slots, list) else slots
                 shown = menu_stacks(entry["menu"])
+                drawn = container_stacks(entry["menu"])
                 entry["shown"] = shown
+                entry["drawn"] = drawn
                 entry["pass"] = (entry["screen"].get("screen") in ("inventory", "container", "station")
                                  and entry["slot_count"] > 30
-                                 and contains(shown, probe.split("[", 1)[0]))
+                                 and contains(shown, probe.split("[", 1)[0])
+                                 and contains(drawn, probe.split("[", 1)[0]))
                 if not entry["pass"]:
                     control(f"screenshot {run / (label + '.png')}", timeout=12)
             except Exception as error:
@@ -258,6 +280,51 @@ def main():
             result["cases"][label] = entry
             print(json.dumps({label: entry.get("pass")}), flush=True)
             close_screen(control, label, result)
+
+        # The grindstone's result is the client's own (`GrindstoneMenu.createResult`):
+        # two damaged swords of one type must show a repaired sword in the
+        # drawn result slot (internal 650), not just open the screen.
+        entry = {}
+        try:
+            for offset in (1, 2, 3):
+                control(f"command setblock {x} {y} {z + offset} minecraft:air", timeout=10)
+                control(f"command setblock {x} {y + 1} {z + offset} minecraft:air", timeout=10)
+            control(f"command setblock {x} {y} {z + 2} "
+                    "minecraft:grindstone[face=floor,facing=north]", timeout=10)
+            time.sleep(1.5)
+            control("command clear", timeout=10)
+            control("command give @s minecraft:stone_sword[minecraft:damage=50] 1", timeout=10)
+            control("command give @s minecraft:stone_sword[minecraft:damage=50] 1", timeout=10)
+            time.sleep(0.5)
+            ensure_playing(control)
+            for face in ("north", "up", "south", "east", "west", "down"):
+                try:
+                    control(f"interact {x} {y} {z + 2} {face}", timeout=10)
+                    break
+                except RuntimeError as error:
+                    if "no face of block" not in str(error):
+                        raise
+            time.sleep(1.2)
+            # Two shift-clicks fill both inputs; the result follows the inputs.
+            for hotbar in (0, 1):
+                try:
+                    control(f"click-slot {hotbar} shift", timeout=10)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+                time.sleep(0.8)
+            entry["menu"] = control("menu", timeout=8)
+            result_slot = next(
+                (slot for slot in entry["menu"].get("slots") or [] if slot.get("slot") == 650),
+                None)
+            entry["result"] = result_slot
+            stack = (result_slot or {}).get("stack") or {}
+            entry["pass"] = isinstance(stack, dict) and "stone_sword" in str(stack.get("item"))
+        except Exception as error:
+            entry["error"] = str(error)
+            entry["pass"] = False
+        result["cases"]["grindstone_result"] = entry
+        print(json.dumps({"grindstone_result": entry.get("pass")}), flush=True)
+        close_screen(control, "grindstone_result", result)
 
         result["status"] = control("status", timeout=8)
         result["pass"] = (all(case.get("pass") for case in result["cases"].values())
