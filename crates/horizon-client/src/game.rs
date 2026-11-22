@@ -64,6 +64,8 @@ mod beacon;
 mod beds;
 mod beehives;
 mod block_breaking;
+#[cfg(test)]
+mod breaking_feedback_tests;
 mod block_editor;
 mod block_edits;
 mod block_entity_anims;

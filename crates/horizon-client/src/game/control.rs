@@ -1681,6 +1681,13 @@ impl Game<'_> {
         status["lod"]["refined_target_columns"] = refined.into();
         status["pending_uploads"] = self.pending_uploads.len().into();
         status["destroying"] = json!(destroying);
+        // The local player's own crack (`destroy_stage_0..9`), which `destroying`
+        // only holds for other players; null unless a block is being broken.
+        status["mining"] = self
+            .mining
+            .as_ref()
+            .filter(|m| m.progress > 0.0)
+            .map_or(Value::Null, |m| mining_status(m.pos, m.progress));
         status["physical_keys"] = json!(physical_keys);
         status["heard"] = json!(self.audio.heard);
         status["stopped_sounds"] = json!(self.audio.stopped);
@@ -1851,6 +1858,17 @@ pub(super) fn title_owns_text(screen: &Screen, title_up: bool) -> bool {
     title_up && *screen == Screen::Playing
 }
 
+/// The local player's break progress, as the HUD's crack overlay reads it:
+/// `LevelRenderer` maps `progress` 0..1 to the `destroy_stage_0..9` sprite
+/// index `floor(progress * 10)`, capped at 9, and draws none at 0.
+fn mining_status(pos: [i32; 3], progress: f32) -> Value {
+    json!({
+        "pos": pos,
+        "progress": progress,
+        "stage": ((progress * 10.0) as u32).min(9),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1861,6 +1879,20 @@ mod tests {
         assert!(!title_owns_text(&Screen::Playing, false));
         assert!(!title_owns_text(&Screen::Options, true));
         assert!(!title_owns_text(&Screen::Chat, true));
+    }
+
+    #[test]
+    fn mining_status_maps_progress_to_the_drawn_crack_stage() {
+        let pos = [3, 64, -2];
+        // No progress yet draws no crack, stage 0.
+        assert_eq!(mining_status(pos, 0.0)["stage"], json!(0));
+        assert_eq!(mining_status(pos, 0.0)["progress"], json!(0.0));
+        // floor(progress * 10): 0.25 -> 2, 0.99 -> 9.
+        assert_eq!(mining_status(pos, 0.25)["stage"], json!(2));
+        assert_eq!(mining_status(pos, 0.99)["stage"], json!(9));
+        // A full block clamps to the last stage rather than 10.
+        assert_eq!(mining_status(pos, 1.0)["stage"], json!(9));
+        assert_eq!(mining_status(pos, 1.0)["pos"], json!(pos));
     }
 
     #[test]

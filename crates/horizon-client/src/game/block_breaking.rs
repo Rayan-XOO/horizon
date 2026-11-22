@@ -3,6 +3,13 @@
 //! bundle dropping its content.
 use super::*;
 
+/// `MultiPlayerGameMode.continueDestroyBlock` / `ServerPlayerGameMode`: the
+/// hit sound plays on the break's first dig tick and every fourth one after,
+/// keyed by the count *before* this tick (`destroyTicks % 4 == 0`).
+pub(super) fn hit_sound_tick(ticks_before: u32) -> bool {
+    ticks_before.is_multiple_of(4)
+}
+
 impl Game<'_> {
     /// `ItemStack.mineBlock` for the held stack once a survival player has
     /// mined the block `name`: an item with a `tool` component counts as used
