@@ -1147,6 +1147,7 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 84 (этап 9 п.9.4: мобы в нативном 1.21.11). Корневая причина: `.local/horizon-client/1.21.11/entity-types.json` не было, `MobTypes::load_with_models` на пустом файле пропускал все типы, поэтому сервер трекал мобов, а клиент держал `mobs:0` — не работали лошади/лама/торговля. Добавлен `tools/export_1211_entity_types.py` (по образцу `export_1211_entity_models.py`, тот же remapped `client.jar`), на выходе 157 типов с размерами/категориями/атрибутами. После генерации `entities` в окне показывает осла/кур/кроликов.
 - Прогон 80 (этап 8 п.8.1/8.3 и этап 9 п.9.4, свой порт 25567). Ванильный клиент 1.21.11 через `--quickPlayMultiplayer 127.0.0.1:25567` зашёл на Horizon-хост как `NetLan80`: чат, `/say`, `/gamemode survival`, выход и повторный вход прошли, хост остался в игре, `decode_errors:0`.
   Добавлен `tools/check_native_menus.py`: ванильный сервер 1.21.11 и нативный клиент открывают 13 оставшихся станций/контейнеров (beacon, anvil, enchanting, loom, stonecutter, grindstone, cartography, smithing, brewing, hopper, dispenser, dropper, shulker), все `pass:true` в `.local/native-menus-b2dpevjw`.
   Отдельного продуктового дефекта не найдено; исправление X11-ввода `/` в локальной фикстуре в репозиторий не попало. `cargo test -p horizon-client --lib --offline -j 4` — 1427 passed, 0 failed (лог `.local/net-r80-client-tests.log`), `python3 tools/check_public_tree.py` зелёный.
