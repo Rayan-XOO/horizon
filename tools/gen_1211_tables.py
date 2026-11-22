@@ -1132,6 +1132,41 @@ FALL_DISTANCE_REDUCTION = {
 # blocks that let sky light straight through (LeavesBlock.propagatesSkylightDown)
 SKYLIGHT_DOWN = {"minecraft:tinted_particle_leaves", "minecraft:untinted_particle_leaves"}
 
+# Block types that vanilla builds with `.noOcclusion()` (or its `ofFullCopy`
+# descendants): their occlusion shape stays empty, so `state.canOcclude()` and
+# `state.isSolidRender()` are both false however full the drawn model is. A
+# full-cube model does not imply a full occlusion shape: glass, ice, honey and
+# slime draw a whole cube yet never hide a neighbour's face. Registering them
+# as solid here would cull the faces of the blocks beside them (holes in the
+# terrain, sky seen through glass) and dampen light like stone.
+# `waxed_*copper_grate` copies `copper_grate`'s properties, so its type
+# (`waterlogged_transparent`) carries the same answer.
+NO_OCCLUSION_TYPES = {
+    "minecraft:transparent",
+    "minecraft:tinted_glass",
+    "minecraft:ice",
+    "minecraft:frosted_ice",
+    "minecraft:slime",
+    "minecraft:honey",
+    "minecraft:weathering_copper_grate",
+    "minecraft:waterlogged_transparent",
+    "minecraft:beacon",
+    "minecraft:spawner",
+    "minecraft:trial_spawner",
+    "minecraft:vault",
+    "minecraft:test_instance",
+}
+# Blocks that call `.noOcclusion()` on their own registration rather than
+# sharing a whole type (`oak_leaves`, by contrast, does not and stays
+# solid, as vanilla distinguishes them).
+NO_OCCLUSION_NAMES = {
+    "minecraft:cherry_leaves",
+    "minecraft:pale_oak_leaves",
+}
+# `TransparentBlock.propagatesSkylightDown` is true; every other no-occlusion
+# cube keeps `BlockBehaviour`'s default (full shape -> false).
+PROPAGATES_SKYLIGHT = {"minecraft:glass"}
+
 PLANT_TYPES = NON_FULL_TYPES
 
 TAG_END = 0
@@ -1536,6 +1571,39 @@ def state_is_full(cells, block_fallback):
     return all(cell for plane in cells for row in plane for cell in row)
 
 
+def occlusion_facts(kind, name, is_full, liquid, leaves):
+    """`canOcclude`, `isSolidRender`, `getLightBlock` and
+    `propagatesSkylightDown` of one state, as `BlockBehaviour` and vanilla's
+    `.noOcclusion()` registrations give them.
+
+    A drawn full cube does not imply a solid one: a block registered with
+    `.noOcclusion()` keeps an empty occlusion shape, so `canOcclude` and
+    `isSolidRender` are false even when its model fills the block (glass,
+    ice, honey, slime, copper grates). `isSolidRender == getLightBlock == 15`
+    only for a solid cube; a see-through cube dims the sky by 1 (0 when it
+    propagates sky light, as glass does)."""
+    no_occlusion = kind in NO_OCCLUSION_TYPES or name in NO_OCCLUSION_NAMES
+    can_occlude = is_full and not no_occlusion
+    solid_render = can_occlude
+    if solid_render:
+        dampening = 15
+        skylight_down = leaves
+    else:
+        # `BlockBehaviour.propagatesSkylightDown`: a non-full shape propagates,
+        # TransparentBlock forces it, TintedGlassBlock denies it.
+        if name in PROPAGATES_SKYLIGHT:
+            propagates = True
+        elif no_occlusion:
+            propagates = False
+        else:
+            propagates = not is_full
+        dampening = 0 if propagates else 1
+        if liquid:
+            dampening = 1
+        skylight_down = propagates or (not is_full) or leaves
+    return can_occlude, solid_render, dampening, skylight_down
+
+
 def _bits(value):
     return struct.unpack(">q", struct.pack(">d", value))[0]
 
@@ -1791,15 +1859,18 @@ def main():
                 if is_full or state_boxes:
                     boxes = outline_for_state(kind, properties, is_full, state_boxes)
         emission = state_emission(kind, name, properties)
+        can_occlude, solid_render, dampening, skylight_down = occlusion_facts(
+            kind, name, is_full, liquid, leaves
+        )
         facts.append(
             {
                 "id": state_id,
                 "emission": emission,
-                "dampening": 15 if is_full else (1 if liquid else 0),
-                "skylight_down": (not is_full) or leaves,
+                "dampening": dampening,
+                "skylight_down": skylight_down,
                 "shape_occlusion": is_full,
-                "can_occlude": is_full,
-                "solid_render": is_full,
+                "can_occlude": can_occlude,
+                "solid_render": solid_render,
                 "hardness": HARDNESS.get(name, 0.0 if plant else 0.6),
                 "requires_tool": False,
                 "replaceable": plant or air or liquid,

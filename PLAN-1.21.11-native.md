@@ -1172,6 +1172,14 @@ esources loaded in 2.2s; 29671
   `CoralFeature.placeCoralBlock`. Тест `feature_catalog` (пустые coral-config раскрываются без
   `feature`) и `marine::tests` 3/3; окно 1.21.11: 0 пропусков (было 1). `26.3` не задет.
 
+- 7.2/7.3 (main): стекло, лёд, слизь, мёд, tinted_glass и все 8 copper_grate рисовали полный куб,
+  но `gen_1211_tables.py` ставил им `can_occlude=true`/`solid_render=true` (флаг = «модель полная»),
+  тогда как в ванили они `noOcclusion()`: `FaceVisibility` (`block_render.rs:86`) отключает их грани
+  грани и `light.rs` красил их как камень. Это и есть дыры: соседние грани к стеклу отсекались.
+  Добавлены `NO_OCCLUSION_TYPES`/`_NAMES` и `occlusion_facts()`; `cherry/pale_oak_leaves` тоже
+  `noOcclusion` (oak_leaves — нет, как в ванили). Перегенерация меняет ровно 21 блок, `oak_leaves`,
+  stone, slabs без изменений. Тесты `tests/test_gen_1211_tables.py::OcclusionTests` 3/3 (52 всего).
+
 ## Прогресс net
 
 - Прогон 93 (этап 9 п.9.4: выбор оффера стола зачарований через `ContainerButtonClick`, свой порт 25567). `tools/check_native_menus.py` двигал предмет в слот входа (600/601), но никогда не выбирал оффер-кнопку (это прямоугольник GUI, не слот). Добавлен сценарий `enchanting_offer`: меч в 600, лапис в 601 (стоимость оффера 2), клик `click-at 266 75` по офферу 0 — сервер вернул зачарованный меч (`minecraft:sharpness 1`) в слот 600.

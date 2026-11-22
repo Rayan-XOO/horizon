@@ -564,5 +564,49 @@ class BlockOffsetTests(unittest.TestCase):
             self.assertEqual(tables.block_offset_kind(f"minecraft:{name}"), "xz", name)
 
 
+class OcclusionTests(unittest.TestCase):
+    # `.noOcclusion()` blocks draw a full cube yet keep an empty occlusion
+    # shape: registering them as solid culls the faces of the blocks beside
+    # them (holes/see-through glass) and dims light like stone.
+    def test_no_occlusion_full_cubes_never_occlude_or_block_light(self):
+        cases = [
+            ("minecraft:transparent", "minecraft:glass"),
+            ("minecraft:tinted_glass", "minecraft:tinted_glass"),
+            ("minecraft:ice", "minecraft:ice"),
+            ("minecraft:slime", "minecraft:slime_block"),
+            ("minecraft:honey", "minecraft:honey_block"),
+            ("minecraft:weathering_copper_grate", "minecraft:copper_grate"),
+            ("minecraft:waterlogged_transparent", "minecraft:waxed_copper_grate"),
+        ]
+        for kind, name in cases:
+            can_occlude, solid_render, dampening, sky = tables.occlusion_facts(
+                kind, name, True, False, False
+            )
+            self.assertFalse(can_occlude, name)
+            self.assertFalse(solid_render, name)
+            self.assertLessEqual(dampening, 1, name)
+            # Glass (TransparentBlock) is the only see-through cube that passes
+            # the sky straight down; the rest dim it by one.
+            if name == "minecraft:glass":
+                self.assertEqual(dampening, 0, name)
+                self.assertTrue(sky, name)
+            else:
+                self.assertEqual(dampening, 1, name)
+                self.assertFalse(sky, name)
+
+    def test_an_opaque_full_cube_still_occludes(self):
+        self.assertEqual(
+            tables.occlusion_facts("minecraft:block", "minecraft:stone", True, False, False),
+            (True, True, 15, False),
+        )
+
+    def test_a_partial_model_never_occludes_like_a_full_cube(self):
+        # A bottom slab: not full, not liquid -> propagates sky light by default.
+        self.assertEqual(
+            tables.occlusion_facts("minecraft:slab", "minecraft:oak_slab", False, False, False),
+            (False, False, 0, True),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
