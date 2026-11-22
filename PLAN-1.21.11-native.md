@@ -5103,3 +5103,4 @@ esources loaded in 2.2s; 29671
 - Слияния `master` (конфликт только в этом плане — сохранены оба раздела), `lane-net`, `lane-codex` — уже предки.
 - Полный `cargo test --workspace --offline -j 2`: 251 цель, 0 failed, 10443 passed, все doctests (`.local/qa-r35-workspace.log`). Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, `OK (skipped=8)` (`.local/qa-r35-python.log`).
 - 9.4: тест `menu::tests::a_station_input_takes_only_its_own_items` фиксирует per-slot `mayPlace` маяка (только `beacon_payment_items`), лапис-слота зачарования, второго слота картографа (`paper`/`map`/`glass_pane`) и входов точила (damageable/зачарованное) на настоящих данных 26.3.
+- 9.4 дальше: `a_brewing_stand_sorts_its_three_input_kinds` (три бутылочных слота/реагент/топливо `blaze_powder`) и `a_smithing_table_sorts_template_base_and_addition` (шаблон/база/добавка рецепта и отказ результатного слота), тоже на настоящих данных.

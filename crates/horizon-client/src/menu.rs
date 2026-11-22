@@ -3524,6 +3524,41 @@ pub(crate) mod tests {
         });
     }
 
+    /// The brewing stand's three bottle slots, its reagent slot and its fuel
+    /// slot each take only a bottle, a reagent, and a fuel (`BrewingStandMenu`).
+    #[test]
+    fn a_brewing_stand_sorts_its_three_input_kinds() {
+        with_menu(Kind::Brewing, |env, menu| {
+            // Bottle slots: a glass bottle or a potion, not a reagent.
+            assert!(menu.may_place(env, 0, &stack("glass_bottle", 1).unwrap()));
+            assert!(menu.may_place(env, 0, &stack("potion", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("blaze_powder", 1).unwrap()));
+            assert!(!menu.may_place(env, 0, &stack("stone", 1).unwrap()));
+            // Reagent slot (3): blaze powder, not a bottle.
+            assert!(menu.may_place(env, 3, &stack("blaze_powder", 1).unwrap()));
+            assert!(!menu.may_place(env, 3, &stack("glass_bottle", 1).unwrap()));
+            // Fuel slot (4): blaze powder is fuel, stone is not.
+            assert!(menu.may_place(env, 4, &stack("blaze_powder", 1).unwrap()));
+            assert!(!menu.may_place(env, 4, &stack("stone", 1).unwrap()));
+        });
+    }
+
+    /// `SmithingMenu`: each input takes the item its recipe names for that
+    /// slot, and the result slot takes nothing.
+    #[test]
+    fn a_smithing_table_sorts_template_base_and_addition() {
+        with_menu(Kind::Smithing, |env, menu| {
+            // Template, base, addition for the netherite sword recipe.
+            assert!(menu.may_place(env, 0, &stack("netherite_upgrade_smithing_template", 1).unwrap()));
+            assert!(menu.may_place(env, 1, &stack("diamond_sword", 1).unwrap()));
+            assert!(menu.may_place(env, 2, &stack("netherite_ingot", 1).unwrap()));
+            // A base is not a template, and the result slot refuses all.
+            assert!(!menu.may_place(env, 0, &stack("diamond_sword", 1).unwrap()));
+            assert!(!menu.may_place(env, 2, &stack("stone", 1).unwrap()));
+            assert!(!menu.may_place(env, 3, &stack("diamond_sword", 1).unwrap()));
+        });
+    }
+
     /// `LoomMenu.slotsChanged`: a banner and a dye in the inputs, with no
     /// pattern item, list the patterns that need no pattern item — the list a
     /// server push to the remote loom must fill, not only a local click.
