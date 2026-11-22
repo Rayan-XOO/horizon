@@ -5073,3 +5073,8 @@ esources loaded in 2.2s; 29671
 - Полный `cargo test --workspace --offline -j 2` на Linux: 251 цель, 0 failed, 10434 passed (`grep` по 251 `test result: ok`), единственный SIGSEGV старого прогона `qa-workspace-test3.log` в `horizon-client-render` не повторился; красный `the_menu_blur_keeps_the_light_it_blurs` из того же лога в изоляции зелёный (артефакт конкуренции GPU/Mesa, лог `.local/qa-isolated-blur.log`).
 - Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1009 tests`, `OK (skipped=8)` (`.local/qa-run32-python.log`), 0 fail/error.
 - Добавлен тест `sampler::tests::a_sleeping_thread_keeps_no_cpu_samples`: после `019a94e` таймер CPU на Linux стоит на монотонных часах и продолжает стрелять во сне, поэтому сигнал без израсходованного CPU обязан отбрасываться — спящий поток даёт почти нуль CPU-сэмплов против стенных. 5 повторов и весь `horizon-threads` (70 passed, 3 ignored) зелёные.
+
+## Прогресс lane-qa — прогон 32 (22.11.2026, статус `mining` для 9.3)
+- Слияния `master`/`lane-net`/`lane-codex` — `Already up to date`; дерево чистое.
+- Проверки 1.21.11 (зелёные): `feature_catalog` 4/4, `random_patch_1211` 1/1, игнорируемый `blocks::decode::tests::one_twenty_one_eleven_tables_decode_in_registry_order` на настоящих ресурсах (29671 состояние) 1/1.
+- Пробел 9.3: `status.destroying` содержит только чужие трещины; для парного кадра ломания агент не видит своего прогресса. `Game/mining.rs` теперь отдаёт `status.mining` (`pos`, `progress`, `stage = floor(progress*10).min(9)`) через helper `mining_status` с тестом `game::control::tests::mining_status_maps_progress_to_the_drawn_crack_stage` (1/1).
