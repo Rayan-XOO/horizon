@@ -490,59 +490,66 @@ fn a_1211_guest_can_send_two_positions_before_client_tick_end() {
     }
 }
 
+/// One tick of the hub over a placed guest's inbox; the text of each chat line the host
+/// was told a player sent.
+fn guest_plain_chat(hub: &mut Hub, message: &str) -> Vec<String> {
+    let mut world = floor_at(1);
+    hub.guests[0].load_timeout = 0;
+    hub.guests[0].inbox.push_back((
+        S::Chat(play::Chat {
+            message: message.into(),
+            timestamp: 1_000,
+            salt: 0,
+            signature: None,
+            last_seen: play::LastSeenUpdate {
+                offset: 0,
+                acknowledged: [0; 3],
+                checksum: 0,
+            },
+        }),
+        0,
+    ));
+    let mut next_entity = 2;
+    let border = crate::worldborder::WorldBorder::default();
+    let mut ctx = TickCtx {
+        sea_level: 63,
+        world: &mut world,
+        entities: &[],
+        next_entity: &mut next_entity,
+        spawn: [0.5, 64.0, 0.5],
+        spawn_angle: [0.0; 2],
+        difficulty: 2,
+        difficulty_locked: false,
+        clock_rate: 1.0,
+        tick_rate: 20.0,
+        tick_frozen: false,
+        tick_steps: Default::default(),
+        collision: None,
+        border: &border,
+        streaming: None,
+    };
+    hub.drain_packets(&mut ctx)
+        .iter()
+        .filter_map(|e| match e {
+            HostEvent::PlayerChat { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A plain chat message from a 1.21.11 (774) guest, sent through the same inbox a real
 /// client uses, reaches the host as player chat: the native serverbound chat packet keeps
-/// its pinned layout, so the hub reads it like the pinned client's.
+/// its pinned layout, so the hub reads it like the pinned client's. A dead player's chat
+/// runs too (the death screen still lets them type), so it is not held back by health.
 #[test]
 fn a_1211_guest_plain_chat_reaches_the_host() {
     use horizon_core::profile::GameProfile;
 
     for profile in [GameProfile::V1_21_11, GameProfile::Pinned] {
         let (mut hub, _rx) = hub_with_sync_and_profile(SyncData::empty(), Some(profile));
-        let mut world = floor_at(1);
-        hub.guests[0].load_timeout = 0;
-        hub.guests[0].inbox.push_back((
-            S::Chat(play::Chat {
-                message: "hello from the guest".into(),
-                timestamp: 1_000,
-                salt: 0,
-                signature: None,
-                last_seen: play::LastSeenUpdate {
-                    offset: 0,
-                    acknowledged: [0; 3],
-                    checksum: 0,
-                },
-            }),
-            0,
-        ));
-        let mut next_entity = 2;
-        let border = crate::worldborder::WorldBorder::default();
-        let mut ctx = TickCtx {
-            sea_level: 63,
-            world: &mut world,
-            entities: &[],
-            next_entity: &mut next_entity,
-            spawn: [0.5, 64.0, 0.5],
-            spawn_angle: [0.0; 2],
-            difficulty: 2,
-            difficulty_locked: false,
-            clock_rate: 1.0,
-            tick_rate: 20.0,
-            tick_frozen: false,
-            tick_steps: Default::default(),
-            collision: None,
-            border: &border,
-            streaming: None,
-        };
-        let events = hub.drain_packets(&mut ctx);
-        let chats: Vec<&str> = events
-            .iter()
-            .filter_map(|e| match e {
-                HostEvent::PlayerChat { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(chats, ["hello from the guest"], "{profile:?}");
+        assert_eq!(guest_plain_chat(&mut hub, "hello from the guest"), ["hello from the guest"], "{profile:?}");
+        hub.guests[0].dead = true;
+        assert_eq!(guest_plain_chat(&mut hub, "still here"), ["still here"], "dead {profile:?}");
     }
 }
 
