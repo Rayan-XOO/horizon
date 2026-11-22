@@ -1980,6 +1980,13 @@ impl Audio {
         let id = self.engine.add(instance, false);
         self.engine.play_delayed(id, ticks);
     }
+    /// `play` with the capture kept: only this client plays it, so LAN guests never get it
+    /// from the host's capture. A window that is its own server's client uses it for what
+    /// vanilla keeps client-side (`ClientLevel.playLocalSound`): a prediction the server
+    /// also announces to the others, so capturing it would send that sound twice.
+    pub fn play_local(&mut self, event: &str, at: Option<[f64; 3]>, volume: f32, pitch: f32) {
+        self.play_unshared(event, at, volume, pitch);
+    }
     /// `play` for this client only: a sound a packet's handler plays
     /// (`playLocalSound`), which the guests play from that packet themselves.
     pub fn play_unshared(&mut self, event: &str, at: Option<[f64; 3]>, volume: f32, pitch: f32) {
@@ -2322,6 +2329,27 @@ mod tests {
         expected.next_long();
         expected.next_long();
         assert_eq!(audio.random.next_long(), expected.next_long());
+    }
+
+    /// A window that hosts a LAN world predicts its own dig hit sound: vanilla's
+    /// `ClientLevel.playLocalSound` is client-side, so it must not join the capture
+    /// a guest hears. A normal positional play still does.
+    #[test]
+    fn a_local_prediction_is_not_captured_for_guests() {
+        let mut audio = Audio::silent(Path::new("/nonexistent/horizon-entity-sound-test"));
+        audio.capture = Some(Vec::new());
+        audio.play_local("minecraft:block.stone.hit", Some([4.5, 4.5, 4.5]), 0.5, 0.5);
+        assert!(
+            audio.capture.as_ref().unwrap().is_empty(),
+            "a local-only sound must not reach the guests"
+        );
+        // It still played here, and drew a seed like any other sound.
+        assert_eq!(audio.heard.get("minecraft:block.stone.hit"), Some(&1));
+        audio.play("minecraft:block.stone.step", Some([4.5, 4.5, 4.5]), 0.5, 0.5);
+        let sounds = audio.capture.as_ref().unwrap();
+        assert_eq!(sounds.len(), 1);
+        assert_eq!(sounds[0].event, "minecraft:block.stone.step");
+        assert_eq!(audio.heard.get("minecraft:block.stone.step"), Some(&1));
     }
 
     #[test]

@@ -5093,3 +5093,8 @@ esources loaded in 2.2s; 29671
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; только локальные коммиты, автор Rayan-XOO.
 - 7.2/7.3/9.3 в коде закрыты и проверены ранее; новый дефект — `chunkgen_bench` был жёстко привязан к `DATA_VERSION` 26.3, поэтому не открывал ресурсы 1.21.11 (`block registry DataVersion mismatch`). Теперь берёт `GameProfile::selected().data_version()` (4671), как загрузчик игры.
 - Проверка: на ресурсах 1.21.11 `unsupported 0, failed 0` на seeds 0/12345/-1/42/7 (8.2-провайдер чист). Тест `registry::tests::a_registry_tag_is_accepted_only_for_the_playing_profile` зелёный в обоих профилях; `registry::` 8/8.
+## Прогресс lane-qa — прогон 33 (22.11.2026, двойной хит-звук у LAN-хоста)
+- Слияния `master`/`lane-net`/`lane-codex` — `Already up to date`; дерево было чистым.
+- Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, 1 red: `test_remote_mining` (`.local/qa-r34-python.log`).
+- Красный: net-коммит 985eedb добавил в `remote_mining` `crate::game::block_breaking::hit_sound_tick`, а Python-фикстура компилирует метод отдельно и `crate::game` не видит. Починено в `tests/test_remote_mining.py` (свой `hit_sound_tick`, срез пути).
+- Продуктовый дефект рядом: `remote_mining` играл предсказанный хит через `audio.play` — звук попадал в LAN-капчер, гость слышал его вдобавок к серверному 2020. `Audio::play_local` (как `ClientLevel.playLocalSound`) теперь используется там; тест `audio::tests::a_local_prediction_is_not_captured_for_guests` 1/1, фикстура 1/1.
