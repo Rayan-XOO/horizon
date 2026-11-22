@@ -5103,3 +5103,8 @@ esources loaded in 2.2s; 29671
 - Полный `cargo test --workspace --offline -j 2`: 251 цель, 0 failed, 10443 passed, все doctests (`.local/qa-r35-workspace.log`). Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, `OK (skipped=8)` (`.local/qa-r35-python.log`).
 - 9.4: тест `menu::tests::a_station_input_takes_only_its_own_items` фиксирует per-slot `mayPlace` маяка (только `beacon_payment_items`), лапис-слота зачарования, второго слота картографа (`paper`/`map`/`glass_pane`) и входов точила (damageable/зачарованное) на настоящих данных 26.3.
 - 9.4 дальше: `a_brewing_stand_sorts_its_three_input_kinds` (три бутылочных слота/реагент/топливо `blaze_powder`) и `a_smithing_table_sorts_template_base_and_addition` (шаблон/база/добавка рецепта и отказ результатного слота), тоже на настоящих данных.
+## Прогон main 39 (22.11.2026, инструмент worldgen под профиль)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; только локальные коммиты, автор Rayan-XOO.
+- 7.2/7.3/9.3 в коде закрыты и проверены ранее; новый дефект — `chunkgen_bench` был жёстко привязан к `DATA_VERSION` 26.3, поэтому не открывал ресурсы 1.21.11 (`block registry DataVersion mismatch`). Теперь берёт `GameProfile::selected().data_version()` (4671), как загрузчик игры.
+- Проверка: на ресурсах 1.21.11 `unsupported 0, failed 0` на seeds 0/12345/-1/42/7 (8.2-провайдер чист). Тест `registry::tests::a_registry_tag_is_accepted_only_for_the_playing_profile` зелёный в обоих профилях; `registry::` 8/8.
+
