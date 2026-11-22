@@ -1342,6 +1342,13 @@ impl Streaming {
         writes: FinalWrites,
         world: &mut World,
     ) {
+        // A decoration still running when `abort_generation` cleared the count
+        // (a world exit or reset): its worker sends the result anyway, and there
+        // is nothing left to apply it to. Dropping it here keeps the decrement
+        // from underflowing `decorating`.
+        if self.decorating == 0 {
+            return;
+        }
         self.generation_scan.exhausted = false;
         self.decorating -= 1;
         for i in &finals {

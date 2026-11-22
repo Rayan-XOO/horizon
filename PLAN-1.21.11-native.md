@@ -5098,3 +5098,9 @@ esources loaded in 2.2s; 29671
 - Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, 1 red: `test_remote_mining` (`.local/qa-r34-python.log`).
 - Красный: net-коммит 985eedb добавил в `remote_mining` `crate::game::block_breaking::hit_sound_tick`, а Python-фикстура компилирует метод отдельно и `crate::game` не видит. Починено в `tests/test_remote_mining.py` (свой `hit_sound_tick`, срез пути).
 - Продуктовый дефект рядом: `remote_mining` играл предсказанный хит через `audio.play` — звук попадал в LAN-капчер, гость слышал его вдобавок к серверному 2020. `Audio::play_local` (как `ClientLevel.playLocalSound`) теперь используется там; тест `audio::tests::a_local_prediction_is_not_captured_for_guests` 1/1, фикстура 1/1.
+
+## Прогон main 40 (22.11.2026, краш при выходе из мира — 7.2/7.3)
+- Слияния: `lane-codex`/`lane-net` `Already up to date`, `lane-qa` влит с конфликтом в плане (оба раздела сохранены), head `9dfc192`.
+- Реальный дефект из `.local/play-home-1211/logs/latest.log`: «attempt to subtract with overflow» в `streaming.rs:1346` — украшение (decoration), ещё бывшее в работе, доставляет `Done::Decorated` уже после `abort_generation` (выход/сброс мира обнуляет `decorating`), а `receive_decorated` делал `self.decorating -= 1`. Окно падало в `integrated server panicked`.
+- Починено: `receive_decorated` при `decorating == 0` (задача от прерванного прогона) отбрасывает результат, не трогая счётчик.
+- Тест `forced_chunks::a_decoration_finishing_after_abort_is_dropped`: гейт в `decorate`, abort в полёте, догрузка через `poll_save` — без фикса падает на 1346:9, с фиксом зелёный. 3/3 `forced_chunks`, 37/37 `horizon-client-render --lib streaming`. 7.3 missing-текстуры в свежих логах не воспроизводятся (фикс `try_insert` от 16.11).
