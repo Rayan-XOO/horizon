@@ -2211,6 +2211,47 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let worker = std::thread::spawn(move || {
+                // The session completes the status exchange before opening
+                // login, so the fixture answers that ping first and then takes
+                // the real login connection.
+                {
+                    use horizon_protocol::packets::status;
+                    let (stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(60)))
+                        .unwrap();
+                    let mut probe = Connection::from_stream(stream).unwrap();
+                    let (id, body) = probe.recv().unwrap();
+                    assert!(matches!(
+                        handshake::Serverbound::decode(id, &body).unwrap(),
+                        handshake::Serverbound::Intention(packet) if packet.intent == handshake::STATUS
+                    ));
+                    let (id, body) = probe.recv().unwrap();
+                    assert!(matches!(
+                        status::Serverbound::decode(id, &body).unwrap(),
+                        status::Serverbound::StatusRequest(_)
+                    ));
+                    probe
+                        .send(
+                            &status::Clientbound::StatusResponse(status::StatusResponse {
+                                json: serde_json::json!({
+                                    "version": { "protocol": horizon_protocol::PROTOCOL_VERSION }
+                                })
+                                .to_string(),
+                            })
+                            .encode(),
+                        )
+                        .unwrap();
+                    let (id, body) = probe.recv().unwrap();
+                    let status::Serverbound::PingRequest(ping) =
+                        status::Serverbound::decode(id, &body).unwrap()
+                    else {
+                        panic!("expected status ping")
+                    };
+                    probe
+                        .send(&status::Clientbound::PongResponse(ping).encode())
+                        .unwrap();
+                }
                 let (stream, _) = listener.accept().unwrap();
                 // Generous: a debug build's key generation on a busy CI runner takes seconds. A pass
                 // never waits for these.
