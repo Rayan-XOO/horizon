@@ -1137,6 +1137,23 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 76 (этап 9 п.9.4, координационный run 19: повтор дефекта кафедры в реальном 774-окне через check_native_window, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `2c762cf`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: дефект нулевых страниц закрыт `d2fdf6f`/`6585e7d`,
+  использован готовый `target/fast/horizon-client` и подготовленные ресурсы `1.21.11-qa/.local/horizon-client/1.21.11`
+  (prepared-папка codex без assets/data оказалась неполной для окна). Тяжёлых сборок не поднимал, чужие
+  java/horizon-client не трогал.
+  Новая локальная фикстура `.local/net-r76-lectern.py` (по образцу codex `.local/check-extra-menus-run19.py`,
+  с ожиданием после `book next/back` и возвратом игрока к блоку), scratch `.local/native-window-1.21.11-skns8lr7`,
+  лог в client.log: нативный интегрированный клиент 1.21.11 на порту 25567. Серверный `data get block 2 119 2 Book`
+  показал `minecraft:written_book` со страницами `One`/`Two`; клиент открыл `screen:"book"`, `book` вернул
+  `pages:2, page:0`; `book next` + ожидание -> `page:1`, `book back` + ожидание -> `page:0`. Crafter/ender-chest/
+  double-chest тоже открылись штатно; `result.json` mode smoke, `extra-menus.json` фиксирует `lectern.pass:true`.
+  End of stream/клиентских decode-ошибок в логе не видно. Свои процессы закрыты скриптом, порт `25567` свободен.
+  Проверки: `cargo test -p horizon-protocol --lib --offline -j 1` — 516 passed, 0 failed, 1 ignored;
+  `cargo test -p horizon-client --lib a_native_774_book_slot_keeps_its_pages_after_component_renumbering --offline -j 1`
+  — 1 passed. «ВСЁ ГОТОВО» не пишу: 8.2 за codex, 9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 75 (этап 9 п.9.4, координационный run 19: повторная проверка кафедры 774 с прямым подтверждением server-to-client данных слота на своём порту 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `44a3e66`, конфликтов нет. `git log --oneline -15` и план прочитаны. Код не менял: дефект нулевых страниц закрыт правками `d2fdf6f`/`6585e7d` (pinned-id компонентов 774: `written_book_content` имеет id 57 на проводе), готовый `target/fast/horizon-client` от 07:20 их содержит. Тяжёлых сборок не поднимал, чужие java/horizon-client не трогал.
   Новая фикстура `.local/net-r75.py` (импорт `.local/net-r55.py`, шаблон `.local/check-extra-menus-run19.py` из codex), scratch `.local/net-r75-2b4ya25i`, лог `.local/net-r75-fixture.log`: ванильный сервер 1.21.11 и нативный клиент с отдельными home/launcher/XDG/game-dir. Серверный `data get block 2 119 2 Book` дал `minecraft:written_book` со страницами `One`/`Two` и `resolved:1b`. После `interact 2 119 2 north` клиент открыл `screen:"book"` с `lectern:[2,119,2]`, `book` вернул `pages:2, page:0`; `book next` → `page:1`, `book back` → `page:0`, `book take` закрыл экран в `playing`. Данные слота от сервера подтверждены и на клиенте, и на сервере: `inventory[0]` после Take Book содержит `minecraft:written_book_content` со страницами `One`/`Two`, серверный `data get entity @s Inventory[0]` вернул тот же item. Кадры `lectern-page1.png`/`lectern-page2.png`: `compare -metric AE` дал 274421 изменённый пиксель, то есть страницы рисуются по-разному. `status`: `joined:true`, `decode_errors:0`; End of stream и киков в логе нет. `result.json` — `pass:true`. Свои процессы закрыты по группам PID, порт `25567` свободен.
