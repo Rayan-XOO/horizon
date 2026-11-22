@@ -5105,16 +5105,21 @@ esources loaded in 2.2s; 29671
 - Полный `cargo test --workspace --offline -j 2`: 251 цель, 0 failed, 10443 passed, все doctests (`.local/qa-r35-workspace.log`). Регрессия 26.3: `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — `Ran 1013`, `OK (skipped=8)` (`.local/qa-r35-python.log`).
 - 9.4: тест `menu::tests::a_station_input_takes_only_its_own_items` фиксирует per-slot `mayPlace` маяка (только `beacon_payment_items`), лапис-слота зачарования, второго слота картографа (`paper`/`map`/`glass_pane`) и входов точила (damageable/зачарованное) на настоящих данных 26.3.
 - 9.4 дальше: `a_brewing_stand_sorts_its_three_input_kinds` (три бутылочных слота/реагент/топливо `blaze_powder`) и `a_smithing_table_sorts_template_base_and_addition` (шаблон/база/добавка рецепта и отказ результатного слота), тоже на настоящих данных.
+- 9.4 ткацкий станок: `a_loom_pattern_item_narrows_the_list_and_makes_a_result` — предмет-шаблон в слоте 2 сужает список до его узора, выбирает его и заполняет результат (`LoomMenu.setupResultSlot`).
+- 9.4 картограф: в `a_station_input_takes_only_its_own_items` добавлено, что слот карты берёт только стек с `map_id` (поле `StackData::map_id`), а карта без данных — нет.
+- После слияния master/lane-net полный workspace снова зелёный: 251 цель, 0 failed, 10446 passed; 26.3 Python `Ran 1013, OK (skipped=8)`.
+## Прогон main 39 (22.11.2026, инструмент worldgen под профиль)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; только локальные коммиты, автор Rayan-XOO.
+- 7.2/7.3/9.3 в коде закрыты и проверены ранее; новый дефект — `chunkgen_bench` был жёстко привязан к `DATA_VERSION` 26.3, поэтому не открывал ресурсы 1.21.11 (`block registry DataVersion mismatch`). Теперь берёт `GameProfile::selected().data_version()` (4671), как загрузчик игры.
+- Проверка: на ресурсах 1.21.11 `unsupported 0, failed 0` на seeds 0/12345/-1/42/7 (8.2-провайдер чист). Тест `registry::tests::a_registry_tag_is_accepted_only_for_the_playing_profile` зелёный в обоих профилях; `registry::` 8/8.
 
 ## Прогон main 40 (22.11.2026, краш при выходе из мира — 7.2/7.3)
 - Слияния: `lane-codex`/`lane-net` `Already up to date`, `lane-qa` влит с конфликтом в плане (оба раздела сохранены), head `9dfc192`.
 - Реальный дефект из `.local/play-home-1211/logs/latest.log`: «attempt to subtract with overflow» в `streaming.rs:1346` — украшение (decoration), ещё бывшее в работе, доставляет `Done::Decorated` уже после `abort_generation` (выход/сброс мира обнуляет `decorating`), а `receive_decorated` делал `self.decorating -= 1`. Окно падало в `integrated server panicked`.
 - Починено: `receive_decorated` при `decorating == 0` (задача от прерванного прогона) отбрасывает результат, не трогая счётчик.
 - Тест `forced_chunks::a_decoration_finishing_after_abort_is_dropped`: гейт в `decorate`, abort в полёте, догрузка через `poll_save` — без фикса падает на 1346:9, с фиксом зелёный. 3/3 `forced_chunks`, 37/37 `horizon-client-render --lib streaming`. 7.3 missing-текстуры в свежих логах не воспроизводятся (фикс `try_insert` от 16.11).
-
 ## Прогон main 41 (22.11.2026, 7.3 — грань без текстуры в аудите моделей)
 - Слияния: `lane-net`/`lane-qa`/`lane-codex` — разрешены дубли одноимённых разделов плана, head `a668a91`, дерево чистое.
 - 7.3: `model_audit` считал только «нет модели / 0 квадов», но не ловил случай, когда модель печётся, а её спрайта нет в атласе — грань уходила в `minecraft:missingno` (в `bake.rs` фолбэк при пустом material). Добавлена проверка `faces[].quad.material.sprite == missingno || !sprites.layers.contains_key(sprite)`.
 - Прогон на настоящих ресурсах 1.21.11: 29671 состояние — **0 без модели, 0 без спрайта**, 2965 нулевых квадов (все 187 блоков — block-entity/жидкость/air/barrier/light/structure_void/moving_piston/pitcher_crop stage<3 без элементов), т.е. 7.3 в моделях блоков чисто. Свежее окно 1.21.11 (`--offscreen`, seed по умолчанию): 0 `missing texture` в логе.
 - Тот же чек добавлен в ignore-тест `catalog::tests::every_block_state_of_prepared_resources_names_a_model` (фейл на спрайте-фолбэке `missingno`), на ресурсах 1.21.11 зелёный. `chunkgen_bench` на текущем дереве: seeds 0/12345/… — `unsupported 0, failed 0`, пропущенных placed features нет.
-
