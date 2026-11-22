@@ -1137,6 +1137,25 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 63 (этап 9 п.9.4, координационный run 19: воспроизведение дефекта «кафедра показывает 0 страниц» на текущем дереве, свой порт 25567).
+  Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `c60ef24`, конфликтов нет.
+  `git log --oneline -15` и план прочитаны. Код не менял: правка `d2fdf6f` (pinned-id компонентов 774 для слота книги)
+  уже в дереве; использован готовый `target/fast/horizon-client` (22.11 05:02), тяжёлых сборок не поднимал, чужие
+  java/horizon-client не трогал.
+  Свежая фикстура `.local/net-r57.py` (по образцу run 19), scratch `.local/net-r57-5axe2a77`, лог
+  `.local/net-r63-lectern-fixture.log`: ванильный сервер 1.21.11 и нативный клиент с отдельными
+  home/launcher/XDG/game-dir на `127.0.0.1:25567`. Серверный `data get block 2 119 2 Book` показал
+  `minecraft:written_book` со страницами `One`/`Two` (`resolved:1b`); после `interact 2 119 2 north` клиент открыл
+  `screen:"book"` с кнопками Done/Take Book, `book` вернул `pages:2, page:0`; `book next` → `page:1`, повторный `next`
+  остался на 1, `book back` → `page:0`, `book done` закрыл экран (`screen:"playing"`). В `status`: `joined:true`,
+  `decode_errors:0`, `minecraft:item.book.page_turn` 2 события, End of stream нет. Кадры `lectern-open.png` (79559 B)
+  и `lectern-next.png` (78999 B), `result.json` — `pass:true`. Дефект нулевых страниц на текущем дереве не воспроизводится.
+  Проверки: `cargo test -p horizon-client --lib a_native_774_book_slot_keeps_its_pages_after_component_renumbering --offline -j 1`
+  и `cargo test -p horizon-client --lib component_names_use_the_pinned_ids_a_native_client_decodes --offline -j 1` — по
+  1 passed, 0 failed; `cargo test -p horizon-protocol --lib v1_21_11 --offline -j 1` — 45 passed, 0 failed.
+  Свои процессы закрыты фикстурой по группам PID, порт `25567` свободен. «ВСЁ ГОТОВО» не пишу: 8.2 за codex,
+  9.1/9.2/9.3 за main, 9.6 за qa.
+
 - Прогон 62 (этап 9 п.9.4, парная проверка 774-окна: нативный клиент и настоящий vanilla 1.21.11 на одном сервере, свой порт 25567).
   Слияния в начале прогона: `master`, `lane-qa`, `lane-codex` — «Уже актуально», HEAD `502a6a9`, конфликтов нет.
   `git log --oneline -15` и план прочитаны. Код не менял: использован готовый `target/fast/horizon-client`, тяжёлых сборок
