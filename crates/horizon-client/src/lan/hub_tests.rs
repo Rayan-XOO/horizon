@@ -1509,3 +1509,40 @@ fn a_second_accept_of_the_same_teleport_disconnects() {
     tick_packet(&mut hub, &mut world, accept(id));
     assert!(!hub.guests[0].left_reason.is_empty());
 }
+
+#[test]
+fn a_native_client_book_keeps_its_pages_when_the_host_reads_it() {
+    use horizon_core::profile::GameProfile;
+    use horizon_protocol::item::component::WRITTEN_BOOK_CONTENT;
+    use horizon_protocol::item::{Component, Stack, WrittenBook};
+    use horizon_protocol::registry::{Builtin, Ids};
+    use horizon_world::nbt::Tag;
+
+    let mut native = vec![String::new(); 58];
+    native[53] = "minecraft:written_book_content".into();
+    native[57] = "minecraft:bucket_entity_data".into();
+    let mut sync = SyncData::empty();
+    sync.builtin = Builtin {
+        registries: [(
+            "minecraft:data_component_type".into(),
+            Ids::from_names(native),
+        )]
+        .into(),
+    };
+    let (hub, _rx) = hub_with_sync_and_profile(sync, Some(GameProfile::V1_21_11));
+
+    let book = WrittenBook {
+        title: "T".into(),
+        author: "A".into(),
+        generation: 1,
+        pages: vec![Tag::String("One".into()), Tag::String("Two".into())],
+        resolved: true,
+        ..WrittenBook::default()
+    };
+    let mut wire = Stack::new(0, 1);
+    wire.added
+        .push((WRITTEN_BOOK_CONTENT, Component::WrittenBook(book)));
+    let decoded = hub.stack_from_network(&wire);
+    let written = decoded.data().and_then(|d| d.written.as_ref());
+    assert_eq!(written.unwrap().pages, ["One", "Two"]);
+}

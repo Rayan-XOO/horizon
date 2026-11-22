@@ -4819,9 +4819,15 @@ impl Hub {
             .map(str::to_owned)
     }
     /// A stack a client sent (`SetCreativeModeSlot`), read with this
-    /// server's registries.
+    /// server's registries. A native client's component ids were renumbered to
+    /// the codec's pinned ids, so its registry has to name those ids before
+    /// the components compound can be read.
     pub fn stack_from_network(&self, s: &horizon_protocol::item::Stack) -> crate::items::ItemStack {
-        crate::item_sync::from_network(s, &self.sync.builtin, &self.sync.dynamic)
+        let builtin = crate::item_sync::component_name_registry(
+            &self.sync.builtin,
+            self.lan.shared.profile(),
+        );
+        crate::item_sync::from_network(s, &builtin, &self.sync.dynamic)
     }
 
     /// ServerLevel.removePlayerImmediately, then addRespawnedPlayer: the other players
