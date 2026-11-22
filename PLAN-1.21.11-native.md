@@ -5111,3 +5111,8 @@ esources loaded in 2.2s; 29671
 - Починено: `receive_decorated` при `decorating == 0` (задача от прерванного прогона) отбрасывает результат, не трогая счётчик.
 - Тест `forced_chunks::a_decoration_finishing_after_abort_is_dropped`: гейт в `decorate`, abort в полёте, догрузка через `poll_save` — без фикса падает на 1346:9, с фиксом зелёный. 3/3 `forced_chunks`, 37/37 `horizon-client-render --lib streaming`. 7.3 missing-текстуры в свежих логах не воспроизводятся (фикс `try_insert` от 16.11).
 
+## Прогон main 41 (22.11.2026, 7.3 — грань без текстуры в аудите моделей)
+- Слияния: `lane-net`/`lane-qa`/`lane-codex` — разрешены дубли одноимённых разделов плана, head `a668a91`, дерево чистое.
+- 7.3: `model_audit` считал только «нет модели / 0 квадов», но не ловил случай, когда модель печётся, а её спрайта нет в атласе — грань уходила в `minecraft:missingno` (в `bake.rs` фолбэк при пустом material). Добавлена проверка `faces[].quad.material.sprite == missingno || !sprites.layers.contains_key(sprite)`.
+- Прогон на настоящих ресурсах 1.21.11: 29671 состояние — **0 без модели, 0 без спрайта**, 2965 нулевых квадов (все 187 блоков — block-entity/жидкость/air/barrier/light/structure_void/moving_piston/pitcher_crop stage<3 без элементов), т.е. 7.3 в моделях блоков чисто. Свежее окно 1.21.11 (`--offscreen`, seed по умолчанию): 0 `missing texture` в логе.
+
