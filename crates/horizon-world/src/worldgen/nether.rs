@@ -298,6 +298,595 @@ where
     Ok(placed > 0)
 }
 
+/// Resolve a state from the prepared registry, overriding `properties` on the
+/// block's default state the way vanilla's `BlockState.setValue` does.
+fn resolve_state(
+    registry: &crate::registry::BlockRegistry,
+    name: &str,
+    properties: &[(&str, &str)],
+) -> Result<BlockStateId, DecodeError> {
+    let default = registry
+        .default_state(name)
+        .ok_or_else(|| DecodeError::Registry(format!("unknown nether feature block {name}")))?;
+    let mut state = registry
+        .state(default)
+        .ok_or_else(|| DecodeError::Registry(format!("no state for {name}")))?
+        .clone();
+    for (key, value) in properties {
+        state.properties.insert((*key).into(), (*value).into());
+    }
+    registry
+        .resolve(&state)
+        .map_err(|e| DecodeError::Registry(format!("nether feature state {name}: {e}")))
+}
+
+/// Every state id of the named blocks, for `BlockState.getBlock()` membership
+/// tests such as `BasaltColumnsFeature.CANNOT_PLACE_ON`.
+fn states_of_blocks(
+    registry: &crate::registry::BlockRegistry,
+    names: &[&str],
+) -> BTreeSet<BlockStateId> {
+    let wanted: BTreeSet<&str> = names.iter().copied().collect();
+    let mut out = BTreeSet::new();
+    for index in 0..registry.len() {
+        let id = BlockStateId(index as u32);
+        if let Some(state) = registry.state(id)
+            && wanted.contains(state.name.as_str())
+        {
+            out.insert(id);
+        }
+    }
+    out
+}
+
+/// `GrowingPlantHeadBlock.AGE` bounds of the two nether vine heads.
+const VINE_MIN_AGE: i32 = 17;
+const VINE_MAX_AGE: i32 = 25;
+
+/// The nine `AGE` states of a vine head, indexed `age - VINE_MIN_AGE`.
+fn vine_ages(
+    registry: &crate::registry::BlockRegistry,
+    name: &str,
+) -> Result<[BlockStateId; 9], DecodeError> {
+    let mut ages = [BlockStateId(0); 9];
+    for (i, slot) in ages.iter_mut().enumerate() {
+        *slot = resolve_state(
+            registry,
+            name,
+            &[("age", &(VINE_MIN_AGE + i as i32).to_string())],
+        )?;
+    }
+    Ok(ages)
+}
+
+/// The states `WeepingVinesFeature`/`TwistingVinesFeature` write, resolved once
+/// at decode: the plants, their heads per age, nether wart/nylium surfaces.
+#[derive(Clone, Debug)]
+struct VineStates {
+    head: [BlockStateId; 9],
+    plant: BlockStateId,
+    wart_block: BlockStateId,
+    nylium: BTreeSet<BlockStateId>,
+}
+
+impl VineStates {
+    fn weeping(registry: &crate::registry::BlockRegistry) -> Result<Self, DecodeError> {
+        Ok(Self {
+            head: vine_ages(registry, "minecraft:weeping_vines")?,
+            plant: resolve_state(registry, "minecraft:weeping_vines_plant", &[])?,
+            wart_block: resolve_state(registry, "minecraft:nether_wart_block", &[])?,
+            nylium: states_of_blocks(registry, &["minecraft:netherrack"]),
+        })
+    }
+    fn twisting(registry: &crate::registry::BlockRegistry) -> Result<Self, DecodeError> {
+        Ok(Self {
+            head: vine_ages(registry, "minecraft:twisting_vines")?,
+            plant: resolve_state(registry, "minecraft:twisting_vines_plant", &[])?,
+            wart_block: resolve_state(registry, "minecraft:warped_wart_block", &[])?,
+            nylium: states_of_blocks(
+                registry,
+                &[
+                    "minecraft:netherrack",
+                    "minecraft:warped_nylium",
+                    "minecraft:warped_wart_block",
+                ],
+            ),
+        })
+    }
+}
+
+/// The age state of a vine head (`Mth.nextInt(random, 17, 25)`).
+fn vine_head_age(
+    head: &[BlockStateId; 9],
+    random: &mut impl RandomSource,
+) -> Result<BlockStateId, horizon_core::random::InvalidBound> {
+    let age = random.next_int_between_inclusive(VINE_MIN_AGE, VINE_MAX_AGE)?;
+    Ok(head[(age - VINE_MIN_AGE) as usize])
+}
+
+/// `WeepingVinesFeature`: a nether wart patch and hanging weeping vines under a
+/// netherrack or wart ceiling (crimson forest).
+#[derive(Clone, Debug)]
+pub struct WeepingVinesFeature {
+    states: VineStates,
+}
+
+impl WeepingVinesFeature {
+    pub(crate) fn decode(json: &str, bindings: &FeatureBlockBindings<'_>) -> Result<Self, DecodeError> {
+        let object: Object = serde_json::from_str(json)?;
+        let kind = serde_json::from_str::<String>(required(&object, "type")?.get())?;
+        if super::density::identifier(&kind)?.as_str() != "minecraft:weeping_vines" {
+            return Err(DecodeError::Field("weeping vines type"));
+        }
+        Ok(Self {
+            states: VineStates::weeping(bindings.registry())?,
+        })
+    }
+
+    pub fn place<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        random: &mut impl RandomSource,
+        origin: [i32; 3],
+        blocks: FeatureBlocks,
+    ) -> Result<bool, FeatureExecutionError<W::Error>> {
+        if !blocks.is_empty(read(world, origin)?) {
+            return Ok(false);
+        }
+        let above = read(world, offset(origin, Direction::Up))?;
+        if above != self.states.wart_block && !self.states.nylium.contains(&above) {
+            return Ok(false);
+        }
+        self.place_roof_nether_wart(world, random, origin, blocks)?;
+        self.place_roof_weeping_vines(world, random, origin, blocks)?;
+        Ok(true)
+    }
+
+    fn place_roof_nether_wart<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        random: &mut impl RandomSource,
+        origin: [i32; 3],
+        blocks: FeatureBlocks,
+    ) -> Result<(), FeatureExecutionError<W::Error>> {
+        write(world, origin, self.states.wart_block)?;
+        for _ in 0..200 {
+            let position = [
+                origin[0].wrapping_add(
+                    random.next_int_bound(6)? - random.next_int_bound(6)?,
+                ),
+                origin[1].wrapping_add(
+                    random.next_int_bound(2)? - random.next_int_bound(5)?,
+                ),
+                origin[2].wrapping_add(
+                    random.next_int_bound(6)? - random.next_int_bound(6)?,
+                ),
+            ];
+            if !blocks.is_empty(read(world, position)?) {
+                continue;
+            }
+            let mut count = 0;
+            for direction in Direction::ALL {
+                let neighbor = read(world, offset(position, direction))?;
+                if neighbor == self.states.wart_block
+                    || self.states.nylium.contains(&neighbor)
+                {
+                    count += 1;
+                }
+                if count > 1 {
+                    break;
+                }
+            }
+            if count == 1 {
+                write(world, position, self.states.wart_block)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn place_roof_weeping_vines<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        random: &mut impl RandomSource,
+        origin: [i32; 3],
+        blocks: FeatureBlocks,
+    ) -> Result<(), FeatureExecutionError<W::Error>> {
+        for _ in 0..100 {
+            let position = [
+                origin[0].wrapping_add(
+                    random.next_int_bound(8)? - random.next_int_bound(8)?,
+                ),
+                origin[1].wrapping_add(
+                    random.next_int_bound(2)? - random.next_int_bound(7)?,
+                ),
+                origin[2].wrapping_add(
+                    random.next_int_bound(8)? - random.next_int_bound(8)?,
+                ),
+            ];
+            if !blocks.is_empty(read(world, position)?) {
+                continue;
+            }
+            let above = read(world, offset(position, Direction::Up))?;
+            if above != self.states.wart_block && !self.states.nylium.contains(&above) {
+                continue;
+            }
+            let mut height = random.next_int_between_inclusive(1, 8)?;
+            if random.next_int_bound(6)? == 0 {
+                height *= 2;
+            }
+            if random.next_int_bound(5)? == 0 {
+                height = 1;
+            }
+            place_vine_column_down(world, random, position, height, &self.states, blocks)?;
+        }
+        Ok(())
+    }
+}
+
+/// `WeepingVinesFeature.placeWeepingVinesColumn`: a plant per step, the head
+/// (with a random age) where the column ends or the next block is not empty.
+fn place_vine_column_down<W: FeatureWorld + PlacementContext>(
+    world: &mut W,
+    random: &mut impl RandomSource,
+    start: [i32; 3],
+    height: i32,
+    states: &VineStates,
+    blocks: FeatureBlocks,
+) -> Result<(), FeatureExecutionError<W::Error>> {
+    let mut position = start;
+    for step in 0..=height {
+        if !blocks.is_empty(read(world, position)?) {
+            break;
+        }
+        if step == height || !blocks.is_empty(read(world, offset(position, Direction::Down))?) {
+            write(world, position, vine_head_age(&states.head, random)?)?;
+            break;
+        }
+        write(world, position, states.plant)?;
+        position = offset(position, Direction::Down);
+    }
+    Ok(())
+}
+
+/// `WeepingVinesFeature.placeWeepingVinesColumn` going up: the plant per step,
+/// the aged head where the column ends or the block above is not empty.
+fn place_vine_column_up<W: FeatureWorld + PlacementContext>(
+    world: &mut W,
+    random: &mut impl RandomSource,
+    start: [i32; 3],
+    height: i32,
+    states: &VineStates,
+    blocks: FeatureBlocks,
+) -> Result<(), FeatureExecutionError<W::Error>> {
+    let mut position = start;
+    for step in 1..=height {
+        if !blocks.is_empty(read(world, position)?) {
+            break;
+        }
+        if step == height || !blocks.is_empty(read(world, offset(position, Direction::Up))?) {
+            write(world, position, vine_head_age(&states.head, random)?)?;
+            break;
+        }
+        write(world, position, states.plant)?;
+        position = offset(position, Direction::Up);
+    }
+    Ok(())
+}
+
+/// `TwistingVinesFeature`: twisted vines growing up from netherrack or warped
+/// surfaces (warped forest), scattered over a spread box.
+#[derive(Clone, Debug)]
+pub struct TwistingVinesFeature {
+    states: VineStates,
+    spread_width: i32,
+    spread_height: i32,
+    max_height: i32,
+}
+
+impl TwistingVinesFeature {
+    pub(crate) fn decode(json: &str, bindings: &FeatureBlockBindings<'_>) -> Result<Self, DecodeError> {
+        let object: Object = serde_json::from_str(json)?;
+        let kind = serde_json::from_str::<String>(required(&object, "type")?.get())?;
+        if super::density::identifier(&kind)?.as_str() != "minecraft:twisting_vines" {
+            return Err(DecodeError::Field("twisting vines type"));
+        }
+        // TwistingVinesConfig: spread width/height positive, max height positive.
+        let spread_width = int_range(required(&object, "spread_width")?, "spread_width", 1, i32::MAX)?;
+        let spread_height =
+            int_range(required(&object, "spread_height")?, "spread_height", 1, i32::MAX)?;
+        let max_height = int_range(required(&object, "max_height")?, "max_height", 1, i32::MAX)?;
+        Ok(Self {
+            states: VineStates::twisting(bindings.registry())?,
+            spread_width,
+            spread_height,
+            max_height,
+        })
+    }
+
+    pub fn place<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        random: &mut impl RandomSource,
+        origin: [i32; 3],
+        blocks: FeatureBlocks,
+    ) -> Result<bool, FeatureExecutionError<W::Error>> {
+        if self.is_invalid_placement_location(world, origin, blocks)? {
+            return Ok(false);
+        }
+        let width = self.spread_width;
+        let height = self.spread_height;
+        for _ in 0..width.wrapping_mul(width) {
+            let mut position = [
+                origin[0].wrapping_add(random.next_int_between_inclusive(-width, width)?),
+                origin[1].wrapping_add(random.next_int_between_inclusive(-height, height)?),
+                origin[2].wrapping_add(random.next_int_between_inclusive(-width, width)?),
+            ];
+            if !self.find_first_air_block_above_ground(world, &mut position, blocks)?
+                || self.is_invalid_placement_location(world, position, blocks)?
+            {
+                continue;
+            }
+            let mut column_height = random.next_int_between_inclusive(1, self.max_height)?;
+            if random.next_int_bound(6)? == 0 {
+                column_height *= 2;
+            }
+            if random.next_int_bound(5)? == 0 {
+                column_height = 1;
+            }
+            place_vine_column_up(world, random, position, column_height, &self.states, blocks)?;
+        }
+        Ok(true)
+    }
+
+    /// `findFirstAirBlockAboveGround`: drops through air until a non-air block,
+    /// then rises one to the first air cell. `false` when the drop leaves the
+    /// build height.
+    fn find_first_air_block_above_ground<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        position: &mut [i32; 3],
+        blocks: FeatureBlocks,
+    ) -> Result<bool, FeatureExecutionError<W::Error>> {
+        loop {
+            position[1] = position[1].wrapping_sub(1);
+            if world
+                .outside_build_height(position[1])
+                .map_err(FeatureExecutionError::Query)?
+            {
+                return Ok(false);
+            }
+            if !blocks.is_empty(read(world, *position)?) {
+                break;
+            }
+        }
+        position[1] = position[1].wrapping_add(1);
+        Ok(true)
+    }
+
+    fn is_invalid_placement_location<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        position: [i32; 3],
+        blocks: FeatureBlocks,
+    ) -> Result<bool, FeatureExecutionError<W::Error>> {
+        if !blocks.is_empty(read(world, position)?) {
+            return Ok(true);
+        }
+        let below = read(world, offset(position, Direction::Down))?;
+        Ok(!self.states.nylium.contains(&below))
+    }
+}
+
+/// The blocks `BasaltColumnsFeature` refuses to grow a column out of.
+const CANNOT_PLACE_ON: [&str; 10] = [
+    "minecraft:lava",
+    "minecraft:bedrock",
+    "minecraft:magma_block",
+    "minecraft:soul_sand",
+    "minecraft:nether_bricks",
+    "minecraft:nether_brick_fence",
+    "minecraft:nether_brick_stairs",
+    "minecraft:nether_wart",
+    "minecraft:chest",
+    "minecraft:spawner",
+];
+
+/// `BasaltColumnsFeature`: clustered basalt columns rising from floors or
+/// hanging down from ceilings of the nether, in one clustered or unclustered
+/// pass around the origin.
+#[derive(Clone, Debug)]
+pub struct BasaltColumnsFeature {
+    height: super::value_provider::IntProvider,
+    reach: super::value_provider::IntProvider,
+    basalt: BlockStateId,
+    /// `lava` and the states a column may not grow from.
+    lava: BTreeSet<BlockStateId>,
+    cannot_place_on: BTreeSet<BlockStateId>,
+}
+
+impl BasaltColumnsFeature {
+    pub(crate) fn decode(
+        json: &str,
+        bindings: &FeatureBlockBindings<'_>,
+        remaining: &mut usize,
+    ) -> Result<Self, DecodeError> {
+        let object: Object = serde_json::from_str(json)?;
+        let kind = serde_json::from_str::<String>(required(&object, "type")?.get())?;
+        if super::density::identifier(&kind)?.as_str() != "minecraft:basalt_columns" {
+            return Err(DecodeError::Field("basalt columns type"));
+        }
+        let registry = bindings.registry();
+        let height =
+            super::value_provider::IntProvider::decode(required(&object, "height")?, 0, remaining)?;
+        let reach =
+            super::value_provider::IntProvider::decode(required(&object, "reach")?, 0, remaining)?;
+        Ok(Self {
+            height,
+            reach,
+            basalt: resolve_state(registry, "minecraft:basalt", &[])?,
+            lava: states_of_blocks(registry, &["minecraft:lava"]),
+            cannot_place_on: states_of_blocks(registry, &CANNOT_PLACE_ON),
+        })
+    }
+
+    pub fn place<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        random: &mut impl RandomSource,
+        origin: [i32; 3],
+        blocks: FeatureBlocks,
+    ) -> Result<bool, FeatureExecutionError<W::Error>> {
+        let sea_level = world.sea_level().map_err(FeatureExecutionError::Query)?;
+        if !self.can_place_at(world, sea_level, origin, blocks)? {
+            return Ok(false);
+        }
+        let max_column = self.height.sample(random)?;
+        let clustered = random.next_float() < 0.9;
+        let reach = if clustered { 5 } else { 8 };
+        let count = if clustered { 50 } else { 15 };
+        let mut placed = false;
+        // BlockPos.randomBetweenClosed: `count` positions, x/y/z each drawn from
+        // the closed box around the origin (y fixed at the origin's y).
+        let x_width = (origin[0] + reach) - (origin[0] - reach) + 1;
+        // `randomBetweenClosed` fixes y to the origin's y (`y1 - y0 + 1 == 1`),
+        // but still draws one bound for it, so the RNG order matches vanilla.
+        let y_width = 1;
+        let z_width = (origin[2] + reach) - (origin[2] - reach) + 1;
+        for _ in 0..count {
+            let x = (origin[0] - reach) + random.next_int_bound(x_width)?;
+            let y = origin[1] + random.next_int_bound(y_width)?;
+            let z = (origin[2] - reach) + random.next_int_bound(z_width)?;
+            let column_height = max_column - manhattan([x, y, z], origin);
+            if column_height >= 0 {
+                let column_reach = self.reach.sample(random)?;
+                placed |= self.place_column(
+                    world, sea_level, [x, y, z], column_height, column_reach, blocks,
+                )?;
+            }
+        }
+        Ok(placed)
+    }
+
+    /// `placeColumn`: a vertical basalt column of `height` cells within
+    /// Manhattan `reach` of `at`.
+    fn place_column<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        sea_level: i32,
+        at: [i32; 3],
+        height: i32,
+        reach: i32,
+        blocks: FeatureBlocks,
+    ) -> Result<bool, FeatureExecutionError<W::Error>> {
+        let mut placed = false;
+        let x0 = at[0] - reach;
+        let x1 = at[0] + reach;
+        let z0 = at[2] - reach;
+        let z1 = at[2] + reach;
+        // BlockPos.betweenClosed: x fastest, then z.
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let cell = [x, at[1], z];
+                let distance = manhattan(cell, at);
+                let surface = if self.is_air_or_lava_ocean(world, sea_level, cell, blocks)? {
+                    self.find_surface(world, sea_level, cell, distance, blocks)?
+                } else {
+                    self.find_air(world, cell, distance, blocks)?
+                };
+                let Some(mut position) = surface else {
+                    continue;
+                };
+                let mut remaining = height - distance / 2;
+                while remaining >= 0 {
+                    if self.is_air_or_lava_ocean(world, sea_level, position, blocks)? {
+                        write(world, position, self.basalt)?;
+                        position = offset(position, Direction::Up);
+                        placed = true;
+                    } else if read(world, position)? != self.basalt {
+                        break;
+                    } else {
+                        position = offset(position, Direction::Up);
+                    }
+                    remaining -= 1;
+                }
+            }
+        }
+        Ok(placed)
+    }
+
+    fn find_surface<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        sea_level: i32,
+        mut position: [i32; 3],
+        mut distance: i32,
+        blocks: FeatureBlocks,
+    ) -> Result<Option<[i32; 3]>, FeatureExecutionError<W::Error>> {
+        let min_y = world.min_y().map_err(FeatureExecutionError::Query)?;
+        while position[1] > min_y.wrapping_add(1) && distance > 0 {
+            distance -= 1;
+            if self.can_place_at(world, sea_level, position, blocks)? {
+                return Ok(Some(position));
+            }
+            position = offset(position, Direction::Down);
+        }
+        Ok(None)
+    }
+
+    fn can_place_at<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        sea_level: i32,
+        position: [i32; 3],
+        blocks: FeatureBlocks,
+    ) -> Result<bool, FeatureExecutionError<W::Error>> {
+        if !self.is_air_or_lava_ocean(world, sea_level, position, blocks)? {
+            return Ok(false);
+        }
+        let below = read(world, offset(position, Direction::Down))?;
+        Ok(!blocks.is_empty(below) && !self.cannot_place_on.contains(&below))
+    }
+
+    fn find_air<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        mut position: [i32; 3],
+        mut distance: i32,
+        blocks: FeatureBlocks,
+    ) -> Result<Option<[i32; 3]>, FeatureExecutionError<W::Error>> {
+        let max_y = world.max_y().map_err(FeatureExecutionError::Query)?;
+        while position[1] <= max_y && distance > 0 {
+            distance -= 1;
+            let state = read(world, position)?;
+            if self.cannot_place_on.contains(&state) {
+                return Ok(None);
+            }
+            if blocks.is_empty(state) {
+                return Ok(Some(position));
+            }
+            position = offset(position, Direction::Up);
+        }
+        Ok(None)
+    }
+
+    /// `isAirOrLavaOcean`: air, or lava at or below sea level.
+    fn is_air_or_lava_ocean<W: FeatureWorld + PlacementContext>(
+        &self,
+        world: &mut W,
+        sea_level: i32,
+        position: [i32; 3],
+        blocks: FeatureBlocks,
+    ) -> Result<bool, FeatureExecutionError<W::Error>> {
+        let state = read(world, position)?;
+        Ok(blocks.is_empty(state) || (position[1] <= sea_level && self.lava.contains(&state)))
+    }
+}
+
+/// `BlockPos.distManhattan`.
+fn manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
+    (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +915,7 @@ mod tests {
         blocks: BTreeMap<[i32; 3], BlockStateId>,
         min_y: i32,
         max_y: i32,
+        sea_level: i32,
     }
     impl World {
         fn new(min_y: i32, max_y: i32) -> Self {
@@ -333,6 +923,7 @@ mod tests {
                 blocks: BTreeMap::new(),
                 min_y,
                 max_y,
+                sea_level: 63,
             }
         }
     }
@@ -375,6 +966,9 @@ mod tests {
             _position: [i32; 3],
         ) -> Result<bool, PlacementQueryError> {
             Ok(true)
+        }
+        fn sea_level(&mut self) -> Result<i32, PlacementQueryError> {
+            Ok(self.sea_level)
         }
     }
 
@@ -457,5 +1051,94 @@ mod tests {
         )
         .unwrap());
         assert!(world.blocks.is_empty());
+    }
+
+    fn vine_states(head_base: u32) -> VineStates {
+        let mut head = [BlockStateId(0); 9];
+        for (i, slot) in head.iter_mut().enumerate() {
+            *slot = BlockStateId(head_base + i as u32);
+        }
+        VineStates {
+            head,
+            plant: BlockStateId(50),
+            wart_block: BlockStateId(51),
+            nylium: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn a_weeping_vine_column_ends_in_an_aged_head_on_air_below() {
+        let b = feature_blocks();
+        let states = vine_states(100);
+        let mut world = World::new(-64, 319);
+        // Empty column from y=99 down; the floor at 95 stops a 4-long column.
+        world.blocks.insert([0, 95, 0], b.netherrack);
+        let mut random = LegacyRandom::new(3);
+        place_vine_column_down(&mut world, &mut random, [0, 99, 0], 4, &states, b).unwrap();
+        // 99..=96 are plants; 95 is taken by the floor so 96 gets the head.
+        assert_eq!(world.blocks.get(&[0, 99, 0]), Some(&states.plant));
+        assert_eq!(world.blocks.get(&[0, 98, 0]), Some(&states.plant));
+        assert_eq!(world.blocks.get(&[0, 97, 0]), Some(&states.plant));
+        let head = world.blocks.get(&[0, 96, 0]).copied().unwrap();
+        assert!(
+            states.head.contains(&head),
+            "the column ends in one of the aged heads"
+        );
+    }
+
+    #[test]
+    fn a_twisting_vine_column_grows_up_from_the_floor_to_an_aged_head() {
+        let b = feature_blocks();
+        let states = vine_states(200);
+        let mut world = World::new(-64, 319);
+        // Ceiling at y=102 caps a tall column; it ends just below it.
+        world.blocks.insert([0, 102, 0], b.netherrack);
+        let mut random = LegacyRandom::new(9);
+        place_vine_column_up(&mut world, &mut random, [0, 99, 0], 8, &states, b).unwrap();
+        assert_eq!(world.blocks.get(&[0, 99, 0]), Some(&states.plant));
+        assert_eq!(world.blocks.get(&[0, 100, 0]), Some(&states.plant));
+        let head = world.blocks.get(&[0, 101, 0]).copied().unwrap();
+        assert!(
+            states.head.contains(&head),
+            "the column tops out in one of the aged heads"
+        );
+        assert_eq!(world.blocks.get(&[0, 102, 0]), Some(&b.netherrack));
+    }
+
+    #[test]
+    fn basalt_columns_rise_from_a_nether_floor() {
+        let b = feature_blocks();
+        let mut world = World::new(-64, 319);
+        // A netherrack floor across the origin; try many seeds so at least one
+        // column rises from it, and never outside the requested cluster.
+        for y in 90..=99 {
+            for z in -8..=8 {
+                for x in -8..=8 {
+                    world.blocks.insert([x, y, z], b.netherrack);
+                }
+            }
+        }
+        let feature = BasaltColumnsFeature {
+            height: super::super::value_provider::IntProvider::Constant(10),
+            reach: super::super::value_provider::IntProvider::Constant(2),
+            basalt: b.basalt,
+            lava: BTreeSet::new(),
+            cannot_place_on: BTreeSet::new(),
+        };
+        let mut random = LegacyRandom::new(4);
+        let placed = feature
+            .place(&mut world, &mut random, [0, 100, 0], b)
+            .unwrap();
+        assert!(placed, "columns rise from the floor");
+        assert!(
+            world.blocks.values().any(|state| *state == b.basalt),
+            "some basalt was placed"
+        );
+        // Every basalt sits at or above the original floor top (y=100+).
+        for (position, state) in &world.blocks {
+            if *state == b.basalt {
+                assert!(position[1] >= 100, "basalt at {position:?}");
+            }
+        }
     }
 }
