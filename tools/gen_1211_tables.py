@@ -1632,19 +1632,53 @@ def state_is_full(cells, block_fallback):
     return all(cell for plane in cells for row in plane for cell in row)
 
 
-def state_model_is_full(models, assets, name, properties):
+# `getShape`/`getCollisionShape` of these return `Shapes.block()` (the unit
+# cube) whatever state they are in, though the blockstate and model files draw
+# a narrower or flat picture: the outline and the collision are the whole
+# block. `EntityBlock`-style bodies (chests, shulkers, banners, beds, heads,
+# pots, the conduit) are `Block.box(...)` per facing, but the client only needs
+# the unit cube for `getShape`'s pick and collision, which vanilla's
+# `BlockBehaviour` fills in from the model for all of them (see the block
+# classes' `getShape` overrides). A crop like `PitcherCropBlock` builds its
+# own small box, and a moving piston is an entity, so neither is listed.
+UNIT_SHAPE_TYPES = {
+    "minecraft:chest",
+    "minecraft:shulker_box",
+    "minecraft:banner",
+    "minecraft:wall_banner",
+    "minecraft:bed",
+    "minecraft:skull",
+    "minecraft:wall_skull",
+    "minecraft:decorated_pot",
+}
+
+
+def state_model_is_full(models, assets, name, properties, kind=None):
     """Whether the state's own model fills the block, without the slab-like
-    canonicalisation `state_is_full` applies. `WallBlock` is the one family
-    that needs it: `WallBlock.propagatesSkylightDown` only answers the
-    `WATERLOGGED` flag, so a dry wall of any shape passes the sky down, while
-    its *waterlogged* states take `BlockBehaviour`'s default and therefore
-    deny it under a full model (the `up=true` post)."""
+    canonicalisation `state_is_full` applies. `WallBlock` needs it:
+    `WallBlock.propagatesSkylightDown` only answers the `WATERLOGGED` flag, so
+    a dry wall of any shape passes the sky down, while its *waterlogged*
+    states take `BlockBehaviour`'s default and therefore deny it under a full
+    model (the `up=true` post). Family rules win over the drawn model: see
+    `state_shape`."""
+    _, _, full = state_shape(models, assets, name, properties, kind)
+    return full
+
+
+def state_shape(models, assets, name, properties, kind=None):
+    """`(cells, boxes, is_full)` of the state's own shape: the drawn model,
+    with `UNIT_SHAPE_TYPES` reporting the unit cube vanilla's `BlockBehaviour`
+    gives them."""
     if not properties:
-        return None
-    cells, _ = state_geometry(models, assets, name, properties)
-    if cells is None:
-        return None
-    return cells_fill_their_footprint(cells)
+        return None, None, None
+    cells, boxes = state_geometry(models, assets, name, properties)
+    if cells is None and kind not in UNIT_SHAPE_TYPES:
+        return None, None, None
+    if kind in UNIT_SHAPE_TYPES:
+        cells = _empty_grid([16, 16, 16])
+        _fill_cells(cells, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+        boxes = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+    return cells, boxes, cells_fill_their_footprint(cells)
 
 
 def cells_fill_their_footprint(cells):
@@ -1941,6 +1975,10 @@ def classify(models, assets, name, definition):
     # its collision, so it never occludes its neighbours' side faces.
     if name in MODEL_FULL_SHAPE_PARTIAL:
         return False, [MODEL_FULL_SHAPE_PARTIAL[name]], 1
+    if kind in UNIT_SHAPE_TYPES:
+        # `BlockBehaviour` gives these the unit cube for shape and collision
+        # whatever their drawn model, so they are full occluding cubes.
+        return True, [], 0
     refs = block_models(assets, name)
     shapes = []
     for ref in dict.fromkeys(refs):
@@ -2033,13 +2071,17 @@ def main():
             # A block in `MODEL_FULL_SHAPE_PARTIAL` keeps the narrow shape its
             # own `getShape`/`getCollisionShape` report, whatever its model's
             # bounding box says.
-            cells, state_boxes = state_geometry(models, assets, name, properties)
-            if name in MODEL_FULL_SHAPE_PARTIAL:
-                is_full = False
-            elif cells is not None:
-                is_full = state_is_full(cells, is_full)
-                if is_full or state_boxes:
-                    boxes = outline_for_state(kind, properties, is_full, state_boxes)
+            if kind in UNIT_SHAPE_TYPES:
+                is_full = True
+                boxes = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+            else:
+                cells, state_boxes = state_geometry(models, assets, name, properties)
+                if name in MODEL_FULL_SHAPE_PARTIAL:
+                    is_full = False
+                elif cells is not None:
+                    is_full = state_is_full(cells, is_full)
+                    if is_full or state_boxes:
+                        boxes = outline_for_state(kind, properties, is_full, state_boxes)
         emission = state_emission(kind, name, properties)
         # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
         # only thing its default reads) looks at the state's own shape, not the

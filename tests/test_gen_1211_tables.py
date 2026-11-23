@@ -446,6 +446,20 @@ class FamilyTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertIn(kind, tables.NO_COLLISION_TYPES)
 
+    # `BlockBehaviour` gives these the unit cube for `getShape` whatever their
+    # model draws, so a bed or a chest must occlude and collide like a cube
+    # instead of leaving a see-through outline with no pick target.
+    def test_entity_bodies_take_the_unit_cube_shape(self):
+        for kind in ("minecraft:bed", "minecraft:chest", "minecraft:shulker_box",
+                     "minecraft:banner", "minecraft:wall_banner", "minecraft:skull",
+                     "minecraft:wall_skull", "minecraft:decorated_pot"):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, tables.UNIT_SHAPE_TYPES)
+        for kind in ("minecraft:pitcher_crop", "minecraft:moving_piston", "minecraft:wall",
+                     "minecraft:standing_sign"):
+            with self.subTest(kind=kind):
+                self.assertNotIn(kind, tables.UNIT_SHAPE_TYPES)
+
     def test_furniture_keeps_its_model_shape(self):
         for kind in [
             "minecraft:slab",
