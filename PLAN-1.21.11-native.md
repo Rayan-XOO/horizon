@@ -5259,3 +5259,9 @@ esources loaded in 2.2s; 29671
 - 8.2: `FeatureSize::size_at_height` (радиус обрезки кроны, по которому `TreeFeature.maxFreeTreeHeight` решает, влезает ли дерево) сверен с `TwoLayersFeatureSize`/`ThreeLayersFeatureSize.getSizeAtHeight` 1.21.11 — совпадает; поведение закреплено тестом `worldgen::tree::feature_size_tests` (значения — формулы Java, не этого кода).
 - `chunkgen_bench --dimension …` на ресурсах 1.21.11: overworld seeds 0 (size 21/27), nether и end seed 7 — `unsupported 0, failed 0`, skips пуст.
 - Остаток: 8.2 требует настоящих высотных сравнений с ванильным сервером по каждому дереву/feature (зона codex); старые алгоритмы подтверждены по исходникам, но тестов на размещение нет.
+
+## Прогон main 52 (23.11.2026, 7.2/7.3 — ложные «дыры» в model_audit)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 7.2/7.3: проверка `hole-side` из `a23fcec` считала дырой каждый окклюдирующий блок с пустой blockstate-моделью — сундуки, шалкеры, черепа, баннеры, таблички, кровати. Их модель пуста намеренно (рисует block-entity renderer), а «скрытая» грань соседа — так же в ванили; сам баг-чек уходил в 910 состояний (76 блоков) и не мог ловить настоящие регрессии.
+- Теперь `hole-side` считает только состояния, которые реально бейкают квады (`quads > 0`): блок со своей моделью обязан рисовать все грани, что окклюдирует. `model_audit` 1.21.11 — `0 hole-side`; кактус-регрессия (полная модель + окклюзия) по-прежнему ловилась бы. У 26.3-профиля остаётся прежний набор zero-quad (block-entity/вода/растения) как известный класс.
+- Проверка: `HORIZON_GAME_VERSION=1.21.11 target/fast/examples/model_audit .local/horizon-client/1.21.11` — 0 hole-side, 0 missing-sprite, 0 no-model; `tests.test_gen_1211_tables` 62/62; окно-смоук 1.21.11 на 25566 `pass` (0 magenta, LAN 774, save-layout), свой PID закрыт, порт свободен.

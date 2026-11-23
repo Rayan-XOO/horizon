@@ -113,7 +113,13 @@ fn main() -> Result<()> {
                 // Only definitions that answer one model cover the state's
                 // sides exactly; a positional/weighted pick cannot be audited
                 // face by face here (its alternatives are checked on their own).
-                if occludes.get(index).copied().unwrap_or(false)
+                // A block whose model bakes no quads is drawn by a block-entity
+                // renderer (a chest, a shulker, a skull, a banner, a sign): its
+                // empty blockstate model is vanilla, and so is occluding a
+                // neighbour's face, so it is not a hole (the block entity covers
+                // the block the neighbour looks at).
+                if quads > 0
+                    && occludes.get(index).copied().unwrap_or(false)
                     && let [(_, model)] = models.as_slice()
                 {
                     let covered = covered_sides(&model.faces);
