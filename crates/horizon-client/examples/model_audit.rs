@@ -97,10 +97,13 @@ fn main() -> Result<()> {
                         .or_default()
                         .push(properties.clone());
                 }
-                let broken = models.iter().flat_map(|(_, model)| &model.faces).any(|face| {
-                    let sprite = &face.quad.material.sprite;
-                    sprite == "minecraft:missingno" || !sprites.layers.contains_key(sprite)
-                });
+                let broken = models
+                    .iter()
+                    .flat_map(|(_, model)| &model.faces)
+                    .any(|face| {
+                        let sprite = &face.quad.material.sprite;
+                        sprite == "minecraft:missingno" || !sprites.layers.contains_key(sprite)
+                    });
                 if broken {
                     missing_sprite
                         .entry(state.name.to_string())
