@@ -5271,3 +5271,8 @@ esources loaded in 2.2s; 29671
 - 7.2/7.3: `model_audit` 1.21.11 — `0 hole-side`, `0 missing-sprite`, `0 no-model`; свежее окно (offscreen, seed 7) — `0 missing texture`, 0 magenta-пикселей, все блок-энтити-текстуры (сундук/кровать/табличка/шалкер) на месте. Таблицы и модели чисты.
 - Найдено упущение в тестах: `NO_OCCLUSION_TYPES` держит `beacon`/`spawner`/`trial_spawner`/`vault`/`test_instance` (по байткоду `Blocks.java` их регистрация зовёт `.noOcclusion()` при полной модели), но `OcclusionTests` их не покрывал. Без этого набора соседская грань отсекается и остаётся дырой; `occlusion_facts` вернул бы `(True, True, 15)`.
 - Тест `test_no_occlusion_full_cubes_never_occlude_or_block_light` дополнен этими пятью парами (проверено: убрать `beacon` из набора — тест краснеет). `tests.test_gen_1211_tables` 62/62.
+
+## Прогон main 54 (23.11.2026, Linux-переносимость — CRLF в shebang tools/parity_shim.py)
+- На полном `python3 -m unittest discover -s tests` было 1 failure + 2 errors в `test_parity_runner.OracleReuseTests` (Linux-only, на Windows пропускаются). Причина переносимая: `core.autocrlf=true` выкладывал `tools/parity_shim.py` с CRLF, ядро передавало `#!/usr/bin/env python3\r` строку `python3\r`, и shim (ставится как `java`/`javac` в PATH для кэша оракул-прогонов) падал с кодом 127 «No such file».
+- Исправлено в `.gitattributes`: `tools/*.py text eol=lf` — исполняемые по shebang Python-инструменты остаются LF на всех ОС, как уже сделано для сравниваемых файлов. Блоб в git и так LF, меняется только checkout. Windows/Android не задеты (`*.py` вызываются через `python3`, EOL им безразличен).
+- Проверка: `OracleReuseTests` 4/4; полный `discover -s tests` — 1031 тест, `OK (skipped=9)`.
