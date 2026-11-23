@@ -94,6 +94,9 @@ pub enum FeatureDefinition {
     ProjectedPatchySquare(Box<super::projected::ProjectedPatchySquareFeature>),
     SteppedColumnCluster(Box<super::projected::SteppedColumnClusterFeature>),
     FallenTree(Box<super::tree::FallenTreeFeature>),
+    /// 1.21.11 nether features.
+    BasaltPillar(super::nether::BasaltPillarFeature),
+    NetherForestVegetation(Box<super::nether::NetherForestVegetationFeature>),
     /// 1.21.11's native marine features, which 26.3 replaces with compositions.
     Seagrass(Box<super::marine::SeagrassFeature>),
     Kelp(Box<super::marine::KelpFeature>),
@@ -762,6 +765,17 @@ impl FeatureDefinition {
                     .map(|t| Self::FallenTree(Box::new(t)))
                 }
             }
+            "minecraft:basalt_pillar" => {
+                super::nether::BasaltPillarFeature::decode(json).map(Self::BasaltPillar)
+            }
+            "minecraft:nether_forest_vegetation" => {
+                let bindings =
+                    blocks.ok_or(DecodeError::Field("nether vegetation bindings unavailable"))?;
+                super::nether::NetherForestVegetationFeature::decode(
+                    json, bindings, depth, remaining,
+                )
+                .map(|f| Self::NetherForestVegetation(Box::new(f)))
+            }
             "minecraft:weighted_random_selector" => Ok(Self::WeightedChoice(
                 OptionalWeightedList::decode(required(&object, "features")?, |raw| {
                     PlacedFeatureDefinition::decode(
@@ -931,6 +945,10 @@ impl FeatureDefinition {
             Self::Basic(feature) => feature
                 .place(world, random, origin, run.blocks)
                 .map_err(FeatureExecutionError::Basic),
+            Self::BasaltPillar(feature) => feature.place(world, random, origin, run.blocks),
+            Self::NetherForestVegetation(feature) => {
+                feature.place(world, random, origin, run.blocks)
+            }
             Self::NoOp => Ok(true),
             Self::Template(feature) => feature
                 .place(world, random, origin)

@@ -5192,3 +5192,8 @@ esources loaded in 2.2s; 29671
   `unsupported 0` (кроме 8 прочих nether-типов). Overworld чист (`unsupported 0`).
 - Остаток nether для codex (зона генерации, разные типы): basalt_pillar, weeping/twisting_vines,
   nether_forest_vegetation (sprouts+crimson/warped), basalt_columns (small/large) — каждый нужен canSurvive/state_provider.
+
+## Прогон main 46 (23.11.2026, 8.2 — nether: basalt_pillar и nether_forest_vegetation)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`, дерево было чистым; коммиты только локальные, автор Rayan-XOO.
+- `chunkgen_bench --dimension the_nether` давал 8 неподдерживаемых features. По байткоду настоящего `client.jar` 1.21.11 (Vineflower) реализованы `minecraft:basalt_pillar` (потолок netherrack/basalt/blackstone, колонна вниз, бока 9/10 с short-circuit RNG, подошва nextBoolean, разнос 7×7 `nextInt(10) < 10-|i||j|`) и `minecraft:nether_forest_vegetation` (тег nylium, `spread_width²` попыток, провайдер рисует до проверок, canSurvive) — это закрывает nether_sprouts и crimson/warped_forest_vegetation.
+- Проверка: `worldgen::nether::tests` 3/3; `horizon-world --lib` 530 passed; Clippy `-D warnings` зелёный; bench nether `unsupported 0, failed 0`. Глобально осталось 4 (weeping/twisting_vines, small/large_basalt_columns) — оставлено codex.
