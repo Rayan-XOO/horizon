@@ -648,6 +648,15 @@ class OcclusionTests(unittest.TestCase):
             ("minecraft:honey", "minecraft:honey_block"),
             ("minecraft:weathering_copper_grate", "minecraft:copper_grate"),
             ("minecraft:waterlogged_transparent", "minecraft:waxed_copper_grate"),
+            # `Blocks.BEACON`/`SPAWNER`/`TRIAL_SPAWNER`/`VAULT`/`TEST_INSTANCE_BLOCK`
+            # each call `.noOcclusion()` on their own registration even though
+            # their model fills the cube: culling a neighbour's face against
+            # them hides it with nothing drawn there (a hole).
+            ("minecraft:beacon", "minecraft:beacon"),
+            ("minecraft:spawner", "minecraft:spawner"),
+            ("minecraft:trial_spawner", "minecraft:trial_spawner"),
+            ("minecraft:vault", "minecraft:vault"),
+            ("minecraft:test_instance", "minecraft:test_instance_block"),
         ]
         # `TransparentBlock` (and `StainedGlassBlock` under it) is the only
         # see-through cube that passes the sky straight down; the rest dim it.
