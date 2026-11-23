@@ -146,6 +146,14 @@ impl Game<'_> {
         if self.settings.extras.hide_block_particles {
             return;
         }
+        // `addBreakingBlockEffect` sends nothing for a state whose render shape is
+        // INVISIBLE (signs, banners, beds and other block-entity blocks), though
+        // `addDestroyBlockEffect` still bursts them on break.
+        if self.res.facts().get(state).render_shape
+            == horizon_client::blocks::RenderShape::Invisible
+        {
+            return;
+        }
         let Some((sprite, tint)) = self.particle_sprite(state, pos) else {
             return;
         };
