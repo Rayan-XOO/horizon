@@ -5276,3 +5276,9 @@ esources loaded in 2.2s; 29671
 - На полном `python3 -m unittest discover -s tests` было 1 failure + 2 errors в `test_parity_runner.OracleReuseTests` (Linux-only, на Windows пропускаются). Причина переносимая: `core.autocrlf=true` выкладывал `tools/parity_shim.py` с CRLF, ядро передавало `#!/usr/bin/env python3\r` строку `python3\r`, и shim (ставится как `java`/`javac` в PATH для кэша оракул-прогонов) падал с кодом 127 «No such file».
 - Исправлено в `.gitattributes`: `tools/*.py text eol=lf` — исполняемые по shebang Python-инструменты остаются LF на всех ОС, как уже сделано для сравниваемых файлов. Блоб в git и так LF, меняется только checkout. Windows/Android не задеты (`*.py` вызываются через `python3`, EOL им безразличен).
 - Проверка: `OracleReuseTests` 4/4; полный `discover -s tests` — 1031 тест, `OK (skipped=9)`.
+
+## Прогон main 55 (23.11.2026, 7.2 — тёмное небо после setblock в far-чанке)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 7.2: старая заметка прогона по стеклу/шалкеру отмечала, что колонна вне чанка спавна не темнеет после `setblock`, в 26.3 не проверялось. Проверил движок света на этом сценарии: `World::set` в литую колонну кладёт правку в `light_edits`, а `Streaming::relight_edits` пересвечивает её через `light::relight` (sky) и `mark_light_changes`. Световой движок для far-чанка корректен — дефект не воспроизводится.
+- Новый тест `streaming::tests::a_setblock_in_a_far_lit_column_darkens_the_sky_below_it`: камень над воздухом колонны (1,0) гасит sky 15→0 (с отключённым relight тест краснеет — проверено), колонна попадает в `modified` и `dirty_sections`.
+- 7.2/7.3 статически и в окне чисты: `model_audit` 1.21.11 — 0 no-model/0 missing-sprite/0 hole-side; offscreen-окно (test-terrain, 120 кадров) — без `missing texture`/паник (в логе только внешние Vulkan-валидаторы, как у других линий). Свой бинарь и scratch закрыты, порт 25566 свободен.
