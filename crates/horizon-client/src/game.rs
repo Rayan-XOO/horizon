@@ -7280,6 +7280,11 @@ impl Game<'_> {
         laps.lap("eg_particles");
         // Breaking progress overlays (destroy_stage_0..9): ours and the other players'.
         self.mark_stage(out.len(), "DESTROY");
+        let mut crack_visibility = if cracks.is_empty() {
+            None
+        } else {
+            Some(self.pack.context.tables.visibility.clone())
+        };
         for &(pos, stage) in &cracks {
             let o = (glam::DVec3::new(f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]))
                 - camera)
@@ -7303,8 +7308,36 @@ impl Game<'_> {
                 let translucent = models
                     .iter()
                     .any(|(_, model)| model.faces.iter().any(|f| f.translucent));
+                // Vanilla's breaking overlay culls a model's cull group when the neighbour
+                // in that direction hides the face (`tesselateBlock(..., useCulling)`).
+                let mut visible = [true; 6];
+                if let Some(vis) = crack_visibility.as_mut() {
+                    for dir in Direction::ALL {
+                        let n = dir.normal();
+                        let neighbor = self.world.block(
+                            pos[0] + n[0],
+                            pos[1] + n[1],
+                            pos[2] + n[2],
+                        );
+                        visible[dir as usize] = vis
+                            .should_render_face(
+                                state,
+                                neighbor,
+                                dir,
+                                self.settings.cutout_leaves,
+                            )
+                            .unwrap_or(true);
+                    }
+                }
                 for (_, model) in models {
-                    horizon_client::breaking::geometry(model, origin, translucent, stage, &mut out);
+                    horizon_client::breaking::geometry_culled(
+                        model,
+                        origin,
+                        translucent,
+                        stage,
+                        &visible,
+                        &mut out,
+                    );
                 }
             }
         }

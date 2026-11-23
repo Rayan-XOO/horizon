@@ -38,8 +38,28 @@ pub fn geometry(
     stage: [f32; 2],
     out: &mut Vec<Vertex>,
 ) {
-    // Vanilla visits all six cull groups and then the unculled faces, even beside solid neighbours.
+    geometry_culled(model, origin, translucent, stage, &[true; 6], out);
+}
+
+/// `geometry` with vanilla's breaking culling: `BlockRenderDispatcher.renderBreakingTexture`
+/// calls `tesselateBlock(..., useCulling = true)`, which runs `Block.shouldRenderFace` for a
+/// cull group against the neighbour in that direction and skips the whole group when the
+/// neighbour's occlusion face hides it. `visible[d]` is that answer per `Direction`; the
+/// unculled faces (`cull == None`) are always drawn.
+pub fn geometry_culled(
+    model: &BakedModel,
+    origin: glam::Vec3,
+    translucent: bool,
+    stage: [f32; 2],
+    visible: &[bool; 6],
+    out: &mut Vec<Vertex>,
+) {
     for cull in Direction::ALL.map(Some).into_iter().chain([None]) {
+        if let Some(d) = cull
+            && !visible[d as usize]
+        {
+            continue;
+        }
         for face in model.faces.iter().filter(|face| face.quad.cull == cull) {
             for pos in face.quad.positions {
                 out.push(Vertex {
@@ -186,6 +206,55 @@ mod tests {
         let b = decal_uv([0.0, 0.5, 0.0], Direction::North);
         assert!(((b[1] - a[1]).abs() - 0.5).abs() < 1e-6);
     }
+    fn face(facing: Direction, cull: Option<Direction>) -> BakedFace {
+        BakedFace::new(
+            ModelQuad {
+                positions: [[0.0; 3]; 4],
+                uv: [[0.0; 2]; 4],
+                facing,
+                cull,
+                material: Material {
+                    sprite: "block/stone".into(),
+                    force_translucent: false,
+                },
+                tint_index: -1,
+                shade_direction_override: None,
+                light_emission: 0,
+                light: [0; 2],
+                color: None,
+                ambient_occlusion: None,
+                render_type: None,
+                shade: true,
+            },
+            0,
+            true,
+            false,
+            None,
+        )
+    }
+
+    /// A cull group whose face the neighbour hides is not drawn; the unculled
+    /// face is always drawn. Full geometry keeps every group.
+    #[test]
+    fn a_hidden_cull_group_is_skipped_like_vanilla() {
+        let model = BakedModel {
+            faces: vec![
+                face(Direction::Up, Some(Direction::Up)),
+                face(Direction::Down, Some(Direction::Down)),
+                face(Direction::North, None),
+            ],
+            ..slab_top()
+        };
+        let mut full = Vec::new();
+        geometry(&model, glam::Vec3::ZERO, false, [0.0; 2], &mut full);
+        assert_eq!(full.len(), 12);
+        let mut culled = Vec::new();
+        let mut visible = [true; 6];
+        visible[Direction::Up as usize] = false;
+        geometry_culled(&model, glam::Vec3::ZERO, false, [0.0; 2], &visible, &mut culled);
+        assert_eq!(culled.len(), 8, "the hidden up group drops, the unculled face stays");
+    }
+
     #[test]
     fn translucent_overlay_has_its_own_pass() {
         let mut vertices = Vec::new();
