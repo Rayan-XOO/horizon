@@ -1215,6 +1215,10 @@ esources loaded in 2.2s; 29671
   Добавлены `SHAPED_SKYLIGHT_TYPES`, `shaped_skylight`, `shape_sky` (плоское/полное по `blockShapeOccludesSky`).
   Шалкер теперь затемняет небо на 1, столб/табличка по воде. Перегенерация меняет +102 состояния (шалкеры),
   свет у стен и вывесок не тронут. Python 61/61.
+  В окне (`--test-terrain`, свой port/scratch): стена `up=true,waterlogged=false` под небом даёт sky `f`,
+  столб логируется `can_occlude` в facts, а водалоджный столб и шалкер — `0` (затемнено); сухая вывеска и
+  сухой столб не затемняют (sky `f`). `can_occlude=False` столба оставлен: `MODEL_FULL_SHAPE_PARTIAL` и
+  `classify` — риск снятия чужих граней/неба, нужен отдельный кадр.
 
 ## Прогресс net
 
