@@ -5230,3 +5230,9 @@ esources loaded in 2.2s; 29671
 - 9.3: оверлей ломания рисовал все шесть cull-групп модели. По 1.21.11 `BlockRenderDispatcher.renderBreakingTexture` зовёт `tesselateBlock(..., useCulling=true)`, который для cull-группы спрашивает `Block.shouldRenderFace(состояние, сосед, dir)` и пропускает всю группу, если сосед её перекрывает. Из-за этого трещина кровоточила на грани, спрятанной за полным соседом (камень/земля).
 - Исправлено: `breaking::geometry_culled(..., visible: &[bool;6])` пропускает cull-группу при `visible[dir]==false`, несulling-грани всегда рисуются; `geometry` = `geometry_culled` со всеми `true` (совместимость). Окно трещин (`game.rs` ~7283) считает `visible` через `FaceVisibility::should_render_face` (тот же, что в меше) по соседям, `cutout_leaves` из настроек; `FaceVisibility` клонируется один раз на кадр.
 - Проверка: `horizon-client-render --lib breaking::` 7/7 (новый `a_hidden_cull_group_is_skipped_like_vanilla`: скрытая up-группа из 4 вершин отпадает, несulling-грань остаётся); `cargo check -p horizon-client --lib` и `--examples` зелёные.
+
+## Прогон main 51 (23.11.2026, 8.2 — тест радиуса кроны дерева)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево было чистым; коммиты локальные, автор Rayan-XOO.
+- 8.2: `FeatureSize::size_at_height` (радиус обрезки кроны, по которому `TreeFeature.maxFreeTreeHeight` решает, влезает ли дерево) сверен с `TwoLayersFeatureSize`/`ThreeLayersFeatureSize.getSizeAtHeight` 1.21.11 — совпадает; поведение закреплено тестом `worldgen::tree::feature_size_tests` (значения — формулы Java, не этого кода).
+- `chunkgen_bench --dimension …` на ресурсах 1.21.11: overworld seeds 0 (size 21/27), nether и end seed 7 — `unsupported 0, failed 0`, skips пуст.
+- Остаток: 8.2 требует настоящих высотных сравнений с ванильным сервером по каждому дереву/feature (зона codex); старые алгоритмы подтверждены по исходникам, но тестов на размещение нет.
