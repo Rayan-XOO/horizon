@@ -1188,6 +1188,22 @@ LIGHT_BLOCKING_NAMES = {"minecraft:tinted_glass"}
 # arms are never full, so only the `up=true` post is affected.
 WATERLOGGED_SKYLIGHT_TYPES = {"minecraft:wall"}
 
+# The sign families: `AbstractSignBlock.propagatesSkylightDown` is
+# `!WATERLOGGED`, while the hanging signs never override it and read their
+# own shape instead.
+SIGN_TYPES = {
+    "minecraft:standing_sign",
+    "minecraft:wall_sign",
+    "minecraft:ceiling_hanging_sign",
+    "minecraft:wall_hanging_sign",
+}
+# Families whose `propagatesSkylightDown` depends on the state's shape or on a
+# flag other than the block's, so per-state model geometry has to answer it:
+# `WallBlock` and `AbstractSignBlock` (`!WATERLOGGED`), the hanging signs and
+# every waterlogged state (`BlockBehaviour`'s default, i.e. the state's own
+# `blockShapeOccludesSky`), `ShulkerBoxBlock` (always false).
+SHAPED_SKYLIGHT_TYPES = WATERLOGGED_SKYLIGHT_TYPES | SIGN_TYPES | {"minecraft:shulker_box"}
+
 # Blocks whose drawn model fills the block on some axes yet whose real
 # collision/occlusion shape is narrower: `full_cube` reads the model, so a
 # full-bbox element would wrongly make them full, occluding cubes. `CactusBlock`
@@ -1647,6 +1663,64 @@ def cells_fill_their_footprint(cells):
     )
 
 
+def shaped_skylight(kind, properties, shape):
+    """`(getLightBlock, propagatesSkylightDown)` of a `SHAPED_SKYLIGHT_TYPES`
+    state, from the flags and the state's own model, or `None` when the
+    family's own default applies. `shape` is `None` without a model, else
+    `(is_flat, shape_full)`: `ShapeUtil.blockShapeOccludesSky` answers the
+    sky unless the shape is flat (an empty shape counts as flat, as for air)
+    and not a full block."""
+    if kind == "minecraft:shulker_box":
+        return 1, False
+    # `WallBlock` and `AbstractSignBlock` answer `!WATERLOGGED`: a dry state
+    # passes the sky whatever its shape, and only these two read the flag.
+    if kind in WATERLOGGED_SKYLIGHT_TYPES | SIGN_TYPES and properties.get("waterlogged") == "false":
+        return 0, True
+    # Hanging signs have no flag; waterlogged walls and signs, and every
+    # hanging sign, take `BlockBehaviour`'s default, which asks
+    # `blockShapeOccludesSky` of the state's own shape: a thin board or a 4x4
+    # post lets the sky down, a solid plate closes it.
+    if shape is None:
+        return None
+    return (1, False) if shape_occludes_sky(*shape) else (0, True)
+
+
+def shape_occludes_sky(flat, full):
+    """`ShapeUtil.blockShapeOccludesSky`: a flat or empty shape lets the sky
+    down, and so does a shape that is not a full block (a wall post)."""
+    return not flat and full
+
+
+def state_shape_sky(models, assets, name, properties):
+    """`(is_flat, shape_full)` of the state's own model, the two questions
+    `BlockBehaviour.propagatesSkylightDown` asks through
+    `ShapeUtil.blockShapeOccludesSky`: an empty shape is flat (as air is),
+    a 1/16-thin one is flat, and only a shape that is neither flat nor a full
+    block occludes the sky. `None` without a model."""
+    if not properties:
+        return None
+    cells, boxes = state_geometry(models, assets, name, properties)
+    if cells is None:
+        return None
+    return shape_sky(cells, boxes)
+
+
+def shape_sky(cells, boxes):
+    """`(is_flat, is_full_block)` of a shape, the two questions
+    `ShapeUtil.blockShapeOccludesSky` asks. An empty shape is flat, as air's
+    is; a 1/16-thin box is flat; `is_full_block` is the every-cell test, unlike
+    the post-friendly `cells_fill_their_footprint`."""
+    if not boxes:
+        return True, False
+    flat = all(
+        round((b[3] - b[0]) * 16) == 0
+        or round((b[4] - b[1]) * 16) == 0
+        or round((b[5] - b[2]) * 16) == 0
+        for b in boxes
+    )
+    return flat, all(c for plane in cells for row in plane for c in row)
+
+
 def occlusion_facts(kind, name, is_full, liquid, leaves):
     """`canOcclude`, `isSolidRender`, `getLightBlock` and
     `propagatesSkylightDown` of one state, as `BlockBehaviour` and vanilla's
@@ -1967,19 +2041,21 @@ def main():
                 if is_full or state_boxes:
                     boxes = outline_for_state(kind, properties, is_full, state_boxes)
         emission = state_emission(kind, name, properties)
-        sky_full = is_full
-        if kind in WATERLOGGED_SKYLIGHT_TYPES:
-            # `WallBlock.propagatesSkylightDown` ignores the shape and answers
-            # `WATERLOGGED` alone; `BlockBehaviour`'s default (which waterlogged
-            # walls fall back to) only denies the sky when the model fills the
-            # block. The wall's arms are never full, so this is the post.
-            sky_full = bool(state_model_is_full(models, assets, name, properties))
+        # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
+        # only thing its default reads) looks at the state's own shape, not the
+        # block's full variant. A wall post fills its 4x4 footprint alone; a
+        # tall sign's hanging board touches neither edge. Both must be read
+        # per state, or a see-through shape takes a full cube's light rules.
+        sky = None
+        if kind in SHAPED_SKYLIGHT_TYPES:
+            sky = shaped_skylight(
+                kind, properties, state_shape_sky(models, assets, name, properties)
+            )
         can_occlude, solid_render, dampening, skylight_down = occlusion_facts(
-            kind, name, sky_full, liquid, leaves
+            kind, name, is_full, liquid, leaves
         )
-        if kind in WATERLOGGED_SKYLIGHT_TYPES and properties.get("waterlogged") == "false":
-            dampening = 0
-            skylight_down = True
+        if sky is not None:
+            dampening, skylight_down = sky
         facts.append(
             {
                 "id": state_id,

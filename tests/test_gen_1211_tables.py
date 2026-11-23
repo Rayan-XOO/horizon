@@ -592,6 +592,34 @@ class StateModelFullTests(unittest.TestCase):
                 floating[x][0][z] = False
         self.assertFalse(tables.cells_fill_their_footprint(floating))
 
+    # `ShapeUtil.blockShapeOccludesSky` lets the sky down over an empty shape
+    # (as air does) and over a 1/16-thin one; only a shape that is neither
+    # flat nor a full block closes the sky. A shulker box's shell is thin, a
+    # wall post is not flat.
+    def _shape(self, boxes, footprint=None):
+        cells = [[[False] * 16 for _ in range(16)] for _ in range(16)]
+        for (x, z) in footprint or ():
+            for y in range(16):
+                cells[x][y][z] = True
+        return cells, boxes
+
+    def test_a_flat_shape_or_an_empty_one_never_occludes_the_sky(self):
+        for cells, boxes in (
+            (self._shape([])[0], []),
+            self._shape([[1 / 16, 0.0, 1 / 16, 1.0, 0.0, 1 / 16]]),
+        ):
+            flat, full = tables.shape_sky(cells, boxes)
+            self.assertTrue(flat)
+            self.assertFalse(flat and full)
+
+    def test_a_post_is_neither_flat_nor_a_full_block_so_it_passes_the_sky(self):
+        # A 4x4 post's footprint is full but the block is not: `shape_sky`
+        # reports full only for a shape that fills every cell.
+        post = [[0.25, 0.0, 0.25, 0.75, 1.0, 0.75]]
+        flat, full = tables.shape_sky(self._shape(post, [(x, z) for x in range(6, 10) for z in range(6, 10)]), post)
+        self.assertFalse(flat)
+        self.assertFalse(full)
+
 
 class OcclusionTests(unittest.TestCase):
     # `.noOcclusion()` blocks draw a full cube yet keep an empty occlusion
@@ -687,6 +715,44 @@ class OcclusionTests(unittest.TestCase):
     # of any shape passes the sky straight down, while a waterlogged wall takes
     # `BlockBehaviour`'s default and only denies it under a full model. Treating
     # the post as an opaque full cube dims the sky under every wall column.
+    # Each family overrides `propagatesSkylightDown`; the two flag families
+    # keep `BlockBehaviour`'s default only when the flag denies the sky.
+    def test_shaped_families_answer_their_own_flags_and_their_own_shape(self):
+        # A dry wall passes the sky whatever its shape; a waterlogged one only
+        # over a shape that does not occlude.
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:wall", {"waterlogged": "false"}, (False, False)),
+            (0, True),
+        )
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:wall", {"waterlogged": "true"}, (False, True)),
+            (1, False),
+        )
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:wall", {"waterlogged": "true"}, (False, False)),
+            (0, True),
+        )
+        # Signs follow `!WATERLOGGED`, hanging signs have no flag.
+        for kind in ("minecraft:standing_sign", "minecraft:wall_sign"):
+            self.assertEqual(
+                tables.shaped_skylight(kind, {"waterlogged": "false"}, (False, False)), (0, True)
+            )
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:ceiling_hanging_sign", {}, (False, False)), (0, True)
+        )
+        # A shape that occludes the sky (not flat and a full block) closes it;
+        # a post (not full) lets it down.
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:ceiling_hanging_sign", {}, (False, True)), (1, False)
+        )
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:ceiling_hanging_sign", {}, (False, False)), (0, True)
+        )
+        # `ShulkerBoxBlock.propagatesSkylightDown` is always false.
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:shulker_box", {"facing": "north"}, None), (1, False)
+        )
+
     def test_a_wall_lets_the_sky_through_unless_it_is_a_waterlogged_post(self):
         self.assertIn("minecraft:wall", tables.WATERLOGGED_SKYLIGHT_TYPES)
         self.assertIn("minecraft:wall", tables.NON_FULL_TYPES)

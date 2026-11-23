@@ -1210,6 +1210,11 @@ esources loaded in 2.2s; 29671
   отсекалось небо и свет под стеной. Добавлены `WATERLOGGED_SKYLIGHT_TYPES` и `cells_fill_their_footprint`
   (полнота по собственному footprint): `can_occlude`/`solid_render` теперь верны у столба, затемнение по воде.
   Перегенерация меняет ровно 1612 состояний (27 типов стен, только столбы). Python 58/58.
+- 7.2 (main, вывески/шалкеры): тот же вопрос решают `AbstractSignBlock` (`!WATERLOGGED`), висячие вывески и
+  шалкер (`propagatesSkylightDown` всегда false) — у 102 состояний шалкера небо проходило насквозь.
+  Добавлены `SHAPED_SKYLIGHT_TYPES`, `shaped_skylight`, `shape_sky` (плоское/полное по `blockShapeOccludesSky`).
+  Шалкер теперь затемняет небо на 1, столб/табличка по воде. Перегенерация меняет +102 состояния (шалкеры),
+  свет у стен и вывесок не тронут. Python 61/61.
 
 ## Прогресс net
 
