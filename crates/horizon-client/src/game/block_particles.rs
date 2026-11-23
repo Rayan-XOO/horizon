@@ -87,21 +87,13 @@ impl Game<'_> {
         })?;
         pack.layer_names.get(&layer).cloned()
     }
-    pub(super) fn particle_shape(&self, pos: [i32; 3], state: BlockStateId) -> Vec<[f64; 6]> {
-        let f = self.res.facts().get(state);
-        let offset = if f.outline_offset {
-            self.pack
-                .context
-                .tables
-                .offset(state, pos[0], pos[2])
-                .unwrap_or([0.0; 3])
-        } else {
-            [0.0; 3]
-        };
-        f.outline
-            .iter()
-            .map(|b| std::array::from_fn(|i| b[i] + offset[i % 3]))
-            .collect()
+    pub(super) fn particle_shape(&self, _pos: [i32; 3], state: BlockStateId) -> Vec<[f64; 6]> {
+        // `ClientLevel.addDestroyBlockEffect`/`addBreakingBlockEffect` read
+        // `BlockState.getShape(pos)` (the collision/visual shape) as is: the
+        // `OffsetType` jitter (`getOffset`) only moves the model on screen, not
+        // the shape the particles are spawned in. Adding it here would drift
+        // the crumbs of a grass tuft or flower off the plant it broke.
+        self.res.facts().get(state).outline.to_vec()
     }
     /// ClientLevel.addDestroyBlockEffect: a burst per outline box.
     pub(super) fn destroy_particles(&mut self, pos: [i32; 3], state: BlockStateId) {

@@ -5197,3 +5197,8 @@ esources loaded in 2.2s; 29671
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`, дерево было чистым; коммиты только локальные, автор Rayan-XOO.
 - `chunkgen_bench --dimension the_nether` давал 8 неподдерживаемых features. По байткоду настоящего `client.jar` 1.21.11 (Vineflower) реализованы `minecraft:basalt_pillar` (потолок netherrack/basalt/blackstone, колонна вниз, бока 9/10 с short-circuit RNG, подошва nextBoolean, разнос 7×7 `nextInt(10) < 10-|i||j|`) и `minecraft:nether_forest_vegetation` (тег nylium, `spread_width²` попыток, провайдер рисует до проверок, canSurvive) — это закрывает nether_sprouts и crimson/warped_forest_vegetation.
 - Проверка: `worldgen::nether::tests` 3/3; `horizon-world --lib` 530 passed; Clippy `-D warnings` зелёный; bench nether `unsupported 0, failed 0`. Глобально осталось 4 (weeping/twisting_vines, small/large_basalt_columns) — оставлено codex.
+
+## Прогон main 47 (23.11.2026, 9.3 — частицы ломания у offset-блоков)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; коммиты локальные, автор Rayan-XOO.
+- 9.3: `particle_shape` прибавлял `OffsetType`-джиттер к боксам разрушения/крошки. По байткоду `ClientLevel.addDestroyBlockEffect` и `addBreakingBlockEffect` ваниль читает `BlockState.getShape(pos)` (коллизия/визуальная форма) без сдвига — `getOffset` двигает только модель на экране. Из-за этого у травы/цветка/гриба крошка спавнилась до ±0.25 в стороне от растения. Теперь форма берётся как есть.
+- Проверка: `cargo check -p horizon-client --lib` зелёный; окно `tools/check_native_window.py` profile 1.21.11 порт 25566 — smoke pass (LAN 774, stats/advancements в корне мира, 0 `missing texture`/`can't translate`); свои PID закрыты, порт свободен.
