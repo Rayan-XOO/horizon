@@ -1182,6 +1182,12 @@ PROPAGATES_SKYLIGHT_TYPES = {"minecraft:transparent", "minecraft:stained_glass"}
 # but blocks all light instead of dimming it by one.
 LIGHT_BLOCKING_NAMES = {"minecraft:tinted_glass"}
 
+# `WallBlock.propagatesSkylightDown` returns `!WATERLOGGED` and nothing else: a
+# dry wall of any shape passes the sky down, while a waterlogged one takes
+# `BlockBehaviour`'s default, which denies it under a full model. The wall's
+# arms are never full, so only the `up=true` post is affected.
+WATERLOGGED_SKYLIGHT_TYPES = {"minecraft:wall"}
+
 # Blocks whose drawn model fills the block on some axes yet whose real
 # collision/occlusion shape is narrower: `full_cube` reads the model, so a
 # full-bbox element would wrongly make them full, occluding cubes. `CactusBlock`
@@ -1610,6 +1616,37 @@ def state_is_full(cells, block_fallback):
     return all(cell for plane in cells for row in plane for cell in row)
 
 
+def state_model_is_full(models, assets, name, properties):
+    """Whether the state's own model fills the block, without the slab-like
+    canonicalisation `state_is_full` applies. `WallBlock` is the one family
+    that needs it: `WallBlock.propagatesSkylightDown` only answers the
+    `WATERLOGGED` flag, so a dry wall of any shape passes the sky down, while
+    its *waterlogged* states take `BlockBehaviour`'s default and therefore
+    deny it under a full model (the `up=true` post)."""
+    if not properties:
+        return None
+    cells, _ = state_geometry(models, assets, name, properties)
+    if cells is None:
+        return None
+    return cells_fill_their_footprint(cells)
+
+
+def cells_fill_their_footprint(cells):
+    """Whether the occupied cells rise from bottom to top over every column
+    they touch. A post is a 4x4 column: it fills a corner of the block, not
+    every 1/16 cell in all 16 rows, so `state_is_full`'s all-cells test never
+    holds for it even when its face is fully solid. Vanilla's
+    `BlockBehaviour.propagatesSkylightDown` asks `isShapeFullBlock`, which is
+    true for such a column."""
+    footprint = {
+        (x, z) for x in range(16) for z in range(16)
+        if any(cells[x][y][z] for y in range(16))
+    }
+    return bool(footprint) and all(
+        cells[x][y][z] for (x, z) in footprint for y in range(16)
+    )
+
+
 def occlusion_facts(kind, name, is_full, liquid, leaves):
     """`canOcclude`, `isSolidRender`, `getLightBlock` and
     `propagatesSkylightDown` of one state, as `BlockBehaviour` and vanilla's
@@ -1637,6 +1674,14 @@ def occlusion_facts(kind, name, is_full, liquid, leaves):
         # leaves `BlockBehaviour.propagatesSkylightDown` at its default false:
         # a canopy dims the sky by one per leaf instead of hiding it, but does
         # not let it pass straight down.
+        dampening = 1
+        skylight_down = False
+    elif kind in WATERLOGGED_SKYLIGHT_TYPES and is_full:
+        # `WallBlock.propagatesSkylightDown` is `!WATERLOGGED`, so a dry wall
+        # passes the sky straight down whatever its shape; a waterlogged one
+        # falls back to `BlockBehaviour`'s default and dims it by one under a
+        # full model (the `up=true` post). The caller only reaches here for a
+        # full state, which for a wall is its post.
         dampening = 1
         skylight_down = False
     else:
@@ -1922,9 +1967,19 @@ def main():
                 if is_full or state_boxes:
                     boxes = outline_for_state(kind, properties, is_full, state_boxes)
         emission = state_emission(kind, name, properties)
+        sky_full = is_full
+        if kind in WATERLOGGED_SKYLIGHT_TYPES:
+            # `WallBlock.propagatesSkylightDown` ignores the shape and answers
+            # `WATERLOGGED` alone; `BlockBehaviour`'s default (which waterlogged
+            # walls fall back to) only denies the sky when the model fills the
+            # block. The wall's arms are never full, so this is the post.
+            sky_full = bool(state_model_is_full(models, assets, name, properties))
         can_occlude, solid_render, dampening, skylight_down = occlusion_facts(
-            kind, name, is_full, liquid, leaves
+            kind, name, sky_full, liquid, leaves
         )
+        if kind in WATERLOGGED_SKYLIGHT_TYPES and properties.get("waterlogged") == "false":
+            dampening = 0
+            skylight_down = True
         facts.append(
             {
                 "id": state_id,

@@ -564,6 +564,35 @@ class BlockOffsetTests(unittest.TestCase):
             self.assertEqual(tables.block_offset_kind(f"minecraft:{name}"), "xz", name)
 
 
+class StateModelFullTests(unittest.TestCase):
+    # `state_model_is_full` answers the question `state_is_full` cannot: does
+    # the model rise solidly over its own footprint, or fill every cell of the
+    # block? A wall post is a 4x4 column that `state_is_full` never calls full.
+    def _post(self):
+        cells = [[[False] * 16 for _ in range(16)] for _ in range(16)]
+        for x in range(6, 10):
+            for y in range(16):
+                for z in range(6, 10):
+                    cells[x][y][z] = True
+        return cells
+
+    def test_a_solid_post_fills_its_footprint_though_not_every_cell(self):
+        cells = self._post()
+        self.assertFalse(tables.state_is_full(cells, True))
+        self.assertTrue(tables.cells_fill_their_footprint(cells))
+
+    def test_an_empty_or_hollow_shape_is_not_full(self):
+        empty = [[[False] * 16 for _ in range(16)] for _ in range(16)]
+        self.assertFalse(tables.cells_fill_their_footprint(empty))
+        # A raised post (its bottom rows empty) floats: the sky reaches the
+        # ground under it, so vanilla's `isShapeFullBlock` is false.
+        floating = self._post()
+        for x in range(6, 10):
+            for z in range(6, 10):
+                floating[x][0][z] = False
+        self.assertFalse(tables.cells_fill_their_footprint(floating))
+
+
 class OcclusionTests(unittest.TestCase):
     # `.noOcclusion()` blocks draw a full cube yet keep an empty occlusion
     # shape: registering them as solid culls the faces of the blocks beside
@@ -653,6 +682,20 @@ class OcclusionTests(unittest.TestCase):
         # to grow, rather than being mistaken for a replaceable plant.
         self.assertIn("minecraft:cactus", tables.RANDOM_TICK_NAMES)
         self.assertEqual(tables.HARDNESS.get("minecraft:cactus"), 0.4)
+
+    # `WallBlock.propagatesSkylightDown` returns `!WATERLOGGED`, so a dry wall
+    # of any shape passes the sky straight down, while a waterlogged wall takes
+    # `BlockBehaviour`'s default and only denies it under a full model. Treating
+    # the post as an opaque full cube dims the sky under every wall column.
+    def test_a_wall_lets_the_sky_through_unless_it_is_a_waterlogged_post(self):
+        self.assertIn("minecraft:wall", tables.WATERLOGGED_SKYLIGHT_TYPES)
+        self.assertIn("minecraft:wall", tables.NON_FULL_TYPES)
+        # A waterlogged `up=true` post: full model -> it occludes and dims the
+        # sky like the stone it is made of, but never passes the sky down.
+        post = tables.occlusion_facts(
+            "minecraft:wall", "minecraft:cobblestone_wall", True, False, False
+        )
+        self.assertEqual(post, (True, True, 15, False))
 
 
 if __name__ == "__main__":
