@@ -54,6 +54,10 @@ pub struct StateFacts {
     pub random_ticks: bool,
     pub block_entity: bool,
     pub render_shape: RenderShape,
+    /// `BlockState.shouldSpawnTerrainParticles()`: whether breaking the block
+    /// leaves terrain crumbs (`barrier` and `structure_void` are built with
+    /// `Properties.noTerrainParticles()`). Missing in an export means true.
+    pub terrain_particles: bool,
     pub full_collision: bool,
     pub friction: f32,
     pub explosion_resistance: f32,
@@ -531,6 +535,7 @@ impl BlockFacts {
                     Some("ENTITYBLOCK_ANIMATED") => RenderShape::Animated,
                     _ => RenderShape::Model,
                 },
+                terrain_particles: entry.terrain_particles.unwrap_or(true),
                 full_collision: entry.full_collision,
                 friction: entry.friction as f32,
                 explosion_resistance: entry.explosion_resistance as f32,

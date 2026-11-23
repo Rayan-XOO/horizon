@@ -197,8 +197,41 @@ fn a_state_past_the_registry_has_airs_facts() {
     assert!(facts.is_air(id(2)));
 }
 
-/// The tables a 1.21.11 root prepared from the data generator reports holds
-/// decode in registry order, and the plains blocks carry the facts the mesher
+/// `BlockState.shouldSpawnTerrainParticles()`: an export that names
+/// `terrain_particles` off (`barrier`, `structure_void` in 1.21.11) suppresses
+/// the break crumbs; a state without the field keeps them (the 26.3 default).
+#[test]
+fn no_terrain_particles_states_suppress_the_break_crumbs() {
+    let registry = horizon_world::registry::BlockRegistry::from_facts_json(
+        &br#"{"states":[["minecraft:air",true,false,"","minecraft:air"],["minecraft:stone",true,false,"","minecraft:stone"],["minecraft:barrier",true,false,"","minecraft:barrier"]],"defaults":{"minecraft:air":0,"minecraft:stone":1,"minecraft:barrier":2}}"#[..],
+    )
+    .unwrap();
+    let root = std::env::temp_dir().join(format!("horizon-facts-crumbs-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    // stone omits the field (defaults to true); barrier names it false.
+    std::fs::write(
+        root.join("gameplay-facts.json"),
+        br#"{"states":[{"id":0},{"id":1},{"id":2,"terrain_particles":false}]}"#,
+    )
+    .unwrap();
+    let behaviours = serde_json::json!({
+        "states": [[0, 0], [0, 0], [0, 0]],
+        "blocks": [
+            {"name": "minecraft:air", "class": ["Block"]},
+            {"name": "minecraft:stone", "class": ["Block"]},
+            {"name": "minecraft:barrier", "class": ["BarrierBlock", "Block"]},
+        ],
+    });
+    let facts =
+        super::super::BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    let id = horizon_world::registry::BlockStateId;
+    assert!(facts.get(id(1)).terrain_particles, "stone keeps its crumbs");
+    assert!(!facts.get(id(2)).terrain_particles, "barrier suppresses them");
+}
+
+/// The tables a 1.21.11 root prepared from the data generator reports holds, and the plains blocks carry the facts the mesher
 /// and light tables read. Reads `.local/`; ignored like the other content
 /// tests, so a machine without the reports skips it.
 #[test]

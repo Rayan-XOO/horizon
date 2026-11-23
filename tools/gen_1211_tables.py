@@ -502,6 +502,13 @@ INVISIBLE_TYPES = {
     "minecraft:structure_void",
 }
 
+# blocks built with `Properties.noTerrainParticles()`: breaking them leaves no
+# terrain crumbs (`BlockStateBase.shouldSpawnTerrainParticles()`).
+NO_TERRAIN_PARTICLES = {
+    "minecraft:barrier",
+    "minecraft:structure_void",
+}
+
 # definitions whose model is not a full cube (used only when model lookup fails)
 NON_FULL_TYPES = {
     "minecraft:slab",
@@ -2113,6 +2120,7 @@ def main():
                 "random_ticks": leaves or plant or name in RANDOM_TICK_NAMES,
                 "block_entity": kind in BLOCK_ENTITY_TYPES,
                 "render_shape": "INVISIBLE" if invisible else "MODEL",
+                "terrain_particles": name not in NO_TERRAIN_PARTICLES,
                 "liquid": liquid,
                 "ignited_by_lava": False,
                 "push": "NORMAL",
