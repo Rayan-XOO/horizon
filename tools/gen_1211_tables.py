@@ -1089,6 +1089,7 @@ HARDNESS = {
     "minecraft:gravel": 0.6,
     "minecraft:oak_log": 2.0,
     "minecraft:oak_leaves": 0.2,
+    "minecraft:cactus": 0.4,
     "minecraft:water": 100.0,
     "minecraft:lava": 100.0,
     "minecraft:bedrock": -1.0,
@@ -1180,6 +1181,23 @@ PROPAGATES_SKYLIGHT_TYPES = {"minecraft:transparent", "minecraft:stained_glass"}
 # false, while its occlusion shape stays empty like glass: it is see-through
 # but blocks all light instead of dimming it by one.
 LIGHT_BLOCKING_NAMES = {"minecraft:tinted_glass"}
+
+# Blocks whose drawn model fills the block on some axes yet whose real
+# collision/occlusion shape is narrower: `full_cube` reads the model, so a
+# full-bbox element would wrongly make them full, occluding cubes. `CactusBlock`
+# draws a full 16x16 down/up element (so its top and bottom cull faces work)
+# but is `Block.column(14.0, 0.0, 16.0)` for its shape and
+# `Block.column(14.0, 0.0, 15.0)` for its collision: it occludes nothing, and
+# marking it solid culls the side faces of every block it touches (holes beside
+# a cactus) and dims light like stone. The map names the box (`[min_x, min_y,
+# min_z, max_x, max_y, max_z]` in block fractions) the state's `getShape`
+# returns; the collision uses the same footprint.
+MODEL_FULL_SHAPE_PARTIAL = {
+    "minecraft:cactus": [1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 1.0, 15.0 / 16],
+}
+# Blocks registered with `.randomTicks()` that are neither leaves nor plants
+# (so they would otherwise never tick): cactus grows taller on a random tick.
+RANDOM_TICK_NAMES = {"minecraft:cactus"}
 
 PLANT_TYPES = NON_FULL_TYPES
 
@@ -1556,6 +1574,13 @@ def collision_cells(kind, models, assets, name, properties):
     """The state's collision geometry, with the families whose collision
     differs from their model answered by the vanilla
     rule.  Everything else is the state's own model geometry."""
+    if kind == "minecraft:cactus":
+        # `CactusBlock.SHAPE_COLLISION = Block.column(14.0, 0.0, 15.0)`: a 14/16
+        # footprint, 15/16 tall. The drawn model fills 16 on X (its down/up
+        # element), so a model-derived collision would be a full cube.
+        cells = _empty_grid([16, 16, 16])
+        _fill_cells(cells, [1 / 16, 0.0, 1 / 16, 15 / 16, 15 / 16, 15 / 16])
+        return cells
     if kind == "minecraft:fence":
         return fence_collision(properties)
     if kind == "minecraft:wall":
@@ -1792,6 +1817,11 @@ def classify(models, assets, name, definition):
     kind = definition.get("type", "minecraft:block")
     if kind in INVISIBLE_TYPES:
         return False, [], 0
+    # A model that fills the block on some axes (a full down/up element) does
+    # not make a narrow block full: cactus is 14/16 wide for both its shape and
+    # its collision, so it never occludes its neighbours' side faces.
+    if name in MODEL_FULL_SHAPE_PARTIAL:
+        return False, [MODEL_FULL_SHAPE_PARTIAL[name]], 1
     refs = block_models(assets, name)
     shapes = []
     for ref in dict.fromkeys(refs):
@@ -1864,8 +1894,10 @@ def main():
         offset_kind = offset_kinds[name]
         # `minecraft:grass` is both GrassBlock's type and the plant family's
         # name in `NON_FULL_TYPES`: a full cube is never a plant, whatever its
-        # type says.
-        plant = kind in PLANT_TYPES and not is_full
+        # type says. A block that is only narrow in its shape (cactus draws a
+        # full down/up element but is `Block.column(14, ...)`) is not a plant
+        # either: it keeps its hardness and never becomes replaceable.
+        plant = kind in PLANT_TYPES and not is_full and name not in MODEL_FULL_SHAPE_PARTIAL
         # `LightBlock` draws nothing; its light level comes from the block, not
         # the report (`getLightEmission` = `state.level`), so `light[level=15]`
         # is as bright as glowstone and still invisible like air.
@@ -1879,8 +1911,13 @@ def main():
             # slab's double variant), so a state's facts come from its own
             # model: otherwise a bottom slab reads as a full, suffocating cube
             # and LocalPlayer's closest-space nudge pushes the player off it.
+            # A block in `MODEL_FULL_SHAPE_PARTIAL` keeps the narrow shape its
+            # own `getShape`/`getCollisionShape` report, whatever its model's
+            # bounding box says.
             cells, state_boxes = state_geometry(models, assets, name, properties)
-            if cells is not None:
+            if name in MODEL_FULL_SHAPE_PARTIAL:
+                is_full = False
+            elif cells is not None:
                 is_full = state_is_full(cells, is_full)
                 if is_full or state_boxes:
                     boxes = outline_for_state(kind, properties, is_full, state_boxes)
@@ -1900,7 +1937,7 @@ def main():
                 "hardness": HARDNESS.get(name, 0.0 if plant else 0.6),
                 "requires_tool": False,
                 "replaceable": plant or air or liquid,
-                "random_ticks": leaves or plant,
+                "random_ticks": leaves or plant or name in RANDOM_TICK_NAMES,
                 "block_entity": kind in BLOCK_ENTITY_TYPES,
                 "render_shape": "INVISIBLE" if invisible else "MODEL",
                 "liquid": liquid,

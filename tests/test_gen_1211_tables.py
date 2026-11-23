@@ -635,6 +635,25 @@ class OcclusionTests(unittest.TestCase):
             (False, False, 0, True),
         )
 
+    # `CactusBlock` draws a full 16x16 down/up element (so its top and bottom
+    # cull faces work) but its shape is `Block.column(14, ...)`: it is narrower
+    # than the block, so it never occludes. `classify` must read past the model's
+    # full bounding box and report the block as not full with the 14/16 box;
+    # treating it as solid culls the side faces of every block it touches.
+    def test_a_full_model_over_a_narrow_shape_is_not_a_full_cube(self):
+        self.assertIn("minecraft:cactus", tables.MODEL_FULL_SHAPE_PARTIAL)
+        box = tables.MODEL_FULL_SHAPE_PARTIAL["minecraft:cactus"]
+        self.assertEqual(box, [1 / 16, 0.0, 1 / 16, 15 / 16, 1.0, 15 / 16])
+        # Not full -> never occludes, and the sky passes through beside it.
+        self.assertEqual(
+            tables.occlusion_facts("minecraft:cactus", "minecraft:cactus", False, False, False),
+            (False, False, 0, True),
+        )
+        # And it keeps the vanilla `randomTicks()` and `strength(0.4)` it needs
+        # to grow, rather than being mistaken for a replaceable plant.
+        self.assertIn("minecraft:cactus", tables.RANDOM_TICK_NAMES)
+        self.assertEqual(tables.HARDNESS.get("minecraft:cactus"), 0.4)
+
 
 if __name__ == "__main__":
     unittest.main()
