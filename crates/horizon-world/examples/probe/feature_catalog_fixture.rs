@@ -96,7 +96,7 @@ fn fixture(
     catalog: &FeatureCatalog,
     bindings: &FeatureBlockBindings<'_>,
     mut random: impl RandomSource,
-    blocks: [BlockStateId; 5],
+    blocks: FeatureBlocks,
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = if f["placed_root"].as_bool().unwrap_or(false) {
@@ -125,18 +125,17 @@ fn fixture(
             writeln!(out, "decode ok")?;
             let mut world = World {
                 states: BTreeMap::new(),
-                blocks,
+                blocks: [
+                    blocks.air,
+                    blocks.stone,
+                    blocks.cobblestone,
+                    blocks.end_stone,
+                    blocks.obsidian,
+                ],
                 calls: 0,
                 fail: f["fail"].as_i64().unwrap() as i32,
                 reject: f["reject"].as_i64().unwrap() as i32,
                 out,
-            };
-            let blocks = FeatureBlocks {
-                air: blocks[0],
-                stone: blocks[1],
-                cobblestone: blocks[2],
-                end_stone: blocks[3],
-                obsidian: blocks[4],
             };
             let p = &f["origin"];
             let origin = [
@@ -215,11 +214,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     let bindings = FeatureBlockBindings::new(&registry, integers)?;
-    let blocks = ["air", "stone", "cobblestone", "end_stone", "obsidian"].map(|name| {
-        registry
-            .default_state(&format!("minecraft:{name}"))
-            .unwrap()
-    });
+    let blocks = FeatureBlocks::from_registry(&registry)?;
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);
     for line in fs::read_to_string(dir.join("inputs.txt"))?.lines() {
         let f: Value = serde_json::from_str(line)?;
