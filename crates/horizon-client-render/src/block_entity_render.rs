@@ -169,6 +169,16 @@ pub fn draw_part(
         * Mat4::from_translation(Vec3::new(p[0], p[1], p[2]) / 16.0)
         * Mat4::from_quat(Quat::from_euler(glam::EulerRot::ZYX, p[5], p[4], p[3]))
         * Mat4::from_scale(Vec3::new(p[6], p[7], p[8]));
+    for poly in &part.polygons {
+        push_part_quad(*poly, m, paint, out);
+    }
+    for (child_name, child) in &part.children {
+        draw_part(child, child_name, m, adjust, paint, out);
+    }
+}
+
+/// One model polygon (pixel positions and normalized UVs) drawn under `m`.
+pub fn push_part_quad(poly: [[f32; 5]; 4], m: Mat4, paint: Paint, out: &mut Vec<Vertex>) {
     let Paint {
         sprite: r,
         tint,
@@ -177,51 +187,48 @@ pub fn draw_part(
         glow,
         ..
     } = paint;
-    for poly in &part.polygons {
-        let pos = poly.map(|v| m.transform_point3(Vec3::new(v[0], v[1], v[2]) / 16.0));
-        let normal = (pos[1] - pos[0]).cross(pos[2] - pos[0]).normalize_or_zero();
-        let normal = if normal == Vec3::ZERO {
-            // Degenerate polygon: use the other diagonal.
-            (pos[2] - pos[1])
-                .cross(pos[3] - pos[1])
-                .normalize_or(Vec3::Y)
-        } else {
-            normal
-        };
-        // The colour is the tint alone when the caller shades by the level's
-        // lights: the entity shader applies `minecraft_mix_light` from the
-        // normal, as vanilla does, so a shader pack receives the unshaded
-        // colour Iris gives it (a baked shade would be applied a second time
-        // by the pack's lighting). Other lights (an item preview's
-        // `Lighting.Entry`) are not the shader's to know, so those stay baked
-        // into the colour, as before.
-        let baked = !(lights == diffuse_lights(false) || lights == diffuse_lights(true));
-        let brightness = if baked { diffuse(normal, lights) } else { 1.0 };
-        let color = pack_color(tint, 255, brightness);
-        let normal = if baked { [0; 4] } else { pack_normal(normal) };
-        for (r, light) in std::iter::once((r, light)).chain(glow.map(|g| (g, FULL_BRIGHT))) {
-            for (v, position) in poly.iter().zip(pos) {
-                out.push(Vertex {
-                    normal,
-                    pos: position.to_array(),
-                    uv: [r.u0 + (r.u1 - r.u0) * v[3], r.v0 + (r.v1 - r.v0) * v[4]],
-                    layer: 0,
-                    color,
-                    light,
+    let pos = poly.map(|v| m.transform_point3(Vec3::new(v[0], v[1], v[2]) / 16.0));
+    let normal = (pos[1] - pos[0]).cross(pos[2] - pos[0]).normalize_or_zero();
+    let normal = if normal == Vec3::ZERO {
+        // Degenerate polygon: use the other diagonal.
+        (pos[2] - pos[1])
+            .cross(pos[3] - pos[1])
+            .normalize_or(Vec3::Y)
+    } else {
+        normal
+    };
+    // The colour is the tint alone when the caller shades by the level's
+    // lights: the entity shader applies `minecraft_mix_light` from the
+    // normal, as vanilla does, so a shader pack receives the unshaded
+    // colour Iris gives it (a baked shade would be applied a second time
+    // by the pack's lighting). Other lights (an item preview's
+    // `Lighting.Entry`) are not the shader's to know, so those stay baked
+    // into the colour, as before.
+    let baked = !(lights == diffuse_lights(false) || lights == diffuse_lights(true));
+    let brightness = if baked { diffuse(normal, lights) } else { 1.0 };
+    let color = pack_color(tint, 255, brightness);
+    let normal = if baked { [0; 4] } else { pack_normal(normal) };
+    for (r, light) in std::iter::once((r, light)).chain(glow.map(|g| (g, FULL_BRIGHT))) {
+        for (v, position) in poly.iter().zip(pos) {
+            out.push(Vertex {
+                normal,
+                pos: position.to_array(),
+                uv: [r.u0 + (r.u1 - r.u0) * v[3], r.v0 + (r.v1 - r.v0) * v[4]],
+                layer: 0,
+                color,
+                light,
 
-                    glint_uv: [0.0, 0.0],
-                });
-            }
+                glint_uv: [0.0, 0.0],
+            });
         }
-    }
-    for (child_name, child) in &part.children {
-        draw_part(child, child_name, m, adjust, paint, out);
     }
 }
 
 /// `ModelPart.Cube`'s box UV around `texture_offset` (`box_rects`): the six
 /// faces as quads, in pixel units and normalized UVs.
 fn bed_cube(texture_offset: [f32; 2], lo: [f32; 3], hi: [f32; 3]) -> Vec<[[f32; 5]; 4]> {
+    // The polygon positions are pixel units (`ModelPart` space), like every
+    // `draw_part` polygon; the UVs are already normalized.
     const CORNERS: [[bool; 3]; 8] = [
         [false, false, false],
         [true, false, false],
@@ -486,11 +493,16 @@ enum Kind {
     EndGateway {
         state: u32,
     },
-    /// Sign text (`StandingSignRenderer` / `HangingSignRenderer`); the boards are block models.
+    /// A sign's board and text (`StandingSignRenderer` / `HangingSignRenderer`).
+    /// 1.21.11 blockstates bind a particle-only stub (`oak_sign`), so, like
+    /// `1.21.11`'s renderer, the board is drawn here from the wood texture
+    /// `entity/signs/<wood>`. 26.3 instead bakes rotated board models into the
+    /// terrain mesh and draws only the text here.
     Sign {
         hanging: bool,
         wall: bool,
         angle: f32,
+        wood: &'static str,
     },
 }
 fn intern(facing: &str) -> &'static str {
@@ -525,9 +537,24 @@ fn bed_texture(colour: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// A sign's wood, from its block name (`oak_wall_hanging_sign` -> `oak`), for
+/// the `entity/signs/<wood>` texture and the `sign/.../<wood>` models.
+fn sign_wood(name: &str) -> &'static str {
+    let wood = ["_wall_hanging_sign", "_hanging_sign", "_wall_sign", "_sign"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name);
+    [
+        "oak", "spruce", "birch", "acacia", "cherry", "jungle", "dark_oak", "pale_oak", "crimson",
+        "warped", "mangrove", "bamboo",
+    ]
+    .into_iter()
+    .find(|known| *known == wood)
+    .unwrap_or("oak")
+}
 /// A sign's way of standing: a wall sign faces away from its wall, another
 /// turns by its rotation segment.
-fn sign(hanging: bool, wall: bool, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
+fn sign(name: &str, hanging: bool, wall: bool, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
     let angle = if wall {
         y_rot(intern(&prop("facing").unwrap_or_default()))
     } else {
@@ -540,6 +567,7 @@ fn sign(hanging: bool, wall: bool, prop: &dyn Fn(&str) -> Option<String>) -> Kin
         hanging,
         wall,
         angle,
+        wood: sign_wood(name),
     }
 }
 fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
@@ -571,7 +599,7 @@ fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
         }
     };
     if let Some(hanging) = signs::sign_kind(name) {
-        return sign(hanging, name.contains("_wall_"), prop);
+        return sign(name, hanging, name.contains("_wall_"), prop);
     }
     if let Some(texture) = name
         .strip_suffix("_bed")
@@ -1161,6 +1189,14 @@ pub struct BlockEntityRenderer {
     /// Stable model geometry, relative to its block, for cacheable entities.
     static_geometry: Mutex<StaticGeometry>,
     sign_cache_enabled: AtomicBool,
+    /// The sign model family of this version's assets: `sign`/`hanging_sign`
+    /// when 1.21.11's blockstates bind only a particle stub and the board must
+    /// be drawn here, `sign_rot_n`/`hanging_sign_rot_n` when 26.3's models
+    /// already bake it into the terrain mesh.
+    sign_family: &'static str,
+    /// Whether the terrain mesh already draws the sign board (26.3's rotated
+    /// models), leaving this renderer only the text.
+    sign_board_in_mesh: bool,
 }
 /// Individually enabled caches for block entities with static or separable
 /// geometry. Sign boards are block models in the terrain mesh; only sign text
@@ -1608,6 +1644,19 @@ const MODELS: [(&str, &str); 27] = [
 /// `BlockEntityRenderer.getViewDistance` default.
 const VIEW_DISTANCE: f64 = 64.0;
 
+/// Whether the prepared assets bake sign boards into the terrain mesh, or bind
+/// only 1.21.11's particle stub so the block-entity renderer draws them. 26.3's
+/// `oak_sign` blockstate names `oak_sign_rot_0`; 1.21.11's names the stub
+/// `oak_sign` itself (no rotated variants). Returns the model family the
+/// renderer draws: `sign`/`hanging_sign` for 1.21.11, `sign_rot`/`hanging_sign_rot`
+/// for 26.3 (where the board is already in the mesh and only text is drawn here).
+fn sign_family_of(root: &Path, registry: &BlockRegistry) -> &'static str {
+    let _ = registry;
+    let rotated =
+        std::fs::read_to_string(root.join("assets/minecraft/models/block/oak_sign_rot_0.json"))
+            .is_ok();
+    if rotated { "sign_rot" } else { "sign" }
+}
 impl BlockEntityRenderer {
     pub fn load(root: &Path, registry: &BlockRegistry) -> Result<Self> {
         let visibility = load_visibility(root, registry)?;
@@ -1655,7 +1704,8 @@ impl BlockEntityRenderer {
             .iter()
             .filter_map(|(key, layer)| all.get(*layer).map(|v| (*key, ModelPart::parse(v))))
             .collect();
-        let mut renderer = Self::new(models, registry);
+        let sign_family = sign_family_of(root, registry);
+        let mut renderer = Self::new(models, registry, sign_family);
         renderer.visibility = Some(Mutex::new(visibility));
         // The packs' custom entity models (`.jem` files), before anything draws.
         renderer.set_shapes(renderer.shapes_for(root));
@@ -1689,7 +1739,11 @@ impl BlockEntityRenderer {
         }
         Ok(renderer)
     }
-    fn new(models: HashMap<&'static str, ModelPart>, registry: &BlockRegistry) -> Self {
+    fn new(
+        models: HashMap<&'static str, ModelPart>,
+        registry: &BlockRegistry,
+        sign_family: &'static str,
+    ) -> Self {
         let vanilla = Arc::new(BlockEntityShapes::new(models, HashMap::new()));
         let kinds = (0..registry.len() as u32)
             .map(|id| {
@@ -1711,6 +1765,12 @@ impl BlockEntityRenderer {
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
+            sign_family: if sign_family.starts_with("hanging") {
+                "hanging_sign"
+            } else {
+                "sign"
+            },
+            sign_board_in_mesh: sign_family.contains("_rot"),
         }
     }
     /// The models the packs under `root` give, their `.jem` files over vanilla's, for
@@ -1747,7 +1807,7 @@ impl BlockEntityRenderer {
             let state = BlockStateId(id as u32);
             if let (Some(form), Some(s)) = (facts.get(state).sign_form(), registry.state(state)) {
                 let prop = |k: &str| s.properties.get(k).cloned();
-                *kind = sign(form.hanging, form.wall, &prop);
+                *kind = sign(&s.name, form.hanging, form.wall, &prop);
             }
         }
     }
@@ -2306,6 +2366,22 @@ impl BlockEntityRenderer {
                     }
                     if options.signs {
                         self.sign_text(scene, pos, state, origin, packed, out);
+                        if let Kind::Sign { angle, wood, .. } = kind
+                            && !self.sign_board_in_mesh
+                        {
+                            // 1.21.11: the board is drawn here, not in the
+                            // terrain mesh (which binds only a particle stub).
+                            self.render_sign_board(
+                                scene,
+                                Mat4::from_translation(origin),
+                                *angle,
+                                wood,
+                                self.sign_family,
+                                packed,
+                                lights,
+                                out,
+                            );
+                        }
                     } else {
                         self.render_one(
                             scene,
@@ -2467,6 +2543,57 @@ impl BlockEntityRenderer {
         }
         result
     }
+    /// The board of a standing sign, from `entity/signs/<wood>`: the plaque
+    /// (`StandingSignRenderer`: 24×12×2 texels, 14..2 below the sign's top)
+    /// and its post (2×14×2 reaching the block floor), both in the sign's own
+    /// texture. 1.21.11's `oak_sign` blockstate is a particle-only stub, so
+    /// this is what stands in the world; 26.3 bakes the rotated board models
+    /// and this only runs for a pack that removes them.
+    fn render_sign_board(
+        &self,
+        scene: &Scene,
+        base: Mat4,
+        angle: f32,
+        wood: &str,
+        family: &str,
+        packed: u8,
+        lights: (Vec3, Vec3),
+        out: &mut Vec<Vertex>,
+    ) {
+        if family == "hanging_sign" {
+            // Hanging boards are drawn by `render_one`'s hanging-sign path.
+            return;
+        }
+        let texture = format!("entity/signs/{wood}");
+        let Some(rect) = scene.sprites.get(&texture).copied() else {
+            return;
+        };
+        let paint = |tint: u32| Paint {
+            sprite: rect,
+            tint,
+            light: vertex_light(packed),
+            lights,
+            glow: None,
+        };
+        let m = base
+            * Mat4::from_translation(Vec3::splat(0.5))
+            * Mat4::from_rotation_y((-angle).to_radians());
+        // The plaque (24x12x2 texels, up from 6) sits above the post (2x9x2,
+        // down to -3): the renderer's root is the block center and the post
+        // reaches the cell floor. Both share the sign's wood texture, the
+        // post one step darker (`WoodType`'s stick).
+        for (lo, hi, tint) in [
+            ([-12.0, 6.0, -1.0], [12.0, 18.0, 1.0], 0xFFFFFF),
+            ([-1.0, -3.0, -1.0], [1.0, 6.0, 1.0], 0xFF9B9B9B),
+        ] {
+            let q = bed_cube([0.0, 0.0], lo.map(|v| v / 16.0), hi.map(|v| v / 16.0));
+            for poly in q {
+                let poly = poly.map(|[x, y, z, u, v]| [x * 16.0, y * 16.0, z * 16.0, u, v]);
+                push_part_quad(poly, m, paint(tint), out);
+            }
+        }
+    }
+
     fn render_static_vertices(
         &self,
         scene: &Scene,
@@ -2477,6 +2604,22 @@ impl BlockEntityRenderer {
         vertices: &mut Vec<Vertex>,
     ) {
         vertices.clear();
+        if let Kind::Sign { angle, wood, .. } = kind
+            && !self.sign_board_in_mesh
+        {
+            // 1.21.11: the board is drawn here, not in the terrain mesh.
+            self.render_sign_board(
+                scene,
+                Mat4::IDENTITY,
+                *angle,
+                wood,
+                self.sign_family,
+                packed,
+                lights,
+                vertices,
+            );
+            return;
+        }
         let shapes = self.shapes();
         if matches!(kind, Kind::Banner { .. }) {
             self.render_banner_pole(
@@ -2719,6 +2862,21 @@ impl BlockEntityRenderer {
     ) {
         let kind = self.kind(state);
         let lights = diffuse_lights(scene.nether);
+        if let Kind::Sign { angle, wood, .. } = kind
+            && !self.sign_board_in_mesh
+        {
+            self.render_sign_board(
+                scene,
+                base,
+                *angle,
+                wood,
+                self.sign_family,
+                packed,
+                lights,
+                out,
+            );
+            return;
+        }
         self.render_one(scene, pos, kind, base, packed, lights, false, false, out);
     }
     /// `TheEndGatewayBlockEntity.shouldRenderFace` for each face of the gateway
@@ -2864,6 +3022,21 @@ impl BlockEntityRenderer {
         out: &mut Vec<Vertex>,
     ) {
         let kind = self.kind(state);
+        if let Kind::Sign { angle, wood, .. } = kind
+            && !self.sign_board_in_mesh
+        {
+            self.render_sign_board(
+                scene,
+                base,
+                *angle,
+                wood,
+                self.sign_family,
+                packed,
+                diffuse_lights(scene.nether),
+                out,
+            );
+            return;
+        }
         if !matches!(kind, Kind::None) {
             let lights = diffuse_lights(scene.nether);
             self.render_one(
@@ -2924,7 +3097,24 @@ impl BlockEntityRenderer {
                 hanging,
                 wall,
                 angle,
+                wood,
+                ..
             } => {
+                // The block model binds a particle-only stub in 1.21.11 (the
+                // rotated board models are not in its blockstates): draw the
+                // board here, unless a pack's models bring it into the mesh.
+                if !self.sign_board_in_mesh {
+                    self.render_sign_board(
+                        scene,
+                        base,
+                        *angle,
+                        wood,
+                        self.sign_family,
+                        packed,
+                        lights,
+                        out,
+                    );
+                }
                 let Some(data) = (scene.sign)(pos) else {
                     return;
                 };
@@ -3105,10 +3295,35 @@ impl BlockEntityRenderer {
                 facing,
                 head,
             } => {
+                // 26.3, and a pack that brings its textures, bakes the bed's
+                // block model into the terrain mesh and its entity model is
+                // present too; 1.21.11's stub is particle-only, so the
+                // `BedRenderer` part must be drawn here. `bed_part` builds the
+                // model when `entity-models.json` has none of its own.
                 let key = if *head { "bed_head" } else { "bed_foot" };
-                let (Some(model), Some(paint)) = (shapes.models.get(key), paint(texture, 0xFFFFFF, packed))
-                else {
+                let rect = if crumbling {
+                    Some(Rect {
+                        u0: 0.0,
+                        v0: 0.0,
+                        u1: 1.0,
+                        v1: 1.0,
+                        w: 16,
+                        h: 16,
+                    })
+                } else {
+                    sprite(texture)
+                };
+                let (Some(model), Some(rect)) = (shapes.models.get(key), rect) else {
                     return;
+                };
+                let paint = Paint {
+                    sprite: rect,
+                    tint: 0xFFFFFF,
+                    light: vertex_light(packed),
+                    lights,
+                    glow: (!crumbling)
+                        .then(|| scene.emissive.overlay(texture).and_then(sprite))
+                        .flatten(),
                 };
                 draw_part(
                     model,
@@ -3902,6 +4117,7 @@ mod tests {
                 .filter_map(|(key, layer)| all.get(*layer).map(|v| (*key, ModelPart::parse(v))))
                 .collect(),
             &registry,
+            "sign_rot",
         );
         let world = World::new(BlockStateId(0), 1);
         let base_sprites = [
@@ -4692,11 +4908,13 @@ mod tests {
                     hanging: false,
                     wall: false,
                     angle: 180.0,
+                    wood: "oak",
                 },
                 Kind::Sign {
                     hanging: true,
                     wall: true,
                     angle: 90.0,
+                    wood: "oak",
                 },
             ],
             pot_patterns: HashMap::new(),
@@ -4704,6 +4922,8 @@ mod tests {
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
+            sign_family: "sign",
+            sign_board_in_mesh: false,
         };
         let world = World::new(BlockStateId(0), 1);
         let sprites = HashMap::new();
@@ -4995,6 +5215,8 @@ mod tests {
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
+            sign_family: "sign",
+            sign_board_in_mesh: false,
         };
         // No block entity's `.jem` (a mob's only): vanilla's shapes, not a copy.
         let empty = pack("render-none", &[("optifine/cem/zombie.jem", "{}".into())]);
@@ -5101,6 +5323,8 @@ mod tests {
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
+            sign_family: "sign",
+            sign_board_in_mesh: false,
         };
         assert_eq!(
             draw(&renderer, "copper_chest", "entity/chest/copper"),
