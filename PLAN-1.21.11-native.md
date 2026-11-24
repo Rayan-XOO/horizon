@@ -1172,6 +1172,61 @@ esources loaded in 2.2s; 29671
   `CoralFeature.placeCoralBlock`. Тест `feature_catalog` (пустые coral-config раскрываются без
   `feature`) и `marine::tests` 3/3; окно 1.21.11: 0 пропусков (было 1). `26.3` не задет.
 
+- 7.2/7.3 (main): стекло, лёд, слизь, мёд, tinted_glass и все 8 copper_grate рисовали полный куб,
+  но `gen_1211_tables.py` ставил им `can_occlude=true`/`solid_render=true` (флаг = «модель полная»),
+  тогда как в ванили они `noOcclusion()`: `FaceVisibility` (`block_render.rs:86`) отключает их грани
+  грани и `light.rs` красил их как камень. Это и есть дыры: соседние грани к стеклу отсекались.
+  Добавлены `NO_OCCLUSION_TYPES`/`_NAMES` и `occlusion_facts()`; `cherry/pale_oak_leaves` тоже
+  `noOcclusion` (oak_leaves — нет, как в ванили). Перегенерация меняет ровно 21 блок, `oak_leaves`,
+  stone, slabs без изменений. Тесты `tests/test_gen_1211_tables.py::OcclusionTests` 3/3 (52 всего).
+- 7.2/7.3 (main, стекло): цветное стекло всех 16 цветов осталось `can_occlude=true`/`solid_render=true`
+  при полной модели — `StainedGlassBlock extends TransparentBlock`, в `Blocks.registerStainedGlass`
+  стоит `.noOcclusion()`, а тип `minecraft:stained_glass` не был в `NO_OCCLUSION_TYPES`. Это те же
+  дыры у цветных стёкол (отсекались соседние грани, свет как у камня). Тип добавлен, `PROPAGATES_SKYLIGHT`
+  стал `_TYPES` (`transparent`/`stained_glass` = TransparentBlock, пропускают небо). Перегенерация
+  меняет ровно 16 состояний (только stained_glass): occl/solid 0, damp 0, sky_down true — как у стекла.
+  Тест `OcclusionTests` дополнен stained_glass, 3/3.
+- 7.2/7.3 (main, листва и тонированное стекло): все 11 листьев 1.21.11 строит `Blocks.leavesProperties`
+  с `.noOcclusion()`, а `LeavesBlock.getLightBlock`=1 при полной коллизии (`propagatesSkylightDown`=false).
+  Было верно только у cherry/pale_oak; oak/spruce/birch/jungle/acacia/dark_oak/mangrove/azalea оставались
+  solid с damp=15 (тьма под кроной), у mangrove ещё `random_ticks`=false. `TintedGlassBlock.getLightBlock`=15:
+  tinted_glass был damp=1 вместо 15 (пропускал свет). Исправлено в `occlusion_facts` (`LEAVES_TYPES`,
+  `LIGHT_BLOCKING_NAMES`); тесты Python 54/54 и контент-тест `horizon-items` зелёные после перегенерации.
+
+- 7.3 (main): броня с узором (`*_trim` items) рисовалась missing-текстурой, потому что при подготовке
+  `.local/horizon-client/1.21.11` не распаковывались `textures/trims/**` (entity-слои и color_palettes,
+  из которых атласы `items`/`armor_trims` генерируют `trims/items/*_trim_<цвет>`); item-модели ссылались
+  на 60 несуществующих спрайтов. Новый `tools/extract_1211_textures.py` копирует всё `assets/minecraft/textures`
+  из client jar (идемпотентно, только из jar игрока), тест `tests/test_extract_1211_textures.py` 3/3.
+- `model_audit` на слитом дереве: 29671 состояние, 0 без модели, 0 с missing-спрайтом, 0 окклюдирующих
+  состояний, скрывающих невидимую грань (zero-quad — только block-entity/вода/растения). Окно 1.21.11
+  (offscreen, обычный мир): 5483 цвета, 0 magenta-пикселей — рельеф без дыр и missing-текстур.
+  Ограничение: в окне команда `give` с `minecraft:trim` не парсится клиентом (компонент из 26.3-парсера,
+  зона net), поэтому узор проверен на уровне атласа/моделей, а не кадром инвентаря.
+
+- 7.2 (main, стены): `WallBlock.propagatesSkylightDown` = `!WATERLOGGED`; стена любой формы пропускает небо,
+  если сухая, а водалоджная берёт дефолт `BlockBehaviour` (полная модель 4x4 столба = +1 затемнение).
+  `state_is_full` никогда не считает столб полным (занят один угол), а `wall` был в `NON_FULL_TYPES`, отсюда
+  отсекалось небо и свет под стеной. Добавлены `WATERLOGGED_SKYLIGHT_TYPES` и `cells_fill_their_footprint`
+  (полнота по собственному footprint): `can_occlude`/`solid_render` теперь верны у столба, затемнение по воде.
+  Перегенерация меняет ровно 1612 состояний (27 типов стен, только столбы). Python 58/58.
+- 7.2 (main, вывески/шалкеры): тот же вопрос решают `AbstractSignBlock` (`!WATERLOGGED`), висячие вывески и
+  шалкер (`propagatesSkylightDown` всегда false) — у 102 состояний шалкера небо проходило насквозь.
+  Добавлены `SHAPED_SKYLIGHT_TYPES`, `shaped_skylight`, `shape_sky` (плоское/полное по `blockShapeOccludesSky`).
+  Шалкер теперь затемняет небо на 1, столб/табличка по воде. Перегенерация меняет +102 состояния (шалкеры),
+  свет у стен и вывесок не тронут. Python 61/61.
+  В окне (`--test-terrain`, свой port/scratch): стена `up=true,waterlogged=false` под небом даёт sky `f`,
+  столб логируется `can_occlude` в facts, а водалоджный столб и шалкер — `0` (затемнено); сухая вывеска и
+  сухой столб не затемняют (sky `f`). `can_occlude=False` столба оставлен: `MODEL_FULL_SHAPE_PARTIAL` и
+  `classify` — риск снятия чужих граней/неба, нужен отдельный кадр.
+- 7.2/7.3 (main, тела сущностей): у сундука/шалкера/кровати/баннера/головы/глиняного горшка `getShape`
+  = `Shapes.block()` (unit cube), а модельный контур у них пустой — наведения не было, свет через них шёл
+  как через воздух. `UNIT_SHAPE_TYPES` даёт им unit cube (полный куб, окклюзия, контур). Перегенерация
+  меняет 910 состояний этих 8 типов; `pitcher_crop`/`moving_piston`/`conduit` не тронуты. Python 63/63.
+  В окне: `light` над сундуком/баннером пуст как у камня, а extra-полоса после `setblock` даёт sky `f` и у
+  камня — это перестройка дерева, не факты; внутри сундука sky `0`. Отдельный баг теней замечен: колонна
+  вне чанка спавна (far chunk) от `setblock` не темнеет, в 26.3 не проверял — зона mesh/light.
+
 ## Прогресс net
 
 - Прогон 93 (этап 9 п.9.4: выбор оффера стола зачарований через `ContainerButtonClick`, свой порт 25567). `tools/check_native_menus.py` двигал предмет в слот входа (600/601), но никогда не выбирал оффер-кнопку (это прямоугольник GUI, не слот). Добавлен сценарий `enchanting_offer`: меч в 600, лапис в 601 (стоимость оффера 2), клик `click-at 266 75` по офферу 0 — сервер вернул зачарованный меч (`minecraft:sharpness 1`) в слот 600.
@@ -5171,3 +5226,89 @@ esources loaded in 2.2s; 29671
   `unsupported 0` (кроме 8 прочих nether-типов). Overworld чист (`unsupported 0`).
 - Остаток nether для codex (зона генерации, разные типы): basalt_pillar, weeping/twisting_vines,
   nether_forest_vegetation (sprouts+crimson/warped), basalt_columns (small/large) — каждый нужен canSurvive/state_provider.
+
+## Прогон main 46 (23.11.2026, 8.2 — nether: basalt_pillar и nether_forest_vegetation)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`, дерево было чистым; коммиты только локальные, автор Rayan-XOO.
+- `chunkgen_bench --dimension the_nether` давал 8 неподдерживаемых features. По байткоду настоящего `client.jar` 1.21.11 (Vineflower) реализованы `minecraft:basalt_pillar` (потолок netherrack/basalt/blackstone, колонна вниз, бока 9/10 с short-circuit RNG, подошва nextBoolean, разнос 7×7 `nextInt(10) < 10-|i||j|`) и `minecraft:nether_forest_vegetation` (тег nylium, `spread_width²` попыток, провайдер рисует до проверок, canSurvive) — это закрывает nether_sprouts и crimson/warped_forest_vegetation.
+- Проверка: `worldgen::nether::tests` 3/3; `horizon-world --lib` 530 passed; Clippy `-D warnings` зелёный; bench nether `unsupported 0, failed 0`. Глобально осталось 4 (weeping/twisting_vines, small/large_basalt_columns) — оставлено codex.
+
+## Прогон main 47 (23.11.2026, 9.3 — частицы ломания у offset-блоков)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; коммиты локальные, автор Rayan-XOO.
+- 9.3: `particle_shape` прибавлял `OffsetType`-джиттер к боксам разрушения/крошки. По байткоду `ClientLevel.addDestroyBlockEffect` и `addBreakingBlockEffect` ваниль читает `BlockState.getShape(pos)` (коллизия/визуальная форма) без сдвига — `getOffset` двигает только модель на экране. Из-за этого у травы/цветка/гриба крошка спавнилась до ±0.25 в стороне от растения. Теперь форма берётся как есть.
+- 9.3: `crack_particle` не проверял `RenderShape.INVISIBLE`. По байткоду `ClientLevel.addBreakingBlockEffect` крошка при добыче не шлётся для невидимых состояний (таблички, баннеры, кровати и прочие block-entity блоки), а `addDestroyBlockEffect` на разрушение — шлёт. Добавлен этот guard только в крошку.
+- Проверка: `cargo check -p horizon-client --lib` зелёный; `horizon-client --lib game::` 1418/1418; окно `tools/check_native_window.py` profile 1.21.11 порт 25566 — smoke pass (LAN 774, stats/advancements в корне мира, 0 `missing texture`/`can't translate`); свои PID закрыты, порт свободен.
+
+## Прогон main 48 (23.11.2026, 8.2 — nether: weeping/twisting vines и basalt_columns)
+- По `HORIZON_LIST_UNSUPPORTED=1 chunkgen_bench` в nether оставались 4 placed feature с ошибкой декода: `weeping_vines`, `twisting_vines`, `small_basalt_columns`, `large_basalt_columns` (раньше не видны — лог несмещённого списка печатается только с этой переменной).
+- Реализованы по исходникам 1.21.11 (`WeepingVinesFeature`, `TwistingVinesFeature`, `BasaltColumnsFeature`): кластер/некластер (90%/10%, reach 5/8, count 50/15), сурфейс/воздух, `CANNOT_PLACE_ON`, колонны `randomBetweenClosed` (x/y/z draw порядок как в Java), головы лозы с `AGE 17..=25`, `placeVineColumnDown/Up`. Состояния (ages, plant, wart/nylium, basalt, lava) резолвятся один раз при декоде из реестра.
+- Проверка: `horizon-world::nether::tests` 6/6 (в т.ч. новые: колонна вниз/вверх в aged-голову, basalt с пола); `horizon-world --lib` 533 passed; lib Clippy `-D warnings` зелёный. `chunkgen_bench the_nether` seeds 0/7/42/123/-1/777/2024, size 11 — `unsupported 0, failed 0`, roots 1458..1786; overworld/the_end тоже чисто.
+
+## Прогон main 49 (23.11.2026, 7.2/7.3 — кактус отсекал грани соседей)
+- 7.2/7.3: `gen_1211_tables.py` считал «пол» по bbox модели. Модель кактуса рисует полный 16x16 элемент down/up (для cull-face сверху/снизу), поэтому кактус метился solid-окключающим, хотя `CactusBlock.getShape`/`getCollisionShape` — `Block.column(14, …)`. Solid-кактус отсекал боковую грань соседа, а своей боковой cull-грани у модели нет → просвет рядом с кактусом.
+- Исправлено: `MODEL_FULL_SHAPE_PARTIAL` (`cactus` → box 1/16..15/16), `collision_cells` даёт 14x15/16, `occlusion_facts` — не окклюдирует, `plant` не ставит (`hardness 0.4`, не replaceable, `randomTicks` сохранён через `RANDOM_TICK_NAMES`). `model_audit` получил проверку `hole-side` (окклюдант, скрывающий сторону, которую сам не рисует).
+- Проверка: `test_gen_1211_tables` 55/55; `model_audit` 29671 состояний — 0 hole-side; перегенерация меняет ровно 16 состояний кактуса; окно 1.21.11 на 25566 — smoke pass, кактус+камень в сцене без ошибок рендера.
+
+## Прогон main 50 (23.11.2026, 9.3 — трещины под отсечённой гранью)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — все уже предки `master`; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 9.3: оверлей ломания рисовал все шесть cull-групп модели. По 1.21.11 `BlockRenderDispatcher.renderBreakingTexture` зовёт `tesselateBlock(..., useCulling=true)`, который для cull-группы спрашивает `Block.shouldRenderFace(состояние, сосед, dir)` и пропускает всю группу, если сосед её перекрывает. Из-за этого трещина кровоточила на грани, спрятанной за полным соседом (камень/земля).
+- Исправлено: `breaking::geometry_culled(..., visible: &[bool;6])` пропускает cull-группу при `visible[dir]==false`, несulling-грани всегда рисуются; `geometry` = `geometry_culled` со всеми `true` (совместимость). Окно трещин (`game.rs` ~7283) считает `visible` через `FaceVisibility::should_render_face` (тот же, что в меше) по соседям, `cutout_leaves` из настроек; `FaceVisibility` клонируется один раз на кадр.
+- Проверка: `horizon-client-render --lib breaking::` 7/7 (новый `a_hidden_cull_group_is_skipped_like_vanilla`: скрытая up-группа из 4 вершин отпадает, несulling-грань остаётся); `cargo check -p horizon-client --lib` и `--examples` зелёные.
+
+## Прогон main 51 (23.11.2026, 8.2 — тест радиуса кроны дерева)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево было чистым; коммиты локальные, автор Rayan-XOO.
+- 8.2: `FeatureSize::size_at_height` (радиус обрезки кроны, по которому `TreeFeature.maxFreeTreeHeight` решает, влезает ли дерево) сверен с `TwoLayersFeatureSize`/`ThreeLayersFeatureSize.getSizeAtHeight` 1.21.11 — совпадает; поведение закреплено тестом `worldgen::tree::feature_size_tests` (значения — формулы Java, не этого кода).
+- `chunkgen_bench --dimension …` на ресурсах 1.21.11: overworld seeds 0 (size 21/27), nether и end seed 7 — `unsupported 0, failed 0`, skips пуст.
+- Остаток: 8.2 требует настоящих высотных сравнений с ванильным сервером по каждому дереву/feature (зона codex); старые алгоритмы подтверждены по исходникам, но тестов на размещение нет.
+
+## Прогон main 52 (23.11.2026, 7.2/7.3 — ложные «дыры» в model_audit)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 7.2/7.3: проверка `hole-side` из `a23fcec` считала дырой каждый окклюдирующий блок с пустой blockstate-моделью — сундуки, шалкеры, черепа, баннеры, таблички, кровати. Их модель пуста намеренно (рисует block-entity renderer), а «скрытая» грань соседа — так же в ванили; сам баг-чек уходил в 910 состояний (76 блоков) и не мог ловить настоящие регрессии.
+- Теперь `hole-side` считает только состояния, которые реально бейкают квады (`quads > 0`): блок со своей моделью обязан рисовать все грани, что окклюдирует. `model_audit` 1.21.11 — `0 hole-side`; кактус-регрессия (полная модель + окклюзия) по-прежнему ловилась бы. У 26.3-профиля остаётся прежний набор zero-quad (block-entity/вода/растения) как известный класс.
+- Проверка: `HORIZON_GAME_VERSION=1.21.11 target/fast/examples/model_audit .local/horizon-client/1.21.11` — 0 hole-side, 0 missing-sprite, 0 no-model; `tests.test_gen_1211_tables` 62/62; окно-смоук 1.21.11 на 25566 `pass` (0 magenta, LAN 774, save-layout), свой PID закрыт, порт свободен.
+
+## Прогон main 53 (23.11.2026, 7.2/7.3 — noOcclusion-блоки с полной моделью)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 7.2/7.3: `model_audit` 1.21.11 — `0 hole-side`, `0 missing-sprite`, `0 no-model`; свежее окно (offscreen, seed 7) — `0 missing texture`, 0 magenta-пикселей, все блок-энтити-текстуры (сундук/кровать/табличка/шалкер) на месте. Таблицы и модели чисты.
+- Найдено упущение в тестах: `NO_OCCLUSION_TYPES` держит `beacon`/`spawner`/`trial_spawner`/`vault`/`test_instance` (по байткоду `Blocks.java` их регистрация зовёт `.noOcclusion()` при полной модели), но `OcclusionTests` их не покрывал. Без этого набора соседская грань отсекается и остаётся дырой; `occlusion_facts` вернул бы `(True, True, 15)`.
+- Тест `test_no_occlusion_full_cubes_never_occlude_or_block_light` дополнен этими пятью парами (проверено: убрать `beacon` из набора — тест краснеет). `tests.test_gen_1211_tables` 62/62.
+
+## Прогон main 54 (23.11.2026, Linux-переносимость — CRLF в shebang tools/parity_shim.py)
+- На полном `python3 -m unittest discover -s tests` было 1 failure + 2 errors в `test_parity_runner.OracleReuseTests` (Linux-only, на Windows пропускаются). Причина переносимая: `core.autocrlf=true` выкладывал `tools/parity_shim.py` с CRLF, ядро передавало `#!/usr/bin/env python3\r` строку `python3\r`, и shim (ставится как `java`/`javac` в PATH для кэша оракул-прогонов) падал с кодом 127 «No such file».
+- Исправлено в `.gitattributes`: `tools/*.py text eol=lf` — исполняемые по shebang Python-инструменты остаются LF на всех ОС, как уже сделано для сравниваемых файлов. Блоб в git и так LF, меняется только checkout. Windows/Android не задеты (`*.py` вызываются через `python3`, EOL им безразличен).
+- Проверка: `OracleReuseTests` 4/4; полный `discover -s tests` — 1031 тест, `OK (skipped=9)`.
+
+## Прогон main 55 (23.11.2026, 7.2 — тёмное небо после setblock в far-чанке)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 7.2: старая заметка прогона по стеклу/шалкеру отмечала, что колонна вне чанка спавна не темнеет после `setblock`, в 26.3 не проверялось. Проверил движок света на этом сценарии: `World::set` в литую колонну кладёт правку в `light_edits`, а `Streaming::relight_edits` пересвечивает её через `light::relight` (sky) и `mark_light_changes`. Световой движок для far-чанка корректен — дефект не воспроизводится.
+- Новый тест `streaming::tests::a_setblock_in_a_far_lit_column_darkens_the_sky_below_it`: камень над воздухом колонны (1,0) гасит sky 15→0 (с отключённым relight тест краснеет — проверено), колонна попадает в `modified` и `dirty_sections`.
+- 7.2/7.3 статически и в окне чисты: `model_audit` 1.21.11 — 0 no-model/0 missing-sprite/0 hole-side; offscreen-окно (test-terrain, 120 кадров) — без `missing texture`/паник (в логе только внешние Vulkan-валидаторы, как у других линий). Свой бинарь и scratch закрыты, порт 25566 свободен.
+
+## Прогон main 56 (23.11.2026, 9.3 — крамбы у barrier/structure_void)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево чистое; коммиты локальные, автор Rayan-XOO.
+- 9.3: `ClientLevel.addDestroyBlockEffect` и `addBreakingBlockEffects` возвращаются при `blockState.shouldSpawnTerrainParticles()==false`. В 1.21.11 так помечены только `barrier` и `structure_void` (единственные вызовы `Properties.noTerrainParticles()` в `Blocks`, по байткоду client.jar). Наши `destroy_particles`/`crack_particle` этого не проверяли: ломание barrier давало крошку, которой в ванили нет.
+- Добавлено `StateFacts.terrain_particles` (по умолчанию true, чтобы 26.3 не менялся), `gen_1211_tables.py` пишет `false` для `NO_TERRAIN_PARTICLES = {barrier, structure_void}`; оба пути частиц сперва читают флаг. Регенерация ресурсов 1.21.11: ровно 3 состояния false (2 barrier + 1 structure_void), остальные поля 0 изменений, `block-physics.json` идентичен.
+- Проверка: новый тест `blocks::decode::tests::no_terrain_particles_states_suppress_the_break_crumbs` (barrier false, stone true), `horizon-items --lib` 129/129 + ignored content-decode зелёный, `test_gen_1211_tables` 62/62, Clippy `-D warnings` чисто; `game::breaking_feedback_tests` зелёный.
+
+## Прогон main 57 (23.11.2026, 7.3 — инвариант «предмет без текстуры»)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 7.3 предметы: у блочного аудита был инвариант «нет состояния без спрайта», у предметов — нет. Проверил все 1505 `items.json` 1.21.11: каждая `minecraft:item_model` и все её модели/текстуры существуют; реально отсутствует только намеренный `item/air` (`missingno`) и шейдерные `trims/items/*`.
+- Закреплено тестом `item_render::tests::every_item_of_prepared_resources_bakes_with_a_real_sprite`: грузит ресурсы активного профиля (`GameProfile::selected()`), печёт каждый предмет в GUI и падает, если у квада спрайт `MISSING_SPRITE`. Проверено: 1505 определений, 1426 с квадами, все со спрайтом; саботаж компаратора→1426 красных (тест ловит).
+- Прогон: `horizon-client-lib item_render::tests` 15/15; Clippy `-D warnings` чисто (кроме чужого пре-существующего `items_after_test_module` в `studio/mcpr.rs`, не мой файл).
+
+## Прогон main 58 (23.11.2026, 7.2/7.3 — частично покрытая грань в model_audit)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 7.2/7.3: `model_audit` ловил только грань, которую окклюдант *совсем* не рисует (нет cull-квада). Реальная дыра бывает и когда модель окклюданта перекрывает грань соседа лишь частично (cull-квад не доходит до края). Добавлена проверка `partially_covered_sides`: 9×9 сэмплов единичного квадрата каждой cull-грани, точка на шве двух квадов считается покрытой; неполное покрытие — дыра.
+- `--self-test` доказывает проверку: полная грань покрыта, 3/4 — нет, две половины вместе — покрыта. На настоящих ресурсах 1.21.11: 29671 состояние, `0` hole-side (частичных дыр нет ни у одного окклюданта).
+- Проверка: `target/fast/examples/model_audit --self-test` passed; аудит 1.21.11 — `0 no-model/0 missing-sprite/0 hole-side`; Clippy `-D warnings` по примеру чисто; `cargo check -p horizon-client-render --lib` зелёный.
+
+## Прогон main 59 (23.11.2026, 9.3 — парный кадр ломания/установки и звуки)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date` до и после прогона; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 9.3 проверено НЕ скриншотом одного окна, а парным кадром: свой сервер 1.21.11 (superflat, survival) и два клиента в окне на своём порту 25566 — Horizon (774 нативно) и настоящий ванильный `1.21.11.jar`. Сцена: солидный пол 5 слоёв (grass/dirt/stone), `wooden_pickaxe` и `oak_planks` у обоих. Промах прошлых прогонов был в тесте, не в коде: суперфлэт `minecraft:flat` по умолчанию имеет ОДИН слой bedrock, оба клиента падали сквозь него на y≈50, а статус сервера видел только готовые чанки — отсюда «нет цели» и пустое `stages`.
+- В окне: `mining` в статусе растёт (progress 0.53, stage 5) → `block.stone.hit` ×7, `block.stone.break` (с звуком ломания), крамбы; ставим доски → `block.wood.place` и блок на сервере (`Test passed` и у Horizon, и у ванильного клиента). Парные PNG (`pair-crack-0..2`, `pair-crack-broken`, `pair-place-mid/settled`): обе стороны рисуют трещины и установку; в креативе `mining` пуст — там блоки ломаются одним ударом (`destroy_stage` и не должен появляться).
+- Скрипт-драйвер `.local/main-r39.py` (не в git) пришлось починить под Linux: `to_playing()` закрывает чат после `command` (MouseHandler видит `not playing`), пол — `fill` 5 слоёв. Проверка: `RESULT pass:true`.
+- Первые пункты открытого списка уже закрыты чужой/прошлой работой, повторно не трогал: 8.2 `chunkgen_bench` 1.21.11 (seed 7, 81 чанк) — `unsupported 0, failed 0`, roots 3892, `random_patch` уже разобран в `feature_catalog`/`feature_graph`. 7.2/7.3 — `model_audit` 0 no-model/0 missing-sprite/0 hole-side (прогоны 52–53, 58). Следующий мой пункт — 9.4 маяк (зона не проверена ни одной линией).
+
+## Прогон main 60 (23.11.2026, 9.4 — маяк: выбор силы не сбрасывал вторичную)
+- 9.4 маяк: `BeaconPowerButton.onPress` (1.21.11 `BeaconScreen.java`) назначает только свою сторону; `BeaconBlockEntity.applyEffects` при уровне 4 добавляет вторичную силу рядом с первичной, если они различаются. Наш клик по первичной силе обнулял выбранную вторичную (регенерацию или II-дубль), поэтому `/effect`-комбо уровня 4 в окне терялось.
+- Выбор вынесен в чистую `power_pressed(sel, e, primary)` (одна сторона, без сброса) и используется в `beacon_click`.
+- Тест `game::beacon::tests::pressing_a_primary_keeps_the_chosen_secondary_power` (4 случая, значения из Java-источника); `cargo test -p horizon-client --lib beacon::tests` — 6/6 зелёных.

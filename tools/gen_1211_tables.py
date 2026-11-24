@@ -502,6 +502,13 @@ INVISIBLE_TYPES = {
     "minecraft:structure_void",
 }
 
+# blocks built with `Properties.noTerrainParticles()`: breaking them leaves no
+# terrain crumbs (`BlockStateBase.shouldSpawnTerrainParticles()`).
+NO_TERRAIN_PARTICLES = {
+    "minecraft:barrier",
+    "minecraft:structure_void",
+}
+
 # definitions whose model is not a full cube (used only when model lookup fails)
 NON_FULL_TYPES = {
     "minecraft:slab",
@@ -1089,6 +1096,7 @@ HARDNESS = {
     "minecraft:gravel": 0.6,
     "minecraft:oak_log": 2.0,
     "minecraft:oak_leaves": 0.2,
+    "minecraft:cactus": 0.4,
     "minecraft:water": 100.0,
     "minecraft:lava": 100.0,
     "minecraft:bedrock": -1.0,
@@ -1129,8 +1137,96 @@ FALL_DISTANCE_REDUCTION = {
     )},
 }
 
-# blocks that let sky light straight through (LeavesBlock.propagatesSkylightDown)
-SKYLIGHT_DOWN = {"minecraft:tinted_particle_leaves", "minecraft:untinted_particle_leaves"}
+# Every 1.21.11 leaf block: `Blocks.leavesProperties` is shared by the tinted,
+# untinted and mangrove classes, so all of them are `LeavesBlock` subclasses
+# with `.noOcclusion()` and `getLightBlock` 1.
+LEAVES_TYPES = {
+    "minecraft:tinted_particle_leaves",
+    "minecraft:untinted_particle_leaves",
+    "minecraft:mangrove_leaves",
+}
+
+# Block types that vanilla builds with `.noOcclusion()` (or its `ofFullCopy`
+# descendants): their occlusion shape stays empty, so `state.canOcclude()` and
+# `state.isSolidRender()` are both false however full the drawn model is. A
+# full-cube model does not imply a full occlusion shape: glass, ice, honey and
+# slime draw a whole cube yet never hide a neighbour's face. Registering them
+# as solid here would cull the faces of the blocks beside them (holes in the
+# terrain, sky seen through glass) and dampen light like stone.
+# `waxed_*copper_grate` copies `copper_grate`'s properties, so its type
+# (`waterlogged_transparent`) carries the same answer.
+# `stained_glass` is `StainedGlassBlock extends TransparentBlock`, registered
+# with `.noOcclusion()` too, so a coloured pane of glass keeps its neighbours'
+# faces exactly like clear glass.
+NO_OCCLUSION_TYPES = {
+    "minecraft:transparent",
+    "minecraft:stained_glass",
+    "minecraft:tinted_glass",
+    "minecraft:ice",
+    "minecraft:frosted_ice",
+    "minecraft:slime",
+    "minecraft:honey",
+    "minecraft:weathering_copper_grate",
+    "minecraft:waterlogged_transparent",
+    "minecraft:beacon",
+    "minecraft:spawner",
+    "minecraft:trial_spawner",
+    "minecraft:vault",
+    "minecraft:test_instance",
+}
+# Blocks that call `.noOcclusion()` on their own registration rather than
+# sharing a whole type. Leaves are covered by `LEAVES_TYPES` instead: 1.21.11's
+# `Blocks.leavesProperties` calls `.noOcclusion()` for every leaf block, so no
+# leaf stays solid however full its model is.
+NO_OCCLUSION_NAMES = set()
+# `TransparentBlock.propagatesSkylightDown` is true, and `StainedGlassBlock`
+# inherits it; every other no-occlusion cube keeps `BlockBehaviour`'s default
+# (full shape -> false). Matched by type so every coloured pane is covered.
+PROPAGATES_SKYLIGHT_TYPES = {"minecraft:transparent", "minecraft:stained_glass"}
+
+# `TintedGlassBlock.getLightBlock` returns 15 and `propagatesSkylightDown`
+# false, while its occlusion shape stays empty like glass: it is see-through
+# but blocks all light instead of dimming it by one.
+LIGHT_BLOCKING_NAMES = {"minecraft:tinted_glass"}
+
+# `WallBlock.propagatesSkylightDown` returns `!WATERLOGGED` and nothing else: a
+# dry wall of any shape passes the sky down, while a waterlogged one takes
+# `BlockBehaviour`'s default, which denies it under a full model. The wall's
+# arms are never full, so only the `up=true` post is affected.
+WATERLOGGED_SKYLIGHT_TYPES = {"minecraft:wall"}
+
+# The sign families: `AbstractSignBlock.propagatesSkylightDown` is
+# `!WATERLOGGED`, while the hanging signs never override it and read their
+# own shape instead.
+SIGN_TYPES = {
+    "minecraft:standing_sign",
+    "minecraft:wall_sign",
+    "minecraft:ceiling_hanging_sign",
+    "minecraft:wall_hanging_sign",
+}
+# Families whose `propagatesSkylightDown` depends on the state's shape or on a
+# flag other than the block's, so per-state model geometry has to answer it:
+# `WallBlock` and `AbstractSignBlock` (`!WATERLOGGED`), the hanging signs and
+# every waterlogged state (`BlockBehaviour`'s default, i.e. the state's own
+# `blockShapeOccludesSky`), `ShulkerBoxBlock` (always false).
+SHAPED_SKYLIGHT_TYPES = WATERLOGGED_SKYLIGHT_TYPES | SIGN_TYPES | {"minecraft:shulker_box"}
+
+# Blocks whose drawn model fills the block on some axes yet whose real
+# collision/occlusion shape is narrower: `full_cube` reads the model, so a
+# full-bbox element would wrongly make them full, occluding cubes. `CactusBlock`
+# draws a full 16x16 down/up element (so its top and bottom cull faces work)
+# but is `Block.column(14.0, 0.0, 16.0)` for its shape and
+# `Block.column(14.0, 0.0, 15.0)` for its collision: it occludes nothing, and
+# marking it solid culls the side faces of every block it touches (holes beside
+# a cactus) and dims light like stone. The map names the box (`[min_x, min_y,
+# min_z, max_x, max_y, max_z]` in block fractions) the state's `getShape`
+# returns; the collision uses the same footprint.
+MODEL_FULL_SHAPE_PARTIAL = {
+    "minecraft:cactus": [1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 1.0, 15.0 / 16],
+}
+# Blocks registered with `.randomTicks()` that are neither leaves nor plants
+# (so they would otherwise never tick): cactus grows taller on a random tick.
+RANDOM_TICK_NAMES = {"minecraft:cactus"}
 
 PLANT_TYPES = NON_FULL_TYPES
 
@@ -1507,6 +1603,13 @@ def collision_cells(kind, models, assets, name, properties):
     """The state's collision geometry, with the families whose collision
     differs from their model answered by the vanilla
     rule.  Everything else is the state's own model geometry."""
+    if kind == "minecraft:cactus":
+        # `CactusBlock.SHAPE_COLLISION = Block.column(14.0, 0.0, 15.0)`: a 14/16
+        # footprint, 15/16 tall. The drawn model fills 16 on X (its down/up
+        # element), so a model-derived collision would be a full cube.
+        cells = _empty_grid([16, 16, 16])
+        _fill_cells(cells, [1 / 16, 0.0, 1 / 16, 15 / 16, 15 / 16, 15 / 16])
+        return cells
     if kind == "minecraft:fence":
         return fence_collision(properties)
     if kind == "minecraft:wall":
@@ -1534,6 +1637,182 @@ def state_is_full(cells, block_fallback):
     if cells is None:
         return block_fallback
     return all(cell for plane in cells for row in plane for cell in row)
+
+
+# `getShape`/`getCollisionShape` of these return `Shapes.block()` (the unit
+# cube) whatever state they are in, though the blockstate and model files draw
+# a narrower or flat picture: the outline and the collision are the whole
+# block. `EntityBlock`-style bodies (chests, shulkers, banners, beds, heads,
+# pots, the conduit) are `Block.box(...)` per facing, but the client only needs
+# the unit cube for `getShape`'s pick and collision, which vanilla's
+# `BlockBehaviour` fills in from the model for all of them (see the block
+# classes' `getShape` overrides). A crop like `PitcherCropBlock` builds its
+# own small box, and a moving piston is an entity, so neither is listed.
+UNIT_SHAPE_TYPES = {
+    "minecraft:chest",
+    "minecraft:shulker_box",
+    "minecraft:banner",
+    "minecraft:wall_banner",
+    "minecraft:bed",
+    "minecraft:skull",
+    "minecraft:wall_skull",
+    "minecraft:decorated_pot",
+}
+
+
+def state_model_is_full(models, assets, name, properties, kind=None):
+    """Whether the state's own model fills the block, without the slab-like
+    canonicalisation `state_is_full` applies. `WallBlock` needs it:
+    `WallBlock.propagatesSkylightDown` only answers the `WATERLOGGED` flag, so
+    a dry wall of any shape passes the sky down, while its *waterlogged*
+    states take `BlockBehaviour`'s default and therefore deny it under a full
+    model (the `up=true` post). Family rules win over the drawn model: see
+    `state_shape`."""
+    _, _, full = state_shape(models, assets, name, properties, kind)
+    return full
+
+
+def state_shape(models, assets, name, properties, kind=None):
+    """`(cells, boxes, is_full)` of the state's own shape: the drawn model,
+    with `UNIT_SHAPE_TYPES` reporting the unit cube vanilla's `BlockBehaviour`
+    gives them."""
+    if not properties:
+        return None, None, None
+    cells, boxes = state_geometry(models, assets, name, properties)
+    if cells is None and kind not in UNIT_SHAPE_TYPES:
+        return None, None, None
+    if kind in UNIT_SHAPE_TYPES:
+        cells = _empty_grid([16, 16, 16])
+        _fill_cells(cells, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+        boxes = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+    return cells, boxes, cells_fill_their_footprint(cells)
+
+
+def cells_fill_their_footprint(cells):
+    """Whether the occupied cells rise from bottom to top over every column
+    they touch. A post is a 4x4 column: it fills a corner of the block, not
+    every 1/16 cell in all 16 rows, so `state_is_full`'s all-cells test never
+    holds for it even when its face is fully solid. Vanilla's
+    `BlockBehaviour.propagatesSkylightDown` asks `isShapeFullBlock`, which is
+    true for such a column."""
+    footprint = {
+        (x, z) for x in range(16) for z in range(16)
+        if any(cells[x][y][z] for y in range(16))
+    }
+    return bool(footprint) and all(
+        cells[x][y][z] for (x, z) in footprint for y in range(16)
+    )
+
+
+def shaped_skylight(kind, properties, shape):
+    """`(getLightBlock, propagatesSkylightDown)` of a `SHAPED_SKYLIGHT_TYPES`
+    state, from the flags and the state's own model, or `None` when the
+    family's own default applies. `shape` is `None` without a model, else
+    `(is_flat, shape_full)`: `ShapeUtil.blockShapeOccludesSky` answers the
+    sky unless the shape is flat (an empty shape counts as flat, as for air)
+    and not a full block."""
+    if kind == "minecraft:shulker_box":
+        return 1, False
+    # `WallBlock` and `AbstractSignBlock` answer `!WATERLOGGED`: a dry state
+    # passes the sky whatever its shape, and only these two read the flag.
+    if kind in WATERLOGGED_SKYLIGHT_TYPES | SIGN_TYPES and properties.get("waterlogged") == "false":
+        return 0, True
+    # Hanging signs have no flag; waterlogged walls and signs, and every
+    # hanging sign, take `BlockBehaviour`'s default, which asks
+    # `blockShapeOccludesSky` of the state's own shape: a thin board or a 4x4
+    # post lets the sky down, a solid plate closes it.
+    if shape is None:
+        return None
+    return (1, False) if shape_occludes_sky(*shape) else (0, True)
+
+
+def shape_occludes_sky(flat, full):
+    """`ShapeUtil.blockShapeOccludesSky`: a flat or empty shape lets the sky
+    down, and so does a shape that is not a full block (a wall post)."""
+    return not flat and full
+
+
+def state_shape_sky(models, assets, name, properties):
+    """`(is_flat, shape_full)` of the state's own model, the two questions
+    `BlockBehaviour.propagatesSkylightDown` asks through
+    `ShapeUtil.blockShapeOccludesSky`: an empty shape is flat (as air is),
+    a 1/16-thin one is flat, and only a shape that is neither flat nor a full
+    block occludes the sky. `None` without a model."""
+    if not properties:
+        return None
+    cells, boxes = state_geometry(models, assets, name, properties)
+    if cells is None:
+        return None
+    return shape_sky(cells, boxes)
+
+
+def shape_sky(cells, boxes):
+    """`(is_flat, is_full_block)` of a shape, the two questions
+    `ShapeUtil.blockShapeOccludesSky` asks. An empty shape is flat, as air's
+    is; a 1/16-thin box is flat; `is_full_block` is the every-cell test, unlike
+    the post-friendly `cells_fill_their_footprint`."""
+    if not boxes:
+        return True, False
+    flat = all(
+        round((b[3] - b[0]) * 16) == 0
+        or round((b[4] - b[1]) * 16) == 0
+        or round((b[5] - b[2]) * 16) == 0
+        for b in boxes
+    )
+    return flat, all(c for plane in cells for row in plane for c in row)
+
+
+def occlusion_facts(kind, name, is_full, liquid, leaves):
+    """`canOcclude`, `isSolidRender`, `getLightBlock` and
+    `propagatesSkylightDown` of one state, as `BlockBehaviour` and vanilla's
+    `.noOcclusion()` registrations give them.
+
+    A drawn full cube does not imply a solid one: a block registered with
+    `.noOcclusion()` keeps an empty occlusion shape, so `canOcclude` and
+    `isSolidRender` are false even when its model fills the block (glass,
+    ice, honey, slime, copper grates). `isSolidRender == getLightBlock == 15`
+    only for a solid cube; a see-through cube dims the sky by 1 (0 when it
+    propagates sky light, as glass does)."""
+    no_occlusion = (
+        kind in NO_OCCLUSION_TYPES or name in NO_OCCLUSION_NAMES or leaves
+    )
+    can_occlude = is_full and not no_occlusion
+    solid_render = can_occlude
+    if solid_render:
+        dampening = 15
+        skylight_down = False
+    elif name in LIGHT_BLOCKING_NAMES:
+        dampening = 15
+        skylight_down = False
+    elif leaves:
+        # `LeavesBlock.getLightBlock` returns 1, and its full collision shape
+        # leaves `BlockBehaviour.propagatesSkylightDown` at its default false:
+        # a canopy dims the sky by one per leaf instead of hiding it, but does
+        # not let it pass straight down.
+        dampening = 1
+        skylight_down = False
+    elif kind in WATERLOGGED_SKYLIGHT_TYPES and is_full:
+        # `WallBlock.propagatesSkylightDown` is `!WATERLOGGED`, so a dry wall
+        # passes the sky straight down whatever its shape; a waterlogged one
+        # falls back to `BlockBehaviour`'s default and dims it by one under a
+        # full model (the `up=true` post). The caller only reaches here for a
+        # full state, which for a wall is its post.
+        dampening = 1
+        skylight_down = False
+    else:
+        # `BlockBehaviour.propagatesSkylightDown`: a non-full shape propagates,
+        # TransparentBlock forces it, TintedGlassBlock denies it.
+        if kind in PROPAGATES_SKYLIGHT_TYPES:
+            propagates = True
+        elif no_occlusion:
+            propagates = False
+        else:
+            propagates = not is_full
+        dampening = 0 if propagates else 1
+        if liquid:
+            dampening = 1
+        skylight_down = propagates or (not is_full)
+    return can_occlude, solid_render, dampening, skylight_down
 
 
 def _bits(value):
@@ -1698,6 +1977,15 @@ def classify(models, assets, name, definition):
     kind = definition.get("type", "minecraft:block")
     if kind in INVISIBLE_TYPES:
         return False, [], 0
+    # A model that fills the block on some axes (a full down/up element) does
+    # not make a narrow block full: cactus is 14/16 wide for both its shape and
+    # its collision, so it never occludes its neighbours' side faces.
+    if name in MODEL_FULL_SHAPE_PARTIAL:
+        return False, [MODEL_FULL_SHAPE_PARTIAL[name]], 1
+    if kind in UNIT_SHAPE_TYPES:
+        # `BlockBehaviour` gives these the unit cube for shape and collision
+        # whatever their drawn model, so they are full occluding cubes.
+        return True, [], 0
     refs = block_models(assets, name)
     shapes = []
     for ref in dict.fromkeys(refs):
@@ -1770,42 +2058,69 @@ def main():
         offset_kind = offset_kinds[name]
         # `minecraft:grass` is both GrassBlock's type and the plant family's
         # name in `NON_FULL_TYPES`: a full cube is never a plant, whatever its
-        # type says.
-        plant = kind in PLANT_TYPES and not is_full
+        # type says. A block that is only narrow in its shape (cactus draws a
+        # full down/up element but is `Block.column(14, ...)`) is not a plant
+        # either: it keeps its hardness and never becomes replaceable.
+        plant = kind in PLANT_TYPES and not is_full and name not in MODEL_FULL_SHAPE_PARTIAL
         # `LightBlock` draws nothing; its light level comes from the block, not
         # the report (`getLightEmission` = `state.level`), so `light[level=15]`
         # is as bright as glowstone and still invisible like air.
         invisible = kind in INVISIBLE_TYPES
         air = kind == "minecraft:air"
         liquid = kind == "minecraft:liquid"
-        leaves = kind in SKYLIGHT_DOWN
+        leaves = kind in LEAVES_TYPES
         boxes = outlines[name]
         if not invisible:
             # The block's `full` is true when any variant is a full cube (a
             # slab's double variant), so a state's facts come from its own
             # model: otherwise a bottom slab reads as a full, suffocating cube
             # and LocalPlayer's closest-space nudge pushes the player off it.
-            cells, state_boxes = state_geometry(models, assets, name, properties)
-            if cells is not None:
-                is_full = state_is_full(cells, is_full)
-                if is_full or state_boxes:
-                    boxes = outline_for_state(kind, properties, is_full, state_boxes)
+            # A block in `MODEL_FULL_SHAPE_PARTIAL` keeps the narrow shape its
+            # own `getShape`/`getCollisionShape` report, whatever its model's
+            # bounding box says.
+            if kind in UNIT_SHAPE_TYPES:
+                is_full = True
+                boxes = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+            else:
+                cells, state_boxes = state_geometry(models, assets, name, properties)
+                if name in MODEL_FULL_SHAPE_PARTIAL:
+                    is_full = False
+                elif cells is not None:
+                    is_full = state_is_full(cells, is_full)
+                    if is_full or state_boxes:
+                        boxes = outline_for_state(kind, properties, is_full, state_boxes)
         emission = state_emission(kind, name, properties)
+        # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
+        # only thing its default reads) looks at the state's own shape, not the
+        # block's full variant. A wall post fills its 4x4 footprint alone; a
+        # tall sign's hanging board touches neither edge. Both must be read
+        # per state, or a see-through shape takes a full cube's light rules.
+        sky = None
+        if kind in SHAPED_SKYLIGHT_TYPES:
+            sky = shaped_skylight(
+                kind, properties, state_shape_sky(models, assets, name, properties)
+            )
+        can_occlude, solid_render, dampening, skylight_down = occlusion_facts(
+            kind, name, is_full, liquid, leaves
+        )
+        if sky is not None:
+            dampening, skylight_down = sky
         facts.append(
             {
                 "id": state_id,
                 "emission": emission,
-                "dampening": 15 if is_full else (1 if liquid else 0),
-                "skylight_down": (not is_full) or leaves,
+                "dampening": dampening,
+                "skylight_down": skylight_down,
                 "shape_occlusion": is_full,
-                "can_occlude": is_full,
-                "solid_render": is_full,
+                "can_occlude": can_occlude,
+                "solid_render": solid_render,
                 "hardness": HARDNESS.get(name, 0.0 if plant else 0.6),
                 "requires_tool": False,
                 "replaceable": plant or air or liquid,
-                "random_ticks": leaves or plant,
+                "random_ticks": leaves or plant or name in RANDOM_TICK_NAMES,
                 "block_entity": kind in BLOCK_ENTITY_TYPES,
                 "render_shape": "INVISIBLE" if invisible else "MODEL",
+                "terrain_particles": name not in NO_TERRAIN_PARTICLES,
                 "liquid": liquid,
                 "ignited_by_lava": False,
                 "push": "NORMAL",

@@ -87,25 +87,22 @@ impl Game<'_> {
         })?;
         pack.layer_names.get(&layer).cloned()
     }
-    pub(super) fn particle_shape(&self, pos: [i32; 3], state: BlockStateId) -> Vec<[f64; 6]> {
-        let f = self.res.facts().get(state);
-        let offset = if f.outline_offset {
-            self.pack
-                .context
-                .tables
-                .offset(state, pos[0], pos[2])
-                .unwrap_or([0.0; 3])
-        } else {
-            [0.0; 3]
-        };
-        f.outline
-            .iter()
-            .map(|b| std::array::from_fn(|i| b[i] + offset[i % 3]))
-            .collect()
+    pub(super) fn particle_shape(&self, _pos: [i32; 3], state: BlockStateId) -> Vec<[f64; 6]> {
+        // `ClientLevel.addDestroyBlockEffect`/`addBreakingBlockEffect` read
+        // `BlockState.getShape(pos)` (the collision/visual shape) as is: the
+        // `OffsetType` jitter (`getOffset`) only moves the model on screen, not
+        // the shape the particles are spawned in. Adding it here would drift
+        // the crumbs of a grass tuft or flower off the plant it broke.
+        self.res.facts().get(state).outline.to_vec()
     }
     /// ClientLevel.addDestroyBlockEffect: a burst per outline box.
     pub(super) fn destroy_particles(&mut self, pos: [i32; 3], state: BlockStateId) {
         if self.settings.extras.hide_block_particles {
+            return;
+        }
+        // `addDestroyBlockEffect` returns for air or a block built with
+        // `Properties.noTerrainParticles()` (`barrier`, `structure_void`).
+        if !self.res.facts().get(state).terrain_particles {
             return;
         }
         let Some((sprite, tint)) = self.particle_sprite(state, pos) else {
@@ -152,6 +149,17 @@ impl Game<'_> {
     /// ClientLevel.addBreakingParticles: one crumb on the face being mined.
     pub(super) fn crack_particle(&mut self, pos: [i32; 3], face: [i32; 3], state: BlockStateId) {
         if self.settings.extras.hide_block_particles {
+            return;
+        }
+        // `addBreakingBlockEffects` sends nothing for a state whose render shape
+        // is INVISIBLE (signs, banners, beds and other block-entity blocks) or
+        // that was built with `Properties.noTerrainParticles()` (`barrier`,
+        // `structure_void`), though `addDestroyBlockEffect` still bursts the
+        // former on break.
+        let facts = self.res.facts().get(state);
+        if facts.render_shape == horizon_client::blocks::RenderShape::Invisible
+            || !facts.terrain_particles
+        {
             return;
         }
         let Some((sprite, tint)) = self.particle_sprite(state, pos) else {

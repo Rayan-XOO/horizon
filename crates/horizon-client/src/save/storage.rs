@@ -64,10 +64,10 @@ pub fn write_saved_data(world: &Path, name: &str, data: Tag) -> Result<()> {
         let mut root = read_dat(&world.join("level.dat"))
             .unwrap_or_else(|| Tag::compound([("Data", Tag::Compound(Compound::new()))]));
         let mut data = data;
-        if let Tag::Compound(map) = &mut data {
-            if let Some(value) = map.remove(&"generate_structures".into()) {
-                map.insert("generate_features".into(), value);
-            }
+        if let Tag::Compound(map) = &mut data
+            && let Some(value) = map.remove(&"generate_structures".into())
+        {
+            map.insert("generate_features".into(), value);
         }
         if let Some(level) = root.get_mut("Data") {
             put(level, "WorldGenSettings", data);

@@ -446,6 +446,20 @@ class FamilyTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertIn(kind, tables.NO_COLLISION_TYPES)
 
+    # `BlockBehaviour` gives these the unit cube for `getShape` whatever their
+    # model draws, so a bed or a chest must occlude and collide like a cube
+    # instead of leaving a see-through outline with no pick target.
+    def test_entity_bodies_take_the_unit_cube_shape(self):
+        for kind in ("minecraft:bed", "minecraft:chest", "minecraft:shulker_box",
+                     "minecraft:banner", "minecraft:wall_banner", "minecraft:skull",
+                     "minecraft:wall_skull", "minecraft:decorated_pot"):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, tables.UNIT_SHAPE_TYPES)
+        for kind in ("minecraft:pitcher_crop", "minecraft:moving_piston", "minecraft:wall",
+                     "minecraft:standing_sign"):
+            with self.subTest(kind=kind):
+                self.assertNotIn(kind, tables.UNIT_SHAPE_TYPES)
+
     def test_furniture_keeps_its_model_shape(self):
         for kind in [
             "minecraft:slab",
@@ -562,6 +576,215 @@ class BlockOffsetTests(unittest.TestCase):
     def test_xz_blocks_jitter_horizontally_but_not_vertically(self):
         for name in ("dandelion", "poppy", "tall_grass", "bamboo", "tall_seagrass", "hanging_roots"):
             self.assertEqual(tables.block_offset_kind(f"minecraft:{name}"), "xz", name)
+
+
+class StateModelFullTests(unittest.TestCase):
+    # `state_model_is_full` answers the question `state_is_full` cannot: does
+    # the model rise solidly over its own footprint, or fill every cell of the
+    # block? A wall post is a 4x4 column that `state_is_full` never calls full.
+    def _post(self):
+        cells = [[[False] * 16 for _ in range(16)] for _ in range(16)]
+        for x in range(6, 10):
+            for y in range(16):
+                for z in range(6, 10):
+                    cells[x][y][z] = True
+        return cells
+
+    def test_a_solid_post_fills_its_footprint_though_not_every_cell(self):
+        cells = self._post()
+        self.assertFalse(tables.state_is_full(cells, True))
+        self.assertTrue(tables.cells_fill_their_footprint(cells))
+
+    def test_an_empty_or_hollow_shape_is_not_full(self):
+        empty = [[[False] * 16 for _ in range(16)] for _ in range(16)]
+        self.assertFalse(tables.cells_fill_their_footprint(empty))
+        # A raised post (its bottom rows empty) floats: the sky reaches the
+        # ground under it, so vanilla's `isShapeFullBlock` is false.
+        floating = self._post()
+        for x in range(6, 10):
+            for z in range(6, 10):
+                floating[x][0][z] = False
+        self.assertFalse(tables.cells_fill_their_footprint(floating))
+
+    # `ShapeUtil.blockShapeOccludesSky` lets the sky down over an empty shape
+    # (as air does) and over a 1/16-thin one; only a shape that is neither
+    # flat nor a full block closes the sky. A shulker box's shell is thin, a
+    # wall post is not flat.
+    def _shape(self, boxes, footprint=None):
+        cells = [[[False] * 16 for _ in range(16)] for _ in range(16)]
+        for (x, z) in footprint or ():
+            for y in range(16):
+                cells[x][y][z] = True
+        return cells, boxes
+
+    def test_a_flat_shape_or_an_empty_one_never_occludes_the_sky(self):
+        for cells, boxes in (
+            (self._shape([])[0], []),
+            self._shape([[1 / 16, 0.0, 1 / 16, 1.0, 0.0, 1 / 16]]),
+        ):
+            flat, full = tables.shape_sky(cells, boxes)
+            self.assertTrue(flat)
+            self.assertFalse(flat and full)
+
+    def test_a_post_is_neither_flat_nor_a_full_block_so_it_passes_the_sky(self):
+        # A 4x4 post's footprint is full but the block is not: `shape_sky`
+        # reports full only for a shape that fills every cell.
+        post = [[0.25, 0.0, 0.25, 0.75, 1.0, 0.75]]
+        flat, full = tables.shape_sky(self._shape(post, [(x, z) for x in range(6, 10) for z in range(6, 10)]), post)
+        self.assertFalse(flat)
+        self.assertFalse(full)
+
+
+class OcclusionTests(unittest.TestCase):
+    # `.noOcclusion()` blocks draw a full cube yet keep an empty occlusion
+    # shape: registering them as solid culls the faces of the blocks beside
+    # them (holes/see-through glass) and dims light like stone.
+    def test_no_occlusion_full_cubes_never_occlude_or_block_light(self):
+        cases = [
+            ("minecraft:transparent", "minecraft:glass"),
+            ("minecraft:stained_glass", "minecraft:white_stained_glass"),
+            ("minecraft:ice", "minecraft:ice"),
+            ("minecraft:slime", "minecraft:slime_block"),
+            ("minecraft:honey", "minecraft:honey_block"),
+            ("minecraft:weathering_copper_grate", "minecraft:copper_grate"),
+            ("minecraft:waterlogged_transparent", "minecraft:waxed_copper_grate"),
+            # `Blocks.BEACON`/`SPAWNER`/`TRIAL_SPAWNER`/`VAULT`/`TEST_INSTANCE_BLOCK`
+            # each call `.noOcclusion()` on their own registration even though
+            # their model fills the cube: culling a neighbour's face against
+            # them hides it with nothing drawn there (a hole).
+            ("minecraft:beacon", "minecraft:beacon"),
+            ("minecraft:spawner", "minecraft:spawner"),
+            ("minecraft:trial_spawner", "minecraft:trial_spawner"),
+            ("minecraft:vault", "minecraft:vault"),
+            ("minecraft:test_instance", "minecraft:test_instance_block"),
+        ]
+        # `TransparentBlock` (and `StainedGlassBlock` under it) is the only
+        # see-through cube that passes the sky straight down; the rest dim it.
+        propagates = {"minecraft:transparent", "minecraft:stained_glass"}
+        for kind, name in cases:
+            can_occlude, solid_render, dampening, sky = tables.occlusion_facts(
+                kind, name, True, False, False
+            )
+            self.assertFalse(can_occlude, name)
+            self.assertFalse(solid_render, name)
+            self.assertLessEqual(dampening, 1, name)
+            if kind in propagates:
+                self.assertEqual(dampening, 0, name)
+                self.assertTrue(sky, name)
+            else:
+                self.assertEqual(dampening, 1, name)
+                self.assertFalse(sky, name)
+
+    # Every 1.21.11 leaf block is built by `Blocks.leavesProperties`, which
+    # calls `.noOcclusion()`; `LeavesBlock.getLightBlock` then returns 1 and
+    # its full collision shape keeps `propagatesSkylightDown` false. Marking a
+    # leaf solid would dim the sky under a canopy like stone.
+    def test_every_leaf_block_dims_the_sky_by_one_and_never_occludes(self):
+        for kind in ("minecraft:tinted_particle_leaves",
+                     "minecraft:untinted_particle_leaves",
+                     "minecraft:mangrove_leaves"):
+            for name in ("minecraft:oak_leaves", "minecraft:cherry_leaves",
+                         "minecraft:mangrove_leaves"):
+                self.assertEqual(
+                    tables.occlusion_facts(kind, name, True, False, True),
+                    (False, False, 1, False),
+                    (kind, name),
+                )
+
+    # `TintedGlassBlock.getLightBlock` returns 15 and denies sky light even
+    # though it is see-through like glass: it must block light, not dim it by
+    # one.
+    def test_tinted_glass_blocks_all_light_without_occluding(self):
+        self.assertEqual(
+            tables.occlusion_facts(
+                "minecraft:tinted_glass", "minecraft:tinted_glass", True, False, False
+            ),
+            (False, False, 15, False),
+        )
+
+    def test_an_opaque_full_cube_still_occludes(self):
+        self.assertEqual(
+            tables.occlusion_facts("minecraft:block", "minecraft:stone", True, False, False),
+            (True, True, 15, False),
+        )
+
+    def test_a_partial_model_never_occludes_like_a_full_cube(self):
+        # A bottom slab: not full, not liquid -> propagates sky light by default.
+        self.assertEqual(
+            tables.occlusion_facts("minecraft:slab", "minecraft:oak_slab", False, False, False),
+            (False, False, 0, True),
+        )
+
+    # `CactusBlock` draws a full 16x16 down/up element (so its top and bottom
+    # cull faces work) but its shape is `Block.column(14, ...)`: it is narrower
+    # than the block, so it never occludes. `classify` must read past the model's
+    # full bounding box and report the block as not full with the 14/16 box;
+    # treating it as solid culls the side faces of every block it touches.
+    def test_a_full_model_over_a_narrow_shape_is_not_a_full_cube(self):
+        self.assertIn("minecraft:cactus", tables.MODEL_FULL_SHAPE_PARTIAL)
+        box = tables.MODEL_FULL_SHAPE_PARTIAL["minecraft:cactus"]
+        self.assertEqual(box, [1 / 16, 0.0, 1 / 16, 15 / 16, 1.0, 15 / 16])
+        # Not full -> never occludes, and the sky passes through beside it.
+        self.assertEqual(
+            tables.occlusion_facts("minecraft:cactus", "minecraft:cactus", False, False, False),
+            (False, False, 0, True),
+        )
+        # And it keeps the vanilla `randomTicks()` and `strength(0.4)` it needs
+        # to grow, rather than being mistaken for a replaceable plant.
+        self.assertIn("minecraft:cactus", tables.RANDOM_TICK_NAMES)
+        self.assertEqual(tables.HARDNESS.get("minecraft:cactus"), 0.4)
+
+    # `WallBlock.propagatesSkylightDown` returns `!WATERLOGGED`, so a dry wall
+    # of any shape passes the sky straight down, while a waterlogged wall takes
+    # `BlockBehaviour`'s default and only denies it under a full model. Treating
+    # the post as an opaque full cube dims the sky under every wall column.
+    # Each family overrides `propagatesSkylightDown`; the two flag families
+    # keep `BlockBehaviour`'s default only when the flag denies the sky.
+    def test_shaped_families_answer_their_own_flags_and_their_own_shape(self):
+        # A dry wall passes the sky whatever its shape; a waterlogged one only
+        # over a shape that does not occlude.
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:wall", {"waterlogged": "false"}, (False, False)),
+            (0, True),
+        )
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:wall", {"waterlogged": "true"}, (False, True)),
+            (1, False),
+        )
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:wall", {"waterlogged": "true"}, (False, False)),
+            (0, True),
+        )
+        # Signs follow `!WATERLOGGED`, hanging signs have no flag.
+        for kind in ("minecraft:standing_sign", "minecraft:wall_sign"):
+            self.assertEqual(
+                tables.shaped_skylight(kind, {"waterlogged": "false"}, (False, False)), (0, True)
+            )
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:ceiling_hanging_sign", {}, (False, False)), (0, True)
+        )
+        # A shape that occludes the sky (not flat and a full block) closes it;
+        # a post (not full) lets it down.
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:ceiling_hanging_sign", {}, (False, True)), (1, False)
+        )
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:ceiling_hanging_sign", {}, (False, False)), (0, True)
+        )
+        # `ShulkerBoxBlock.propagatesSkylightDown` is always false.
+        self.assertEqual(
+            tables.shaped_skylight("minecraft:shulker_box", {"facing": "north"}, None), (1, False)
+        )
+
+    def test_a_wall_lets_the_sky_through_unless_it_is_a_waterlogged_post(self):
+        self.assertIn("minecraft:wall", tables.WATERLOGGED_SKYLIGHT_TYPES)
+        self.assertIn("minecraft:wall", tables.NON_FULL_TYPES)
+        # A waterlogged `up=true` post: full model -> it occludes and dims the
+        # sky like the stone it is made of, but never passes the sky down.
+        post = tables.occlusion_facts(
+            "minecraft:wall", "minecraft:cobblestone_wall", True, False, False
+        )
+        self.assertEqual(post, (True, True, 15, False))
 
 
 if __name__ == "__main__":

@@ -94,6 +94,12 @@ pub enum FeatureDefinition {
     ProjectedPatchySquare(Box<super::projected::ProjectedPatchySquareFeature>),
     SteppedColumnCluster(Box<super::projected::SteppedColumnClusterFeature>),
     FallenTree(Box<super::tree::FallenTreeFeature>),
+    /// 1.21.11 nether features.
+    BasaltPillar(super::nether::BasaltPillarFeature),
+    NetherForestVegetation(Box<super::nether::NetherForestVegetationFeature>),
+    WeepingVines(super::nether::WeepingVinesFeature),
+    TwistingVines(super::nether::TwistingVinesFeature),
+    BasaltColumns(Box<super::nether::BasaltColumnsFeature>),
     /// 1.21.11's native marine features, which 26.3 replaces with compositions.
     Seagrass(Box<super::marine::SeagrassFeature>),
     Kelp(Box<super::marine::KelpFeature>),
@@ -762,6 +768,33 @@ impl FeatureDefinition {
                     .map(|t| Self::FallenTree(Box::new(t)))
                 }
             }
+            "minecraft:basalt_pillar" => {
+                super::nether::BasaltPillarFeature::decode(json).map(Self::BasaltPillar)
+            }
+            "minecraft:nether_forest_vegetation" => {
+                let bindings =
+                    blocks.ok_or(DecodeError::Field("nether vegetation bindings unavailable"))?;
+                super::nether::NetherForestVegetationFeature::decode(
+                    json, bindings, depth, remaining,
+                )
+                .map(|f| Self::NetherForestVegetation(Box::new(f)))
+            }
+            "minecraft:weeping_vines" => {
+                let bindings = blocks.ok_or(DecodeError::Field("weeping vines bindings unavailable"))?;
+                super::nether::WeepingVinesFeature::decode(json, bindings).map(Self::WeepingVines)
+            }
+            "minecraft:twisting_vines" => {
+                let bindings =
+                    blocks.ok_or(DecodeError::Field("twisting vines bindings unavailable"))?;
+                super::nether::TwistingVinesFeature::decode(json, bindings)
+                    .map(Self::TwistingVines)
+            }
+            "minecraft:basalt_columns" => {
+                let bindings =
+                    blocks.ok_or(DecodeError::Field("basalt columns bindings unavailable"))?;
+                super::nether::BasaltColumnsFeature::decode(json, bindings, remaining)
+                    .map(|f| Self::BasaltColumns(Box::new(f)))
+            }
             "minecraft:weighted_random_selector" => Ok(Self::WeightedChoice(
                 OptionalWeightedList::decode(required(&object, "features")?, |raw| {
                     PlacedFeatureDefinition::decode(
@@ -931,6 +964,13 @@ impl FeatureDefinition {
             Self::Basic(feature) => feature
                 .place(world, random, origin, run.blocks)
                 .map_err(FeatureExecutionError::Basic),
+            Self::BasaltPillar(feature) => feature.place(world, random, origin, run.blocks),
+            Self::NetherForestVegetation(feature) => {
+                feature.place(world, random, origin, run.blocks)
+            }
+            Self::WeepingVines(feature) => feature.place(world, random, origin, run.blocks),
+            Self::TwistingVines(feature) => feature.place(world, random, origin, run.blocks),
+            Self::BasaltColumns(feature) => feature.place(world, random, origin, run.blocks),
             Self::NoOp => Ok(true),
             Self::Template(feature) => feature
                 .place(world, random, origin)

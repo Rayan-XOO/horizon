@@ -197,8 +197,41 @@ fn a_state_past_the_registry_has_airs_facts() {
     assert!(facts.is_air(id(2)));
 }
 
-/// The tables a 1.21.11 root prepared from the data generator reports holds
-/// decode in registry order, and the plains blocks carry the facts the mesher
+/// `BlockState.shouldSpawnTerrainParticles()`: an export that names
+/// `terrain_particles` off (`barrier`, `structure_void` in 1.21.11) suppresses
+/// the break crumbs; a state without the field keeps them (the 26.3 default).
+#[test]
+fn no_terrain_particles_states_suppress_the_break_crumbs() {
+    let registry = horizon_world::registry::BlockRegistry::from_facts_json(
+        &br#"{"states":[["minecraft:air",true,false,"","minecraft:air"],["minecraft:stone",true,false,"","minecraft:stone"],["minecraft:barrier",true,false,"","minecraft:barrier"]],"defaults":{"minecraft:air":0,"minecraft:stone":1,"minecraft:barrier":2}}"#[..],
+    )
+    .unwrap();
+    let root = std::env::temp_dir().join(format!("horizon-facts-crumbs-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    // stone omits the field (defaults to true); barrier names it false.
+    std::fs::write(
+        root.join("gameplay-facts.json"),
+        br#"{"states":[{"id":0},{"id":1},{"id":2,"terrain_particles":false}]}"#,
+    )
+    .unwrap();
+    let behaviours = serde_json::json!({
+        "states": [[0, 0], [0, 0], [0, 0]],
+        "blocks": [
+            {"name": "minecraft:air", "class": ["Block"]},
+            {"name": "minecraft:stone", "class": ["Block"]},
+            {"name": "minecraft:barrier", "class": ["BarrierBlock", "Block"]},
+        ],
+    });
+    let facts =
+        super::super::BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    let id = horizon_world::registry::BlockStateId;
+    assert!(facts.get(id(1)).terrain_particles, "stone keeps its crumbs");
+    assert!(!facts.get(id(2)).terrain_particles, "barrier suppresses them");
+}
+
+/// The tables a 1.21.11 root prepared from the data generator reports holds, and the plains blocks carry the facts the mesher
 /// and light tables read. Reads `.local/`; ignored like the other content
 /// tests, so a machine without the reports skips it.
 #[test]
@@ -236,7 +269,16 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
     );
     assert_eq!(state("minecraft:water").fluid, super::super::Fluid::Water);
     assert!(!state("minecraft:water").full_collision);
-    assert!(state("minecraft:oak_leaves").can_occlude);
+    // `TintedGlassBlock.getLightBlock` returns 15: see-through, but no light.
+    assert!(!state("minecraft:tinted_glass").can_occlude);
+    assert_eq!(state("minecraft:tinted_glass").dampening, 15);
+    // `Blocks.leavesProperties` calls `.noOcclusion()` for every leaf block and
+    // `LeavesBlock.getLightBlock` returns 1, so a canopy dims the sky by one
+    // instead of occluding like stone.
+    assert!(!state("minecraft:oak_leaves").can_occlude);
+    assert!(!state("minecraft:oak_leaves").solid_render);
+    assert_eq!(state("minecraft:oak_leaves").dampening, 1);
+    assert!(!state("minecraft:oak_leaves").skylight_down);
     assert!(state("minecraft:short_grass").skylight_down);
     assert!(!state("minecraft:short_grass").solid_render);
     // The tables name vanilla's offset function: short grass jitters on all
