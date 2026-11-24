@@ -246,4 +246,50 @@ mod tests {
             Some("block/grass_block_side_overlay")
         );
     }
+
+    #[test]
+    #[ignore = "requires prepared resources in HORIZON_TEST_RESOURCES"]
+    fn adjacent_glass_hides_its_shared_face_like_vanilla_skip_rendering() {
+        // `SkipRendering.SAME_BLOCK`: a glass face between two glass blocks is
+        // not drawn. Without a real `FaceVisibility` (the 1.21.11 profile used
+        // to fall back to `empty`) both panes drew the shared face and the seam
+        // showed through the glass.
+        let states = states();
+        let registry = states.context.assets.registry;
+        let mut visibility = states.context.tables.visibility.clone();
+        let glass = parse_state(registry, "glass").unwrap();
+        let stone = parse_state(registry, "stone").unwrap();
+        let ice = parse_state(registry, "ice").unwrap();
+        let air = parse_state(registry, "air").unwrap();
+        assert!(
+            !visibility
+                .should_render_face(glass, glass, horizon_core::geometry::Direction::North, true)
+                .unwrap(),
+            "two glass blocks hide their shared face"
+        );
+        assert!(
+            !visibility
+                .should_render_face(ice, ice, horizon_core::geometry::Direction::Up, true)
+                .unwrap(),
+            "two ice blocks hide their shared face"
+        );
+        assert!(
+            !visibility
+                .should_render_face(stone, stone, horizon_core::geometry::Direction::Up, true)
+                .unwrap(),
+            "two stone blocks hide their shared face"
+        );
+        assert!(
+            visibility
+                .should_render_face(glass, air, horizon_core::geometry::Direction::North, true)
+                .unwrap(),
+            "a glass face toward air is drawn"
+        );
+        assert!(
+            visibility
+                .should_render_face(stone, air, horizon_core::geometry::Direction::Up, true)
+                .unwrap(),
+            "a stone face toward air is drawn"
+        );
+    }
 }

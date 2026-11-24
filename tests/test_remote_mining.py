@@ -76,7 +76,7 @@ enum S { PlayerAction(play::PlayerAction) }
 fn face_direction(face: u8) -> u8 { face }
 // Game/block_breaking.rs: continueDestroyBlock's hit-sound cadence, keyed on
 // the tick count before this one (#2277), shared with the local hand.
-fn hit_sound_tick(ticks_before: u32) -> bool { ticks_before.is_multiple_of(4) }
+fn hit_sound_tick(tick_number: u32) -> bool { tick_number != 0 && tick_number.is_multiple_of(4) }
 struct Game {
     remote: Option<Remote>, mining: Option<Mining>, creative: bool,
     world: World, res: Resources, player: Option<Player>, audio: Audio,
@@ -154,10 +154,9 @@ fn main() {
     assert!(game.world.broken.is_empty());
     game.remote_mining(false);
     assert_eq!(game.world.broken.len(), 1);
-    // continueDestroyBlock's own hit sound (the fourth tick): the client-side
-    // prediction only the digger hears, so a LAN host's guests never get it
-    // twice on top of the server's 2020 level event.
-    assert_eq!(game.audio.played, ["hit", "hit"]);
+    // This block breaks on its second ongoing tick, before the fourth one the
+    // hit sound waits for, so the start's sound is the only one heard.
+    assert_eq!(game.audio.played, ["hit"]);
     assert!(
         game.audio.captured.is_empty(),
         "predicted hit sounds must not be captured for the guests"
@@ -184,6 +183,22 @@ fn main() {
     game.remote_mining(false);
     assert_eq!(game.world.broken.len(), 2);
     assert_eq!(game.remote.as_ref().unwrap().destroy_delay, 5);
+    // A slow dig plays the hit sound on its fourth and eighth ongoing ticks,
+    // not on the first (`ServerPlayerGameMode.tick`: `ticksSpentDestroying % 4
+    // == 0`); the start's own sound is separate, so there is no double at tick 0/1.
+    let mut game = Game::new(1.0, 1.0, false);
+    game.remote_mining(true);
+    assert_eq!(game.audio.played.len(), 1, "start plays one hit sound");
+    let mut sound_ticks = Vec::new();
+    for ongoing in 1..=8u32 {
+        game.remote_mining(false);
+        let heard = game.audio.played.len();
+        if heard > sound_ticks.len() + 1 {
+            sound_ticks.push(ongoing);
+        }
+    }
+    assert_eq!(sound_ticks, [4, 8], "hit sound on the 4th and 8th ongoing ticks");
+    assert!(game.audio.captured.is_empty());
     // A restricted tool must neither predict a break nor send START in Creative.
     let mut game = Game::new(1.0, 1.0, true);
     game.res.tool_allows_creative = false;

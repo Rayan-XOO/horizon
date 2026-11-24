@@ -1163,6 +1163,9 @@ NO_OCCLUSION_TYPES = {
     "minecraft:stained_glass",
     "minecraft:tinted_glass",
     "minecraft:ice",
+    # `blue_ice` is a `HalfTransparentBlock`, registered `.noOcclusion()` like
+    # ice; it draws a full cube but never hides a neighbour's face.
+    "minecraft:half_transparent",
     "minecraft:frosted_ice",
     "minecraft:slime",
     "minecraft:honey",
@@ -1179,6 +1182,56 @@ NO_OCCLUSION_TYPES = {
 # `Blocks.leavesProperties` calls `.noOcclusion()` for every leaf block, so no
 # leaf stays solid however full its model is.
 NO_OCCLUSION_NAMES = set()
+
+# `SkipRendering` (`render-definitions.json`'s `rule`) by block type, as
+# 26.3's Java exporter answers it from each `Block`'s `skipRendering`.
+# `same_block`: a face between two blocks of the same type is hidden (glass,
+# stained glass, ice, blue ice, frosted ice, slime, honey, copper grate,
+# tinted glass, powder snow) — without it two adjacent panes each draw the
+# shared face and the seam shows through. `bars`: a face between two of the
+# type is hidden only when their connections line up (glass panes, copper and
+# iron bars). `leaves`: opaque leaves skip their interior faces. `liquid`:
+# water and lava. `mangrove_roots`: its own rule. Everything else is `never`.
+SAME_BLOCK_TYPES = {
+    "minecraft:transparent",
+    "minecraft:stained_glass",
+    "minecraft:tinted_glass",
+    "minecraft:ice",
+    "minecraft:blue_ice",
+    "minecraft:half_transparent",
+    "minecraft:frosted_ice",
+    "minecraft:slime",
+    "minecraft:honey",
+    "minecraft:weathering_copper_grate",
+    "minecraft:waterlogged_transparent",
+    "minecraft:powder_snow",
+}
+BARS_TYPES = {
+    "minecraft:iron_bars",
+    "minecraft:stained_glass_pane",
+    "minecraft:weathering_copper_bar",
+}
+LIQUID_TYPES = {"minecraft:liquid"}
+MANGROVE_ROOTS_TYPES = {"minecraft:mangrove_roots"}
+
+
+def render_rule(kind):
+    """`SkipRendering` for a block definition type (see the sets above). The
+    bars tag is separate (`minecraft:bars` membership); a `bars` rule only says
+    the shared face is hidden when both blocks connect."""
+    if kind in LEAVES_TYPES:
+        return "leaves"
+    if kind in LIQUID_TYPES:
+        return "liquid"
+    if kind in MANGROVE_ROOTS_TYPES:
+        return "mangrove_roots"
+    if kind in SAME_BLOCK_TYPES:
+        return "same_block"
+    if kind in BARS_TYPES:
+        return "bars"
+    return "never"
+
+
 # `TransparentBlock.propagatesSkylightDown` is true, and `StainedGlassBlock`
 # inherits it; every other no-occlusion cube keeps `BlockBehaviour`'s default
 # (full shape -> false). Matched by type so every coloured pane is covered.
@@ -2277,6 +2330,99 @@ def main():
     )
     write_nbt(root / "cached-collision.nbt", collision)
 
+    # occlusion.nbt: the per-state occlusion shape (`getFaceOcclusionShape`
+    # feeds `BlockStatePairKey`'s face test), in the same `cached_shapes`
+    # layout as cached-collision.nbt. A state that does not occlude
+    # (`can_occlude` false — glass, ice, leaves, fluids, doors, every plant)
+    # gets the empty canonical shape, so its face never hides a neighbour's.
+    # A full occluding cube is the canonical block shape; anything else keeps
+    # its own geometry, whose faces `FaceVisibility` reads per direction.
+    # `FaceVisibility::new` then culls glass-against-glass, leaves and panes
+    # exactly as vanilla's `skipRendering` does.
+    occlusion_shapes = [empty_shape, block_shape]
+    occlusion_keys = {}
+    occlusion_cached = []
+    can_occlude_by_block = {}
+    for name in names:
+        kind = kinds[name]
+        can_occlude_by_block[name] = occlusion_facts(
+            kind, name, full[name], kind == "minecraft:liquid", kind in LEAVES_TYPES
+        )[0]
+    for name, properties in states:
+        kind = kinds[name]
+        if not can_occlude_by_block[name]:
+            occlusion_cached.append(0)
+            continue
+        cells = collision_cells(kind, models, assets, name, properties)
+        if cells is None:
+            occlusion_cached.append(1)
+            continue
+        grid = compressed_grid(cells)
+        if grid is None:
+            occlusion_cached.append(0)
+            continue
+        coords, occupied = grid
+        if coords == [[0.0, 1.0], [0.0, 1.0], [0.0, 1.0]] and all(occupied):
+            occlusion_cached.append(1)
+            continue
+        key = (
+            tuple(_bits(v) for axis in coords for v in axis),
+            bytes(occupied),
+        )
+        index = occlusion_keys.get(key)
+        if index is None:
+            index = len(occlusion_shapes)
+            occlusion_keys[key] = index
+            occlusion_shapes.append(grid_shape(coords, occupied))
+        occlusion_cached.append(index)
+    occlusion = (
+        TAG_COMPOUND,
+        [
+            ("DataVersion", (TAG_INT, DATA_VERSION)),
+            (
+                "states",
+                (TAG_LIST, (TAG_COMPOUND, [state_tag(n, p) for n, p in states])),
+            ),
+            (
+                "shapes",
+                (TAG_LIST, (TAG_COMPOUND, occlusion_shapes)),
+            ),
+            ("cached_shapes", (TAG_INT_ARRAY, occlusion_cached)),
+        ],
+    )
+    write_nbt(root / "occlusion.nbt", occlusion)
+
+    # render-definitions.json: per block the `SkipRendering` rule, the bars tag
+    # and the occlusion flags the mesher reads. Without it the 1.21.11 client
+    # fell back to an empty `FaceVisibility`, which draws every face with no
+    # neighbour-pair culling: two glass blocks each drew their shared face.
+    state_ids = {}
+    for state_id, (name, _properties) in enumerate(states):
+        state_ids.setdefault(name, []).append(state_id)
+    # `bars_tag` is membership in the `minecraft:bars` block tag (the copper
+    # and iron bars), not the `IronBarsBlock` type: plain and stained glass
+    # panes share that type but are not bars, so their joining shape is the
+    # pane rule alone.
+    bars_members = set()
+    for bars_path in root.glob("data/*/tags/block/bars.json"):
+        for value in json.loads(bars_path.read_text(encoding="utf-8")).get("values", []):
+            bars_members.add(value)
+    render_definitions = {}
+    for name in names:
+        kind = kinds[name]
+        rule = render_rule(kind)
+        bars_tag = rule == "bars" and name in bars_members
+        render_definitions[name] = {
+            "can_occlude": can_occlude_by_block[name],
+            "bars_tag": bars_tag,
+            "rule": rule,
+            "states": state_ids[name],
+            "default": state_ids[name][0],
+        }
+    (root / "render-definitions.json").write_text(
+        json.dumps(render_definitions, ensure_ascii=False, sort_keys=True),
+        encoding="utf-8",
+    )
 
     # JSON text, plus the heightmap motion and suffocation tags 1.21.11 does
     # not have yet (26.3's generator adds them).
