@@ -39,6 +39,18 @@ CASES = [
     ("dropper", "minecraft:dropper[facing=north]", "minecraft:stone"),
     ("shulker", "minecraft:shulker_box", "minecraft:diamond"),
     ("crafter", "minecraft:crafter", "minecraft:oak_planks"),
+    # generic_9x3 with a per-player inventory behind it: the ender chest does
+    # not read a block entity, the server keeps the chest separately, so the
+    # shift-click proves the menu is the ender chest's and not a plain chest.
+    ("ender_chest", "minecraft:ender_chest[facing=north]", "minecraft:diamond"),
+    # generic_9x3 from a block whose menu the client never opens by a server
+    # container id elsewhere: a barrel keeps its own inventory like a chest.
+    ("barrel", "minecraft:barrel[facing=north]", "minecraft:iron_ingot"),
+    # A crafting menu keeps its 3x3 grid at slots 100.. (the player's own 2x2
+    # too) with the result at 200, not in the 300+ container area: the
+    # shift-click puts the planks in the grid and the result slot shows what
+    # they make, so the item floor is the grid's, not the container's.
+    ("crafting_table", "minecraft:crafting_table", "minecraft:oak_planks", 100),
     # The three furnaces share one menu but each accepts its own smeltables, so
     # the shift-click (which only moves what the block can take) proves the
     # server-side menu type reached the client for each kind.
@@ -73,12 +85,14 @@ def menu_stacks(menu):
     return out
 
 
-def container_stacks(menu):
+def container_stacks(menu, min_slot=300):
     """The stacks the client draws in the container/menu area, not the hotbar.
 
     The ``menu`` reply lists internal slot ids: the player inventory is 0..44,
     a station's inputs start at 600 and a block's container at 300, so anything
-    at 300 and up is the part of the screen the server fills.
+    at 300 and up is the part of the screen the server fills. A crafting grid
+    (the crafting table's and the player's own) sits at 100.. with its result at
+    200, so the caller lowers ``min_slot`` for those.
     """
     out = []
     for slot in (menu or {}).get("slots") or []:
@@ -86,7 +100,7 @@ def container_stacks(menu):
             continue
         stack = slot.get("stack")
         index = slot.get("slot")
-        if isinstance(stack, dict) and isinstance(index, int) and index >= 300:
+        if isinstance(stack, dict) and isinstance(index, int) and index >= min_slot:
             out.append(str(stack.get("item")))
     return out
 
@@ -334,7 +348,9 @@ def main():
                 settled = now
             time.sleep(0.3)
         result["origin"] = [x, y, z]
-        for label, block, probe in CASES:
+        for case in CASES:
+            label, block, probe = case[:3]
+            min_slot = case[3] if len(case) > 3 else 300
             entry = {"block": block, "probe": probe}
             try:
                 for offset in (1, 2, 3):
@@ -366,7 +382,7 @@ def main():
                 slots = entry["screen"].get("slots") or []
                 entry["slot_count"] = len(slots) if isinstance(slots, list) else slots
                 shown = menu_stacks(entry["menu"])
-                drawn = container_stacks(entry["menu"])
+                drawn = container_stacks(entry["menu"], min_slot)
                 entry["shown"] = shown
                 entry["drawn"] = drawn
                 entry["pass"] = (entry["screen"].get("screen") in ("inventory", "container", "station")

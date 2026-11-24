@@ -1764,8 +1764,26 @@ def _class_pick_boxes(name, properties):
     if name == "minecraft:mangrove_propagule":
         age = int(properties.get("age", "0")) if properties.get("hanging") == "true" else 4
         return column_box(2, _MANGROVE_MIN_Y[age], 16)
+    if name == "minecraft:ladder":
+        # `LadderBlock.SHAPES = rotateHorizontal(Block.boxZ(16, 13, 16))`
+        # = box(0, 0, 13, 16, 16, 16). The model is a zero-thick plane, so the
+        # pick and the break crumbs missed the 3-pixel slab on the wall.
+        north = [0.0, 0.0, 13.0 / 16, 1.0, 1.0, 1.0]
+        return [_rotate_horizontal(north, properties.get("facing", "north"))]
+    if name in ("minecraft:attached_melon_stem", "minecraft:attached_pumpkin_stem"):
+        # `AttachedStemBlock.SHAPES = rotateHorizontal(boxZ(4, 0, 10, 0, 10))`.
+        north = _box_z(4.0, 0.0, 10.0, 0.0, 10.0)
+        return [_rotate_horizontal(north, properties.get("facing", "north"))]
+    if name == "minecraft:brewing_stand":
+        # `BrewingStandBlock.SHAPE = or(column(2, 2, 14), column(14, 0, 2))`.
+        # Bottle elements in the model are not part of `getShape`.
+        return column_box(2, 2, 14) + column_box(14, 0, 2)
     if name == "minecraft:conduit":
         # `Block.cube(6)` = box(5, 5, 5, 11, 11, 11).
+        return [[5.0 / 16, 5.0 / 16, 5.0 / 16, 11.0 / 16, 11.0 / 16, 11.0 / 16]]
+    if name == "minecraft:structure_void":
+        # `StructureVoidBlock.SHAPE = Block.cube(6)`. The block draws nothing,
+        # so a model outline is empty and the pick ray missed it.
         return [[5.0 / 16, 5.0 / 16, 5.0 / 16, 11.0 / 16, 11.0 / 16, 11.0 / 16]]
     return None
 
@@ -1911,6 +1929,15 @@ def class_pick_shape(name, properties):
         # picked or crack while mining.
         base = [5.0 / 16, 3.0 / 16, 11.0 / 16, 11.0 / 16, 13.0 / 16, 1.0]
         return [_rotate_horizontal(base, properties.get("facing", "north"))]
+    if name in (
+        "minecraft:ladder",
+        "minecraft:attached_melon_stem",
+        "minecraft:attached_pumpkin_stem",
+        "minecraft:brewing_stand",
+    ):
+        # The drawn model is a plane or includes bottle parts. `getShape` is
+        # the class box, so a present model must not win.
+        return _class_pick_boxes(name, properties)
     if name.startswith(("minecraft:player_head", "minecraft:player_wall_head",
                         "minecraft:piglin_head", "minecraft:piglin_wall_head",
                         "minecraft:wither_skeleton_skull",
@@ -2592,6 +2619,10 @@ def main():
                     cross_pick_boxes(name, properties) or cross_pick_boxes(kind, properties)
                 ):
                     boxes = fallback
+        elif picked := outline_for_state(kind, properties, False, [], name):
+            # Invisible blocks skip the model path. `structure_void` still has
+            # `StructureVoidBlock.SHAPE`; air, fluids and light stay empty.
+            boxes = picked
         emission = state_emission(kind, name, properties)
         # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
         # only thing its default reads) looks at the state's own shape, not the
