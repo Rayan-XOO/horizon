@@ -581,6 +581,37 @@ class UnitShapeOutlineTests(unittest.TestCase):
                     [[3 / 16, 0.0, 3 / 16, 13 / 16, 14 / 16, 13 / 16]],
                 )
 
+    def test_a_standing_sign_picks_as_its_8_wide_post(self):
+        # `SignBlock.getShape = Block.column(8, 0, 16)`, rotation-invariant.
+        self.assertEqual(
+            tables.outline_for_state("minecraft:standing_sign", {"rotation": "0"}, False, []),
+            [[4 / 16, 0.0, 4 / 16, 12 / 16, 1.0, 12 / 16]],
+        )
+
+    def test_a_north_wall_sign_sits_on_its_north_face(self):
+        # `WallSignBlock.SHAPES = rotateHorizontal(boxZ(16, 4.5, 12.5, 14, 16))`
+        # = box(0, 4.5/16, 14/16, 1, 12.5/16, 1); facing north keeps it.
+        self.assertEqual(
+            tables.outline_for_state("minecraft:wall_sign", {"facing": "north"}, False, []),
+            [[0.0, 4.5 / 16, 14 / 16, 1.0, 12.5 / 16, 1.0]],
+        )
+
+    def test_a_chain_picks_as_its_3_wide_bar_along_its_axis(self):
+        # `ChainBlock.SHAPES = rotateAllAxis(Block.cube(3, 3, 16))`: a 3/16 bar
+        # the whole length of the block's `axis`.
+        self.assertEqual(
+            tables.outline_for_state("minecraft:chain", {"axis": "y"}, False, []),
+            [[6.5 / 16, 0.0, 6.5 / 16, 9.5 / 16, 1.0, 9.5 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:chain", {"axis": "x"}, False, []),
+            [[0.0, 6.5 / 16, 6.5 / 16, 1.0, 9.5 / 16, 9.5 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:chain", {"axis": "z"}, False, []),
+            [[6.5 / 16, 6.5 / 16, 0.0, 9.5 / 16, 9.5 / 16, 1.0]],
+        )
+
 
 class MovementCoefficientTests(unittest.TestCase):
     """The physics blocks carry vanilla's coefficients, per the 26.3 export."""

@@ -1585,6 +1585,24 @@ def outline_for_state(kind, properties, is_full, block_boxes=None):
     if kind in ("minecraft:copper_golem_statue", "minecraft:weathering_copper_golem_statue"):
         # `CopperGolemStatueBlock.SHAPE = Block.column(10.0, 0.0, 14.0)`.
         return [[3.0 / 16, 0.0, 3.0 / 16, 13.0 / 16, 14.0 / 16, 13.0 / 16]]
+    if kind == "minecraft:standing_sign":
+        # `SignBlock.getShape = Block.column(8.0, 0.0, 16.0)`: an 8/16 post the
+        # whole height, whatever the sign's rotation.
+        return [[4.0 / 16, 0.0, 4.0 / 16, 12.0 / 16, 1.0, 12.0 / 16]]
+    if kind == "minecraft:wall_sign":
+        # `WallSignBlock.SHAPES = rotateHorizontal(boxZ(16, 4.5, 12.5, 14, 16))`
+        # = box(0, 4.5/16, 14/16, 1, 12.5/16, 1), turned to the facing.
+        base = [0.0, 4.5 / 16, 14.0 / 16, 1.0, 12.5 / 16, 1.0]
+        return [_rotate_horizontal(base, properties.get("facing", "north"))]
+    if kind in ("minecraft:chain", "minecraft:weathering_copper_chain"):
+        # `ChainBlock.SHAPES = rotateAllAxis(Block.cube(3.0, 3.0, 16.0))`: a 3/16
+        # bar the whole length, along the block's `axis`.
+        axis = properties.get("axis", "y")
+        if axis == "x":
+            return [[0.0, 6.5 / 16, 6.5 / 16, 1.0, 9.5 / 16, 9.5 / 16]]
+        if axis == "z":
+            return [[6.5 / 16, 6.5 / 16, 0.0, 9.5 / 16, 9.5 / 16, 1.0]]
+        return [[6.5 / 16, 0.0, 6.5 / 16, 9.5 / 16, 1.0, 9.5 / 16]]
     if is_full:
         return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
     return block_boxes or []
@@ -2253,6 +2271,10 @@ def main():
                         "minecraft:dried_ghast",
                         "minecraft:copper_golem_statue",
                         "minecraft:weathering_copper_golem_statue",
+                        "minecraft:standing_sign",
+                        "minecraft:wall_sign",
+                        "minecraft:chain",
+                        "minecraft:weathering_copper_chain",
                     ):
                         # A class whose drawn model boxes are not its `getShape`
                         # (the diagonal `cross` template, or an empty
