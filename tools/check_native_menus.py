@@ -38,6 +38,7 @@ CASES = [
     ("dispenser", "minecraft:dispenser[facing=north]", "minecraft:arrow"),
     ("dropper", "minecraft:dropper[facing=north]", "minecraft:stone"),
     ("shulker", "minecraft:shulker_box", "minecraft:diamond"),
+    ("crafter", "minecraft:crafter", "minecraft:oak_planks"),
 ]
 
 
@@ -260,6 +261,24 @@ def main():
                 if last_error is not None:
                     raise last_error
                 time.sleep(1.2)
+                # The very first use after joining can land while the client is
+                # still settling the spawn chunk, so the server drops the click
+                # and no screen opens. Give the menu a second, aimed attempt
+                # rather than recording a container as broken for it.
+                if control("screen", timeout=8).get("screen") == "playing":
+                    time.sleep(1.2)
+                    for face in ("north", "up", "south", "east", "west", "down"):
+                        try:
+                            control(f"interact {x} {y} {z + 2} {face}", timeout=10)
+                            last_error = None
+                            break
+                        except RuntimeError as error:
+                            if "no face of block" not in str(error):
+                                raise
+                            last_error = error
+                    if last_error is not None:
+                        raise last_error
+                    time.sleep(1.2)
                 try:
                     control("click-slot 0 shift", timeout=10)
                 except (OSError, ValueError, RuntimeError):
