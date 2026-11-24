@@ -4852,16 +4852,25 @@ impl Game<'_> {
                 }
             }
             C::Commands(p) => {
-                let tree = horizon_client::command::network::from_packet(
-                    &p,
-                    horizon_client::command::vanilla::dispatcher(),
-                );
-                // The chat's tree follows the server's now; a mod's commands
-                // go into it again (`chat_tree_for`).
-                let chat_tree = self.chat_tree_for(Some(&tree));
-                if let Some(r) = self.remote.as_mut() {
-                    r.chat_tree = chat_tree;
-                    r.chat_tree_received = true;
+                // A root and nothing else is what a 1.21.11 server sends when
+                // commands.json was not prepared. Installing it wipes the
+                // local tree, so `/time set day` no longer parses.
+                let empty = p.nodes.len() <= 1
+                    && p.nodes
+                        .first()
+                        .is_none_or(|n| n.children.is_empty() && n.parser.is_none());
+                if !empty {
+                    let tree = horizon_client::command::network::from_packet(
+                        &p,
+                        horizon_client::command::vanilla::dispatcher(),
+                    );
+                    // The chat's tree follows the server's now; a mod's commands
+                    // go into it again (`chat_tree_for`).
+                    let chat_tree = self.chat_tree_for(Some(&tree));
+                    if let Some(r) = self.remote.as_mut() {
+                        r.chat_tree = chat_tree;
+                        r.chat_tree_received = true;
+                    }
                 }
             }
             C::Cooldown(p) => {

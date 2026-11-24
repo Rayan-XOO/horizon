@@ -15,6 +15,9 @@ same file names the loader expects:
 
 For structure generation, also export worldgen/blocks/structure-blocks.json
 with export_1211_block_physics.py --structure-output.
+After preparing the root, run export_1211_brewing.py with the remapped server
+jar and its libraries to add the built-in brewery recipes and item command
+component IDs.
 
 Geometry and gameplay values are approximated from the reports and models:
 only the values needed to load a world and draw it are derived, and the

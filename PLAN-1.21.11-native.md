@@ -1229,6 +1229,8 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 100 (Linux, этап 8 п.8.1/8.3 и 9.4: LAN-гость и станции на своём порту 25567). Первая сборка на Linux: `cargo build --profile fast -p horizon-client` → `target/fast/horizon-client` (готовая Windows-`.exe` не годится). 8.1/8.3: `tools/check_native_menus.py`-подобная фикстура `net-r100-lan.py` — ванильный клиент 1.21.11 зашёл на Horizon LAN-хост 774, гость `placed/loaded`, смена survival, стена светящегося камня видна в кадре, выход и повторный вход, `host_errors`/`vanilla_errors` пусты, `pass:true` (`.local/net-r100-3ro1qznw`) — на Linux воспроизводится без изменений кода. 9.4 беакон был флейким (первый кейс после входа): `check_native_menus.py` теперь ждёт, пока клиент дотянет первый стрим чанков (`pending_chunks==0`, счётчик стабилен), подтверждает блок у клиента (`wait_client_block` по `block X Y Z`), а `open_station` встаёт вплотную к грани и жмёт без фиксированной грани — луч через 2 блока на уровне глаз соскальзывал с верхней кромки в пол. 14 контейнеров + `enchanting_offer` + `grindstone_result` `pass:true` 4 прогона подряд (`.local/native-menus-l5x9m_ex`); печь `check_native_furnace_recipe.py` тоже зелёная. Семейство печей (furnace/smoker/blast_furnace) не покрывалось этим инструментом (только плейс-рецепт простой печи) — добавлены три кейса со своими смалтаблами (raw_iron/beef/raw_iron), все `pass:true` (`container`, предмет в контейнерных слотах, `.local/native-menus-2w6i6f9q`). Плейс-рецепт верстака `check_native_crafting_recipe.py` зелёный на Linux (`.local/native-crafting-emcrh8ck`).
+
 - Прогон 98 (этап 9 п.9.4: станок-крафтер `crafter` в нативном 774-окне, свой порт 25567). `tools/check_native_menus.py` не покрывал крафтер — единственный ванильный 1.21-контейнер вне списка; добавлен кейс `crafter` (`minecraft:crafter` + shift-клик `oak_planks` в сетку 300..308). Заодно убран флейк первого кейса: сразу после входа сервер мог отбросить первый `interact`, и контейнер ложно считался сломанным (так падал `beacon`); теперь при `screen:"playing"` меню открывается повторным прицельным кликом. Полный прогон: 14 контейнеров + `crafter` + `enchanting_offer` + `grindstone_result` `pass:true` (`.local/native-menus-3a87qhsw`), порт свободен.
 
 - Прогон 97 (нативный 1.21.11: удалённые World Options, свой порт 25567). Дефект: Horizon показывал оператору кнопку Game Rules и по ней слал `ClientCommand.action = 2` (`REQUEST_GAME_RULES`), которого в 774 нет — ванильный `ServerboundClientCommandPacket` знает только `PERFORM_RESPAWN` и `REQUEST_STATS`. Теперь кнопка скрывается для серверов `<= V1_21_11`, а слой 774 на всякий случай дропает этот action и не шлёт невалидный пакет. Тесты: `a_client_command_never_sends_the_removed_game_rules_action`, `remote_1_21_11_hides_the_game_rules_button`; `horizon-protocol` 520 passed, `game::lan_screen::tests` 9 passed. Живая фикстура `.local/net-r97-gamerules.py`: ванильный сервер 1.21.11, вход оператора, `World Options...` открылся (`world-options`), кнопки правил нет, `ClientCommand`/дисконнектов нет, `pass:true` (`.local/net-r97-iq06zkhu`).
@@ -5368,6 +5370,11 @@ esources loaded in 2.2s; 29671
   Совпали восемь сценариев, включая обычные настройки, костную муку и отказ на занятом блоке: исход, записи с возрастом и флагами, следующее число RNG.
   `cargo check -p horizon-world` и `horizon-world --lib --tests` прошли.
 
+- 9.4 (25.11): топливо принималось, но 1.21.11 не загружал смеси стойки: Java регистрирует их в коде, а Horizon читает JSON.
+  `tools/export_1211_brewing.py` экспортирует 281 рецепт из локального сервера 1.21.11 и регистр компонентов для команд.
+  В окне `/give` выдал бутылку воды, Shift-клики перенесли её, адский нарост и порошок. Выход — неловкое зелье, осталось 19 зарядов.
+  Оконные кадры в `.local/native-window-1.21.11-zbc8vh3h`. Тест записи рецепта и объединения реестра прошёл.
+
 ## Прогон main 61 (23.11.2026, 9.3 — каденс звука удара киркой)
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`), коммит локальный, автор Rayan-XOO.
 - 9.3: `hit_sound_tick` играл удар на завершённых тиках 1,5,9 (`prev % 4 == 0`), а ваниль (`ServerPlayerGameMode.tick`, `ticksSpentDestroying % 4 == 0`) — на 4,8,12; старт (`startDestroyBlock`) играет свой звук отдельно. Из-за сдвига на тике 1 звук дублировал старт, дальше ритм был смещён.
@@ -5406,6 +5413,11 @@ esources loaded in 2.2s; 29671
 - Слит `master` `2007437` (конфликт только в плане). `lane-net` и `lane-codex` уже предки.
 - 9.4: `open_mount_menu` читал броню из `extra.head`. У лошади и ламы она лежит в `equipment.body`, слот открывался пустым, а `mount_sync` при закрытии стирал надетое. Теперь копируется body. Правый клик надевает броню и на зомби-лошадь (`can_wear_horse_armor`), не на скелета и не на осла.
 - Тесты `mount_menu::tests` 4/4: показ body (не головы), ковёр ламы, отказ осла, рука зомби-лошади. Регрессия 26.3: `discover -s tests` — 1041, OK (skipped=9). Полный workspace не запускал: main уже собирает клиент.
+
+## Прогресс lane-qa — прогон 41 (25.11.2026, /time в 1.21.11)
+- Слит `master` `8708b4e` (конфликт только в плане). `lane-net` и `lane-codex` уже предки.
+- 1.21.11 `TimeCommand` — литералы day/noon/night/midnight и query daytime/gametime/day, без часов и маркеров. Датапак маркеров не несёт, поэтому `/time set day` не разбирался, а `commands.time.query.gametime` сырой ключ. Дерево профиля отдельное; 26.3 по-прежнему через маркеры.
+- Пустой `Commands` (нет `commands.json`) больше не затирает локальное дерево. Тест `a_1_21_11_time_command_uses_named_times_not_markers`.
 
 ## Прогон main 65 (25.11.2026, 7.x — /time feedback в 1.21.11)
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.

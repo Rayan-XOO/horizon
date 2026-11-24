@@ -39,6 +39,12 @@ CASES = [
     ("dropper", "minecraft:dropper[facing=north]", "minecraft:stone"),
     ("shulker", "minecraft:shulker_box", "minecraft:diamond"),
     ("crafter", "minecraft:crafter", "minecraft:oak_planks"),
+    # The three furnaces share one menu but each accepts its own smeltables, so
+    # the shift-click (which only moves what the block can take) proves the
+    # server-side menu type reached the client for each kind.
+    ("furnace", "minecraft:furnace[facing=north]", "minecraft:raw_iron"),
+    ("smoker", "minecraft:smoker[facing=north]", "minecraft:beef"),
+    ("blast_furnace", "minecraft:blast_furnace[facing=north]", "minecraft:raw_iron"),
 ]
 
 
@@ -142,6 +148,69 @@ def ensure_playing(control):
         time.sleep(0.3)
 
 
+def wait_client_block(control, pos, want, timeout=8.0):
+    """Wait until the client itself reports ``want`` at ``pos``.
+
+    A ``setblock`` reaches the client through the network a few frames after the
+    server accepts the command; raycasting the new block before then misses it
+    and the interact falls through to the old state (air, or the floor behind
+    it). Polling the client's own view of the block ties the click to what it
+    has actually drawn, not to a fixed sleep.
+    """
+    wanted = want.split("[", 1)[0]
+    x, y, z = pos
+    deadline = time.monotonic() + timeout
+    seen = None
+    while time.monotonic() < deadline:
+        try:
+            view = control(f"block {x} {y} {z}", timeout=6)
+            seen = view.get("block") if isinstance(view, dict) else None
+            if seen == wanted:
+                return seen
+        except (OSError, ValueError, RuntimeError):
+            pass
+        time.sleep(0.25)
+    return seen
+
+
+SCREENS = ("container", "station", "inventory")
+
+
+def open_station(control, pos, entry, attempts=6):
+    """Right-click a block until its screen is open, standing at its face.
+
+    The very first use after joining is flaky in two ways: the server can drop
+    an interact that arrives while the client still settles the spawn chunk, and
+    a ray cast across two blocks at the eye's own height slips over a block's
+    top edge and reads the floor behind (the beacon case did this). So each
+    attempt stands the player half a block from the block's face, where the ray
+    meets it square-on, then aims and clicks the way a player right-clicks: no
+    pinned face, so the client uses the face the crosshair actually hits.
+    """
+    x, y, z = pos
+    errors = entry.setdefault("faces", [])
+    sides = (z - 1.5, z + 3.5, x - 1.5, x + 3.5, z - 1.5, z + 3.5)
+    for attempt in range(attempts):
+        side = attempt % len(sides)
+        if side < 2:
+            stand = f"{x + 0.5} {y} {sides[side]}"
+        else:
+            stand = f"{sides[side]} {y} {z + 0.5}"
+        try:
+            control(f"command tp @s {stand} 0 0", timeout=10)
+            time.sleep(0.6)
+            control(f"look-at block {x} {y} {z}", timeout=10)
+            control(f"interact {x} {y} {z}", timeout=10)
+        except RuntimeError as error:
+            errors.append(f"{attempt}: {error}")
+            if "no face of block" not in str(error) and "out of reach" not in str(error):
+                raise
+        time.sleep(0.9)
+        if control("screen", timeout=8).get("screen") in SCREENS:
+            return
+    raise RuntimeError(f"block {pos!r} did not open after {attempts} attempts: {errors[-6:]}")
+
+
 def main():
     run = Path(tempfile.mkdtemp(prefix="native-menus-", dir=ROOT / ".local"))
     server = run / "server"
@@ -220,14 +289,51 @@ def main():
             time.sleep(0.5)
         else:
             raise TimeoutError("player position")
+        # The first chunk the join streams can arrive after the client is already
+        # "playing", and a chunk send overwrites whatever a `setblock` put there a
+        # moment earlier: the beacon would read as placed, then the re-sent
+        # section read as air right before the click. Wait until no chunk is in
+        # flight and the loaded count holds steady before the first setblock.
+        deadline = time.monotonic() + 30.0
+        last_chunks, steady_since = None, None
+        while time.monotonic() < deadline:
+            status = control("status", timeout=8)
+            streaming = status.get("streaming") or {}
+            busy = any(streaming.get(op) for op in
+                       ("generating", "lighting", "meshing", "decorating", "finishing"))
+            chunks = status.get("chunks")
+            if not busy and status.get("pending_chunks", 0) == 0 and chunks:
+                if last_chunks == chunks:
+                    if steady_since is None:
+                        steady_since = time.monotonic()
+                    elif time.monotonic() - steady_since > 1.0:
+                        break
+                else:
+                    last_chunks, steady_since = chunks, None
+            time.sleep(0.3)
         position = status["player"]["position"]
         x, y, z = (int(value) for value in position)
-        result["origin"] = [x, y, z]
         control("command gamemode creative", timeout=10)
-        # A lit room around the player, as the containers are placed in front.
+        # A lit room with a stone floor, as the containers are placed in front.
         control(f"command fill {x-5} {y-1} {z-5} {x+5} {y-1} {z+5} minecraft:stone", timeout=10)
-        control(f"command fill {x-5} {y} {z-5} {x+5} {y+5} {z+5} minecraft:air", timeout=10)
-        time.sleep(0.8)
+        control(f"command fill {x-5} {y} {z-5} {x+5} {y+6} {z+5} minecraft:air", timeout=10)
+        # Let the player settle on the fresh floor before laying containers: a
+        # block the eye is falling past shifts under the ray every tick, so an
+        # interact one frame sees it and the next misses. Take the rested feet
+        # height so the block column hangs off where the player really stands.
+        deadline = time.monotonic() + 6.0
+        settled = None
+        while time.monotonic() < deadline:
+            state = control("state", timeout=8)
+            player = state.get("player") or {}
+            now = player.get("position")
+            if player.get("on_ground") and now:
+                if settled is not None and abs(now[1] - settled[1]) < 0.01:
+                    y = round(now[1])
+                    break
+                settled = now
+            time.sleep(0.3)
+        result["origin"] = [x, y, z]
         for label, block, probe in CASES:
             entry = {"block": block, "probe": probe}
             try:
@@ -235,7 +341,8 @@ def main():
                     control(f"command setblock {x} {y} {z + offset} minecraft:air", timeout=10)
                     control(f"command setblock {x} {y + 1} {z + offset} minecraft:air", timeout=10)
                 control(f"command setblock {x} {y} {z + 2} {block}", timeout=10)
-                time.sleep(1.5)
+                entry["client_block"] = wait_client_block(control, (x, y, z + 2), block)
+                time.sleep(0.4)
                 # A known item the player carries: the shift-click sends a real
                 # ContainerClick and the server's answer must carry the item back
                 # to the client's menu, not just open the screen.
@@ -248,37 +355,7 @@ def main():
                 # enchanting table reads a press there as an enchant click), so a
                 # fresh screen would take a stray click it never asked for.
                 control("click-at 1 1", timeout=10)
-                last_error = None
-                for face in ("north", "up", "south", "east", "west", "down"):
-                    try:
-                        control(f"interact {x} {y} {z + 2} {face}", timeout=10)
-                        last_error = None
-                        break
-                    except RuntimeError as error:
-                        if "no face of block" not in str(error):
-                            raise
-                        last_error = error
-                if last_error is not None:
-                    raise last_error
-                time.sleep(1.2)
-                # The very first use after joining can land while the client is
-                # still settling the spawn chunk, so the server drops the click
-                # and no screen opens. Give the menu a second, aimed attempt
-                # rather than recording a container as broken for it.
-                if control("screen", timeout=8).get("screen") == "playing":
-                    time.sleep(1.2)
-                    for face in ("north", "up", "south", "east", "west", "down"):
-                        try:
-                            control(f"interact {x} {y} {z + 2} {face}", timeout=10)
-                            last_error = None
-                            break
-                        except RuntimeError as error:
-                            if "no face of block" not in str(error):
-                                raise
-                            last_error = error
-                    if last_error is not None:
-                        raise last_error
-                    time.sleep(1.2)
+                open_station(control, (x, y, z + 2), entry)
                 try:
                     control("click-slot 0 shift", timeout=10)
                 except (OSError, ValueError, RuntimeError):
@@ -316,7 +393,8 @@ def main():
                 control(f"command setblock {x} {y} {z + offset} minecraft:air", timeout=10)
                 control(f"command setblock {x} {y + 1} {z + offset} minecraft:air", timeout=10)
             control(f"command setblock {x} {y} {z + 2} minecraft:enchanting_table", timeout=10)
-            time.sleep(1.5)
+            wait_client_block(control, (x, y, z + 2), "minecraft:enchanting_table")
+            time.sleep(0.4)
             control("command clear", timeout=10)
             control("command give @s minecraft:diamond_sword[minecraft:damage=0] 1", timeout=10)
             control("command give @s minecraft:lapis_lazuli 8", timeout=10)
@@ -324,14 +402,7 @@ def main():
             time.sleep(0.6)
             ensure_playing(control)
             control("click-at 1 1", timeout=10)
-            for face in ("north", "up", "south", "east", "west", "down"):
-                try:
-                    control(f"interact {x} {y} {z + 2} {face}", timeout=10)
-                    break
-                except RuntimeError as error:
-                    if "no face of block" not in str(error):
-                        raise
-            time.sleep(1.2)
+            open_station(control, (x, y, z + 2), entry)
             entry["opened"] = control("screen", timeout=8).get("screen")
             # Sword then lapis into the two inputs (hotbar 0, then 1).
             for hotbar in (0, 1):
@@ -374,20 +445,14 @@ def main():
                 control(f"command setblock {x} {y + 1} {z + offset} minecraft:air", timeout=10)
             control(f"command setblock {x} {y} {z + 2} "
                     "minecraft:grindstone[face=floor,facing=north]", timeout=10)
-            time.sleep(1.5)
+            wait_client_block(control, (x, y, z + 2), "minecraft:grindstone")
+            time.sleep(0.4)
             control("command clear", timeout=10)
             control("command give @s minecraft:stone_sword[minecraft:damage=50] 1", timeout=10)
             control("command give @s minecraft:stone_sword[minecraft:damage=50] 1", timeout=10)
             time.sleep(0.5)
             ensure_playing(control)
-            for face in ("north", "up", "south", "east", "west", "down"):
-                try:
-                    control(f"interact {x} {y} {z + 2} {face}", timeout=10)
-                    break
-                except RuntimeError as error:
-                    if "no face of block" not in str(error):
-                        raise
-            time.sleep(1.2)
+            open_station(control, (x, y, z + 2), entry)
             # Two shift-clicks fill both inputs; the result follows the inputs.
             for hotbar in (0, 1):
                 try:
