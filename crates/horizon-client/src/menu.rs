@@ -3615,7 +3615,7 @@ pub(crate) mod tests {
         let banners = Banners::load(&root);
         let station_recipes =
             crate::stations::StationRecipes::load(&root, &items, &PackOverlay::NONE);
-        let enchantments = crate::enchant::Enchantments::default();
+        let enchantments = (*std::sync::Arc::clone(&items.enchantments)).clone();
         let names = crate::creative::Names::default();
         let env = Env {
             items: &items,
@@ -4380,6 +4380,7 @@ pub(crate) mod tests {
     }
 
     mod mod_grid_tests;
+    mod station_result_tests;
 
     /// Extra sources (`native_recipe_sources`) count as more inventory: the
     /// grid fills as the table's does when the player holds what the sources

@@ -5196,6 +5196,7 @@ esources loaded in 2.2s; 29671
 - Полный `cargo test --workspace --offline -j 6` (первый прогон упал на `No such file` из-за параллельного `cargo test -p horizon-client` в том же target): 251 цель, 0 failed, 10469 passed (`.local/qa-r38-workspace.log`).
 - 9.5: тест `menu::tests::mod_grid_tests::the_recipe_book_places_into_the_table_and_the_furnace` — книга рецептов у верстака кладёт один ряд слаба (`oak_slab`, 3 доски) в 3x3-сетку из инвентаря, оставляет результат; сундук без досок оставляет сетку пустой и просит ghost (`PostPlace::Ghost`). Проверено, что печь на своём экране книги не имеет (книга — инвентарная сетка 2x2) — согласуется с `active_book`.
 - `menu::tests::` 62/62 зелёные.
+- 9.4 (наковальня/кузнечный стол/картография/торговля/воронка-раздатчик): новый `menu/tests/station_result_tests.rs` — 5 тестов на настоящих данных 26.3. Нашёл дефект тестового `Env`: `Enchantments::default()` пуст, поэтому `repairable` для наковальни не было. `with_menu` теперь берёт `items.enchantments` (как `StationRecipes`), наковальня чинит `diamond_sword` алмазом (урон 500→меньше, стоимость ≥1), кузнечный стол берёт netherite upgrade (тратит по одному), картография копирует несложенную карту при наличии `Maps`, торговля списывает 2 изумруда и поднимает `uses`. `menu::tests::` 67/67.
 
 ## Прогон main 41 (22.11.2026, 7.3 — грань без текстуры в аудите моделей)
 - Слияния: `lane-net`/`lane-qa`/`lane-codex` — разрешены дубли одноимённых разделов плана, head `a668a91`, дерево чистое.
