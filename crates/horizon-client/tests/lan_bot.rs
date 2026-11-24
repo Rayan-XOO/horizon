@@ -2358,3 +2358,94 @@ fn a_1_21_11_guest_leaves_and_rejoins_without_tearing_the_host() {
         "rejoin got no chunks; the host did not survive the first guest"
     );
 }
+
+/// A native 1.21.11 (774) guest does not only join: its own actions reach the
+/// world. It places a block with a 774 `UseItemOn`, the host applies it and
+/// tells every guest, and the block-change acknowledgement for its sequence
+/// comes back. This is 8.3's "joins and plays", the serverbound half the
+/// join/leave test could not see.
+#[test]
+fn a_1_21_11_guest_places_a_block_the_host_accepts() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let placed_at = run(&mut s, move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Guest", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        let mut chunks = 0;
+        let mut sent = false;
+        let mut seen_update = None;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            let (id, payload) = bot.recv().map_err(|e| format!("packet: {e}"))?;
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".into());
+            }
+            // Some 774 clientbound packets the session passes through undealt
+            // with do not read in the pinned layout; only the ones this test
+            // cares about need to.
+            let Ok(packet) = C::decode(id, &payload) else {
+                continue;
+            };
+            match packet {
+                C::LevelChunkWithLight(_) => chunks += 1,
+                C::ChunkBatchFinished(_) => bot.send(
+                    S::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick: 20.0,
+                    })
+                    .encode(),
+                )?,
+                C::BlockUpdate(u) if u.pos == [9, MIN_Y + 5, 9] => {
+                    seen_update = Some(u.state);
+                }
+                C::BlockChangedAck(a) if a.sequence == 77 && seen_update.is_some() => {
+                    return Ok(seen_update);
+                }
+                _ => {}
+            }
+            // Once the world has streamed in, act exactly as the 774 client
+            // does: say the level is loaded, walk onto the floor and click the
+            // block below to place one on top.
+            if !sent && chunks >= 9 {
+                sent = true;
+                bot.send(S::PlayerLoaded(Empty).encode())?;
+                bot.send(
+                    S::MovePlayerPos(play::MovePlayerPos {
+                        x: 9.5,
+                        y: f64::from(MIN_Y + 5),
+                        z: 9.5,
+                        flags: 1,
+                    })
+                    .encode(),
+                )?;
+                bot.send(
+                    S::UseItemOn(play::UseItemOn {
+                        hand: 0,
+                        pos: [9, MIN_Y + 4, 9],
+                        face: 1,
+                        cursor: [0.5, 1.0, 0.5],
+                        inside: false,
+                        world_border: false,
+                        sequence: 77,
+                    })
+                    .encode(),
+                )?;
+            }
+        }
+        Err("the placed block was never broadcast and acknowledged".into())
+    });
+    assert_eq!(placed_at, Some(STONE as i32));
+    assert_eq!(s.placed.len(), 1, "the 774 use was not applied");
+    let (conn, at, _, sequence) = s.placed[0];
+    assert_eq!(at, [9, MIN_Y + 5, 9]);
+    assert_eq!(sequence, 77);
+    assert!(s.hub.guest(conn).is_some(), "guest left after placing");
+}
