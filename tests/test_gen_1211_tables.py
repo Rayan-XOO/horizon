@@ -451,7 +451,9 @@ class FamilyTests(unittest.TestCase):
     # (its `getShape` outline, narrower than the cube, is
     # `unit_shape_get_shape`'s job, see UnitShapeOutlineTests).
     def test_entity_bodies_take_the_unit_cube_shape(self):
-        for kind in ("minecraft:bed", "minecraft:chest", "minecraft:shulker_box",
+        for kind in ("minecraft:bed", "minecraft:chest", "minecraft:trapped_chest",
+                     "minecraft:ender_chest", "minecraft:copper_chest",
+                     "minecraft:shulker_box",
                      "minecraft:banner", "minecraft:wall_banner", "minecraft:skull",
                      "minecraft:wall_skull", "minecraft:decorated_pot"):
             with self.subTest(kind=kind):
@@ -484,6 +486,26 @@ class UnitShapeOutlineTests(unittest.TestCase):
         # `ChestBlock.SHAPE = Block.column(14, 0, 14)`.
         self.assertEqual(
             tables.unit_shape_get_shape("minecraft:chest", {"type": "single"}),
+            [[1 / 16, 0.0, 1 / 16, 15 / 16, 14 / 16, 15 / 16]],
+        )
+
+    def test_trapped_and_copper_chests_share_the_chest_box(self):
+        # `TrappedChestBlock extends ChestBlock` and `CopperChestBlock` inherits
+        # `ChestBlock.getShape`; a single one is the same 14/14 column, not the
+        # unit cube the model-less fallback used to give (a full-cube cursor
+        # outline and crumbs).
+        for kind in ("minecraft:trapped_chest", "minecraft:copper_chest"):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    tables.unit_shape_get_shape(kind, {"type": "single"}),
+                    [[1 / 16, 0.0, 1 / 16, 15 / 16, 14 / 16, 15 / 16]],
+                )
+
+    def test_an_ender_chest_is_the_14_wide_14_tall_column(self):
+        # `EnderChestBlock.SHAPE = Block.column(14, 0, 14)`: a single box, never
+        # a double half.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:ender_chest", {}),
             [[1 / 16, 0.0, 1 / 16, 15 / 16, 14 / 16, 15 / 16]],
         )
 

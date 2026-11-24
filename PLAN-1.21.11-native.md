@@ -5490,6 +5490,11 @@ esources loaded in 2.2s; 29671
 - 8.2: `IceSpikeFeature.place` меряет диск как `Mth.abs(dx) - 0.25`. Код брал `dx - 0.25`, западная и северная четверти шипа были уже ванили, угловой RNG расходился.
 - Тест `the_spike_disk_measures_abs_offsets_like_vanilla` (seed 1, клетка (-1, 101, 0)): без abs красный, с abs зелёный. `ice_spike` 3/3.
 
+## Прогон main 72 (25.11.2026, 7.2 — outline эндер/ловушки/вощёных медных сундуков)
+- Слиты `lane-net` (конфликт в `PLAN` и `decode_tests.rs`: оставлены обе записи; у `wall_torch` взято ванильное `boxZ(5,3,13,11,16)` → x 5..11, значение qa `5.5..10.5` было неверным — в 1.21.11 `WallTorchBlock` ровно 5..11), `lane-qa`/`lane-codex` уже предки; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 7.2: `ender_chest` (`EnderChestBlock.SHAPE = column(14,0,14)`), `trapped_chest` (`extends ChestBlock`) и `waxed_*_copper_chest` (kind `minecraft:copper_chest`) не входили в `UNIT_SHAPE_TYPES`, поэтому модельный outline-бокс пуст и `classify` давал unit cube: курсор обводил весь куб, крошка ломания шла по кубу. Добавлены эти kind'ы в `UNIT_SHAPE_TYPES` и `minecraft:copper_chest` в ветку `chest_get_shape`.
+- Перегенерация 1.21.11 меняет поле `outline` ровно у 128 состояний 6 блоков; `full_collision/can_occlude/skylight` для них становятся как у обычного `chest` (ваниль: сундук непрозрачный окклюдер, 14-колонна), `block-physics.json` идентичен.
+- Проверка: `tests.test_gen_1211_tables` 92/92 (+2 теста на формы); `model_audit` 1.21.11 — 0 no-model/0 missing-sprite/0 hole-side; ignored decode 1/1; `horizon-items --lib` 129/129.
 ## Прогресс lane-qa — прогон 47 (25.11.2026, pick-shape лестницы и стойки)
 - Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
 - 7.2: модель лестницы и приросшего стебля — плоскость нулевой толщины, у варочной стойки в контур попадали бутылки. Теперь это `getShape`: `boxZ(16, 13, 16)`, `boxZ(4, 0, 10, 0, 10)` и `or(column(2, 2, 14), column(14, 0, 2))`.
