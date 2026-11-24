@@ -2514,3 +2514,134 @@ fn a_hosts_own_block_edit_reaches_a_1_21_11_guest() {
     });
     assert_eq!(seen, STONE as i32, "the guest was told a different state");
 }
+
+/// A native 1.21.11 (774) guest does not only see the blocks around it: the
+/// world's mobs reach it too. The guest streams the chunks, a zombie the host
+/// ticks enters its view, and it gets a 774 `AddEntity` for it that reads back
+/// in the pinned layout (774 entity ids, the tracked type and position). This
+/// is 8.3's "and plays" for entities, the half the block tests could not see.
+#[test]
+fn a_1_21_11_guest_sees_a_mob_the_host_tracks() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let zombie = EntityState {
+        id: 500,
+        uuid: 9,
+        kind: "minecraft:zombie".into(),
+        position: [3.5, f64::from(MIN_Y + 5), 3.5],
+        yaw: 0.0,
+        pitch: 0.0,
+        head_yaw: 0.0,
+        on_ground: true,
+        velocity: [0.0; 3],
+        minecart_steps: None,
+        data: 0,
+        meta: Vec::new(),
+        defaults: Vec::new(),
+        equipment: Vec::new(),
+        attributes: Vec::new(),
+        precise: false,
+        vertical_collision: false,
+        horizontal_collision: false,
+        needs_sync: false,
+        sync_position: false,
+        stepped: false,
+        idle: false,
+        bare: false,
+        leash: None,
+        spectator: false,
+        watching: false,
+        hidden: None,
+    };
+    let handle = thread::spawn(move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Watcher", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        // A vanilla client sends its position at least every 20 ticks even when
+        // standing still (LocalPlayer's positionReminder); the server re-checks
+        // which entities it sees on each move, so the guest must move to be
+        // paired with a mob that entered the level before it.
+        let mut at: [f64; 3] = [8.5, f64::from(MIN_Y + 5), 8.5];
+        bot.c
+            .reader
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .map_err(|e| e.to_string())?;
+        let mut chunks = 0;
+        let mut loaded = false;
+        let mut mob: Option<[f64; 3]> = None;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && mob.is_none() {
+            bot.send(
+                S::MovePlayerPos(play::MovePlayerPos {
+                    x: at[0],
+                    y: at[1],
+                    z: at[2],
+                    flags: 1,
+                })
+                .encode(),
+            )
+            .ok();
+            bot.send(S::ClientTickEnd(Empty).encode()).ok();
+            let Ok((id, payload)) = bot.recv() else {
+                // A read timeout: no packet this round, send the next move.
+                continue;
+            };
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".into());
+            }
+            let Ok(packet) = C::decode(id, &payload) else {
+                continue;
+            };
+            match packet {
+                C::LevelChunkWithLight(_) => chunks += 1,
+                C::ChunkBatchFinished(_) => bot.send(
+                    S::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick: 20.0,
+                    })
+                    .encode(),
+                )?,
+                C::PlayerPosition(p) => {
+                    at = p.position;
+                    bot.send(
+                        S::AcceptTeleportation(play::AcceptTeleportation {
+                            id: p.teleport,
+                            x: p.position[0],
+                            y: p.position[1],
+                            z: p.position[2],
+                            yaw: 0.0,
+                            pitch: 0.0,
+                        })
+                        .encode(),
+                    )?;
+                }
+                C::AddEntity(a) if a.id == 500 => {
+                    // Read back: the tracked id survives the 774 writer/reader.
+                    assert_eq!(a.uuid, 9, "the tracked uuid changed");
+                    mob = Some(a.position);
+                }
+                _ => {}
+            }
+            if !loaded && chunks >= 9 {
+                loaded = true;
+                bot.send(S::PlayerLoaded(Empty).encode())?;
+            }
+        }
+        mob.ok_or_else(|| "the guest was never sent the mob".to_string())
+    });
+    let start = Instant::now();
+    while !handle.is_finished() {
+        s.tick(std::slice::from_ref(&zombie));
+        thread::sleep(Duration::from_millis(10));
+        assert!(start.elapsed() < Duration::from_secs(40), "timed out");
+    }
+    let at = handle.join().unwrap().unwrap();
+    assert_eq!(at, [3.5, f64::from(MIN_Y + 5), 3.5]);
+}
