@@ -5498,3 +5498,10 @@ esources loaded in 2.2s; 29671
 - Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
 - 7.2: модель лестницы и приросшего стебля — плоскость нулевой толщины, у варочной стойки в контур попадали бутылки. Теперь это `getShape`: `boxZ(16, 13, 16)`, `boxZ(4, 0, 10, 0, 10)` и `or(column(2, 2, 14), column(14, 0, 2))`.
 - Тесты: `tests.test_gen_1211_tables` 93/93; ignored decode на ресурсах 1.21.11 1/1. Регенерация меняет outline этих блоков и ранее влитые class-shape; `block-physics.json` не тронут.
+
+## Прогон main 73 (25.11.2026, 7.3 — уровень воды у waterlogged-блока)
+- Слиты `lane-net` (конфликт в плане — оставлены обе записи), `lane-qa`/`lane-codex` уже предки; дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
+- 7.3: `LiquidBlockRenderer.getHeight` считает соседа флюидом только при `Fluid.isSame` = тот же *тип*. Мешер брал `same_family`, поэтому вода в waterlogged-блоке (морской огурец, мангровый корень) читалась как источник 8/9 и поднимала поверхность до 1.0 рядом — ступень в воде.
+- `mesher/fluid.rs`: высота `height()` теперь строго `fluid.kind() == kind`; иначе -1 у твёрдого и 0 у пустого, как в ванили.
+- Тест `mesher::fluid::tests::a_side_height_reads_only_the_same_fluid_kind_like_vanilla`; `cargo test -p horizon-client-render --lib mesher::fluid` 4/4.
+- Парный кадр (порт-эксклюзивные scratch-папки, `target/fast`): бассейн с патчем `sea_pickle[waterlogged=true,pickles=4]` и контрольный кадр с водой на том же месте — верхняя кромка воды на одних и тех же строках, ступени над патчем нет; `block` подтверждает `water[level=0]` и `sea_pickle[...waterlogged=true]`.
