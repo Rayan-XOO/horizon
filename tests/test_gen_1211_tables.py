@@ -776,6 +776,25 @@ class OcclusionTests(unittest.TestCase):
             tables.shaped_skylight("minecraft:shulker_box", {"facing": "north"}, None), (1, False)
         )
 
+    def test_render_rule_matches_vanilla_skip_rendering_by_type(self):
+        # `SkipRendering` answers 26.3's exporter from each block's class. A
+        # glass block hides a face shared with another glass block; a pane and
+        # a set of bars hide a shared face only when their joining shape lines
+        # up; leaves, fluids and mangrove roots have their own rule.
+        self.assertEqual(tables.render_rule("minecraft:transparent"), "same_block")
+        self.assertEqual(tables.render_rule("minecraft:stained_glass"), "same_block")
+        self.assertEqual(tables.render_rule("minecraft:ice"), "same_block")
+        self.assertEqual(tables.render_rule("minecraft:half_transparent"), "same_block")
+        self.assertEqual(tables.render_rule("minecraft:iron_bars"), "bars")
+        self.assertEqual(tables.render_rule("minecraft:stained_glass_pane"), "bars")
+        self.assertEqual(tables.render_rule("minecraft:tinted_particle_leaves"), "leaves")
+        self.assertEqual(tables.render_rule("minecraft:liquid"), "liquid")
+        self.assertEqual(tables.render_rule("minecraft:mangrove_roots"), "mangrove_roots")
+        self.assertEqual(tables.render_rule("minecraft:block"), "never")
+        # Blue ice draws a full cube but is `.noOcclusion()` like ice: it never
+        # hides a neighbour's face.
+        self.assertIn("minecraft:half_transparent", tables.NO_OCCLUSION_TYPES)
+
     def test_a_wall_lets_the_sky_through_unless_it_is_a_waterlogged_post(self):
         self.assertIn("minecraft:wall", tables.WATERLOGGED_SKYLIGHT_TYPES)
         self.assertIn("minecraft:wall", tables.NON_FULL_TYPES)
