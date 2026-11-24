@@ -379,6 +379,16 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
     );
     // `BubbleColumnBlock.getShape` is `Shapes.empty()`: never a pick target.
     assert!(state("minecraft:bubble_column").outline.is_empty());
+    // `BaseTorchBlock.SHAPE = Block.column(4, 0, 10)`. The model stick is 2px,
+    // so the pick used to miss the outer pixels of a standing torch.
+    assert_eq!(
+        &*state("minecraft:torch").outline,
+        [[6.0 / 16.0, 0.0, 6.0 / 16.0, 10.0 / 16.0, 10.0 / 16.0, 10.0 / 16.0]]
+    );
+    assert_eq!(
+        &*state("minecraft:redstone_torch").outline,
+        [[6.0 / 16.0, 0.0, 6.0 / 16.0, 10.0 / 16.0, 10.0 / 16.0, 10.0 / 16.0]]
+    );
     // `WallTorchBlock.SHAPES` (reused by `RedstoneWallTorchBlock`):
     // `rotateHorizontal(boxZ(5, 3, 13, 11, 16))`; facing north gives x 5..11.
     assert_eq!(

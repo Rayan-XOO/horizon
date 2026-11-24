@@ -627,6 +627,21 @@ class UnitShapeOutlineTests(unittest.TestCase):
         # `BubbleColumnBlock`/`MovingPistonBlock.getShape` are `Shapes.empty()`.
         self.assertEqual(tables.class_pick_shape("minecraft:bubble_column", {}), [])
 
+    def test_a_floor_torch_picks_as_a_4_wide_column(self):
+        # `BaseTorchBlock.SHAPE = Block.column(4, 0, 10)`. The model stick is
+        # 2px (`column(2, 0, 10)`), so without this the outer pixels miss.
+        for name in (
+            "minecraft:torch",
+            "minecraft:soul_torch",
+            "minecraft:copper_torch",
+            "minecraft:redstone_torch",
+        ):
+            self.assertEqual(
+                tables.class_pick_shape(name, {}),
+                [[6 / 16, 0.0, 6 / 16, 10 / 16, 10 / 16, 10 / 16]],
+                name,
+            )
+
     def test_a_wall_torch_points_out_of_its_face(self):
         # `WallTorchBlock.SHAPES = rotateHorizontal(boxZ(5, 3, 13, 11, 16))`
         # = box(5/16, 3/16, 11/16, 11/16, 13/16, 1); facing north keeps it.
