@@ -2099,8 +2099,35 @@ impl Game<'_> {
                 .1
         }
     }
+    /// 1.21.11's `TimeCommand` has no clock arguments, no `set.absolute` and no
+    /// gametime/daytime split: one `commands.time.set` and one
+    /// `commands.time.query`. Later releases (and this build's shared command
+    /// tree) carry the finer keys, so the profile, not `lang::has`, decides.
+    fn time_query_key(profile: horizon_core::profile::GameProfile) -> &'static str {
+        if profile == horizon_core::profile::GameProfile::V1_21_11 {
+            "commands.time.query"
+        } else {
+            "commands.time.query.gametime"
+        }
+    }
+
     fn time_set_feedback(clock: &str, value: i64) -> Text {
-        if lang::has("commands.time.set.absolute") {
+        Self::time_set_feedback_for(horizon_core::profile::GameProfile::selected(), clock, value)
+    }
+
+    /// The `/time set`/`time add` announcement for one profile. 1.21.11
+    /// `TimeCommand.setTime`/`addTime` take only the value and always use
+    /// `commands.time.set`; the clock-name `set.absolute` form belongs to a
+    /// later release. Deciding by `lang::has` alone is how the raw key leaked
+    /// into chat when a pack carried the key the profile's command tree lacks.
+    fn time_set_feedback_for(
+        profile: horizon_core::profile::GameProfile,
+        clock: &str,
+        value: i64,
+    ) -> Text {
+        let absolute = profile != horizon_core::profile::GameProfile::V1_21_11
+            && lang::has("commands.time.set.absolute");
+        if absolute {
             Text::tr("commands.time.set.absolute", &[&clock, &value])
         } else {
             Text::tr("commands.time.set", &[&value])
@@ -2112,7 +2139,12 @@ impl Game<'_> {
     fn cmd_time(&mut self, id: &str, ctx: &Context) -> R<i32> {
         if id == "time.query.gametime" {
             let t = self.world.game_time;
-            self.feedback_unbroadcast(Text::tr("commands.time.query.gametime", &[&t]));
+            // 1.21.11 `TimeCommand.queryTime` has one message, `commands.time.query`
+            // ("The time is %s"); the gametime/daytime naming is a later release's.
+            self.feedback_unbroadcast(Text::tr(
+                Self::time_query_key(horizon_core::profile::GameProfile::selected()),
+                &[&t],
+            ));
             return Ok((t % i64::from(i32::MAX)) as i32);
         }
         // `time of <clock>` names the clock; otherwise the dimension's default clock.
@@ -2220,10 +2252,16 @@ impl Game<'_> {
                 Ok(1)
             }
             "time.query.time" => {
-                self.feedback_unbroadcast(Text::tr(
-                    "commands.time.query.absolute",
-                    &[&clock, &total],
-                ));
+                if Self::time_query_key(horizon_core::profile::GameProfile::selected())
+                    == "commands.time.query"
+                {
+                    self.feedback_unbroadcast(Text::tr("commands.time.query", &[&total]));
+                } else {
+                    self.feedback_unbroadcast(Text::tr(
+                        "commands.time.query.absolute",
+                        &[&clock, &total],
+                    ));
+                }
                 Ok((total % i64::from(i32::MAX)) as i32)
             }
             "time.query.timeline" | "time.query.repetition" => {
@@ -5164,9 +5202,10 @@ mod time_feedback_tests {
 
     #[test]
     fn time_set_feedback_uses_the_key_the_loaded_language_has() {
+        use horizon_core::profile::GameProfile;
         let older = pack(&[("commands.time.set", "Set the time to %s")]);
         let (older_text, _) = scoped(Language::load(&[&older], "en_us"), || {
-            Game::time_set_feedback("minecraft:overworld", 6000).plain()
+            Game::time_set_feedback_for(GameProfile::Pinned, "minecraft:overworld", 6000).plain()
         });
         assert_eq!(older_text, "Set the time to 6000");
 
@@ -5175,9 +5214,26 @@ mod time_feedback_tests {
             ("commands.time.set.absolute", "Set %s to %s tick(s)"),
         ]);
         let (pinned_text, _) = scoped(Language::load(&[&pinned], "en_us"), || {
-            Game::time_set_feedback("minecraft:overworld", 6000).plain()
+            Game::time_set_feedback_for(GameProfile::Pinned, "minecraft:overworld", 6000).plain()
         });
         assert_eq!(pinned_text, "Set minecraft:overworld to 6000 tick(s)");
+
+        // 1.21.11 `TimeCommand` has no clock-name form; a language (a pack, or
+        // the merged bundle) carrying the later key must not change it.
+        let (native_text, _) = scoped(Language::load(&[&pinned], "en_us"), || {
+            Game::time_set_feedback_for(GameProfile::V1_21_11, "minecraft:overworld", 6000).plain()
+        });
+        assert_eq!(native_text, "Set the time to 6000");
+
+        // The 1.21.11 query message is the single `commands.time.query`.
+        assert_eq!(
+            Game::time_query_key(GameProfile::V1_21_11),
+            "commands.time.query"
+        );
+        assert_eq!(
+            Game::time_query_key(GameProfile::Pinned),
+            "commands.time.query.gametime"
+        );
     }
 }
 

@@ -292,4 +292,54 @@ mod tests {
             "a stone face toward air is drawn"
         );
     }
+
+    #[test]
+    #[ignore = "requires prepared resources in HORIZON_TEST_RESOURCES"]
+    fn bars_of_different_materials_hide_the_face_they_connect_through() {
+        // `IronBarsBlock.skipRendering`: two blocks that share the `minecraft:bars`
+        // tag hide their facing side only when both run a bar through it
+        // (`$$0.getValue(dir) && $$1.getValue(dir.getOpposite())`). A glass pane
+        // is not in the tag (`bars_tag` false), so it falls back to same-block.
+        let states = states();
+        let registry = states.context.assets.registry;
+        let mut visibility = states.context.tables.visibility.clone();
+        let east = horizon_core::geometry::Direction::East;
+        let iron_east = parse_state(
+            registry,
+            "iron_bars[east=true,north=false,south=false,west=false,waterlogged=false]",
+        )
+        .unwrap();
+        let iron_no_east = parse_state(
+            registry,
+            "iron_bars[east=false,north=false,south=false,west=false,waterlogged=false]",
+        )
+        .unwrap();
+        let copper_west = parse_state(
+            registry,
+            "copper_bars[east=false,north=false,south=false,west=true,waterlogged=false]",
+        )
+        .unwrap();
+        let glass_east = parse_state(
+            registry,
+            "glass_pane[east=true,north=false,south=false,west=false,waterlogged=false]",
+        )
+        .unwrap();
+        let iron_west = parse_state(
+            registry,
+            "iron_bars[east=false,north=false,south=false,west=true,waterlogged=false]",
+        )
+        .unwrap();
+        assert!(
+            !visibility.should_render_face(iron_east, copper_west, east, true).unwrap(),
+            "iron and copper bars hide the side both connect through"
+        );
+        assert!(
+            visibility.should_render_face(iron_no_east, copper_west, east, true).unwrap(),
+            "a bar that does not reach east keeps its face"
+        );
+        assert!(
+            visibility.should_render_face(glass_east, iron_west, east, true).unwrap(),
+            "glass pane is outside the bars tag and draws toward iron bars"
+        );
+    }
 }

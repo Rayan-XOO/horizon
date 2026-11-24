@@ -64,8 +64,10 @@ fn recipes_place_in_a_mod_crafting_grid_as_in_the_table() {
 
 /// The recipe book places a one-row recipe into the crafting table's 3x3
 /// grid from the inventory and leaves the result there, and a recipe the
-/// items do not cover places nothing but asks for a ghost; the furnace's
-/// book puts one of the input item in its single input slot.
+/// items do not cover places nothing but asks for a ghost. A furnace's book
+/// (`AbstractFurnaceMenu.handlePlacement`) puts the cooking ingredient in
+/// slot 0, adds one when the recipe already matches, fills to the stack size
+/// with `use_max`, and never touches the fuel slot.
 #[test]
 fn the_recipe_book_places_into_the_table_and_the_furnace() {
     with_menu(Kind::Crafting, |env, menu| {
@@ -84,10 +86,52 @@ fn the_recipe_book_places_into_the_table_and_the_furnace() {
     });
     with_menu(Kind::Furnace("smelting"), |env, menu| {
         menu.creative = false;
-        menu.set_player_item(0, stack("raw_iron", 5));
-        // The furnace's book is the inventory's own grid: it places the input
-        // there, not in the furnace's slot.
-        menu.place_recipe(env, "minecraft:iron_ingot", false, false, None);
-        assert_eq!(menu.player_item(0), stack("raw_iron", 5).as_ref());
+        let fuel = stack("coal", 2);
+        menu.set_slot(env, 1, fuel.clone());
+        menu.set_player_item(0, stack("oak_log", 64));
+        menu.set_player_item(1, stack("oak_log", 10));
+        let post = menu.place_recipe(env, "minecraft:charcoal", false, false, None);
+        assert!(matches!(post, crate::menu::place::PostPlace::Nothing));
+        assert_eq!(menu.slot(0), stack("oak_log", 1).as_ref());
+        assert_eq!(menu.slot(1), fuel.as_ref());
+        assert!(menu.slot(2).is_none(), "cooking does not fill the result");
+        assert_eq!(menu.player_item(0).map(|s| s.count), Some(63));
+        // The input already matches: another click adds one.
+        let again = menu.place_recipe(env, "minecraft:charcoal", false, false, None);
+        assert!(matches!(again, crate::menu::place::PostPlace::Nothing));
+        assert_eq!(menu.slot(0).map(|s| s.count), Some(2));
+        assert_eq!(menu.player_item(0).map(|s| s.count), Some(62));
+        // use_max fills the input to the item's stack size and leaves the rest.
+        let filled = menu.place_recipe(env, "minecraft:charcoal", true, false, None);
+        assert!(matches!(filled, crate::menu::place::PostPlace::Nothing));
+        assert_eq!(menu.slot(0), stack("oak_log", 64).as_ref());
+        assert_eq!(menu.slot(1), fuel.as_ref());
+        assert_eq!(menu.player_item(0), None);
+        assert_eq!(menu.player_item(1), stack("oak_log", 10).as_ref());
+        // Nothing left that the book can move: a ghost, and the fuel stays.
+        menu.set_player_item(1, None);
+        menu.set_slot(env, 0, None);
+        let ghost = menu.place_recipe(env, "minecraft:charcoal", false, false, None);
+        assert!(matches!(ghost, crate::menu::place::PostPlace::Ghost));
+        assert!(menu.slot(0).is_none());
+        assert_eq!(menu.slot(1), fuel.as_ref());
+    });
+    with_menu(Kind::Furnace("blasting"), |env, menu| {
+        menu.creative = false;
+        let raw = stack("raw_iron", 1).unwrap();
+        let id = env
+            .recipes
+            .cooking
+            .iter()
+            .find(|c| c.kind == "minecraft:blasting" && c.ingredient.test(&raw))
+            .map(|c| format!("minecraft:{}", c.id))
+            .expect("a blasting recipe for raw iron");
+        menu.set_slot(env, 1, stack("coal", 1));
+        menu.set_player_item(0, stack("raw_iron", 3));
+        let post = menu.place_recipe(env, &id, false, false, None);
+        assert!(matches!(post, crate::menu::place::PostPlace::Nothing), "{id}");
+        assert_eq!(menu.slot(0), stack("raw_iron", 1).as_ref());
+        assert_eq!(menu.slot(1), stack("coal", 1).as_ref());
+        assert_eq!(menu.player_item(0).map(|s| s.count), Some(2));
     });
 }

@@ -626,9 +626,14 @@ impl TwistingVinesFeature {
             {
                 continue;
             }
-            let mut column_height = random.next_int_between_inclusive(1, self.max_height)?;
+            // Mth.nextInt returns the lower bound without drawing when the bounds match.
+            let mut column_height = if self.max_height == 1 {
+                1
+            } else {
+                random.next_int_between_inclusive(1, self.max_height)?
+            };
             if random.next_int_bound(6)? == 0 {
-                column_height *= 2;
+                column_height = column_height.wrapping_mul(2);
             }
             if random.next_int_bound(5)? == 0 {
                 column_height = 1;
@@ -691,15 +696,14 @@ const CANNOT_PLACE_ON: [&str; 10] = [
     "minecraft:spawner",
 ];
 
-/// `BasaltColumnsFeature`: clustered basalt columns rising from floors or
-/// hanging down from ceilings of the nether, in one clustered or unclustered
-/// pass around the origin.
+/// `BasaltColumnsFeature`: basalt columns rising from the nether floor in
+/// clusters of varying size around the origin.
 #[derive(Clone, Debug)]
 pub struct BasaltColumnsFeature {
     height: super::value_provider::IntProvider,
     reach: super::value_provider::IntProvider,
     basalt: BlockStateId,
-    /// `lava` and the states a column may not grow from.
+    basalt_states: BTreeSet<BlockStateId>,
     lava: BTreeSet<BlockStateId>,
     cannot_place_on: BTreeSet<BlockStateId>,
 }
@@ -724,6 +728,7 @@ impl BasaltColumnsFeature {
             height,
             reach,
             basalt: resolve_state(registry, "minecraft:basalt", &[])?,
+            basalt_states: states_of_blocks(registry, &["minecraft:basalt"]),
             lava: states_of_blocks(registry, &["minecraft:lava"]),
             cannot_place_on: states_of_blocks(registry, &CANNOT_PLACE_ON),
         })
@@ -742,7 +747,7 @@ impl BasaltColumnsFeature {
         }
         let max_column = self.height.sample(random)?;
         let clustered = random.next_float() < 0.9;
-        let reach = if clustered { 5 } else { 8 };
+        let reach = max_column.min(if clustered { 5 } else { 8 });
         let count = if clustered { 50 } else { 15 };
         let mut placed = false;
         // BlockPos.randomBetweenClosed: `count` positions, x/y/z each drawn from
@@ -760,15 +765,20 @@ impl BasaltColumnsFeature {
             if column_height >= 0 {
                 let column_reach = self.reach.sample(random)?;
                 placed |= self.place_column(
-                    world, sea_level, [x, y, z], column_height, column_reach, blocks,
+                    world,
+                    sea_level,
+                    [x, y, z],
+                    column_height,
+                    column_reach,
+                    blocks,
                 )?;
             }
         }
         Ok(placed)
     }
 
-    /// `placeColumn`: a vertical basalt column of `height` cells within
-    /// Manhattan `reach` of `at`.
+    /// `placeColumn`: searches a square around `at` for a surface and
+    /// tapers column height by Manhattan distance from `at`.
     fn place_column<W: FeatureWorld + PlacementContext>(
         &self,
         world: &mut W,
@@ -799,10 +809,13 @@ impl BasaltColumnsFeature {
                 let mut remaining = height - distance / 2;
                 while remaining >= 0 {
                     if self.is_air_or_lava_ocean(world, sea_level, position, blocks)? {
-                        write(world, position, self.basalt)?;
+                        // Feature.setBlock uses UPDATE_NEIGHBORS | UPDATE_CLIENTS.
+                        world
+                            .set_block(position, self.basalt, 3)
+                            .map_err(|e| FeatureExecutionError::Basic(FeatureError::World(e)))?;
                         position = offset(position, Direction::Up);
                         placed = true;
-                    } else if read(world, position)? != self.basalt {
+                    } else if !self.basalt_states.contains(&read(world, position)?) {
                         break;
                     } else {
                         position = offset(position, Direction::Up);
@@ -913,6 +926,7 @@ mod tests {
 
     struct World {
         blocks: BTreeMap<[i32; 3], BlockStateId>,
+        writes: Vec<([i32; 3], BlockStateId, i32)>,
         min_y: i32,
         max_y: i32,
         sea_level: i32,
@@ -921,6 +935,7 @@ mod tests {
         fn new(min_y: i32, max_y: i32) -> Self {
             Self {
                 blocks: BTreeMap::new(),
+                writes: Vec::new(),
                 min_y,
                 max_y,
                 sea_level: 63,
@@ -936,9 +951,10 @@ mod tests {
             &mut self,
             position: [i32; 3],
             state: BlockStateId,
-            _flags: i32,
+            flags: i32,
         ) -> Result<bool, Self::Error> {
             self.blocks.insert(position, state);
+            self.writes.push((position, state, flags));
             Ok(true)
         }
     }
@@ -1106,39 +1122,216 @@ mod tests {
     }
 
     #[test]
-    fn basalt_columns_rise_from_a_nether_floor() {
-        let b = feature_blocks();
-        let mut world = World::new(-64, 319);
-        // A netherrack floor across the origin; try many seeds so at least one
-        // column rises from it, and never outside the requested cluster.
-        for y in 90..=99 {
-            for z in -8..=8 {
-                for x in -8..=8 {
-                    world.blocks.insert([x, y, z], b.netherrack);
+    fn nether_vines_match_vanilla_1_21_11_placement() {
+        // Java 1.21.11, using the regular twisting and bonemeal configs,
+        // a single-height config, and weeping vines. The CRC32 covers the
+        // ordered writes as x, y, z, state code and flags in little endian.
+        let cases = [
+            (
+                (8, 4, 8),
+                0,
+                32,
+                true,
+                114,
+                0x5ad9_dc66,
+                2100752566876840588,
+            ),
+            (
+                (8, 4, 8),
+                -1,
+                32,
+                true,
+                128,
+                0x50a6_4dbe,
+                7265049361079801101,
+            ),
+            ((3, 1, 2), 7, 32, true, 6, 0x484b_5f15, -5290258581761709420),
+            ((8, 4, 8), 0, 31, false, 0, 0, -4962768465676381896),
+            (
+                (0, 0, 0),
+                0,
+                32,
+                true,
+                54,
+                0xf9c9_1909,
+                -4217358927821220337,
+            ),
+            (
+                (0, 0, 0),
+                -1,
+                32,
+                true,
+                85,
+                0xf417_209a,
+                -7097535253729907808,
+            ),
+            ((0, 0, 0), 5, 33, false, 0, 0, -4971030886054769832),
+            ((4, 3, 1), 9, 32, true, 10, 0x8160_ea70, 6068654605194823765),
+        ];
+        let blocks = feature_blocks();
+        let warped_nylium = BlockStateId(60);
+        let warped_wart = BlockStateId(61);
+        for ((width, spread_height, max_height), seed, y, placed, count, crc, next) in cases {
+            let mut states = vine_states(100);
+            let weeping = width == 0;
+            states.nylium.insert(blocks.netherrack);
+            if !weeping {
+                states.nylium.extend([warped_nylium, warped_wart]);
+            }
+
+            let mut world = World::new(0, 127);
+            for x in -9i32..=9 {
+                for z in -9i32..=9 {
+                    for y in 0..=127 {
+                        let state = if weeping {
+                            let ceiling = 33 + (x + z).rem_euclid(3);
+                            if y >= ceiling || y <= 24 {
+                                if x < 0 {
+                                    states.wart_block
+                                } else {
+                                    blocks.netherrack
+                                }
+                            } else {
+                                blocks.airs[1]
+                            }
+                        } else if y <= 31 + (x - z).rem_euclid(3) {
+                            match (x, z) {
+                                (1, _) => blocks.stone,
+                                (x, _) if x < 0 => warped_nylium,
+                                (_, z) if z < 0 => warped_wart,
+                                _ => blocks.netherrack,
+                            }
+                        } else {
+                            blocks.airs[1]
+                        };
+                        world.blocks.insert([x, y, z], state);
+                    }
                 }
             }
-        }
-        let feature = BasaltColumnsFeature {
-            height: super::super::value_provider::IntProvider::Constant(10),
-            reach: super::super::value_provider::IntProvider::Constant(2),
-            basalt: b.basalt,
-            lava: BTreeSet::new(),
-            cannot_place_on: BTreeSet::new(),
-        };
-        let mut random = LegacyRandom::new(4);
-        let placed = feature
-            .place(&mut world, &mut random, [0, 100, 0], b)
-            .unwrap();
-        assert!(placed, "columns rise from the floor");
-        assert!(
-            world.blocks.values().any(|state| *state == b.basalt),
-            "some basalt was placed"
-        );
-        // Every basalt sits at or above the original floor top (y=100+).
-        for (position, state) in &world.blocks {
-            if *state == b.basalt {
-                assert!(position[1] >= 100, "basalt at {position:?}");
+
+            let mut random = LegacyRandom::new(seed);
+            let origin = [0, y, 0];
+            let actual = if weeping {
+                WeepingVinesFeature {
+                    states: states.clone(),
+                }
+                .place(&mut world, &mut random, origin, blocks)
+            } else {
+                TwistingVinesFeature {
+                    states: states.clone(),
+                    spread_width: width,
+                    spread_height,
+                    max_height,
+                }
+                .place(&mut world, &mut random, origin, blocks)
             }
+            .unwrap();
+            let mut writes = flate2::Crc::new();
+            for ([x, y, z], state, flags) in &world.writes {
+                let code = if *state == states.plant {
+                    -1
+                } else if weeping && *state == states.wart_block {
+                    -2
+                } else {
+                    let index = states.head.iter().position(|head| head == state).unwrap();
+                    17 + index as i32
+                };
+                for value in [*x, *y, *z, code, *flags] {
+                    writes.update(&value.to_le_bytes());
+                }
+            }
+            assert_eq!(
+                (actual, world.writes.len(), writes.sum(), random.next_long()),
+                (placed, count, crc, next),
+                "config ({width}, {spread_height}, {max_height}), seed {seed}, y {y}",
+            );
+        }
+    }
+
+    #[test]
+    fn basalt_columns_match_vanilla_1_21_11_placement() {
+        use super::super::value_provider::IntProvider;
+
+        // Java 1.21.11 BasaltColumnsFeature, using the small and large vanilla
+        // configs. CRC32 covers x, y, z and write flags in little-endian order.
+        let cases = [
+            (false, "terraces", 0, 29, 0x2335_b880, -200753079219431109),
+            (false, "terraces", -1, 10, 0x41b8_af9b, -7713520685847431581),
+            (false, "lava", 1, 61, 0xd37f_7b82, -3622597253628401501),
+            (false, "lava", 4, 37, 0xbd66_892b, 7075605069292891201),
+            (false, "blocked", 0, 0, 0, -4962768465676381896),
+            (true, "terraces", 1, 637, 0x9f0b_a12a, -8747604696548387510),
+            (
+                true,
+                "terraces",
+                -1,
+                1088,
+                0x7d17_90f6,
+                -2181705388410072586,
+            ),
+            (true, "lava", 0, 263, 0x97b9_209f, -3034374697888188410),
+            (true, "lava", 4, 250, 0xba15_46d8, 2291576195070775707),
+        ];
+        let blocks = feature_blocks();
+        let horizontal_basalt = BlockStateId(33);
+        let flowing_lava = BlockStateId(34);
+        let magma = BlockStateId(35);
+        for (large, terrain, seed, count, expected_crc, next_long) in cases {
+            let mut world = World::new(0, 127);
+            world.sea_level = 32;
+            for x in -12i32..=12 {
+                for z in -12i32..=12 {
+                    let floor = match terrain {
+                        "terraces" => 30 + (x - z).rem_euclid(4),
+                        _ => 30,
+                    };
+                    for y in 29..=floor.max(world.sea_level) + 2 {
+                        let state = match terrain {
+                            "blocked" if [x, y, z] == [0, floor, 0] => magma,
+                            "terraces" if x == 1 && (32..=34).contains(&y) => horizontal_basalt,
+                            _ if y <= floor => blocks.netherrack,
+                            "lava" if y <= world.sea_level => flowing_lava,
+                            _ => continue,
+                        };
+                        world.blocks.insert([x, y, z], state);
+                    }
+                }
+            }
+            let (height, reach) = if large {
+                (
+                    IntProvider::Uniform { min: 5, max: 10 },
+                    IntProvider::Uniform { min: 2, max: 3 },
+                )
+            } else {
+                (
+                    IntProvider::Uniform { min: 1, max: 4 },
+                    IntProvider::Constant(1),
+                )
+            };
+            let feature = BasaltColumnsFeature {
+                height,
+                reach,
+                basalt: blocks.basalt,
+                basalt_states: BTreeSet::from([blocks.basalt, horizontal_basalt]),
+                lava: BTreeSet::from([flowing_lava]),
+                cannot_place_on: BTreeSet::from([flowing_lava, magma]),
+            };
+            let mut random = LegacyRandom::new(seed);
+            let placed = feature
+                .place(&mut world, &mut random, [0, 31, 0], blocks)
+                .unwrap();
+            let mut crc = flate2::Crc::new();
+            for ([x, y, z], state, flags) in &world.writes {
+                assert_eq!(*state, blocks.basalt);
+                for value in [x, y, z, flags] {
+                    crc.update(&value.to_le_bytes());
+                }
+            }
+            assert_eq!(
+                (placed, world.writes.len(), crc.sum(), random.next_long()),
+                (count != 0, count, expected_crc, next_long),
+                "large={large}, terrain={terrain}, seed={seed}",
+            );
         }
     }
 }

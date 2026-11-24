@@ -305,4 +305,22 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
         &*state("minecraft:skeleton_skull").outline,
         [[4.0 / 16.0, 0.0, 4.0 / 16.0, 12.0 / 16.0, 8.0 / 16.0, 12.0 / 16.0]]
     );
+    // `CactusFlowerBlock.getShape = Block.column(14, 0, 12)`: the drawn model
+    // is the diagonal `cross` template, so a model-derived outline is empty and
+    // the flower could not be picked. The class box answers instead.
+    assert_eq!(
+        &*state("minecraft:cactus_flower").outline,
+        [[1.0 / 16.0, 0.0, 1.0 / 16.0, 15.0 / 16.0, 12.0 / 16.0, 15.0 / 16.0]]
+    );
+    // `DriedGhastBlock.SHAPE = Block.column(10, 10, 0, 10)` and
+    // `CopperGolemStatueBlock.SHAPE = Block.column(10, 0, 14)`: block-entity
+    // models draw them, so the class boxes, not the empty model, are the pick.
+    assert_eq!(
+        &*state("minecraft:dried_ghast").outline,
+        [[3.0 / 16.0, 0.0, 3.0 / 16.0, 13.0 / 16.0, 10.0 / 16.0, 13.0 / 16.0]]
+    );
+    assert_eq!(
+        &*state("minecraft:copper_golem_statue").outline,
+        [[3.0 / 16.0, 0.0, 3.0 / 16.0, 13.0 / 16.0, 14.0 / 16.0, 13.0 / 16.0]]
+    );
 }

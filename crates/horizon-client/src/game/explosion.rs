@@ -22,7 +22,7 @@ use horizon_world::{
 };
 use std::{cmp::Ordering, io, sync::LazyLock};
 mod rays;
-use rays::ColliderRays;
+use rays::{ColliderRays, exposure_volume_is_clear};
 
 /// The causing entity of an explicit explosion damage source. Minecart ignition
 /// keeps this in memory only, just like `MinecartTNT.ignitionSource`.
@@ -343,14 +343,23 @@ impl Game<'_> {
         if xs < 0.0 || ys < 0.0 || zs < 0.0 {
             return 0.0;
         }
+        let scene = SceneCollisions {
+            world: &self.world,
+            binding: self.collision,
+            subject: None,
+        };
+        if exposure_volume_is_clear(
+            &scene,
+            center,
+            [min[0] + x_offset, min[1], min[2] + z_offset],
+            [max[0] + x_offset, max[1], max[2] + z_offset],
+        ) {
+            return 1.0;
+        }
         let to = Vec3::new(center[0], center[1], center[2]);
         // ClipContext(..., entity): the entity standing at the box's bottom.
         let mut rays = ColliderRays::new(
-            SceneCollisions {
-                world: &self.world,
-                binding: self.collision,
-                subject: None,
-            },
+            scene,
             CollisionContext::for_entity(
                 CollisionEntity {
                     identity: EntityIdentity(0),
@@ -1641,6 +1650,19 @@ mod tests {
 
         game.world.set(8, 80, 8, stone).unwrap();
         assert_eq!(exposure(&game, 80.75), 0.0);
+
+        game.world
+            .chunks
+            .insert((1, 0), horizon_client::chunk::Chunk::empty(1, 0).into());
+        let across_sections = |game: &Game<'_>| {
+            game.seen_percent([17.5, 80.5, 8.5], [14.5, 80.5, 8.5], [15.0, 80.5, 8.5])
+        };
+        game.world.set(16, 80, 8, water).unwrap();
+        assert_eq!(across_sections(&game), 1.0);
+        game.world.set(16, 80, 8, stone).unwrap();
+        assert_eq!(across_sections(&game), 0.0);
+        game.world.set(16, 80, 8, water).unwrap();
+        assert_eq!(across_sections(&game), 1.0);
     }
 
     /// `exploded_positions` before rays reused their last block's lookup:

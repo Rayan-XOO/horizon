@@ -382,11 +382,12 @@ impl Game<'_> {
                 Species::CamelHusk => "minecraft:entity.camel_husk.saddle",
                 _ => "minecraft:entity.horse.saddle",
             })
-        } else if item.ends_with("_horse_armor")
-            && species == Species::Horse
-            && tamed
-            && m.extra.body.is_none()
-        {
+        } else if super::mount_menu::hand_places_horse_armor(
+            species,
+            item,
+            tamed,
+            m.extra.body.is_some(),
+        ) {
             m.extra.body = Some(item.into());
             Some("minecraft:entity.horse.armor")
         } else if item == "minecraft:chest"

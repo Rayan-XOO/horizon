@@ -5354,6 +5354,22 @@ esources loaded in 2.2s; 29671
   Декодирование признаков без вложенных графов вынесено в отдельный вызов. Порядок разбора и границы глубины и числа узлов сохранены.
   `horizon-world --test feature_graph_bounds` — 3/3, включая прежний тест отказа на глубоком графе со стандартным стеком.
 
+- 8.2 (24.11): `small_basalt_columns` и `large_basalt_columns` сверены с `BasaltColumnsFeature` сервера 1.21.11.
+  Радиус разброса ограничен выбранной высотой. Колонна может продолжаться над базальтом любой ориентации, запись использует ванильные флаги.
+  В 9 сценариях совпали исход, число и порядок записей, флаги и следующее число RNG.
+  `horizon-world --lib --tests` — 643 passed, 4 ignored. Clippy по библиотеке прошёл.
+
+- 7.9 (24.11): `seen_percent` пропускает лучи, когда палитры всех секций в пределах выборки исключают коллизию. Случай с заменой воды на камень на границе чанков добавлен в тест.
+  4096 TNT, release X11: 1.21.11 — 71,67 → 75,33 FPS, самый долгий серверный тик 186,25 → 174,70 мс. В том же release 26.3 показал 71,20 FPS и 180,63 мс. Максимальный кадр в обоих профилях < 118 мс.
+  Среднее время `blast_entities` за окно замера снизилось с 4,13 до 3,81 мс/тик. Пиковое время этого этапа колеблется, серверный остаток 7.9 открыт.
+- 8.2: в окне 1.21.11 число блоков в контрольной сцене выросло с 1 до 40 и затем до 800. В `level.dat` и 182 чанках Нижнего мира — DataVersion 4671. Сервер Java 1.21.11 открыл копию и нашёл поставленный генератором базальт.
+  Кадры и замеры: `.local/native-window-1.21.11-ktdlc281`, `.local/codex-2411/tnt-summary.txt`. Linux-ярлык обновлён после оконных проверок 774 и 777.
+
+- 8.2 (25.11): сверены `twisting_vines` и `weeping_vines` с сервером Java 1.21.11.
+  `twisting_vines` с `max_height=1` больше не тратит число RNG на выбор фиксированной высоты.
+  Совпали восемь сценариев, включая обычные настройки, костную муку и отказ на занятом блоке: исход, записи с возрастом и флагами, следующее число RNG.
+  `cargo check -p horizon-world` и `horizon-world --lib --tests` прошли.
+
 ## Прогон main 61 (23.11.2026, 9.3 — каденс звука удара киркой)
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`), коммит локальный, автор Rayan-XOO.
 - 9.3: `hit_sound_tick` играл удар на завершённых тиках 1,5,9 (`prev % 4 == 0`), а ваниль (`ServerPlayerGameMode.tick`, `ticksSpentDestroying % 4 == 0`) — на 4,8,12; старт (`startDestroyBlock`) играет свой звук отдельно. Из-за сдвига на тике 1 звук дублировал старт, дальше ритм был смещён.
@@ -5372,3 +5388,41 @@ esources loaded in 2.2s; 29671
 - 7.3: `gen_1211_tables.py` давал ЛЮБОМУ `UNIT_SHAPE_TYPES` (сундук, ловушка/эндер-сундук, кровать, шалкер, баннер/настенный, череп/настенный, глиняный горшок) `outline` = полный unit cube. В ванили `getShape` у них уже (`ChestBlock.SHAPE=column(14,0,14)`, `HALF_SHAPES` для двойного, `BedBlock.SHAPES` матрас+ножки, `BannerBlock.SHAPE=column(8,0,16)`, `SkullBlock.SHAPE=column(8,0,8)`, `SHAPE_PIGLIN=column(10,0,8)`, `WallSkullBlock` boxZ(8,8,16), `DecoratedPotBlock=column(14,0,16)`), с поворотом `rotateHorizontal` по `facing`. Из-за куба курсор обводил весь блок, а `addDestroyBlockEffect` (крошка по `getShape().bounds()`) сыпал частицы по 1×1×1.
 - Добавлены `unit_shape_get_shape`/`_rotate_horizontal` (поворот `(x,z)->(1-z,x)`, как `ROT_90_Y_NEG`); коллизия/окклюзия по-прежнему unit cube (`is_full=True`), меняется только `outline`. Перегенерация 1.21.11: 808 outline-состояний у 59 блоков (черепа/головы ×5, сундук 24, 16 кроватей, 16 баннеров, настенные, горшок, шалкер), других полей 0 изменений.
 - Проверка: `tests.test_gen_1211_tables.UnitShapeOutlineTests` 9/9 (значения — формулы `Block.box/column/boxZ` из 1.21.11, не этого кода; все 72 Python зелёные); реальный decode `horizon-items` `one_twenty_one_eleven_tables_decode_in_registry_order --ignored` 1/1 (chest/skull outline совпал); `horizon-items --lib` 129/129; `cargo check -p horizon-client --lib` чист. Headless-загрузка 1.21.11 (`--headless`, свой scratch, seed 1): 637 чанков, игрок вошёл, ни panic/`missing`/`invalid` в логе; свой процесс закрыт, порт 25566 свободен.
+
+## Прогон main 64 (24.11.2026, 7.3 — тест парных правил `bars` у соседних решёток)
+- 7.3: фикс 581c6a2 добавил `render-definitions.json`/`occlusion.nbt`, но тест покрывал только `same_block` (glass/ice) и полный куб. Добавлен `bars_of_different_materials_hide_the_face_they_connect_through`: `iron_bars[east=true]` + `copper_bars[west=true]` скрывают общую грань (обе в теге `minecraft:bars` и обе тянут прут по ней — `IronBarsBlock.skipRendering`), `iron_bars[east=false]` грань рисует, а `glass_pane[east=true]` + `iron_bars[west=true]` грань рисует (панель вне тега падает на same-block).
+- Сверено с `1.21.11-remap/.../IronBarsBlock.java:76-89`. Проверка на настоящих ресурсах: `cargo test -p horizon-client-render --lib face -- --ignored` — оба `block_states::tests::{adjacent_glass…,bars_of_different…}` ok (остальные 8 падений в прогоне — тесты, ждущие папку 26.3, не эти правки); `cargo check -p horizon-client-render --lib --tests` чист.
+- Живое окно 1.21.11 закрывает отложенную в прогоне 62 проверку (было «нужна сборка клиента»). Собран свой `target/fast/horizon-client` (dev, 12м57с, `-j 4`, `CARGO_PROFILE_FAST_DEBUG=0`), новый инструмент `tools/check_1211_glass_culling.py`: интегральный креативный мир, стена стекла 3x3, стена льда, ряд стеклянных панелей, пара iron/copper_bars встык; два ракурса, кадр 1280x720. Два прогона `pass:true`: `meshed_sections` 600, **0** пикселей missing-текстуры (near-magenta), в логе нет `missing texture`/`not loaded`; стекло прозрачное (за ним камень, 268 цветов в области стены). Значит `render-definitions.json`/`occlusion.nbt` грузятся, парные грани отсекаются. Свой клиент закрыт по PID, чужие порты 25567/25568/25569 не тронуты.
+
+## Прогресс lane-qa — прогон 38 (24.11.2026, 9.5 печь и 9.4 лама)
+- Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым. Полный workspace не запускал: чужие release/fast сборки клиента уже шли.
+- 9.5: прежний тест печи звал `minecraft:iron_ingot` (крафт) и ждал, что слот не изменится. Теперь `place_recipe` для `minecraft:charcoal` кладёт бревно в слот 0, второй клик добавляет одно, `use_max` заполняет до 64, топливо не трогает, без предметов — ghost; плавильня так же кладёт `raw_iron`.
+- 9.4: лама берёт ковёр в слот тела, лошадиную броню уводит в сундук, седло не надевает. `menu::tests` 68/68. Регрессия 26.3: `discover -s tests` — 1041, OK (skipped=9).
+
+## Прогресс lane-qa — прогон 39 (24.11.2026, 9.4 топливо варочной стойки)
+- Слит `master` `d04b7cd` (конфликт только в плане). `lane-net` и `lane-codex` уже предки.
+- 9.4: в 1.21.11 у `blaze_powder` нет компонента `brewing_fuel`, топливо — тег `minecraft:brewing_fuel` (20 использований, 400 тиков). Резолвер брал только компонент, поэтому порошок не вставал в слот топлива и не разжигал стойку. Компонент 26.3 по-прежнему первый; патч удаления по-прежнему отказывает.
+- Тесты: `a_tagged_blaze_powder_fuels_without_a_component`, `a_brewing_fuel_tag_fills_the_fuel_slot_without_a_component`, прежний компонентный слот. Регрессия 26.3: `discover -s tests` — 1041, OK (skipped=9). Полный workspace не запускал: main собирает fast-клиент.
+
+## Прогресс lane-qa — прогон 40 (24.11.2026, 9.4 меню лошади)
+- Слит `master` `2007437` (конфликт только в плане). `lane-net` и `lane-codex` уже предки.
+- 9.4: `open_mount_menu` читал броню из `extra.head`. У лошади и ламы она лежит в `equipment.body`, слот открывался пустым, а `mount_sync` при закрытии стирал надетое. Теперь копируется body. Правый клик надевает броню и на зомби-лошадь (`can_wear_horse_armor`), не на скелета и не на осла.
+- Тесты `mount_menu::tests` 4/4: показ body (не головы), ковёр ламы, отказ осла, рука зомби-лошади. Регрессия 26.3: `discover -s tests` — 1041, OK (skipped=9). Полный workspace не запускал: main уже собирает клиент.
+
+## Прогон main 65 (25.11.2026, 7.x — /time feedback в 1.21.11)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
+- По исходнику `TimeCommand` 1.21.11: `setTime`/`addTime` берут только значение и всегда шлют `commands.time.set`; формы со именем часов `commands.time.set.absolute` в ваниле 1.21.11 нет (это поздний релиз). `time_set_feedback` выбирал ключ через `lang::has`, поэтому при паке/сборном бандле с этим ключом в 1.21.11 выводился сырой ключ/26.3-текст.
+- Та же причина в `commands.time.query.gametime` и `time.query.time` (`commands.time.query.absolute`): в 1.21.11 en_us есть только `commands.time.query` («The time is %s»). `time_query_key(profile)` отдаёт `commands.time.query` для 1.21.11, иначе прежний ключ; `time.query.time` в 1.21.11 печатает `commands.time.query` со значением.
+- `time_set_feedback_for(profile, …)` и `time_query_key(profile)` решают по профилю, а не по `lang::has`. Тест `time_feedback_tests` покрывает 1.21.11 (язык с `.absolute` → «Set the time to 6000»; query-ключ = `commands.time.query`); 1/1 зелёный, `cargo check`/`clippy -p horizon-client --lib` чисты.
+
+## Прогон main 66 (25.11.2026, 7.2/7.3 — кактусовый цветок не выбирался)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
+- 7.2/7.3: `cactus_flower` рисовался ванильным шаблоном `cross` (две плоскости под 45°). `outline_boxes` пропускает элементы с `rotation`, поэтому `state_geometry` давал `state_boxes=[]` и `outlines[name]=[]` — у цветка был ПУСТОЙ `getShape`. Не выбирался курсором, крошка ломания по объёму 0. В ванили `CactusFlowerBlock.getShape = Block.column(14.0, 0.0, 12.0)`.
+- `outline_for_state` теперь даёт цветку этот box, а main зовёт его и когда модельных боксов нет (`is_full or state_boxes` не срабатывало). Перегенерация 1.21.11 меняет ровно 1 состояние (`cactus_flower` `[]`→`[[1/16,0,1/16,15/16,12/16,15/16]]`), кактус/прочее не тронуты; `block-physics.json` идентичен.
+- Проверка: `tests.test_gen_1211_tables` 73/73 (`test_a_cactus_flower_picks_as_its_14_by_12_column` — формула `Block.column` из Java, не из кода); ignored content-тест `one_twenty_one_eleven_tables_decode_in_registry_order` на настоящих ресурсах 1.21.11 (проверяет новый outline цветка) 1/1; `horizon-items --lib` 129/129; `cargo check -p horizon-items` чисто.
+
+## Прогон main 67 (25.11.2026, 7.2/7.3 — outline dried_ghast и статуи голема)
+- Слияния не требовались (`lane-net`/`lane-qa`/`lane-codex` — предки `master`); дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
+- 7.2/7.3: у `dried_ghast` (`BaseEntityBlock`) и всех 8 `*_copper_golem_statue` модельный box пуст → `classify` давал unit cube, и outline/крошка были полным кубом. В ванили `DriedGhastBlock.SHAPE = Block.column(10,10,0,10)`, `CopperGolemStatueBlock.SHAPE = Block.column(10,0,14)`.
+- `outline_for_state` отдаёт эти классовые box'ы (для `weathering_copper_golem_statue` тоже), а main зовёт его, когда модельных боксов нет и блок не full. Перегенерация 1.21.11 меняет поле `outline` ровно у 289 состояний (1 cactus_flower + 32 dried_ghast + 8×32 статуй), других полей — 0; `block-physics.json` идентичен.
+- Проверка: `tests.test_gen_1211_tables` 75/75 (unit-тесты box'ов — формулы `Block.column` из 1.21.11); ignored content-тест на настоящих ресурсах 1.21.11 (новые outline) 1/1; `horizon-items --lib` 129/129.

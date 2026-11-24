@@ -551,6 +551,36 @@ class UnitShapeOutlineTests(unittest.TestCase):
             [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
         )
 
+    def test_a_cactus_flower_picks_as_its_14_by_12_column(self):
+        # `CactusFlowerBlock.getShape = Block.column(14.0, 0.0, 12.0)`. Its model
+        # is the diagonal `cross` template, whose axis-aligned box would cover
+        # the whole block; the pick ray and break particles use this column.
+        self.assertEqual(
+            tables.outline_for_state("minecraft:cactus_flower", {}, False, []),
+            [[1 / 16, 0.0, 1 / 16, 15 / 16, 12 / 16, 15 / 16]],
+        )
+
+    def test_a_dried_ghast_picks_as_its_10_wide_10_tall_body(self):
+        # `DriedGhastBlock.SHAPE = Block.column(10.0, 10.0, 0.0, 10.0)`; the
+        # block-entity model box is empty, so the class box answers.
+        self.assertEqual(
+            tables.outline_for_state("minecraft:dried_ghast", {}, False, []),
+            [[3 / 16, 0.0, 3 / 16, 13 / 16, 10 / 16, 13 / 16]],
+        )
+
+    def test_a_copper_golem_statue_picks_as_its_10_wide_14_tall_column(self):
+        # `CopperGolemStatueBlock.SHAPE = Block.column(10.0, 0.0, 14.0)` for the
+        # base and every weathering variant.
+        for kind in (
+            "minecraft:copper_golem_statue",
+            "minecraft:weathering_copper_golem_statue",
+        ):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    tables.outline_for_state(kind, {}, False, []),
+                    [[3 / 16, 0.0, 3 / 16, 13 / 16, 14 / 16, 13 / 16]],
+                )
+
 
 class MovementCoefficientTests(unittest.TestCase):
     """The physics blocks carry vanilla's coefficients, per the 26.3 export."""

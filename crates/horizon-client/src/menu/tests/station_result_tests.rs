@@ -128,6 +128,33 @@ fn a_merchant_trade_spends_the_payment_once() {
     });
 }
 
+/// `HorseInventoryMenu` on a llama: the body slot takes a carpet, not horse
+/// armour, a saddle does not fit, and the chest is three rows of the llama's
+/// strength (`Llama.getInventoryColumns`).
+#[test]
+fn a_llama_wears_a_carpet_and_not_a_saddle() {
+    with_menu(Kind::Mount(3), |env, menu| {
+        menu.creative = false;
+        menu.mount = Some("minecraft:llama".into());
+        assert_eq!(menu.slot_count(), 2 + 9 + 36);
+        let hotbar = 11 + 27;
+        menu.set_slot(env, hotbar, stack("diamond_horse_armor", 1));
+        menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+        assert!(menu.slot(1).is_none(), "a llama wears no horse armour");
+        assert_eq!(
+            menu.slot(2).map(|s| &*s.item),
+            Some("minecraft:diamond_horse_armor")
+        );
+        menu.set_slot(env, hotbar, stack("white_carpet", 1));
+        menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+        assert_eq!(menu.slot(1).map(|s| &*s.item), Some("minecraft:white_carpet"));
+        menu.carried = stack("saddle", 1);
+        menu.click(env, 0, 0, Input::Pickup).unwrap();
+        assert!(menu.slot(0).is_none(), "a llama has no saddle slot");
+        assert_eq!(menu.carried.as_ref().map(|s| &*s.item), Some("minecraft:saddle"));
+    });
+}
+
 /// A hopper and a dispenser are plain containers: every slot takes any item
 /// and a shift-click moves between them as a chest's would.
 #[test]
