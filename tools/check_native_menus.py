@@ -39,6 +39,12 @@ CASES = [
     ("dropper", "minecraft:dropper[facing=north]", "minecraft:stone"),
     ("shulker", "minecraft:shulker_box", "minecraft:diamond"),
     ("crafter", "minecraft:crafter", "minecraft:oak_planks"),
+    # The three furnaces share one menu but each accepts its own smeltables, so
+    # the shift-click (which only moves what the block can take) proves the
+    # server-side menu type reached the client for each kind.
+    ("furnace", "minecraft:furnace[facing=north]", "minecraft:raw_iron"),
+    ("smoker", "minecraft:smoker[facing=north]", "minecraft:beef"),
+    ("blast_furnace", "minecraft:blast_furnace[facing=north]", "minecraft:raw_iron"),
 ]
 
 

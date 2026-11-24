@@ -1612,6 +1612,12 @@ CROSS_PICK_SHAPES.update(_named((8, 0, 9), "crimson_fungus", "warped_fungus"))  
 CROSS_PICK_SHAPES.update(_named((12, 0, 13), "crimson_roots", "warped_roots"))  # RootsBlock
 CROSS_PICK_SHAPES.update(_named((12, 0, 3), "nether_sprouts"))  # NetherSproutsBlock
 CROSS_PICK_SHAPES.update(_named((14, 0, 12), "cactus_flower"))  # CactusFlowerBlock
+CROSS_PICK_SHAPES.update(_named((10, 0, 10), "dried_ghast"))  # DriedGhastBlock.column(10, 10, 0, 10)
+CROSS_PICK_SHAPES.update(_named(
+    (10, 0, 14),
+    # CopperGolemStatueBlock.column(10, 0, 14), including the weathering type.
+    "copper_golem_statue", "weathering_copper_golem_statue",
+))
 CROSS_PICK_SHAPES.update(_named((12, 10, 16), "hanging_roots"))  # HangingRootsBlock
 CROSS_PICK_SHAPES.update(_named(
     "full",
@@ -2314,12 +2320,15 @@ def main():
                     is_full = state_is_full(cells, is_full)
                     if is_full or state_boxes:
                         boxes = outline_for_state(kind, properties, is_full, state_boxes, name)
-                    elif picked := cross_pick_boxes(name, properties):
-                        # A rotated `cross` has no axis-aligned element, so the
-                        # model yields no box. The class `getShape` is still the
-                        # pick ray and the break-particle volume.
+                    elif picked := (
+                        cross_pick_boxes(name, properties) or cross_pick_boxes(kind, properties)
+                    ):
+                        # A rotated cross, or an empty block-entity model, has
+                        # no box. The class `getShape` is still the pick ray.
                         boxes = picked
-                elif picked := cross_pick_boxes(name, properties):
+                elif picked := (
+                    cross_pick_boxes(name, properties) or cross_pick_boxes(kind, properties)
+                ):
                     boxes = picked
         emission = state_emission(kind, name, properties)
         # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
