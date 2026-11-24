@@ -5535,4 +5535,5 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс lane-qa — прогон 52 (25.11.2026, 9.4 маяк)
 - Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
-- 9.4 маяк: `beacon_required_levels`/`beacon_update` не были покрыты. Новый тест `a_beacon_power_needs_its_tier_and_confirming_spends_one_payment` проверяет тиры (`speed`=1, `jump_boost`=2, `strength`=3, `regeneration`=4, посторонний эффект=`i32::MAX`, «нет силы»=0) и подтверждение: без оплаты — отказ, с оплатой — `encodeEffect` в data 1/2 (`id+1`) и расход одного предмета. Сверено с `BeaconMenu.updateEffects`/`BeaconBlockEntity.BEACON_EFFECTS`. `menu::tests` (client-lib) green.
+- 9.4 маяк: `beacon_required_levels`/`beacon_update` не были покрыты. Новый тест `a_beacon_power_needs_its_tier_and_confirming_spends_one_payment` проверяет тиры (`speed`=1, `jump_boost`=2, `strength`=3, `regeneration`=4, посторонний эффект=`i32::MAX`, «нет силы»=0) и подтверждение: без оплаты — отказ, с оплатой — `encodeEffect` в data 1/2 (`id+1`) и расход одного предмета. Сверено с `BeaconMenu.updateEffects`/`BeaconBlockEntity.BEACON_EFFECTS`. `menu::tests` 74/74.
+- Полный `cargo test --workspace --offline -j 6`: 252 цели, 10500 passed, 0 failed, все doctests (`.local/qa-r52-workspace.log`). Регрессия 26.3: `python3 -m unittest discover -s tests` — Ran 1066, OK (skipped=8).
