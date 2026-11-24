@@ -921,6 +921,12 @@ class UnitShapeOutlineTests(unittest.TestCase):
             ),
             column(8, 13, 16),
         )
+        # `StructureVoidBlock.SHAPE = Block.cube(6)` = box(5, 5, 5, 11, 11, 11).
+        # The block is invisible, so the model path used to leave the outline empty.
+        self.assertEqual(
+            tables.outline_for_state("minecraft:structure_void", {}, False, []),
+            [[5 / 16, 5 / 16, 5 / 16, 11 / 16, 11 / 16, 11 / 16]],
+        )
 
 
 class MovementCoefficientTests(unittest.TestCase):

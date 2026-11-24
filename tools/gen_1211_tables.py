@@ -1767,6 +1767,10 @@ def _class_pick_boxes(name, properties):
     if name == "minecraft:conduit":
         # `Block.cube(6)` = box(5, 5, 5, 11, 11, 11).
         return [[5.0 / 16, 5.0 / 16, 5.0 / 16, 11.0 / 16, 11.0 / 16, 11.0 / 16]]
+    if name == "minecraft:structure_void":
+        # `StructureVoidBlock.SHAPE = Block.cube(6)`. The block draws nothing,
+        # so a model outline is empty and the pick ray missed it.
+        return [[5.0 / 16, 5.0 / 16, 5.0 / 16, 11.0 / 16, 11.0 / 16, 11.0 / 16]]
     return None
 
 
@@ -2588,6 +2592,10 @@ def main():
                     cross_pick_boxes(name, properties) or cross_pick_boxes(kind, properties)
                 ):
                     boxes = fallback
+        elif picked := outline_for_state(kind, properties, False, [], name):
+            # Invisible blocks skip the model path. `structure_void` still has
+            # `StructureVoidBlock.SHAPE`; air, fluids and light stay empty.
+            boxes = picked
         emission = state_emission(kind, name, properties)
         # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
         # only thing its default reads) looks at the state's own shape, not the
