@@ -5191,6 +5191,12 @@ esources loaded in 2.2s; 29671
 - Полный `cargo test --workspace --offline -j 6`: 1 флейк — `perf_capture::tests::only_the_slow_ticks_function_is_in_the_slow_weights` (`.local/qa-r36-workspace.log`). В изоляции 5/5 зелёный; падал под параллельной нагрузкой: stack-copy сэмплера иногда не разворачивает медленный сэмпл дальше libc, и строка помечена slow, но без Rust-кадра `spin_slow`.
 - Починено в `perf_capture/tests.rs`: `slow_resolved` + до 4 повторов профилирования, пока медленный тик не развернётся в Rust-кадр; проверка имён остаётся строгой. Под 14 CPU-спиннерами 4/4 зелёный (72–92 с).
 
+## Прогресс lane-qa — прогон 37 (24.11.2026, 9.5 — книга рецептов в верстаке)
+- Слияния `master`/`lane-net`/`lane-codex` — `Already up to date`; дерево было с одной правкой фикстуры feature_graph_bounds, закоммичена.
+- Полный `cargo test --workspace --offline -j 6` (первый прогон упал на `No such file` из-за параллельного `cargo test -p horizon-client` в том же target): 251 цель, 0 failed, 10469 passed (`.local/qa-r38-workspace.log`).
+- 9.5: тест `menu::tests::mod_grid_tests::the_recipe_book_places_into_the_table_and_the_furnace` — книга рецептов у верстака кладёт один ряд слаба (`oak_slab`, 3 доски) в 3x3-сетку из инвентаря, оставляет результат; сундук без досок оставляет сетку пустой и просит ghost (`PostPlace::Ghost`). Проверено, что печь на своём экране книги не имеет (книга — инвентарная сетка 2x2) — согласуется с `active_book`.
+- `menu::tests::` 62/62 зелёные.
+
 ## Прогон main 41 (22.11.2026, 7.3 — грань без текстуры в аудите моделей)
 - Слияния: `lane-net`/`lane-qa`/`lane-codex` — разрешены дубли одноимённых разделов плана, head `a668a91`, дерево чистое.
 - 7.3: `model_audit` считал только «нет модели / 0 квадов», но не ловил случай, когда модель печётся, а её спрайта нет в атласе — грань уходила в `minecraft:missingno` (в `bake.rs` фолбэк при пустом material). Добавлена проверка `faces[].quad.material.sprite == missingno || !sprites.layers.contains_key(sprite)`.
