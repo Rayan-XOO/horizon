@@ -80,7 +80,7 @@ impl<W: Write> FeatureWorld for World<'_, W> {
 fn fixture(
     f: &Value,
     mut random: impl RandomSource,
-    blocks: [BlockStateId; 5],
+    blocks: FeatureBlocks,
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let decoded = BasicFeature::from_json(f["definition"].as_str().unwrap()).and_then(|feature| {
@@ -102,18 +102,17 @@ fn fixture(
             writeln!(out, "decode ok")?;
             let mut world = World {
                 states: BTreeMap::new(),
-                blocks,
+                blocks: [
+                    blocks.air,
+                    blocks.stone,
+                    blocks.cobblestone,
+                    blocks.end_stone,
+                    blocks.obsidian,
+                ],
                 calls: 0,
                 fail: f["fail"].as_i64().unwrap() as i32,
                 reject: f["reject"].as_i64().unwrap() as i32,
                 out,
-            };
-            let blocks = FeatureBlocks {
-                air: blocks[0],
-                stone: blocks[1],
-                cobblestone: blocks[2],
-                end_stone: blocks[3],
-                obsidian: blocks[4],
             };
             let p = &f["origin"];
             let origin = [
@@ -159,8 +158,7 @@ fn fixture(
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = crate::args().nth(1).expect("private fixture directory");
     let dir = Path::new(&arg);
-    let ids: [u32; 5] = serde_json::from_str(&fs::read_to_string(dir.join("facts-server.json"))?)?;
-    let blocks = ids.map(BlockStateId);
+    let blocks = crate::support::common::feature_blocks(&dir.join("facts-server.json"))?;
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);
     for line in fs::read_to_string(dir.join("inputs.txt"))?.lines() {
         let f: Value = serde_json::from_str(line)?;
