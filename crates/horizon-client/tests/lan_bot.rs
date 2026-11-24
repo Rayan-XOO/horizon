@@ -2449,3 +2449,68 @@ fn a_1_21_11_guest_places_a_block_the_host_accepts() {
     assert_eq!(sequence, 77);
     assert!(s.hub.guest(conn).is_some(), "guest left after placing");
 }
+
+/// The world the host edits is the one its guest sees: a 1.21.11 guest that has
+/// streamed the chunk is told about a block the host's own world changed (as a
+/// `/fill` or a ticking machine does) with a `BlockUpdate`, not just about the
+/// blocks the guest itself placed. This is the server half of the paired window
+/// check where the host gathers a wall and the guest's screen shows it.
+#[test]
+fn a_hosts_own_block_edit_reaches_a_1_21_11_guest() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    // Join and stream the chunk at the origin; the guest never touches a block.
+    let at = [5, MIN_Y + 5, 6];
+    let (mut bot, _) = run(&mut s, move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Watcher", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        let mut chunks = 0;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && chunks < 9 {
+            let (id, payload) = bot.recv().map_err(|e| format!("packet: {e}"))?;
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".into());
+            }
+            if let Ok(C::ChunkBatchFinished(_)) = C::decode(id, &payload) {
+                bot.send(
+                    S::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick: 20.0,
+                    })
+                    .encode(),
+                )?;
+            } else if let Ok(C::LevelChunkWithLight(_)) = C::decode(id, &payload) {
+                chunks += 1;
+            }
+        }
+        assert!(chunks >= 9, "only {chunks} chunks");
+        Ok((bot, ()))
+    });
+    assert!(s.hub.guests[0].sent_chunks.contains(&(0, 0)));
+    // The host changes a block in its own world, as a command or a machine would.
+    s.world.block_log = Some(Vec::new());
+    s.world
+        .set(at[0], at[1], at[2], BlockStateId(STONE))
+        .unwrap();
+    let seen = run(&mut s, move || {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            let (id, payload) = bot.recv().map_err(|e| format!("packet: {e}"))?;
+            if let Ok(C::BlockUpdate(u)) = C::decode(id, &payload)
+                && u.pos == at
+            {
+                return Ok(u.state);
+            }
+        }
+        Err("the host's edit was not sent to the guest".into())
+    });
+    assert_eq!(seen, STONE as i32, "the guest was told a different state");
+}
