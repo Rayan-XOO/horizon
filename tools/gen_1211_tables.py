@@ -1918,6 +1918,15 @@ def class_pick_shape(name, properties):
         age = int(properties.get("age", "0"))
         return column_box(6, 0, 6 + age * 4)
     if name in (
+        "minecraft:torch",
+        "minecraft:soul_torch",
+        "minecraft:copper_torch",
+        "minecraft:redstone_torch",
+    ):
+        # `BaseTorchBlock.SHAPE = Block.column(4, 0, 10)`. The drawn stick is
+        # 2px wide, so the pick and the break crumbs missed the outer pixels.
+        return column_box(4, 0, 10)
+    if name in (
         "minecraft:wall_torch",
         "minecraft:soul_wall_torch",
         "minecraft:copper_wall_torch",

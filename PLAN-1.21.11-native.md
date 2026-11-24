@@ -5498,3 +5498,8 @@ esources loaded in 2.2s; 29671
 - Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
 - 7.2: модель лестницы и приросшего стебля — плоскость нулевой толщины, у варочной стойки в контур попадали бутылки. Теперь это `getShape`: `boxZ(16, 13, 16)`, `boxZ(4, 0, 10, 0, 10)` и `or(column(2, 2, 14), column(14, 0, 2))`.
 - Тесты: `tests.test_gen_1211_tables` 93/93; ignored decode на ресурсах 1.21.11 1/1. Регенерация меняет outline этих блоков и ранее влитые class-shape; `block-physics.json` не тронут.
+
+## Прогресс lane-qa — прогон 48 (25.11.2026, pick-shape напольного факела)
+- Слиты `master` `d1f56a4` (эндер/ловушка/вощёный сундук) и `lane-net` `6fccf9c`. `lane-codex` уже предок.
+- 7.2: `BaseTorchBlock.SHAPE = column(4, 0, 10)`, а модель — палка в 2px. Курсор и крошка промахивались по краю `torch`/`soul_torch`/`copper_torch`/`redstone_torch`. Теперь это классный столбец.
+- Тесты: `tests.test_gen_1211_tables` 97/97; ignored decode 1/1. `block-physics.json` не тронут.
