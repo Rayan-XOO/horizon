@@ -626,9 +626,14 @@ impl TwistingVinesFeature {
             {
                 continue;
             }
-            let mut column_height = random.next_int_between_inclusive(1, self.max_height)?;
+            // Mth.nextInt returns the lower bound without drawing when the bounds match.
+            let mut column_height = if self.max_height == 1 {
+                1
+            } else {
+                random.next_int_between_inclusive(1, self.max_height)?
+            };
             if random.next_int_bound(6)? == 0 {
-                column_height *= 2;
+                column_height = column_height.wrapping_mul(2);
             }
             if random.next_int_bound(5)? == 0 {
                 column_height = 1;
@@ -1114,6 +1119,133 @@ mod tests {
             "the column tops out in one of the aged heads"
         );
         assert_eq!(world.blocks.get(&[0, 102, 0]), Some(&b.netherrack));
+    }
+
+    #[test]
+    fn nether_vines_match_vanilla_1_21_11_placement() {
+        // Java 1.21.11, using the regular twisting and bonemeal configs,
+        // a single-height config, and weeping vines. The CRC32 covers the
+        // ordered writes as x, y, z, state code and flags in little endian.
+        let cases = [
+            (
+                (8, 4, 8),
+                0,
+                32,
+                true,
+                114,
+                0x5ad9_dc66,
+                2100752566876840588,
+            ),
+            (
+                (8, 4, 8),
+                -1,
+                32,
+                true,
+                128,
+                0x50a6_4dbe,
+                7265049361079801101,
+            ),
+            ((3, 1, 2), 7, 32, true, 6, 0x484b_5f15, -5290258581761709420),
+            ((8, 4, 8), 0, 31, false, 0, 0, -4962768465676381896),
+            (
+                (0, 0, 0),
+                0,
+                32,
+                true,
+                54,
+                0xf9c9_1909,
+                -4217358927821220337,
+            ),
+            (
+                (0, 0, 0),
+                -1,
+                32,
+                true,
+                85,
+                0xf417_209a,
+                -7097535253729907808,
+            ),
+            ((0, 0, 0), 5, 33, false, 0, 0, -4971030886054769832),
+            ((4, 3, 1), 9, 32, true, 10, 0x8160_ea70, 6068654605194823765),
+        ];
+        let blocks = feature_blocks();
+        let warped_nylium = BlockStateId(60);
+        let warped_wart = BlockStateId(61);
+        for ((width, spread_height, max_height), seed, y, placed, count, crc, next) in cases {
+            let mut states = vine_states(100);
+            let weeping = width == 0;
+            states.nylium.insert(blocks.netherrack);
+            if !weeping {
+                states.nylium.extend([warped_nylium, warped_wart]);
+            }
+
+            let mut world = World::new(0, 127);
+            for x in -9i32..=9 {
+                for z in -9i32..=9 {
+                    for y in 0..=127 {
+                        let state = if weeping {
+                            let ceiling = 33 + (x + z).rem_euclid(3);
+                            if y >= ceiling || y <= 24 {
+                                if x < 0 {
+                                    states.wart_block
+                                } else {
+                                    blocks.netherrack
+                                }
+                            } else {
+                                blocks.airs[1]
+                            }
+                        } else if y <= 31 + (x - z).rem_euclid(3) {
+                            match (x, z) {
+                                (1, _) => blocks.stone,
+                                (x, _) if x < 0 => warped_nylium,
+                                (_, z) if z < 0 => warped_wart,
+                                _ => blocks.netherrack,
+                            }
+                        } else {
+                            blocks.airs[1]
+                        };
+                        world.blocks.insert([x, y, z], state);
+                    }
+                }
+            }
+
+            let mut random = LegacyRandom::new(seed);
+            let origin = [0, y, 0];
+            let actual = if weeping {
+                WeepingVinesFeature {
+                    states: states.clone(),
+                }
+                .place(&mut world, &mut random, origin, blocks)
+            } else {
+                TwistingVinesFeature {
+                    states: states.clone(),
+                    spread_width: width,
+                    spread_height,
+                    max_height,
+                }
+                .place(&mut world, &mut random, origin, blocks)
+            }
+            .unwrap();
+            let mut writes = flate2::Crc::new();
+            for ([x, y, z], state, flags) in &world.writes {
+                let code = if *state == states.plant {
+                    -1
+                } else if weeping && *state == states.wart_block {
+                    -2
+                } else {
+                    let index = states.head.iter().position(|head| head == state).unwrap();
+                    17 + index as i32
+                };
+                for value in [*x, *y, *z, code, *flags] {
+                    writes.update(&value.to_le_bytes());
+                }
+            }
+            assert_eq!(
+                (actual, world.writes.len(), writes.sum(), random.next_long()),
+                (placed, count, crc, next),
+                "config ({width}, {spread_height}, {max_height}), seed {seed}, y {y}",
+            );
+        }
     }
 
     #[test]
