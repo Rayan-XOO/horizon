@@ -16,6 +16,71 @@ impl Maps for OneMap {
     }
 }
 
+/// A level whose one map (`id == 7`) reports the given locked flag and scale.
+struct MapState(bool, u8);
+impl Maps for MapState {
+    fn state(&self, id: i32) -> Option<(bool, u8)> {
+        (id == 7).then_some((self.0, self.1))
+    }
+    fn derive(&self, id: i32, _scale: bool) -> Option<i32> {
+        (id == 7).then_some(8)
+    }
+}
+
+/// `CartographyTableMenu.slotsChanged`'s other recipes: paper scales an
+/// extendable, unlocked map below its last scale (leaving a scale directive),
+/// a second map copies it two at a time, and a locked map refuses the paper
+/// and the pane while still allowing a plain copy.
+#[test]
+fn a_cartography_table_scales_with_paper_and_copies_with_a_map() {
+    let mut map = stack("filled_map", 1).unwrap();
+    map.data_mut().map_id = Some(7);
+    with_menu(Kind::Cartography, |env, menu| {
+        menu.creative = false;
+        menu.set_slot(env, 0, Some(map.clone()));
+        // Paper on an extendable map below scale 4 gives a scaled copy with
+        // the scale directive set.
+        let maps = MapState(false, 1);
+        let scaled_env = Env {
+            maps: Some(&maps),
+            ..*env
+        };
+        menu.set_slot(&scaled_env, 1, stack("paper", 1));
+        let scaled = menu.slot(2).cloned().expect("a scaled map");
+        assert_eq!(scaled.data().and_then(|d| d.map_post_processing), Some(1));
+        // A second map copies it two at a time, with no directive.
+        menu.set_slot(&scaled_env, 1, stack("map", 1));
+        let copied = menu.slot(2).cloned().expect("a copied pair");
+        assert_eq!(copied.count, 2);
+        assert_eq!(copied.data().and_then(|d| d.map_post_processing), None);
+        // A map already at the last scale is not scaled by paper.
+        let top = MapState(false, 4);
+        let top_env = Env {
+            maps: Some(&top),
+            ..*env
+        };
+        menu.set_slot(&top_env, 1, stack("paper", 1));
+        assert!(menu.slot(2).is_none(), "scale 4 cannot grow");
+    });
+    with_menu(Kind::Cartography, |env, menu| {
+        menu.creative = false;
+        menu.set_slot(env, 0, Some(map));
+        let maps = MapState(true, 1);
+        let locked_env = Env {
+            maps: Some(&maps),
+            ..*env
+        };
+        // A locked map takes neither paper nor a pane.
+        menu.set_slot(&locked_env, 1, stack("paper", 1));
+        assert!(menu.slot(2).is_none(), "locked: no paper scale");
+        menu.set_slot(&locked_env, 1, stack("glass_pane", 1));
+        assert!(menu.slot(2).is_none(), "locked: no pane copy");
+        // A second map still copies a locked one.
+        menu.set_slot(&locked_env, 1, stack("map", 1));
+        assert_eq!(menu.slot(2).map(|s| s.count), Some(2));
+    });
+}
+
 /// `AnvilMenu.createResult`: a damageable item and its repair material
 /// combine into a repaired copy for a price; a take (the server's
 /// `anvil_take`) uses one material and clears the inputs.
