@@ -5487,3 +5487,8 @@ esources loaded in 2.2s; 29671
 - Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
 - 8.2: `IceSpikeFeature.place` меряет диск как `Mth.abs(dx) - 0.25`. Код брал `dx - 0.25`, западная и северная четверти шипа были уже ванили, угловой RNG расходился.
 - Тест `the_spike_disk_measures_abs_offsets_like_vanilla` (seed 1, клетка (-1, 101, 0)): без abs красный, с abs зелёный. `ice_spike` 3/3.
+
+## Прогресс lane-qa — прогон 47 (25.11.2026, pick-shape лестницы и стойки)
+- Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
+- 7.2: модель лестницы и приросшего стебля — плоскость нулевой толщины, у варочной стойки в контур попадали бутылки. Теперь это `getShape`: `boxZ(16, 13, 16)`, `boxZ(4, 0, 10, 0, 10)` и `or(column(2, 2, 14), column(14, 0, 2))`.
+- Тесты: `tests.test_gen_1211_tables` 93/93; ignored decode на ресурсах 1.21.11 1/1. Регенерация меняет outline этих блоков и ранее влитые class-shape; `block-physics.json` не тронут.
