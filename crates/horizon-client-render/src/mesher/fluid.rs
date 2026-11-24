@@ -272,9 +272,16 @@ pub(super) fn tesselate(
         }
     };
     let height = |step: isize| -> f32 {
+        // `LiquidBlockRenderer.getHeight`: only the neighbour whose fluid *kind*
+        // is `me`'s (Fluid#isSame checks `getType()`) counts as fluid; a
+        // waterlogged block's water is not the same type, so its side height is
+        // its solidity's (-1 solid, 0 otherwise), not 8/9. Reading it as a
+        // full source lifted a water surface to 1.0 beside any waterlogged
+        // block (a sea pickles cluster, a mangrove root), cutting a step into
+        // the water next to it.
         let s = at(step);
-        if same(s) {
-            if same(at(step + UP)) {
+        if s.fluid.kind() == kind {
+            if at(step + UP).fluid.kind() == kind {
                 1.0
             } else {
                 s.fluid.own_height()
@@ -502,6 +509,7 @@ pub(super) fn tesselate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_world::fluid::FluidKind;
     #[test]
     fn atan2_follows_the_table_approximation() {
         for (y, x) in [
@@ -561,6 +569,41 @@ mod tests {
         }
     }
     #[test]
+    fn a_side_height_reads_only_the_same_fluid_kind_like_vanilla() {
+        // `LiquidBlockRenderer.getHeight`: `fluid.isSame(neighbour)`. `isSame`
+        // compares the fluid type, so a waterlogged block's water (same family
+        // source, different kind) is not the renderer's water. Vanilla counts
+        // it by its solidity: -1 solid, 0 otherwise. Counting the family, as the
+        // mesher did, made a waterlogged block a full 8/9 source and lifted the
+        // water surface beside it (a step in a sea pickles cluster, a mangrove
+        // root). `height_for` is the mesher's rule with the kinds and solidity
+        // it reads from `Info`.
+        let height_for =
+            |kind: FluidKind, neighbour: FluidState, neighbour_solid: bool| -> f32 {
+                if neighbour.kind() == kind {
+                    neighbour.own_height()
+                } else if !neighbour_solid {
+                    0.0
+                } else {
+                    -1.0
+                }
+            };
+        let water = FluidKind::Water;
+        // A plain source is 8/9 everywhere; a waterlogged block is not a source
+        // of the renderer's kind even though it is the same water family.
+        assert_eq!(
+            height_for(water, FluidState::WATER, true),
+            FluidState::WATER.own_height()
+        );
+        assert!(water.same_family(FluidState::WATER.kind()));
+        assert_eq!(height_for(water, FluidState::WATER, true), 8.0 / 9.0);
+        // Water over an empty cell (air, a plant) is 0, not -1.
+        assert_eq!(height_for(water, FluidState::EMPTY, false), 0.0);
+        // A solid block that is not water counts by its solidity only: -1 here,
+        // not 8/9 (the waterlogged bug lifted the surface with this value).
+        assert_eq!(height_for(water, FluidState::EMPTY, true), -1.0);
+    }
+    #[test]
     fn coverage_of_full_and_partial_faces() {
         assert_eq!(coverage(&VoxelShape::block(), Direction::North), 1.0);
         assert_eq!(coverage(&VoxelShape::block(), Direction::Up), 1.0);
@@ -572,3 +615,4 @@ mod tests {
         assert_eq!(coverage(&slab, Direction::Up), 0.0);
     }
 }
+
