@@ -2099,6 +2099,18 @@ impl Game<'_> {
                 .1
         }
     }
+    /// 1.21.11's `TimeCommand` has no clock arguments, no `set.absolute` and no
+    /// gametime/daytime split: one `commands.time.set` and one
+    /// `commands.time.query`. Later releases (and this build's shared command
+    /// tree) carry the finer keys, so the profile, not `lang::has`, decides.
+    fn time_query_key(profile: horizon_core::profile::GameProfile) -> &'static str {
+        if profile == horizon_core::profile::GameProfile::V1_21_11 {
+            "commands.time.query"
+        } else {
+            "commands.time.query.gametime"
+        }
+    }
+
     fn time_set_feedback(clock: &str, value: i64) -> Text {
         Self::time_set_feedback_for(horizon_core::profile::GameProfile::selected(), clock, value)
     }
@@ -2127,7 +2139,12 @@ impl Game<'_> {
     fn cmd_time(&mut self, id: &str, ctx: &Context) -> R<i32> {
         if id == "time.query.gametime" {
             let t = self.world.game_time;
-            self.feedback_unbroadcast(Text::tr("commands.time.query.gametime", &[&t]));
+            // 1.21.11 `TimeCommand.queryTime` has one message, `commands.time.query`
+            // ("The time is %s"); the gametime/daytime naming is a later release's.
+            self.feedback_unbroadcast(Text::tr(
+                Self::time_query_key(horizon_core::profile::GameProfile::selected()),
+                &[&t],
+            ));
             return Ok((t % i64::from(i32::MAX)) as i32);
         }
         // `time of <clock>` names the clock; otherwise the dimension's default clock.
@@ -2235,10 +2252,16 @@ impl Game<'_> {
                 Ok(1)
             }
             "time.query.time" => {
-                self.feedback_unbroadcast(Text::tr(
-                    "commands.time.query.absolute",
-                    &[&clock, &total],
-                ));
+                if Self::time_query_key(horizon_core::profile::GameProfile::selected())
+                    == "commands.time.query"
+                {
+                    self.feedback_unbroadcast(Text::tr("commands.time.query", &[&total]));
+                } else {
+                    self.feedback_unbroadcast(Text::tr(
+                        "commands.time.query.absolute",
+                        &[&clock, &total],
+                    ));
+                }
                 Ok((total % i64::from(i32::MAX)) as i32)
             }
             "time.query.timeline" | "time.query.repetition" => {
@@ -5201,6 +5224,16 @@ mod time_feedback_tests {
             Game::time_set_feedback_for(GameProfile::V1_21_11, "minecraft:overworld", 6000).plain()
         });
         assert_eq!(native_text, "Set the time to 6000");
+
+        // The 1.21.11 query message is the single `commands.time.query`.
+        assert_eq!(
+            Game::time_query_key(GameProfile::V1_21_11),
+            "commands.time.query"
+        );
+        assert_eq!(
+            Game::time_query_key(GameProfile::Pinned),
+            "commands.time.query.gametime"
+        );
     }
 }
 

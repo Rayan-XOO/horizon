@@ -5400,5 +5400,5 @@ esources loaded in 2.2s; 29671
 ## Прогон main 65 (25.11.2026, 7.x — /time feedback в 1.21.11)
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
 - По исходнику `TimeCommand` 1.21.11: `setTime`/`addTime` берут только значение и всегда шлют `commands.time.set`; формы со именем часов `commands.time.set.absolute` в ваниле 1.21.11 нет (это поздний релиз). `time_set_feedback` выбирал ключ через `lang::has`, поэтому при паке/сборном бандле с этим ключом в 1.21.11 выводился сырой ключ/26.3-текст.
-- `time_set_feedback_for(profile, …)`: для `V1_21_11` всегда `commands.time.set`, иначе прежнее поведение по `lang::has`. Вызов берёт `GameProfile::selected()`.
-- Тест `time_feedback_tests` дополнен случаем 1.21.11 с языком, содержащим `.absolute` (ожидается «Set the time to 6000»); 1/1 зелёный, `cargo check -p horizon-client --lib` чист.
+- Та же причина в `commands.time.query.gametime` и `time.query.time` (`commands.time.query.absolute`): в 1.21.11 en_us есть только `commands.time.query` («The time is %s»). `time_query_key(profile)` отдаёт `commands.time.query` для 1.21.11, иначе прежний ключ; `time.query.time` в 1.21.11 печатает `commands.time.query` со значением.
+- `time_set_feedback_for(profile, …)` и `time_query_key(profile)` решают по профилю, а не по `lang::has`. Тест `time_feedback_tests` покрывает 1.21.11 (язык с `.absolute` → «Set the time to 6000»; query-ключ = `commands.time.query`); 1/1 зелёный, `cargo check`/`clippy -p horizon-client --lib` чисты.
