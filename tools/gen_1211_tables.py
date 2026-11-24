@@ -37,8 +37,9 @@ import struct
 from pathlib import Path
 
 
-def behaviour_state(is_full, solid, physics):
-    row = [63 if is_full else 0, int(solid)]
+def behaviour_state(is_full, solid, physics, *, air):
+    flags = int(solid) | (int(air) << 1)
+    row = [63 if is_full else 0, flags]
     if "signal_source" in physics:
         if physics["signal_source"]:
             row[1] |= 1 << 3
@@ -2515,6 +2516,42 @@ def classify(models, assets, name, definition):
     return False, shapes, len(refs)
 
 
+def block_tag_bundle(data, blocks, kinds, full):
+    # JSON text, plus the heightmap motion and suffocation tags 1.21.11 does
+    # not have yet (26.3's generator adds them).
+    tags = {}
+    for namespace in sorted(data.glob("*/tags/block")):
+        ns = namespace.parent.parent.name
+        for path in sorted(namespace.glob("*.json")):
+            tags[f"{ns}:{path.stem}"] = path.read_text(encoding="utf-8")
+    suffix = lambda name: name.split(":", 1)[1]
+    motion = sorted(
+        name for name in blocks if full[name] or kinds[name] == "minecraft:liquid"
+    )
+    no_leaves = [name for name in motion if "leaves" not in name]
+    tag_text = lambda values: json.dumps({"replace": False, "values": values})
+    # BambooStalkBlock.canSurvive and BambooFeature.place in 1.21.11.
+    for alias, native in (
+        ("minecraft:supports_bamboo", "minecraft:bamboo_plantable_on"),
+        ("minecraft:beneath_bamboo_podzol_replaceable", "minecraft:dirt"),
+    ):
+        if native in tags:
+            tags.setdefault(alias, tag_text([f"#{native}"]))
+    tags["minecraft:blocks_motion"] = tag_text(motion)
+    tags["minecraft:blocks_motion_no_leaves"] = tag_text(no_leaves)
+    tags["minecraft:blocks_motion_in_heightmap"] = tag_text(motion)
+    tags["minecraft:blocks_motion_in_heightmap_no_leaves"] = tag_text(no_leaves)
+    tags["minecraft:blocks_fluid_flow"] = tag_text(
+        ["#minecraft:blocks_motion", "#minecraft:all_signs"]
+    )
+    tags["minecraft:causes_suffocation"] = tag_text(["#minecraft:blocks_motion"])
+    tags["minecraft:suppresses_bounce"] = tag_text(
+        sorted(name for name in blocks if suffix(name) == "honey_block")
+    )
+    tags["minecraft:uncarvable"] = tag_text(["minecraft:bedrock"])
+    return tags
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reports", type=Path, required=True)
@@ -2679,7 +2716,9 @@ def main():
                 "map_color": preserved_colors[state_id],
             }
         )
-        behaviour_states.append(behaviour_state(is_full, not (air or liquid), block_physics.get(name, {})))
+        behaviour_states.append(
+            behaviour_state(is_full, not (air or liquid), block_physics.get(name, {}), air=air)
+        )
 
     gameplay = {"states": facts}
     with (root / "gameplay-facts.json").open("w", encoding="utf-8") as stream:
@@ -2914,32 +2953,7 @@ def main():
         encoding="utf-8",
     )
 
-    # JSON text, plus the heightmap motion and suffocation tags 1.21.11 does
-    # not have yet (26.3's generator adds them).
-    tags = {}
-    tags_dir = root / "data"
-    for namespace in sorted(tags_dir.glob("*/tags/block")):
-        ns = namespace.parent.parent.name
-        for path in sorted(namespace.glob("*.json")):
-            tags[f"{ns}:{path.stem}"] = path.read_text(encoding="utf-8")
-    suffix = lambda name: name.split(":", 1)[1]
-    motion = sorted(
-        name for name in blocks if full[name] or kinds[name] == "minecraft:liquid"
-    )
-    no_leaves = [name for name in motion if "leaves" not in name]
-    tag_text = lambda values: json.dumps({"replace": False, "values": values})
-    tags["minecraft:blocks_motion"] = tag_text(motion)
-    tags["minecraft:blocks_motion_no_leaves"] = tag_text(no_leaves)
-    tags["minecraft:blocks_motion_in_heightmap"] = tag_text(motion)
-    tags["minecraft:blocks_motion_in_heightmap_no_leaves"] = tag_text(no_leaves)
-    tags["minecraft:blocks_fluid_flow"] = tag_text(
-        ["#minecraft:blocks_motion", "#minecraft:all_signs"]
-    )
-    tags["minecraft:causes_suffocation"] = tag_text(["#minecraft:blocks_motion"])
-    tags["minecraft:suppresses_bounce"] = tag_text(
-        sorted(name for name in blocks if suffix(name) == "honey_block")
-    )
-    tags["minecraft:uncarvable"] = tag_text(["minecraft:bedrock"])
+    tags = block_tag_bundle(root / "data", blocks, kinds, full)
     with (root / "block-tags.json").open("w", encoding="utf-8") as stream:
         json.dump(tags, stream, separators=(",", ":"))
 

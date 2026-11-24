@@ -5543,3 +5543,10 @@ esources loaded in 2.2s; 29671
 - 7.3: в 1.21.11 `oak_sign`/`oak_hanging_sign` (`bed.json`) — заглушка `{particle}`: видимая доска знака приходит от block-entity-рендерера (`entity/signs/<wood>`), а кровать — от `BedRenderer` (`entity/bed/<цвет>.png`), как задумано. Но модельный аудит 1.21.11 показывал 187 «block without texture» — все знаки (66 блоков) и кровати (15) ничем не рисовались: `render_one` для `Kind::Sign` сразу выходил (рисовал только текст), а `Kind::Bed` звал `draw_part`, которому нужны полигоны в пикселях, а `bed_part` давал их в долях блока.
 - `render_sign_board` (`block_entity_render.rs`) теперь рисует доску-планшет (24×12×2 texels) и столб (2×9×2) из `entity/signs/<wood>`, столб на тон темнее (`WoodType`); работает при `sign_board_in_mesh == false` (1.21.11), а у 26.3 доска уже в меше и остаётся только текст. `bed_part`/`bed_cube` приведены к пикселям, чтобы кровать рисовалась из `entity-models.json`-части.
 - Тесты: `a_standing_sign_board_is_drawn_from_its_wood_texture`; `cargo test -p horizon-client-render --lib` 2300/0; `-p horizon-client --lib` 1437/0; ignored decode на ресурсах 1.21.11 1/1; `model_audit` 1.21.11 — 0 no-model/0 missing-sprite.
+
+## Прогресс lane-codex
+
+- 8.2 (25.11): исправлены `bamboo_no_podzol` и `bamboo_some_podzol`. Подготовка 1.21.11 связывает опору бамбука и замену грунта с ванильными тегами `bamboo_plantable_on` и `dirt`.
+- Восстановлен флаг AIR у air, cave_air и void_air: без него высота поверхности для живого размещения указывала на воздух выше грунта.
+- Четыре сценария совпали с сервером Java 1.21.11 по исходу, числу блоков и следующему значению RNG. Python-тесты таблиц 98/98.
+- В окне на 25569 бамбук вырос на траве и гравии, камень не принял стебель; появилось 49 блоков подзола. Сохранение DataVersion 4671, кадр `.local/native-window-1.21.11-4ktcu5dd/bamboo-grown.png`.
