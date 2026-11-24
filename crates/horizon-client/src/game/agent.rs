@@ -56,6 +56,7 @@ pub(super) const HELP: &[&str] = &[
     "break X Y Z [--timeout S]      mine a block until it breaks; reports drops and pickups",
     "place X Y Z [--item ITEM] [--sneak]  place the held (or given) item at a position",
     "interact X Y Z [FACE] [--sneak]  right-click a block (open a door, chest, crafting table...)",
+    "use-entity [ID]                right-click an entity (trade with a villager, open a horse's saddlebags)",
     "use-item [--hold S]            right-click with the held item (eat, drink, throw, draw a bow)",
     "select SLOT|ITEM               select a hotbar slot (1-9) or the hotbar slot holding ITEM",
     "drop [all]                     drop one of the held item (all: the stack)",
@@ -256,6 +257,12 @@ enum TaskKind {
         id: Option<u32>,
         health: Option<f32>,
         report_tick: u64,
+    },
+    UseEntity {
+        id: Option<u32>,
+        screen_before: &'static str,
+        report_tick: u64,
+        entity_targeted: bool,
     },
 }
 impl TaskKind {
@@ -1138,6 +1145,7 @@ impl Game<'_> {
                 | "break"
                 | "place"
                 | "interact"
+                | "use-entity"
                 | "use-item"
                 | "attack"
                 | "wait"
@@ -1424,6 +1432,39 @@ impl Game<'_> {
                         id: target.map(|t| t.0),
                         health: target.map(|t| t.1),
                         report_tick,
+                    },
+                    reply,
+                    5.0,
+                )
+            }
+            "use-entity" => {
+                self.playing()?;
+                let id = a.pos.first().map(|i| i.parse::<u32>()).transpose()?;
+                if let Some(id) = id {
+                    let m = self
+                        .mobs
+                        .iter()
+                        .find(|m| m.id == id)
+                        .ok_or_else(|| format!("no entity {id}"))?;
+                    let c = m.center();
+                    self.face_point(c)?;
+                }
+                let target = self.mob_hit().map(|(i, _, _)| self.mobs[i].id);
+                if id.is_some() && target != id {
+                    return Err("that entity is out of reach or hidden; get closer".into());
+                }
+                let entity_targeted = self.entity_targeted();
+                let screen_before = self.screen_label();
+                let report_tick = self.ticks + 4;
+                self.agent_mouse(MouseButton::Right, true)?;
+                self.agent_mouse(MouseButton::Right, false)?;
+                self.start_task(
+                    "use-entity",
+                    TaskKind::UseEntity {
+                        id: target,
+                        screen_before,
+                        report_tick,
+                        entity_targeted,
                     },
                     reply,
                     5.0,
@@ -2193,6 +2234,28 @@ impl Game<'_> {
                     "hit": id.is_some(),
                 }))
             }
+            TaskKind::UseEntity {
+                id,
+                screen_before,
+                report_tick,
+                entity_targeted,
+            } => {
+                if self.ticks < *report_tick && !timed_out {
+                    return None;
+                }
+                let opened = self.screen_label() != *screen_before;
+                if !opened && self.remote.is_some() && self.ticks < *report_tick + 20 && !timed_out
+                {
+                    return None;
+                }
+                Some(json!({
+                    "ok": true,
+                    "target": id,
+                    "screen": self.screen_label(),
+                    "opened": opened,
+                    "entity_targeted": entity_targeted,
+                }))
+            }
         }
     }
 
@@ -2409,6 +2472,17 @@ mod tests {
             from_y: 64.0,
         };
         assert!(jump.releases_input());
+    }
+
+    #[test]
+    fn a_use_entity_task_releases_its_click() {
+        let use_entity = TaskKind::UseEntity {
+            id: Some(42),
+            screen_before: "playing",
+            report_tick: 8,
+            entity_targeted: true,
+        };
+        assert!(use_entity.releases_input());
     }
 
     #[test]
