@@ -5447,3 +5447,8 @@ esources loaded in 2.2s; 29671
 - 7.2/7.3: вывески (`standing_sign`, `wall_sign`) и цепи (`chain`/`iron_chain`, `*_copper_chain`) рисуются block-entity-рендером, поэтому их модельный outline-бокс пуст и `classify` давал unit cube — курсор обводил весь блок, крошка ломания заполняла куб. В ванили `SignBlock.getShape = Block.column(8,0,16)`, `WallSignBlock.SHAPES = rotateHorizontal(boxZ(16,4.5,12.5,14,16))`, `ChainBlock.SHAPES = rotateAllAxis(Block.cube(3,3,16))`.
 - `outline_for_state` отдаёт эти классовые box'ы (вывеска поворачивается по `facing`, цепь — по `axis`); main зовёт его и когда модельных боксов нет. Перегенерация 1.21.11 меняет поле `outline` ровно у 823 состояний 43 блоков (все стоячие/настенные вывески, все цепи), других полей — 0; `block-physics.json` идентичен.
 - Проверка: `tests.test_gen_1211_tables` 78/78 (unit-тесты box'ов из Java-формул); ignored content-тест на настоящих ресурсах 1.21.11 (новые outline вывески и цепи) 1/1; `horizon-items --lib` 129/129. Навесные вывески (`ceiling_hanging_sign`/`wall_hanging_sign`) остались прежними — их box'ы сложнее, отдельный пункт.
+
+## Прогресс lane-qa — прогон 43 (25.11.2026, pick-shape навесных вывесок)
+- Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
+- 7.2: пустая модель навесной вывески оставляла unit cube. `CeilingHangingSignBlock.getShape` — `column(14, 2, 0, 10)` на сегментах 0/4/8/12 и `column(10, 0, 16)` иначе; `WallHangingSignBlock.getShape` — планка `column(16, 4, 14, 16)` плюс те же цепи, по оси facing.
+- Тесты: `tests.test_gen_1211_tables` 81/81; ignored decode на ресурсах 1.21.11 1/1; `horizon-items --lib` 129/129. Регенерация меняет только `outline`. Регрессия 26.3: `discover -s tests` — 1051, OK (skipped=8).

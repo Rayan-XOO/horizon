@@ -336,4 +336,18 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
         &*state("minecraft:iron_chain").outline,
         [[6.5 / 16.0, 0.0, 6.5 / 16.0, 9.5 / 16.0, 1.0, 9.5 / 16.0]]
     );
+    // Default ceiling hanging sign is `rotation=0`: the Z chains, not the cube
+    // an empty block-entity model used to leave. A wall sign facing north is
+    // the plank plus those chains.
+    assert_eq!(
+        &*state("minecraft:oak_hanging_sign").outline,
+        [[1.0 / 16.0, 0.0, 7.0 / 16.0, 15.0 / 16.0, 10.0 / 16.0, 9.0 / 16.0]]
+    );
+    assert_eq!(
+        &*state("minecraft:oak_wall_hanging_sign").outline,
+        [
+            [0.0, 14.0 / 16.0, 6.0 / 16.0, 1.0, 1.0, 10.0 / 16.0],
+            [1.0 / 16.0, 0.0, 7.0 / 16.0, 15.0 / 16.0, 10.0 / 16.0, 9.0 / 16.0],
+        ]
+    );
 }
