@@ -620,6 +620,39 @@ class UnitShapeOutlineTests(unittest.TestCase):
                 name,
             )
 
+    def test_a_ladder_sits_on_the_wall_it_faces(self):
+        # `LadderBlock.SHAPES = rotateHorizontal(Block.boxZ(16, 13, 16))`
+        # = box(0, 0, 13, 16, 16, 16). North keeps the written box; one
+        # clockwise turn puts the 3-pixel slab on the east face.
+        self.assertEqual(
+            tables.class_pick_shape("minecraft:ladder", {"facing": "north"}),
+            [[0.0, 0.0, 13 / 16, 1.0, 1.0, 1.0]],
+        )
+        self.assertEqual(
+            tables.class_pick_shape("minecraft:ladder", {"facing": "east"}),
+            [[0.0, 0.0, 0.0, 3 / 16, 1.0, 1.0]],
+        )
+
+    def test_an_attached_stem_points_at_its_fruit(self):
+        # `AttachedStemBlock.SHAPES = rotateHorizontal(boxZ(4, 0, 10, 0, 10))`
+        # = box(6, 0, 0, 10, 10, 10) when facing north.
+        for name in ("minecraft:attached_melon_stem", "minecraft:attached_pumpkin_stem"):
+            self.assertEqual(
+                tables.class_pick_shape(name, {"facing": "north"}),
+                [[6 / 16, 0.0, 0.0, 10 / 16, 10 / 16, 10 / 16]],
+                name,
+            )
+
+    def test_a_brewing_stand_is_the_rod_and_base_not_its_bottles(self):
+        # `BrewingStandBlock.SHAPE = or(column(2, 2, 14), column(14, 0, 2))`.
+        self.assertEqual(
+            tables.class_pick_shape("minecraft:brewing_stand", {"has_bottle_0": "true"}),
+            [
+                [7 / 16, 2 / 16, 7 / 16, 9 / 16, 14 / 16, 9 / 16],
+                [1 / 16, 0.0, 1 / 16, 15 / 16, 2 / 16, 15 / 16],
+            ],
+        )
+
     def test_a_decorated_pot_is_the_14_wide_full_height_box(self):
         # `DecoratedPotBlock.SHAPE = Block.column(14, 0, 16)`.
         self.assertEqual(

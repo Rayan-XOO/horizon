@@ -399,4 +399,23 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
         &*state("minecraft:pointed_dripstone").outline,
         [[5.0 / 16.0, 0.0, 5.0 / 16.0, 11.0 / 16.0, 11.0 / 16.0, 11.0 / 16.0]]
     );
+    // `LadderBlock.SHAPES = rotateHorizontal(boxZ(16, 13, 16))`. The model is a
+    // zero-thick plane, so the pick used to miss the 3-pixel slab.
+    assert_eq!(
+        &*state("minecraft:ladder").outline,
+        [[0.0, 0.0, 13.0 / 16.0, 1.0, 1.0, 1.0]]
+    );
+    // `AttachedStemBlock.SHAPES = rotateHorizontal(boxZ(4, 0, 10, 0, 10))`.
+    assert_eq!(
+        &*state("minecraft:attached_melon_stem").outline,
+        [[6.0 / 16.0, 0.0, 0.0, 10.0 / 16.0, 10.0 / 16.0, 10.0 / 16.0]]
+    );
+    // `BrewingStandBlock.SHAPE = or(column(2, 2, 14), column(14, 0, 2))`.
+    assert_eq!(
+        &*state("minecraft:brewing_stand").outline,
+        [
+            [7.0 / 16.0, 2.0 / 16.0, 7.0 / 16.0, 9.0 / 16.0, 14.0 / 16.0, 9.0 / 16.0],
+            [1.0 / 16.0, 0.0, 1.0 / 16.0, 15.0 / 16.0, 2.0 / 16.0, 15.0 / 16.0],
+        ]
+    );
 }
