@@ -384,10 +384,7 @@ impl Game<'_> {
             // cracking particles.
             let d = &self.clicks.destroying;
             if d.active && d.ticks > ticks {
-                let (pos, first) = (
-                    d.pos,
-                    super::block_breaking::hit_sound_tick(d.ticks as u32 - 1),
-                );
+                let (pos, first) = (d.pos, super::block_breaking::hit_sound_tick(d.ticks as u32));
                 let state = self.world.block(pos[0], pos[1], pos[2]);
                 if first {
                     let sounds = self.res.facts().get(state).sounds.clone();
