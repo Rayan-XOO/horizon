@@ -720,4 +720,85 @@ mod tests {
         assert!(!shows_saddle(Species::Llama));
         assert!(shows_saddle(Species::Donkey) && !shows_body(Species::Donkey));
     }
+
+    /// `AbstractHorse`, `AbstractNautilus`: only the equines, the llamas and the
+    /// nautilus have a mount inventory. A pig or a camel rides without one.
+    #[test]
+    fn only_equines_llamas_and_the_nautilus_open_a_mount_menu() {
+        for species in [
+            Species::Horse,
+            Species::ZombieHorse,
+            Species::SkeletonHorse,
+            Species::Donkey,
+            Species::Mule,
+            Species::Llama,
+            Species::TraderLlama,
+            Species::Nautilus,
+            Species::Camel,
+            Species::CamelHusk,
+        ] {
+            assert!(has_mount_menu(species), "{species:?} has a mount menu");
+        }
+        for species in [Species::Pig, Species::Strider, Species::Cow] {
+            assert!(!has_mount_menu(species), "{species:?} has no mount menu");
+        }
+        // The nautilus has both the saddle and the body slot (`AbstractNautilus`).
+        assert!(shows_body(Species::Nautilus) && shows_saddle(Species::Nautilus));
+    }
+
+    /// A mob of the prepared resources' type `kind` (None without them).
+    fn mob(kind: &str) -> Option<Mob> {
+        let root = std::env::var_os("HORIZON_RESOURCES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../.local/horizon-client")
+                    .join(horizon_core::VANILLA_VERSION)
+            });
+        let types = horizon_client::mobs::MobTypes::load(&root).ok()?;
+        let t = std::sync::Arc::new(types.types.get(kind)?.clone());
+        Some(Mob::new(
+            7,
+            t,
+            horizon_core::geometry::Vec3::new(1.5, 64.0, -2.5),
+            0.0,
+        ))
+    }
+
+    /// `getInventoryColumns`: a donkey or a mule shows five columns once it has a
+    /// chest, a llama its strength, and a horse or an unchested donkey none.
+    #[test]
+    fn the_chest_columns_follow_the_species_and_the_chest() {
+        let Some(mut donkey) = mob("donkey") else {
+            return;
+        };
+        assert_eq!(mount_columns(&donkey), 0, "a donkey without a chest");
+        donkey.extra.chested = true;
+        assert_eq!(mount_columns(&donkey), 5, "a chested donkey: five columns");
+
+        let Some(mut mule) = mob("mule") else {
+            return;
+        };
+        mule.extra.chested = true;
+        assert_eq!(mount_columns(&mule), 5, "a chested mule: five columns");
+
+        let Some(mut llama) = mob("llama") else {
+            return;
+        };
+        assert_eq!(mount_columns(&llama), 0, "a llama without a chest");
+        llama.extra.chested = true;
+        llama.extra.variant2 = 3;
+        assert_eq!(
+            mount_columns(&llama),
+            3,
+            "a chested llama shows its strength"
+        );
+        llama.extra.variant2 = 5;
+        assert_eq!(mount_columns(&llama), 5);
+
+        let Some(horse) = mob("horse") else {
+            return;
+        };
+        assert_eq!(mount_columns(&horse), 0, "a horse has no chest columns");
+    }
 }

@@ -141,6 +141,52 @@ fn a_merchant_trade_spends_the_payment_once() {
     });
 }
 
+/// The same trade taken with a shift-click (`QuickMove`) on the result, which
+/// is what the merchant screen sends: it moves the result into the inventory,
+/// pays the cost and raises the offer's uses. Once uses reach max_uses the
+/// offer is out of stock and its result empties, as `MerchantOffer.outOfStock`
+/// makes it in vanilla.
+#[test]
+fn a_shift_clicked_merchant_trade_moves_the_result_and_marks_the_offer_used() {
+    with_menu(Kind::Merchant, |env, menu| {
+        menu.creative = false;
+        let offer = crate::merchant::MerchantOffer {
+            base_cost_a: crate::merchant::ItemCost {
+                stack: ItemStack::new("minecraft:emerald", 2),
+            },
+            cost_b: None,
+            result: ItemStack::new("minecraft:glass", 3),
+            uses: 0,
+            max_uses: 1,
+            reward_exp: false,
+            special_price_diff: 0,
+            demand: 0,
+            price_multiplier: 0.0,
+            xp: 1,
+        };
+        menu.merchant = Some(Box::new(crate::merchant::Session::new(vec![offer], true)));
+        menu.set_slot(env, 0, stack("emerald", 5));
+        assert_eq!(
+            menu.slot(2).map(|s| (&*s.item, s.count)),
+            Some(("minecraft:glass", 3))
+        );
+        menu.click(env, 2, 0, Input::QuickMove).unwrap();
+        // Three glass in the inventory, two emeralds paid, one use recorded.
+        assert_eq!(menu.slot(0).map(|s| s.count), Some(3));
+        let glass: u32 = (0..menu.slot_count())
+            .filter_map(|i| menu.slot(i))
+            .filter(|s| s.item.as_ref() == "minecraft:glass")
+            .map(|s| s.count)
+            .sum();
+        assert_eq!(glass, 3, "the result went into the inventory");
+        let session = menu.merchant.as_ref().unwrap();
+        assert_eq!(session.offers[0].uses, 1);
+        assert!(session.offers[0].out_of_stock(), "uses reached max_uses");
+        // The next take finds no result for an out-of-stock offer.
+        assert_eq!(menu.slot(2).map(|s| s.count), None);
+    });
+}
+
 /// `HorseInventoryMenu` on a llama: the body slot takes a carpet, not horse
 /// armour, a saddle does not fit, and the chest is three rows of the llama's
 /// strength (`Llama.getInventoryColumns`).
