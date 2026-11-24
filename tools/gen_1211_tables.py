@@ -1660,6 +1660,102 @@ CROSS_PICK_SHAPES.update(_named(
     "pitcher_plant", "firefly_bush",
 ))
 CROSS_PICK_SHAPES["minecraft:pale_hanging_moss"] = "moss"
+CROSS_PICK_SHAPES.update(_named((12, 0, 16), "sugar_cane"))  # SugarCaneBlock
+CROSS_PICK_SHAPES.update(_named((16, 0, 9), "kelp"))  # KelpBlock
+CROSS_PICK_SHAPES["minecraft:kelp_plant"] = "full"  # KelpPlantBlock: Shapes.block()
+CROSS_PICK_SHAPES.update(_named((12, 0, 15), "coral_plant", "base_coral_plant"))
+CROSS_PICK_SHAPES.update(_named((12, 0, 4), "coral_fan", "base_coral_fan"))
+CROSS_PICK_SHAPES.update(_named((8, 0, 12), "bamboo_sapling"))  # BambooSaplingBlock
+CROSS_PICK_SHAPES.update(_named((8, 9, 16), "weeping_vines"))
+CROSS_PICK_SHAPES.update(_named((14, 0, 16), "weeping_vines_plant"))
+CROSS_PICK_SHAPES.update(_named((8, 0, 15), "twisting_vines"))
+CROSS_PICK_SHAPES.update(_named((8, 0, 16), "twisting_vines_plant"))
+CROSS_PICK_SHAPES.update(_named((14, 0, 16), "cave_vines", "cave_vines_plant"))
+
+
+def _rotate_all(box, facing):
+    """`Shapes.rotateAll` of a north-facing box onto `facing`.
+
+    Horizontal turns are `rotateHorizontal`. Up is `BLOCK_ROT_X_270` (new Y is
+    the flipped old Z, new Z the old Y). Down is `BLOCK_ROT_X_90`.
+    """
+    facing = facing or "north"
+    if facing in _HORIZONTAL_ORDER:
+        return _rotate_horizontal(box, facing)
+    x0, y0, z0, x1, y1, z1 = box
+    if facing == "up":
+        return [x0, 1.0 - z1, y0, x1, 1.0 - z0, y1]
+    if facing == "down":
+        return [x0, z0, 1.0 - y1, x1, z1, 1.0 - y0]
+    return list(box)
+
+
+def _box_z(x_width, y0, y1, z0, z1):
+    """`Block.boxZ(xWidth, y0, y1, z0, z1)` in block space."""
+    half = x_width / 32.0
+    return [0.5 - half, y0 / 16.0, z0 / 16.0, 0.5 + half, y1 / 16.0, z1 / 16.0]
+
+
+# `AmethystClusterBlock` is constructed with (height, width). The report's
+# definition carries the same pair; these are the four registrations in Blocks.
+_AMETHYST_SIZE = {
+    "minecraft:amethyst_cluster": (10.0, 7.0),
+    "minecraft:large_amethyst_bud": (10.0, 5.0),
+    "minecraft:medium_amethyst_bud": (10.0, 4.0),
+    "minecraft:small_amethyst_bud": (8.0, 3.0),
+}
+_MANGROVE_MIN_Y = (13, 10, 7, 3, 0)
+
+
+def _class_pick_boxes(name, properties):
+    """`getShape` for a rotated model whose elements `outline_boxes` skips."""
+    properties = properties or {}
+    if name in (
+        "minecraft:wall_torch",
+        "minecraft:redstone_wall_torch",
+        "minecraft:soul_wall_torch",
+        "minecraft:copper_wall_torch",
+    ):
+        # `WallTorchBlock`: rotateHorizontal(boxZ(5, 3, 13, 11, 16)).
+        north = _box_z(5.0, 3.0, 13.0, 11.0, 16.0)
+        return [_rotate_horizontal(north, properties.get("facing", "north"))]
+    if name in ("minecraft:coral_wall_fan", "minecraft:base_coral_wall_fan"):
+        # `BaseCoralWallFanBlock`: rotateHorizontal(boxZ(16, 8, 5, 16)).
+        north = _box_z(16.0, 4.0, 12.0, 5.0, 16.0)
+        return [_rotate_horizontal(north, properties.get("facing", "north"))]
+    if name == "minecraft:big_dripleaf_stem":
+        # column(6, 0, 16).move(0, 0, 0.25), then rotateHorizontal.
+        north = [5.0 / 16, 0.0, 9.0 / 16, 11.0 / 16, 1.0, 15.0 / 16]
+        return [_rotate_horizontal(north, properties.get("facing", "north"))]
+    if name in _AMETHYST_SIZE:
+        width, height = _AMETHYST_SIZE[name]
+        half = width / 2.0
+        # rotateAll(boxZ(width, 16 - height, 16)); default facing is up.
+        north = _box_z(width, 8.0 - half, 8.0 + half, 16.0 - height, 16.0)
+        return [_rotate_all(north, properties.get("facing", "up"))]
+    if name == "minecraft:pointed_dripstone":
+        thickness = properties.get("thickness", "tip")
+        if thickness == "tip_merge":
+            return column_box(6, 0, 16)
+        if thickness == "tip":
+            if properties.get("vertical_direction") == "down":
+                return column_box(6, 5, 16)
+            return column_box(6, 0, 11)
+        return {
+            "frustum": column_box(8, 0, 16),
+            "middle": column_box(10, 0, 16),
+            "base": column_box(12, 0, 16),
+        }.get(thickness)
+    if name == "minecraft:stem":
+        age = int(properties.get("age", "0"))
+        return column_box(2, 0, 2 + age * 2)
+    if name == "minecraft:mangrove_propagule":
+        age = int(properties.get("age", "0")) if properties.get("hanging") == "true" else 4
+        return column_box(2, _MANGROVE_MIN_Y[age], 16)
+    if name == "minecraft:conduit":
+        # `Block.cube(6)` = box(5, 5, 5, 11, 11, 11).
+        return [[5.0 / 16, 5.0 / 16, 5.0 / 16, 11.0 / 16, 11.0 / 16, 11.0 / 16]]
+    return None
 
 
 def cross_pick_boxes(name, properties):
@@ -1694,7 +1790,7 @@ def cross_pick_boxes(name, properties):
         return wall_hanging_sign_boxes(properties.get("facing", "north"))
     if spec:
         return column_box(*spec)
-    return None
+    return _class_pick_boxes(name, properties)
 
 
 def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
@@ -1707,7 +1803,9 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     if kind in UNIT_SHAPE_TYPES:
         return unit_shape_get_shape(kind, properties, name)
     if not block_boxes:
-        picked = cross_pick_boxes(name or kind, properties)
+        picked = cross_pick_boxes(name, properties) if name else None
+        if not picked:
+            picked = cross_pick_boxes(kind, properties)
         if picked:
             return picked
     if is_full:
