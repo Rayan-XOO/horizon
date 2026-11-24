@@ -629,6 +629,18 @@ NON_FULL_TYPES = {
     "minecraft:repeater",
     "minecraft:end_rod",
     "minecraft:lightning_rod",
+    "minecraft:sweet_berry_bush",
+    "minecraft:torchflower_crop",
+    "minecraft:bubble_column",
+    "minecraft:moving_piston",
+}
+
+# `getShape` is `Shapes.empty()` whatever the model: the block can never be
+# targeted and `addDestroyBlockEffect` spawns nothing. `BubbleColumnBlock`
+# draws nothing of its own; a moving piston is drawn by its block entity.
+EMPTY_SHAPE_TYPES = {
+    "minecraft:bubble_column",
+    "minecraft:moving_piston",
 }
 
 # non-full definition types that vanilla gives a random `OffsetType` (plants
@@ -1826,6 +1838,87 @@ def _rotate_horizontal(box, direction):
     return box
 
 
+def chest_get_shape(properties):
+    """`ChestBlock.getShape` for a chest-kind state (also `TrappedChestBlock`,
+    `EnderChestBlock`, `CopperChestBlock`/`WeatheringCopperChestBlock`, which
+    all inherit it). A single chest is `SHAPE = Block.column(14, 0, 14)`; the
+    two halves of a double one are `HALF_SHAPES = rotateHorizontal(boxZ(14, 0,
+    14, 0, 15))` keyed by `getConnectedDirection`: LEFT is the facing clockwise,
+    RIGHT its counter-clockwise neighbour."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    if properties.get("type", "single") == "single":
+        return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 14.0 / 16, 15.0 / 16]]
+    index = _HORIZONTAL_ORDER.index(facing)
+    if properties.get("type") == "left":
+        connected = _HORIZONTAL_ORDER[(index + 1) % 4]
+    else:
+        connected = _HORIZONTAL_ORDER[(index - 1) % 4]
+    half = [1.0 / 16, 0.0, 0.0, 15.0 / 16, 14.0 / 16, 15.0 / 16]
+    return [_rotate_horizontal(half, connected)]
+
+
+def skull_get_shape(name, properties):
+    """`SkullBlock.getShape` (inherited by `PlayerHeadBlock`,
+    `WitherSkullBlock`) and `WallSkullBlock.getShape` (inherited by
+    `PlayerWallHeadBlock`, `PiglinWallSkullBlock`, `WitherWallSkullBlock`).
+    Standing heads are `column(8, 0, 8)` — `SHAPE_PIGLIN = column(10, 0, 8)`
+    for the piglin head alone; wall heads are `rotateHorizontal(boxZ(8, 8, 16))`.
+    `powered`/`rotation` do not change the box."""
+    name = name or ""
+    wall = name.endswith("_wall_head") or name.endswith("_wall_skull")
+    if wall:
+        base = [4.0 / 16, 4.0 / 16, 8.0 / 16, 12.0 / 16, 12.0 / 16, 1.0]
+        return [_rotate_horizontal(base, (properties or {}).get("facing", "north"))]
+    piglin = name == "minecraft:piglin_head"
+    width = 10.0 / 16 if piglin else 8.0 / 16
+    low = 8.0 / 16 - width / 2
+    return [[low, 0.0, low, low + width, 8.0 / 16, low + width]]
+
+
+def class_pick_shape(name, properties):
+    """`getShape` of a block whose drawn model does not give the pick box, for
+    the block families that build it in code. `None` when the model decides.
+    A `[]` answer means `Shapes.empty()`: the block cannot be targeted."""
+    properties = properties or {}
+    if name in EMPTY_SHAPE_TYPES:
+        return []
+    if name in ("minecraft:end_portal",):
+        # `EndPortalBlock.SHAPE = Block.column(16, 6, 12)`.
+        return column_box(16, 6, 12)
+    if name == "minecraft:sweet_berry_bush":
+        # `SweetBerryBushBlock.getShape`: age 0 sapling, 3 the unit block,
+        # anything else the growing bush.
+        age = int(properties.get("age", "0"))
+        if age == 0:
+            return column_box(10, 0, 8)
+        if age == 3:
+            return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        return column_box(14, 0, 16)
+    if name == "minecraft:torchflower_crop":
+        # `TorchflowerCropBlock.SHAPES = boxes(1, column(6, 0, 6 + age * 4))`.
+        age = int(properties.get("age", "0"))
+        return column_box(6, 0, 6 + age * 4)
+    if name in (
+        "minecraft:wall_torch",
+        "minecraft:soul_wall_torch",
+        "minecraft:copper_wall_torch",
+        "minecraft:redstone_wall_torch",
+    ):
+        # `WallTorchBlock.SHAPES = rotateHorizontal(Block.boxZ(5, 3, 13, 11,
+        # 16))`; `RedstoneWallTorchBlock` reuses it. The drawn model is rotated
+        # so its elements give no axis-aligned box, and the torch could not be
+        # picked or crack while mining.
+        base = [5.0 / 16, 3.0 / 16, 11.0 / 16, 11.0 / 16, 13.0 / 16, 1.0]
+        return [_rotate_horizontal(base, properties.get("facing", "north"))]
+    if name.startswith(("minecraft:player_head", "minecraft:player_wall_head",
+                        "minecraft:piglin_head", "minecraft:piglin_wall_head",
+                        "minecraft:wither_skeleton_skull",
+                        "minecraft:wither_skeleton_wall_skull")):
+        return skull_get_shape(name, properties)
+    return None
+
+
 def unit_shape_get_shape(kind, properties, name=None):
     """`getShape` of a `UNIT_SHAPE_TYPES` state in block space, box for box.
 
@@ -1837,20 +1930,15 @@ def unit_shape_get_shape(kind, properties, name=None):
     of the chest or banner drawn there."""
     properties = properties or {}
     facing = properties.get("facing", "north")
-    if kind in ("minecraft:chest", "minecraft:trapped_chest", "minecraft:ender_chest"):
-        # `ChestBlock.SHAPE = Block.column(14, 0, 14)` for a single chest;
-        # `HALF_SHAPES = rotateHorizontal(boxZ(14, 0, 14, 0, 15))` for the two
-        # halves of a double one, keyed by `getConnectedDirection`: LEFT is
-        # `facing.getClockWise()`, RIGHT `getCounterClockWise()`.
-        if properties.get("type", "single") == "single":
-            return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 14.0 / 16, 15.0 / 16]]
-        index = _HORIZONTAL_ORDER.index(facing)
-        if properties.get("type") == "left":
-            connected = _HORIZONTAL_ORDER[(index + 1) % 4]
-        else:
-            connected = _HORIZONTAL_ORDER[(index - 1) % 4]
-        half = [1.0 / 16, 0.0, 0.0, 15.0 / 16, 14.0 / 16, 15.0 / 16]
-        return [_rotate_horizontal(half, connected)]
+    if kind in (
+        "minecraft:chest",
+        "minecraft:trapped_chest",
+        "minecraft:ender_chest",
+        "minecraft:weathering_copper_chest",
+    ):
+        # `ChestBlock.getShape` for every chest family, copper chests included
+        # (`CopperChestBlock` inherits it without an override).
+        return chest_get_shape(properties)
     if kind == "minecraft:bed":
         # `BedBlock.SHAPES = rotateHorizontal(or(column(16, 3, 9),
         # box(0,0,0,3,3,3), rotate(box(0,0,0,3,3,3), Y_90)))`: the mattress slab
@@ -1880,22 +1968,23 @@ def unit_shape_get_shape(kind, properties, name=None):
         # = box(0, 0, 14/16, 1, 12.5/16, 1), turned to the facing.
         base = [0.0, 0.0, 14.0 / 16, 1.0, 12.5 / 16, 1.0]
         return [_rotate_horizontal(base, facing)]
-    if kind == "minecraft:skull":
-        # `SkullBlock.SHAPE = Block.column(8, 0, 8)`, `SHAPE_PIGLIN =
-        # Block.column(10, 0, 8)` for the piglin head only: an 8- or 10-wide
-        # cube on the floor, the same for any rotation.
-        piglin = name == "minecraft:piglin_head"
-        width = 10.0 / 16 if piglin else 8.0 / 16
-        low = 8.0 / 16 - width / 2
-        return [[low, 0.0, low, low + width, 8.0 / 16, low + width]]
-    if kind == "minecraft:wall_skull":
-        # `WallSkullBlock.SHAPES = rotateHorizontal(boxZ(8, 8, 16))` =
-        # box(4/16, 4/16, 8/16, 12/16, 12/16, 1), turned to the facing.
-        base = [4.0 / 16, 4.0 / 16, 8.0 / 16, 12.0 / 16, 12.0 / 16, 1.0]
-        return [_rotate_horizontal(base, facing)]
+    if kind in (
+        "minecraft:skull",
+        "minecraft:wall_skull",
+        "minecraft:player_head",
+        "minecraft:player_wall_head",
+        "minecraft:piglinwallskull",
+        "minecraft:wither_skull",
+        "minecraft:wither_wall_skull",
+    ):
+        # `SkullBlock`/`WallSkullBlock.getShape`, shared by every head family.
+        return skull_get_shape(name, properties)
     if kind == "minecraft:decorated_pot":
         # `DecoratedPotBlock.SHAPE = Block.column(14, 0, 16)`.
         return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 1.0, 15.0 / 16]]
+    if kind == "minecraft:end_portal":
+        # `EndPortalBlock.SHAPE = Block.column(16, 6, 12)`.
+        return column_box(16, 6, 12)
     return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
 
 
@@ -2036,6 +2125,13 @@ UNIT_SHAPE_TYPES = {
     "minecraft:skull",
     "minecraft:wall_skull",
     "minecraft:decorated_pot",
+    "minecraft:weathering_copper_chest",
+    "minecraft:player_head",
+    "minecraft:player_wall_head",
+    "minecraft:piglinwallskull",
+    "minecraft:wither_skull",
+    "minecraft:wither_wall_skull",
+    "minecraft:end_portal",
 }
 
 
@@ -2465,22 +2561,33 @@ def main():
                 boxes = unit_shape_get_shape(kind, properties, name)
             else:
                 cells, state_boxes = state_geometry(models, assets, name, properties)
+                picked = class_pick_shape(name, properties)
                 if name in MODEL_FULL_SHAPE_PARTIAL:
                     is_full = False
                 elif cells is not None:
                     is_full = state_is_full(cells, is_full)
-                    if is_full or state_boxes:
+                    if picked is not None:
+                        # A block family whose `getShape` is built in code
+                        # (berry bush, crop, heads) overrides the drawn model.
+                        boxes = picked
+                        if not picked:
+                            is_full = False
+                    elif is_full or state_boxes:
                         boxes = outline_for_state(kind, properties, is_full, state_boxes, name)
-                    elif picked := (
+                    elif fallback := (
                         cross_pick_boxes(name, properties) or cross_pick_boxes(kind, properties)
                     ):
                         # A rotated cross, or an empty block-entity model, has
                         # no box. The class `getShape` is still the pick ray.
-                        boxes = picked
-                elif picked := (
+                        boxes = fallback
+                elif picked is not None:
+                    boxes = picked
+                    if not picked:
+                        is_full = False
+                elif fallback := (
                     cross_pick_boxes(name, properties) or cross_pick_boxes(kind, properties)
                 ):
-                    boxes = picked
+                    boxes = fallback
         emission = state_emission(kind, name, properties)
         # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
         # only thing its default reads) looks at the state's own shape, not the

@@ -5461,6 +5461,16 @@ esources loaded in 2.2s; 29671
 - 7.2: пустая модель навесной вывески оставляла unit cube. `CeilingHangingSignBlock.getShape` — `column(14, 2, 0, 10)` на сегментах 0/4/8/12 и `column(10, 0, 16)` иначе; `WallHangingSignBlock.getShape` — планка `column(16, 4, 14, 16)` плюс те же цепи, по оси facing.
 - Тесты: `tests.test_gen_1211_tables` 81/81; ignored decode на ресурсах 1.21.11 1/1; `horizon-items --lib` 129/129. Регенерация меняет только `outline`. Регрессия 26.3: `discover -s tests` — 1051, OK (skipped=8).
 
+## Прогон main 70 (25.11.2026, 7.2/7.3 — outline медных сундуков, голов и портала Края)
+- Слиты `master`+`lane-qa` (конфликт в плане — оставлены обе записи) и `lane-codex` (предок); дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
+- 7.2: `copper_chest`/`weathering_copper_chest`, `player_head`/`player_wall_head`, `piglin_wall_head`, `wither_skeleton_skull`/`_wall_skull`, `end_portal` не входили в `UNIT_SHAPE_TYPES` — `classify` давал не-полный блок с unit-cube outline: курсор обводил весь куб, крошка ломания шла по кубу, и блок не считался полным окклюдером. Добавлены в `UNIT_SHAPE_TYPES` (полная коллизия) с классовым `getShape`: `ChestBlock` (наследуют медные), `SkullBlock`/`WallSkullBlock` (8-куб, piglin 10), `EndPortalBlock = column(16,6,12)`.
+- 7.2: `sweet_berry_bush` (age 0 `column(10,0,8)`, 3 куб, иначе `column(14,0,16)`) и `torchflower_crop` (`column(6,0,6+age*4)`) были unit-cube — не-полные, классовый `class_pick_shape`. `bubble_column`/`moving_piston` — `getShape=Shapes.empty()`, теперь без outline.
+- Тесты: `tests.test_gen_1211_tables` 88/88 (unit-тесты классов); ignored decode на ресурсах 1.21.11 с новыми проверками на медный сундук/голову/портал/ягоду/пузырьковую колонну 1/1; `horizon-items --lib` 129/129. Регенерация: `block-behaviours` меняет ровно эти 10 блоков, `block-physics.json` не тронут.
+
+## Прогон main 71 (25.11.2026, 7.2 — настенные факелы без outline)
+- 7.2: `wall_torch`/`soul_wall_torch`/`copper_wall_torch`/`redstone_wall_torch` рисовались повёрнутой моделью, у которой нет осевого бокса (`outline_boxes` пуст) — `classify` давал пустой outline, факел не выбирался курсором и не давал трещин при ломании. В ванили `WallTorchBlock.SHAPES = rotateHorizontal(boxZ(5,3,13,11,16))` (`RedstoneWallTorchBlock` использует её же).
+- `class_pick_shape` теперь отдаёт этот box по `facing` для четырёх настенных факелов. Перегенерация меняет только `outline` у 20 состояний (`redstone_wall_torch` 8, по 4 у остальных); `block-behaviours` и `block-physics.json` не тронуты.
+- Тесты: `tests.test_gen_1211_tables` 89/89; ignored decode на ресурсах 1.21.11 (новый outline `wall_torch`) 1/1.
 ## Прогресс lane-qa — прогон 44 (25.11.2026, pick-shape повёрнутых моделей)
 - Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
 - 7.2: у настенного факела, коралла, стебля, мангрового пропагула, аметиста, сталактита, лиан и ламинарии модель повёрнута, поэтому `outline` был пуст и блок не выбирался. Теперь это `getShape` класса.
