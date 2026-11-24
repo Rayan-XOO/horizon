@@ -5352,6 +5352,11 @@ esources loaded in 2.2s; 29671
   Декодирование признаков без вложенных графов вынесено в отдельный вызов. Порядок разбора и границы глубины и числа узлов сохранены.
   `horizon-world --test feature_graph_bounds` — 3/3, включая прежний тест отказа на глубоком графе со стандартным стеком.
 
+- 8.2 (24.11): `small_basalt_columns` и `large_basalt_columns` сверены с `BasaltColumnsFeature` сервера 1.21.11.
+  Радиус разброса ограничен выбранной высотой. Колонна может продолжаться над базальтом любой ориентации, запись использует ванильные флаги.
+  В 9 сценариях совпали исход, число и порядок записей, флаги и следующее число RNG.
+  `horizon-world --lib --tests` — 643 passed, 4 ignored. Clippy по библиотеке прошёл.
+
 ## Прогон main 61 (23.11.2026, 9.3 — каденс звука удара киркой)
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`), коммит локальный, автор Rayan-XOO.
 - 9.3: `hit_sound_tick` играл удар на завершённых тиках 1,5,9 (`prev % 4 == 0`), а ваниль (`ServerPlayerGameMode.tick`, `ticksSpentDestroying % 4 == 0`) — на 4,8,12; старт (`startDestroyBlock`) играет свой звук отдельно. Из-за сдвига на тике 1 звук дублировал старт, дальше ритм был смещён.
@@ -5375,3 +5380,13 @@ esources loaded in 2.2s; 29671
 - 7.3: фикс 581c6a2 добавил `render-definitions.json`/`occlusion.nbt`, но тест покрывал только `same_block` (glass/ice) и полный куб. Добавлен `bars_of_different_materials_hide_the_face_they_connect_through`: `iron_bars[east=true]` + `copper_bars[west=true]` скрывают общую грань (обе в теге `minecraft:bars` и обе тянут прут по ней — `IronBarsBlock.skipRendering`), `iron_bars[east=false]` грань рисует, а `glass_pane[east=true]` + `iron_bars[west=true]` грань рисует (панель вне тега падает на same-block).
 - Сверено с `1.21.11-remap/.../IronBarsBlock.java:76-89`. Проверка на настоящих ресурсах: `cargo test -p horizon-client-render --lib face -- --ignored` — оба `block_states::tests::{adjacent_glass…,bars_of_different…}` ok (остальные 8 падений в прогоне — тесты, ждущие папку 26.3, не эти правки); `cargo check -p horizon-client-render --lib --tests` чист.
 - Живое окно 1.21.11 закрывает отложенную в прогоне 62 проверку (было «нужна сборка клиента»). Собран свой `target/fast/horizon-client` (dev, 12м57с, `-j 4`, `CARGO_PROFILE_FAST_DEBUG=0`), новый инструмент `tools/check_1211_glass_culling.py`: интегральный креативный мир, стена стекла 3x3, стена льда, ряд стеклянных панелей, пара iron/copper_bars встык; два ракурса, кадр 1280x720. Два прогона `pass:true`: `meshed_sections` 600, **0** пикселей missing-текстуры (near-magenta), в логе нет `missing texture`/`not loaded`; стекло прозрачное (за ним камень, 268 цветов в области стены). Значит `render-definitions.json`/`occlusion.nbt` грузятся, парные грани отсекаются. Свой клиент закрыт по PID, чужие порты 25567/25568/25569 не тронуты.
+
+## Прогресс lane-qa — прогон 38 (24.11.2026, 9.5 печь и 9.4 лама)
+- Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым. Полный workspace не запускал: чужие release/fast сборки клиента уже шли.
+- 9.5: прежний тест печи звал `minecraft:iron_ingot` (крафт) и ждал, что слот не изменится. Теперь `place_recipe` для `minecraft:charcoal` кладёт бревно в слот 0, второй клик добавляет одно, `use_max` заполняет до 64, топливо не трогает, без предметов — ghost; плавильня так же кладёт `raw_iron`.
+- 9.4: лама берёт ковёр в слот тела, лошадиную броню уводит в сундук, седло не надевает. `menu::tests` 68/68. Регрессия 26.3: `discover -s tests` — 1041, OK (skipped=9).
+
+## Прогресс lane-qa — прогон 39 (24.11.2026, 9.4 топливо варочной стойки)
+- Слит `master` `d04b7cd` (конфликт только в плане). `lane-net` и `lane-codex` уже предки.
+- 9.4: в 1.21.11 у `blaze_powder` нет компонента `brewing_fuel`, топливо — тег `minecraft:brewing_fuel` (20 использований, 400 тиков). Резолвер брал только компонент, поэтому порошок не вставал в слот топлива и не разжигал стойку. Компонент 26.3 по-прежнему первый; патч удаления по-прежнему отказывает.
+- Тесты: `a_tagged_blaze_powder_fuels_without_a_component`, `a_brewing_fuel_tag_fills_the_fuel_slot_without_a_component`, прежний компонентный слот. Регрессия 26.3: `discover -s tests` — 1041, OK (skipped=9). Полный workspace не запускал: main собирает fast-клиент.

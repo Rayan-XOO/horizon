@@ -3484,7 +3484,10 @@ pub(crate) mod tests {
             assert!(!fits_inside_container_items(&nest), "{box_name}");
         }
         for item in ["stone", "oak_shulker_case", "shulker_shell"] {
-            assert!(fits_inside_container_items(&stack(item, 1).unwrap()), "{item}");
+            assert!(
+                fits_inside_container_items(&stack(item, 1).unwrap()),
+                "{item}"
+            );
         }
         with_menu(Kind::Shulker, |env, menu| {
             assert!(menu.may_place(env, 0, &stack("stone", 1).unwrap()));
@@ -3555,7 +3558,11 @@ pub(crate) mod tests {
     fn a_smithing_table_sorts_template_base_and_addition() {
         with_menu(Kind::Smithing, |env, menu| {
             // Template, base, addition for the netherite sword recipe.
-            assert!(menu.may_place(env, 0, &stack("netherite_upgrade_smithing_template", 1).unwrap()));
+            assert!(menu.may_place(
+                env,
+                0,
+                &stack("netherite_upgrade_smithing_template", 1).unwrap()
+            ));
             assert!(menu.may_place(env, 1, &stack("diamond_sword", 1).unwrap()));
             assert!(menu.may_place(env, 2, &stack("netherite_ingot", 1).unwrap()));
             // A base is not a template, and the result slot refuses all.
@@ -3594,7 +3601,10 @@ pub(crate) mod tests {
             menu.set_slot(env, 1, stack("red_dye", 1));
             menu.set_slot(env, 2, stack("flower_banner_pattern", 1));
             // Narrowed to the one pattern the item names, and auto-selected.
-            assert_eq!(menu.loom_patterns, vec![Arc::<str>::from("minecraft:flower")]);
+            assert_eq!(
+                menu.loom_patterns,
+                vec![Arc::<str>::from("minecraft:flower")]
+            );
             assert_eq!(menu.data[0], 0);
             let result = menu.slot(3).expect("a result");
             assert_eq!(&*result.item, "minecraft:white_banner");
@@ -3735,6 +3745,43 @@ pub(crate) mod tests {
         assert!(!menu.may_place(&env, 4, &ordinary));
         menu.set_slot(&env, 5, Some(ordinary));
         assert!(!menu.quick_move_landing(&env, 5).contains(&4));
+    }
+
+    /// 1.21.11 `FuelSlot.mayPlace` is `ItemTags.BREWING_FUEL`, not the component.
+    #[test]
+    fn a_brewing_fuel_tag_fills_the_fuel_slot_without_a_component() {
+        let mut tags = std::collections::HashMap::new();
+        tags.insert(
+            "minecraft:brewing_fuel".to_owned(),
+            ["minecraft:blaze_powder".to_owned()].into_iter().collect(),
+        );
+        let items = Items::for_tests(tags);
+        let root = std::path::Path::new("");
+        let recipes = Recipes::empty();
+        let brewing = Brewing::load(root, &items, &PackOverlay::NONE);
+        let banners = Banners::default();
+        let station_recipes = crate::stations::StationRecipes::default();
+        let enchantments = crate::enchant::Enchantments::default();
+        let names = crate::creative::Names::default();
+        let env = Env {
+            items: &items,
+            recipes: &recipes,
+            brewing: &brewing,
+            banners: &banners,
+            station_recipes: &station_recipes,
+            enchantments: &enchantments,
+            names: &names,
+            trade: None,
+            maps: None,
+            limited_crafting: false,
+            known_recipes: None,
+        };
+        let powder = ItemStack::new("minecraft:blaze_powder", 2);
+        let mut menu = Menu::new(Kind::Brewing);
+        assert!(menu.may_place(&env, 4, &powder));
+        assert!(!menu.may_place(&env, 4, &ItemStack::new("minecraft:stone", 1)));
+        menu.set_slot(&env, 5, Some(powder));
+        assert_eq!(menu.quick_move_landing(&env, 5), vec![4]);
     }
 
     /// MerchantResultSlot's removal tally and quick-craft check reset before onTake.
