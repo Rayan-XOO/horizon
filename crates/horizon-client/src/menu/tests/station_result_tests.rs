@@ -278,3 +278,57 @@ fn a_beacon_update_spends_a_payment_and_keeps_any_sent_power() {
         assert_eq!(menu.data[1], 0, "the powers stay as they were");
     });
 }
+
+/// `GrindstoneMenu.createResult` and its result slot's `onTake`: an enchanted
+/// sword shows a stripped copy once it is in, and picking that copy up pays
+/// the experience the inputs were worth and clears both inputs.
+#[test]
+fn a_grindstone_strips_an_enchantment_and_a_take_clears_the_inputs() {
+    with_menu(Kind::Grindstone, |env, menu| {
+        menu.creative = false;
+        let mut sword = stack("diamond_sword", 1).unwrap();
+        sword.enchant("minecraft:sharpness", 3);
+        menu.set_slot(env, 0, Some(sword));
+        // One enchanted item alone already shows a stripped result
+        // (`grindstone_result`'s single-input branch).
+        let result = menu.slot(2).cloned().expect("a stripped result");
+        assert_eq!(&*result.item, "minecraft:diamond_sword");
+        assert!(
+            result.enchantments().is_empty(),
+            "the grindstone strips the sharpness"
+        );
+        // A plain item with nothing to combine with gives no result.
+        menu.set_slot(env, 0, stack("diamond_sword", 1));
+        assert!(menu.slot(2).is_none(), "a plain item alone gives no result");
+        // Both inputs to combine: an enchanted sword and a plain one.
+        let mut enchanted = stack("diamond_sword", 1).unwrap();
+        enchanted.enchant("minecraft:sharpness", 3);
+        menu.set_slot(env, 0, Some(enchanted));
+        menu.set_slot(env, 1, stack("diamond_sword", 1));
+        let result = menu.slot(2).cloned().expect("a combined result");
+        assert_eq!(&*result.item, "minecraft:diamond_sword");
+        assert!(
+            result.enchantments().is_empty(),
+            "the grindstone strips the sharpness when combining too"
+        );
+        // Picking the result up records the inputs' experience and spends both.
+        menu.click(env, 2, 0, Input::Pickup).unwrap();
+        assert_eq!(
+            menu.carried.as_ref().map(|s| &*s.item),
+            Some("minecraft:diamond_sword")
+        );
+        assert!(
+            menu.carried
+                .as_ref()
+                .is_some_and(|s| s.enchantments().is_empty())
+        );
+        assert!(menu.slot(0).is_none(), "the first input is spent");
+        assert!(menu.slot(1).is_none(), "the second input is spent");
+        assert!(menu.slot(2).is_none(), "the result slot is empty");
+        assert!(
+            menu.ground.is_some_and(|xp| xp > 0),
+            "the take pays the inputs' experience, got {:?}",
+            menu.ground
+        );
+    });
+}
