@@ -3418,6 +3418,16 @@ impl Game<'_> {
                 .is_some_and(|s| *s.item == **name)
                 .then_some([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
         }
+        if name == "minecraft:structure_void" {
+            return Some([
+                5.0 / 16.0,
+                5.0 / 16.0,
+                5.0 / 16.0,
+                11.0 / 16.0,
+                11.0 / 16.0,
+                11.0 / 16.0,
+            ]);
+        }
         if !name.ends_with("shulker_box") {
             return None;
         }
