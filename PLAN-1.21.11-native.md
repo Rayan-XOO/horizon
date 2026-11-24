@@ -5397,6 +5397,11 @@ esources loaded in 2.2s; 29671
 - 9.4: в 1.21.11 у `blaze_powder` нет компонента `brewing_fuel`, топливо — тег `minecraft:brewing_fuel` (20 использований, 400 тиков). Резолвер брал только компонент, поэтому порошок не вставал в слот топлива и не разжигал стойку. Компонент 26.3 по-прежнему первый; патч удаления по-прежнему отказывает.
 - Тесты: `a_tagged_blaze_powder_fuels_without_a_component`, `a_brewing_fuel_tag_fills_the_fuel_slot_without_a_component`, прежний компонентный слот. Регрессия 26.3: `discover -s tests` — 1041, OK (skipped=9). Полный workspace не запускал: main собирает fast-клиент.
 
+## Прогресс lane-qa — прогон 40 (24.11.2026, 9.4 меню лошади)
+- Слит `master` `2007437` (конфликт только в плане). `lane-net` и `lane-codex` уже предки.
+- 9.4: `open_mount_menu` читал броню из `extra.head`. У лошади и ламы она лежит в `equipment.body`, слот открывался пустым, а `mount_sync` при закрытии стирал надетое. Теперь копируется body. Правый клик надевает броню и на зомби-лошадь (`can_wear_horse_armor`), не на скелета и не на осла.
+- Тесты `mount_menu::tests` 4/4: показ body (не головы), ковёр ламы, отказ осла, рука зомби-лошади. Регрессия 26.3: `discover -s tests` — 1041, OK (skipped=9). Полный workspace не запускал: main уже собирает клиент.
+
 ## Прогон main 65 (25.11.2026, 7.x — /time feedback в 1.21.11)
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
 - По исходнику `TimeCommand` 1.21.11: `setTime`/`addTime` берут только значение и всегда шлют `commands.time.set`; формы со именем часов `commands.time.set.absolute` в ваниле 1.21.11 нет (это поздний релиз). `time_set_feedback` выбирал ключ через `lang::has`, поэтому при паке/сборном бандле с этим ключом в 1.21.11 выводился сырой ключ/26.3-текст.
