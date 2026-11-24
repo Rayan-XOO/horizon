@@ -5514,7 +5514,6 @@ esources loaded in 2.2s; 29671
 - Полный `cargo test --workspace --offline -j 6`: 252 цели, 0 failed, 10490 passed, все doctests (`.local/qa-r39-workspace.log`). Регрессия 26.3: `python3 -m unittest discover -s tests` — Ran 1066, OK (skipped=8) (`.local/qa-r39-python.log`).
 - 9.4 (лошадь/лама) не был покрыт тестами. Добавил в `game/mount_menu.rs`: `only_equines_llamas_and_the_nautilus_open_a_mount_menu` (меню есть у всех коней, ламы, камела и наутилуса; нет у свиньи/страйдера/коровы) и `the_chest_columns_follow_the_species_and_the_chest` (`getInventoryColumns`: осёл/мул 5 при сундуке, лама = strength, лошадь 0) на настоящих данных 26.3. Нашёл и сверил с исходником 1.21.11, что камел — тоже конь, а наутилус имеет и седло, и слот тела.
 - `game::mount_menu::tests` 6/6.
-
 ## Прогон main 73 (25.11.2026, 7.3 — уровень воды у waterlogged-блока)
 - Слиты `lane-net` (конфликт в плане — оставлены обе записи), `lane-qa`/`lane-codex` уже предки; дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
 - 7.3: `LiquidBlockRenderer.getHeight` считает соседа флюидом только при `Fluid.isSame` = тот же *тип*. Мешер брал `same_family`, поэтому вода в waterlogged-блоке (морской огурец, мангровый корень) читалась как источник 8/9 и поднимала поверхность до 1.0 рядом — ступень в воде.
