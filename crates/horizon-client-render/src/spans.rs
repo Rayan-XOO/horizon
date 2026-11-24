@@ -669,38 +669,48 @@ mod tests {
     fn samples_inside_a_span_carry_its_id() {
         use horizon_threads::{sampler, work};
         use std::time::{Duration, Instant};
-        let worker = std::thread::spawn(|| {
-            assert!(sampler::sampled_thread("spans-id-test"));
-            let config = sampler::Config {
-                hz: 1000,
-                ..Default::default()
-            };
-            let session = sampler::start(config, |n| n == "spans-id-test").unwrap();
-            let busy = |ms| {
-                let until = Instant::now() + Duration::from_millis(ms);
-                while Instant::now() < until {
-                    std::hint::black_box(0);
-                }
-            };
-            super::time("spans_id_test_named", || busy(60));
-            assert_eq!(sampler::span(), 0);
-            busy(60);
-            let mut spans = Vec::new();
-            session.stop(|_, r| spans.push(r.ctx.span));
-            spans
-        });
-        let spans = worker.join().unwrap();
+        let _switch = spans_switch();
+        let measure = |busy_ms: u64| {
+            let worker = std::thread::spawn(move || {
+                assert!(sampler::sampled_thread("spans-id-test"));
+                let config = sampler::Config {
+                    hz: 1000,
+                    ..Default::default()
+                };
+                let session = sampler::start(config, |n| n == "spans-id-test").unwrap();
+                let busy = |ms| {
+                    let until = Instant::now() + Duration::from_millis(ms);
+                    while Instant::now() < until {
+                        std::hint::black_box(0);
+                    }
+                };
+                super::time("spans_id_test_named", || busy(busy_ms));
+                assert_eq!(sampler::span(), 0);
+                busy(busy_ms);
+                let mut spans = Vec::new();
+                session.stop(|_, r| spans.push(r.ctx.span));
+                spans
+            });
+            worker.join().unwrap()
+        };
         let inside = |s: &u16| work::name(work::Space::Span, *s) == Some("spans_id_test_named");
-        let (named, plain) = (
-            spans.iter().filter(|s| inside(s)).count(),
-            spans.iter().filter(|s| **s == 0).count(),
-        );
-        assert!(
-            named > 30 && plain > 30,
-            "{named} named, {plain} outside of {} samples",
-            spans.len()
-        );
-        assert_eq!(named + plain, spans.len(), "no other span id");
+        let mut last = String::new();
+        // A loaded machine may not fire the 1000 Hz timer often enough in 60 ms.
+        // A short window is retried longer; a sample with any other span id still fails.
+        for busy_ms in [80_u64, 160, 320] {
+            let spans = measure(busy_ms);
+            let named = spans.iter().filter(|s| inside(s)).count();
+            let plain = spans.iter().filter(|s| **s == 0).count();
+            assert_eq!(named + plain, spans.len(), "no other span id");
+            if named > 30 && plain > 30 {
+                return;
+            }
+            last = format!(
+                "{named} named, {plain} outside of {} samples after {busy_ms} ms",
+                spans.len()
+            );
+        }
+        panic!("{last}");
     }
 
     /// A slow tick's notes are its slowest steps, slowest first; short steps and steps on a
