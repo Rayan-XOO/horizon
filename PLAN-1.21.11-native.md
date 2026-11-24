@@ -5515,3 +5515,8 @@ esources loaded in 2.2s; 29671
 - 7.3: `LiquidBlockRenderer.getHeight` считает соседа флюидом только при `Fluid.isSame` = тот же *тип*. Мешер брал `same_family`, поэтому вода в waterlogged-блоке (морской огурец, мангровый корень) читалась как источник 8/9 и поднимала поверхность до 1.0 рядом — ступень в воде.
 - `mesher/fluid.rs`: высота `height()` теперь строго `fluid.kind() == kind`; иначе -1 у твёрдого и 0 у пустого, как в ванили.
 - Тест `mesher::fluid::tests::a_side_height_reads_only_the_same_fluid_kind_like_vanilla`; `cargo test -p horizon-client-render --lib mesher::fluid` 4/4.
+
+## Прогресс lane-qa — прогон 50 (25.11.2026, полный workspace на Linux + точило 9.4)
+- Слиты `master`/`lane-net`/`lane-codex` (конфликт только в плане — оставлены обе записи); дерево чистое.
+- Полный `cargo test --workspace --offline -j 6`: 252 цели, 10494 passed, 0 failed, все doctests (`.local/qa-r50-workspace.log`). Регрессия 26.3: `python3 -m unittest discover -s tests` — Ran 1066, OK (skipped=8).
+- 9.4 точило: меню было покрыто только `may_place`, не результатом/взятием. Новый тест `a_grindstone_strips_an_enchantment_and_a_take_clears_the_inputs` проверяет `grindstone_result` (одиночное зачарованное — снимает чары; два зачарованное+простое — тоже) и результат-слот `onTake` (опыт в `ground`, оба входа пустеют). `menu::tests` 72/72.
