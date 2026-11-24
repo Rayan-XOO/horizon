@@ -5431,6 +5431,11 @@ esources loaded in 2.2s; 29671
 - `outline_for_state` теперь даёт цветку этот box, а main зовёт его и когда модельных боксов нет (`is_full or state_boxes` не срабатывало). Перегенерация 1.21.11 меняет ровно 1 состояние (`cactus_flower` `[]`→`[[1/16,0,1/16,15/16,12/16,15/16]]`), кактус/прочее не тронуты; `block-physics.json` идентичен.
 - Проверка: `tests.test_gen_1211_tables` 73/73 (`test_a_cactus_flower_picks_as_its_14_by_12_column` — формула `Block.column` из Java, не из кода); ignored content-тест `one_twenty_one_eleven_tables_decode_in_registry_order` на настоящих ресурсах 1.21.11 (проверяет новый outline цветка) 1/1; `horizon-items --lib` 129/129; `cargo check -p horizon-items` чисто.
 
+## Прогресс lane-qa — прогон 42 (25.11.2026, pick-shape крестовых моделей)
+- Слиты `master` `a39a31d` (конфликт в `/time`: оставлены литералы day/noon и ключ `commands.time.query`) и `lane-net` `f57f319`.
+- 7.2: у крестовой модели нет осевого бокса, поэтому цветок, саженец, трава, гриб и высокий цветок не выбирались. `cross_pick_boxes` подставляет `getShape` класса (`FlowerBlock.column(6,0,10)`, саженец 12×12, `Shapes.block()` у `TallFlowerBlock`).
+- Тест `test_a_rotated_cross_picks_as_its_class_shape`; `tests.test_gen_1211_tables` 74/74. Регрессия 26.3: `discover -s tests` — 1043, OK (skipped=8).
+
 ## Прогон main 67 (25.11.2026, 7.2/7.3 — outline dried_ghast и статуи голема)
 - Слияния не требовались (`lane-net`/`lane-qa`/`lane-codex` — предки `master`); дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
 - 7.2/7.3: у `dried_ghast` (`BaseEntityBlock`) и всех 8 `*_copper_golem_statue` модельный box пуст → `classify` давал unit cube, и outline/крошка были полным кубом. В ванили `DriedGhastBlock.SHAPE = Block.column(10,10,0,10)`, `CopperGolemStatueBlock.SHAPE = Block.column(10,0,14)`.

@@ -1566,46 +1566,113 @@ def _fill_cells(cells, box):
                 cells[x][y][z] = True
 
 
-def outline_for_state(kind, properties, is_full, block_boxes=None):
-    """The outline boxes of one state as `gameplay-facts.json` carries them,
-    in block space: a full state is the unit cube (its model may have several
-    identical elements, or none as a family rule), a non-full state its own
-    model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
-    their `getShape` through `unit_shape_get_shape`, so the drawn model never
-    decides their outline."""
-    if kind in UNIT_SHAPE_TYPES:
-        return unit_shape_get_shape(kind, properties)
-    if kind == "minecraft:cactus_flower":
-        # `CactusFlowerBlock.getShape` = `Block.column(14.0, 0.0, 12.0)`. Its
-        # drawn model is the vanilla `cross` template, two 45°-rotated planes
-        # whose axis-aligned box would cover the whole block; the outline, pick
-        # ray and break particles use the class's own 14/16 column instead.
-        return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 12.0 / 16, 15.0 / 16]]
-    if kind == "minecraft:dried_ghast":
-        # `DriedGhastBlock.SHAPE = Block.column(10.0, 10.0, 0.0, 10.0)`: a 10/16
-        # wide, 10/16 tall body, though it collides as the unit cube.
-        return [[3.0 / 16, 0.0, 3.0 / 16, 13.0 / 16, 10.0 / 16, 13.0 / 16]]
-    if kind in ("minecraft:copper_golem_statue", "minecraft:weathering_copper_golem_statue"):
-        # `CopperGolemStatueBlock.SHAPE = Block.column(10.0, 0.0, 14.0)`.
-        return [[3.0 / 16, 0.0, 3.0 / 16, 13.0 / 16, 14.0 / 16, 13.0 / 16]]
-    if kind == "minecraft:standing_sign":
-        # `SignBlock.getShape = Block.column(8.0, 0.0, 16.0)`: an 8/16 post the
-        # whole height, whatever the sign's rotation.
-        return [[4.0 / 16, 0.0, 4.0 / 16, 12.0 / 16, 1.0, 12.0 / 16]]
-    if kind == "minecraft:wall_sign":
-        # `WallSignBlock.SHAPES = rotateHorizontal(boxZ(16, 4.5, 12.5, 14, 16))`
-        # = box(0, 4.5/16, 14/16, 1, 12.5/16, 1), turned to the facing.
+def column_box(width, y0, y1):
+    """`Block.column(width, y0, y1)` in block space.
+
+    `column` builds `box(8 - width/2, y0, 8 - width/2, 8 + width/2, y1, 8 + width/2)`
+    in pixels. The pick ray and break crumbs read this, not the drawn model.
+    """
+    half = width / 32.0
+    return [[0.5 - half, y0 / 16.0, 0.5 - half, 0.5 + half, y1 / 16.0, 0.5 + half]]
+
+
+def _named(shape, *shorts):
+    return {f"minecraft:{short}": shape for short in shorts}
+
+
+# A rotated `cross` model has no axis-aligned element, so `outline_boxes` is
+# empty and the block cannot be targeted. These are the classes' own
+# `getShape`, from 1.21.11, used only when the model produced no box.
+# A `"full"` entry is `Shapes.block()`: the class does not override `getShape`.
+CROSS_PICK_SHAPES = {}
+CROSS_PICK_SHAPES.update(_named(
+    (6, 0, 10),
+    # `FlowerBlock.SHAPE`.
+    "dandelion", "torchflower", "poppy", "blue_orchid", "allium", "azure_bluet",
+    "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy",
+    "cornflower", "wither_rose", "lily_of_the_valley", "open_eyeblossom",
+    "closed_eyeblossom",
+))
+CROSS_PICK_SHAPES.update(_named(
+    (12, 0, 12),
+    # `SaplingBlock.SHAPE`.
+    "oak_sapling", "spruce_sapling", "birch_sapling", "jungle_sapling",
+    "acacia_sapling", "cherry_sapling", "dark_oak_sapling", "pale_oak_sapling",
+))
+CROSS_PICK_SHAPES.update(_named(
+    (12, 0, 13),
+    # `TallGrassBlock.SHAPE` (short_grass, fern) and `DryVegetationBlock.SHAPE`.
+    "short_grass", "fern", "dead_bush",
+))
+CROSS_PICK_SHAPES.update(_named((16, 0, 13), "bush"))  # BushBlock
+CROSS_PICK_SHAPES.update(_named((12, 0, 10), "short_dry_grass"))  # ShortDryGrassBlock
+CROSS_PICK_SHAPES.update(_named((14, 0, 16), "tall_dry_grass"))  # TallDryGrassBlock
+CROSS_PICK_SHAPES.update(_named((6, 0, 6), "brown_mushroom", "red_mushroom"))  # MushroomBlock
+CROSS_PICK_SHAPES.update(_named((8, 0, 9), "crimson_fungus", "warped_fungus"))  # FungusBlock
+CROSS_PICK_SHAPES.update(_named((12, 0, 13), "crimson_roots", "warped_roots"))  # RootsBlock
+CROSS_PICK_SHAPES.update(_named((12, 0, 3), "nether_sprouts"))  # NetherSproutsBlock
+CROSS_PICK_SHAPES.update(_named((14, 0, 12), "cactus_flower"))  # CactusFlowerBlock
+CROSS_PICK_SHAPES.update(_named((10, 0, 10), "dried_ghast"))  # DriedGhastBlock.column(10, 10, 0, 10)
+CROSS_PICK_SHAPES.update(_named(
+    (10, 0, 14),
+    # CopperGolemStatueBlock.column(10, 0, 14), including the weathering type.
+    "copper_golem_statue", "weathering_copper_golem_statue",
+))
+CROSS_PICK_SHAPES.update(_named((12, 10, 16), "hanging_roots"))  # HangingRootsBlock
+CROSS_PICK_SHAPES.update(_named(
+    "full",
+    # `TallFlowerBlock` / `DoublePlantBlock` / `FireflyBushBlock` keep
+    # `Shapes.block()`.
+    "sunflower", "lilac", "rose_bush", "peony", "tall_grass", "large_fern",
+    "pitcher_plant", "firefly_bush",
+))
+CROSS_PICK_SHAPES["minecraft:pale_hanging_moss"] = "moss"
+
+
+def cross_pick_boxes(name, properties):
+    """The class `getShape` for a cross-model block, or None if it has none."""
+    spec = CROSS_PICK_SHAPES.get(name)
+    if spec == "full":
+        return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+    if spec == "moss":
+        # `HangingMossBlock`: the tip starts two pixels up.
+        if (properties or {}).get("tip") == "true":
+            return column_box(14, 2, 16)
+        return column_box(14, 0, 16)
+    properties = properties or {}
+    if name == "minecraft:standing_sign":
+        # `SignBlock.getShape = Block.column(8, 0, 16)`, rotation-invariant.
+        return column_box(8, 0, 16)
+    if name == "minecraft:wall_sign":
+        # `WallSignBlock`: boxZ(16, 4.5, 12.5, 14, 16) turned to the facing.
         base = [0.0, 4.5 / 16, 14.0 / 16, 1.0, 12.5 / 16, 1.0]
         return [_rotate_horizontal(base, properties.get("facing", "north"))]
-    if kind in ("minecraft:chain", "minecraft:weathering_copper_chain"):
-        # `ChainBlock.SHAPES = rotateAllAxis(Block.cube(3.0, 3.0, 16.0))`: a 3/16
-        # bar the whole length, along the block's `axis`.
+    if name in ("minecraft:chain", "minecraft:weathering_copper_chain"):
+        # `ChainBlock`: a 3/16 bar the whole length of `axis`.
         axis = properties.get("axis", "y")
         if axis == "x":
             return [[0.0, 6.5 / 16, 6.5 / 16, 1.0, 9.5 / 16, 9.5 / 16]]
         if axis == "z":
             return [[6.5 / 16, 6.5 / 16, 0.0, 9.5 / 16, 9.5 / 16, 1.0]]
         return [[6.5 / 16, 0.0, 6.5 / 16, 9.5 / 16, 1.0, 9.5 / 16]]
+    if spec:
+        return column_box(*spec)
+    return None
+
+
+def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
+    """The outline boxes of one state as `gameplay-facts.json` carries them,
+    in block space: a full state is the unit cube (its model may have several
+    identical elements, or none as a family rule), a non-full state its own
+    model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
+    their `getShape` through `unit_shape_get_shape`, so the drawn model never
+    decides their outline. A rotated cross has no box; its class shape does."""
+    if kind in UNIT_SHAPE_TYPES:
+        return unit_shape_get_shape(kind, properties, name)
+    if not block_boxes:
+        picked = cross_pick_boxes(name or kind, properties)
+        if picked:
+            return picked
     if is_full:
         return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
     return block_boxes or []
@@ -2268,21 +2335,17 @@ def main():
                 elif cells is not None:
                     is_full = state_is_full(cells, is_full)
                     if is_full or state_boxes:
-                        boxes = outline_for_state(kind, properties, is_full, state_boxes)
-                    elif kind in (
-                        "minecraft:cactus_flower",
-                        "minecraft:dried_ghast",
-                        "minecraft:copper_golem_statue",
-                        "minecraft:weathering_copper_golem_statue",
-                        "minecraft:standing_sign",
-                        "minecraft:wall_sign",
-                        "minecraft:chain",
-                        "minecraft:weathering_copper_chain",
+                        boxes = outline_for_state(kind, properties, is_full, state_boxes, name)
+                    elif picked := (
+                        cross_pick_boxes(name, properties) or cross_pick_boxes(kind, properties)
                     ):
-                        # A class whose drawn model boxes are not its `getShape`
-                        # (the diagonal `cross` template, or an empty
-                        # block-entity model): answer the class's own box.
-                        boxes = outline_for_state(kind, properties, False, None)
+                        # A rotated cross, or an empty block-entity model, has
+                        # no box. The class `getShape` is still the pick ray.
+                        boxes = picked
+                elif picked := (
+                    cross_pick_boxes(name, properties) or cross_pick_boxes(kind, properties)
+                ):
+                    boxes = picked
         emission = state_emission(kind, name, properties)
         # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
         # only thing its default reads) looks at the state's own shape, not the

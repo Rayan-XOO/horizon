@@ -560,6 +560,39 @@ class UnitShapeOutlineTests(unittest.TestCase):
             [[1 / 16, 0.0, 1 / 16, 15 / 16, 12 / 16, 15 / 16]],
         )
 
+    def test_a_rotated_cross_picks_as_its_class_shape(self):
+        # `Block.column(width, y0, y1)` is box(8-width/2, y0, ..., 8+width/2, y1)
+        # in pixels. A cross model has no axis-aligned element, so without this
+        # the outline is empty and the block cannot be targeted.
+        def column(width, y0, y1):
+            half = width / 32.0
+            return [[0.5 - half, y0 / 16.0, 0.5 - half, 0.5 + half, y1 / 16.0, 0.5 + half]]
+
+        cases = {
+            # FlowerBlock, SaplingBlock, TallGrassBlock, MushroomBlock.
+            "minecraft:dandelion": column(6, 0, 10),
+            "minecraft:oak_sapling": column(12, 0, 12),
+            "minecraft:short_grass": column(12, 0, 13),
+            "minecraft:red_mushroom": column(6, 0, 6),
+            # TallFlowerBlock does not override getShape: Shapes.block().
+            "minecraft:sunflower": [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        }
+        for name, shape in cases.items():
+            self.assertEqual(
+                tables.outline_for_state(name, {}, False, []), shape, name
+            )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:pale_hanging_moss", {"tip": "true"}, False, []
+            ),
+            column(14, 2, 16),
+        )
+        # A real model box still wins: the class shape is only the empty-cross fallback.
+        model = [[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]]
+        self.assertEqual(
+            tables.outline_for_state("minecraft:dandelion", {}, False, model), model
+        )
+
     def test_a_dried_ghast_picks_as_its_10_wide_10_tall_body(self):
         # `DriedGhastBlock.SHAPE = Block.column(10.0, 10.0, 0.0, 10.0)`; the
         # block-entity model box is empty, so the class box answers.
