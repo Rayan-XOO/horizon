@@ -164,6 +164,30 @@ fn resource_selector_scans_normalized_ids() {
 }
 
 #[test]
+fn a_1_21_11_time_command_uses_named_times_not_markers() {
+    let reg = reg();
+    let tree = vanilla::dispatcher_1211();
+    let id = |input: &str| {
+        tree.parse(input, &reg)
+            .executable()
+            .map(|(_, command)| command.to_owned())
+    };
+    assert_eq!(id("time set day").unwrap(), "time.set.day");
+    assert_eq!(id("time set noon").unwrap(), "time.set.noon");
+    assert_eq!(id("time set night").unwrap(), "time.set.night");
+    assert_eq!(id("time set midnight").unwrap(), "time.set.midnight");
+    assert_eq!(id("time set 1000").unwrap(), "time.set");
+    assert_eq!(id("time add 20").unwrap(), "time.add");
+    assert!(id("time add -1").is_err());
+    assert_eq!(id("time query daytime").unwrap(), "time.query.daytime");
+    assert_eq!(id("time query gametime").unwrap(), "time.query.gametime");
+    assert_eq!(id("time query day").unwrap(), "time.query.day");
+    assert!(id("time pause").is_err());
+    assert!(id("time of minecraft:overworld set 1").is_err());
+    assert!(id("time set minecraft:day").is_err());
+}
+
+#[test]
 fn parses_vanilla_commands() {
     assert_eq!(run("gamemode creative").unwrap().0, "gamemode");
     assert_eq!(
@@ -185,6 +209,12 @@ fn parses_vanilla_commands() {
     assert_eq!(run("time set 1d").unwrap().0, "time.set");
     assert_eq!(run("time set day").unwrap().0, "time.set.marker");
     assert_eq!(run("time query gametime").unwrap().0, "time.query.gametime");
+    assert!(
+        vanilla::dispatcher()
+            .parse("time query daytime", &reg())
+            .executable()
+            .is_err()
+    );
     assert_eq!(run("weather rain 10s").unwrap().0, "weather");
     assert_eq!(run("xp add @s 5 levels").unwrap().0, "experience");
     assert_eq!(run("gamerule keep_inventory true").unwrap().0, "gamerule");

@@ -2115,6 +2115,45 @@ impl Game<'_> {
         Self::time_set_feedback_for(horizon_core::profile::GameProfile::selected(), clock, value)
     }
 
+    /// Ticks of 1.21.11 `TimeCommand`'s named `set` literals.
+    fn named_time_ticks(id: &str) -> Option<i64> {
+        match id {
+            "time.set.day" => Some(1000),
+            "time.set.noon" => Some(6000),
+            "time.set.night" => Some(13000),
+            "time.set.midnight" => Some(18000),
+            _ => None,
+        }
+    }
+
+    /// 1.21.11 `TimeCommand.queryTime` always uses `commands.time.query`.
+    /// The pinned profile's gametime query keeps its own key.
+    fn time_query_feedback_for(profile: horizon_core::profile::GameProfile, value: i64) -> Text {
+        if profile == horizon_core::profile::GameProfile::V1_21_11 {
+            Text::tr("commands.time.query", &[&value])
+        } else {
+            Text::tr("commands.time.query.gametime", &[&value])
+        }
+    }
+
+    fn day_time_of_day(total: i64) -> i64 {
+        total.rem_euclid(24_000)
+    }
+
+    /// 1.21.11 `setDayTime` on every loaded level, after the current level's
+    /// `time_skip`. Returns the daytime the query form reports.
+    fn set_1211_day_time(&mut self, to: i64) -> i64 {
+        let from = self.world.day_time;
+        self.jump_clock("minecraft:overworld", from, to, "command");
+        let now = self.world.day_time;
+        for dim in self.levels.parked_dims() {
+            if let Some(world) = self.levels.parked_world_mut(dim) {
+                world.day_time = now;
+            }
+        }
+        Self::day_time_of_day(now)
+    }
+
     /// The `/time set`/`time add` announcement for one profile. 1.21.11
     /// `TimeCommand.setTime`/`addTime` take only the value and always use
     /// `commands.time.set`; the clock-name `set.absolute` form belongs to a
@@ -2138,14 +2177,50 @@ impl Game<'_> {
     /// separate; built-in timelines and markers belong only to Overworld.
     fn cmd_time(&mut self, id: &str, ctx: &Context) -> R<i32> {
         if id == "time.query.gametime" {
-            let t = self.world.game_time;
-            // 1.21.11 `TimeCommand.queryTime` has one message, `commands.time.query`
-            // ("The time is %s"); the gametime/daytime naming is a later release's.
-            self.feedback_unbroadcast(Text::tr(
-                Self::time_query_key(horizon_core::profile::GameProfile::selected()),
-                &[&t],
+            let profile = horizon_core::profile::GameProfile::selected();
+            let full = self.world.game_time;
+            let shown = if profile == horizon_core::profile::GameProfile::V1_21_11 {
+                full % i64::from(i32::MAX)
+            } else {
+                full
+            };
+            self.feedback_unbroadcast(Self::time_query_feedback_for(profile, shown));
+            return Ok((full % i64::from(i32::MAX)) as i32);
+        }
+        if id == "time.query.daytime" || id == "time.query.day" {
+            let total = self.world.day_time;
+            let t = if id == "time.query.daytime" {
+                Self::day_time_of_day(total)
+            } else {
+                total.div_euclid(24_000) % i64::from(i32::MAX)
+            };
+            self.feedback_unbroadcast(Self::time_query_feedback_for(
+                horizon_core::profile::GameProfile::V1_21_11,
+                t,
             ));
-            return Ok((t % i64::from(i32::MAX)) as i32);
+            return Ok(t as i32);
+        }
+        if let Some(t) = Self::named_time_ticks(id) {
+            self.set_1211_day_time(t);
+            self.feedback(Self::time_set_feedback("minecraft:overworld", t));
+            return Ok(Self::day_time_of_day(self.world.day_time) as i32);
+        }
+        if horizon_core::profile::GameProfile::selected()
+            == horizon_core::profile::GameProfile::V1_21_11
+        {
+            if id == "time.set" {
+                let t = i64::from(Self::int(ctx, "time").unwrap_or(0));
+                self.set_1211_day_time(t);
+                self.feedback(Self::time_set_feedback("minecraft:overworld", t));
+                return Ok(Self::day_time_of_day(self.world.day_time) as i32);
+            }
+            if id == "time.add" {
+                let t = i64::from(Self::int(ctx, "time").unwrap_or(0));
+                let target = self.world.day_time.saturating_add(t).max(0);
+                let daytime = self.set_1211_day_time(target);
+                self.feedback(Self::time_set_feedback("minecraft:overworld", daytime));
+                return Ok(daytime as i32);
+            }
         }
         // `time of <clock>` names the clock; otherwise the dimension's default clock.
         let clock = match ctx.get("clock") {
@@ -5225,7 +5300,27 @@ mod time_feedback_tests {
         });
         assert_eq!(native_text, "Set the time to 6000");
 
-        // The 1.21.11 query message is the single `commands.time.query`.
+        let query = pack(&[
+            ("commands.time.query", "The time is %s"),
+            (
+                "commands.time.query.gametime",
+                "The game time is %s tick(s)",
+            ),
+        ]);
+        let (pinned_query, _) = scoped(Language::load(&[&query], "en_us"), || {
+            Game::time_query_feedback_for(GameProfile::Pinned, 12).plain()
+        });
+        assert_eq!(pinned_query, "The game time is 12 tick(s)");
+        let (native_query, _) = scoped(Language::load(&[&query], "en_us"), || {
+            Game::time_query_feedback_for(GameProfile::V1_21_11, 12).plain()
+        });
+        assert_eq!(native_query, "The time is 12");
+        assert_eq!(Game::named_time_ticks("time.set.day"), Some(1000));
+        assert_eq!(Game::named_time_ticks("time.set.noon"), Some(6000));
+        assert_eq!(Game::named_time_ticks("time.set.night"), Some(13000));
+        assert_eq!(Game::named_time_ticks("time.set.midnight"), Some(18000));
+        assert_eq!(Game::day_time_of_day(25_000), 1000);
+        assert_eq!(25_000i64.div_euclid(24_000), 1);
         assert_eq!(
             Game::time_query_key(GameProfile::V1_21_11),
             "commands.time.query"
