@@ -96,9 +96,9 @@ impl IceSpikeFeature {
             let layer = (1.0 - i as f32 / height as f32) * radius as f32;
             let span = layer.ceil() as i32;
             for dx in -span..=span {
-                let ax = dx as f32 - 0.25;
+                let ax = (dx as f32).abs() - 0.25;
                 for dz in -span..=span {
-                    let az = dz as f32 - 0.25;
+                    let az = (dz as f32).abs() - 0.25;
                     let corner = (dx == 0 && dz == 0 || ax * ax + az * az <= layer * layer)
                         && (dx != -span && dx != span && dz != -span && dz != span
                             || random.next_float() <= 0.75);
@@ -301,5 +301,21 @@ mod tests {
         }
         // The column above the origin is filled from the surface upward.
         assert!(world.writes.iter().any(|p| p[0] == 0 && p[2] == 0 && p[1] >= 100));
+    }
+
+    #[test]
+    fn the_spike_disk_measures_abs_offsets_like_vanilla() {
+        let mut world = World::new(0);
+        for x in -2..=2 {
+            for z in -2..=2 {
+                world.put([x, 99, z], SNOW_BLOCK);
+            }
+        }
+        // Seed 1: above(2), height 7, radius 1. At the first layer the radius is
+        // 1, so (-1, 0) is inside `Mth.abs(dx) - 0.25` (0.625 <= 1) and the
+        // corner draw is 0.208. `dx - 0.25` puts that cell outside and skips it.
+        let mut random = LegacyRandom::new(1);
+        assert!(feature().place(&mut world, &mut random, [0, 100, 0]).unwrap());
+        assert_eq!(world.blocks.get(&[-1, 101, 0]), Some(&PACKED_ICE));
     }
 }

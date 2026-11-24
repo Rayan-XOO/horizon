@@ -5462,3 +5462,8 @@ esources loaded in 2.2s; 29671
 - Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
 - 7.2: у настенного факела, коралла, стебля, мангрового пропагула, аметиста, сталактита, лиан и ламинарии модель повёрнута, поэтому `outline` был пуст и блок не выбирался. Теперь это `getShape` класса.
 - Тест `test_a_rotated_model_without_boxes_picks_as_its_class_shape`; `tests.test_gen_1211_tables` 82/82; ignored decode 1/1. Workspace 251 цель, 10484 passed, 0 failed. Регрессия 26.3: `discover -s tests` — 1052, OK (skipped=8).
+
+## Прогресс lane-qa — прогон 45 (25.11.2026, диск ice_spike)
+- Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
+- 8.2: `IceSpikeFeature.place` меряет диск как `Mth.abs(dx) - 0.25`. Код брал `dx - 0.25`, западная и северная четверти шипа были уже ванили, угловой RNG расходился.
+- Тест `the_spike_disk_measures_abs_offsets_like_vanilla` (seed 1, клетка (-1, 101, 0)): без abs красный, с abs зелёный. `ice_spike` 3/3.
