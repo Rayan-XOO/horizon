@@ -1,15 +1,12 @@
 //! Collision rays used for explosion exposure.
 use horizon_client::collisions::SceneCollisions;
 use horizon_core::{
-    geometry::{BlockHit, Vec3, VoxelShape},
+    geometry::{Vec3, VoxelShape, traverse_blocks},
     position::BlockPos,
 };
-use horizon_world::{
-    collision_context::CollisionContext,
-    registry::BlockStateId,
-    world_ray::{RayBlockMode, RayWorld},
-};
-use std::io;
+use horizon_world::{collision_context::CollisionContext, registry::BlockStateId};
+
+const VISIT_LIMIT: usize = 4096;
 
 /// `Level.clip` with the collision context of the entity whose exposure is measured.
 pub(super) struct ColliderRays<'a, 'r> {
@@ -19,9 +16,10 @@ pub(super) struct ColliderRays<'a, 'r> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct RayCell<'a> {
-    state: BlockStateId,
-    shape: Option<&'a VoxelShape>,
+enum RayCell<'a> {
+    Empty,
+    Cached(&'a VoxelShape),
+    Dynamic(BlockStateId),
 }
 
 impl<'a, 'r> ColliderRays<'a, 'r> {
@@ -32,73 +30,50 @@ impl<'a, 'r> ColliderRays<'a, 'r> {
             cells: [None; 64],
         }
     }
-}
-impl<'a> RayWorld for ColliderRays<'a, '_> {
-    type Error = io::Error;
-    type Block = RayCell<'a>;
-    type Fluid = ();
-    fn block_state(&mut self, p: BlockPos) -> io::Result<Self::Block> {
+
+    /// Exposure only needs to know whether the ray missed all collision shapes.
+    pub(super) fn is_clear(&mut self, from: Vec3, to: Vec3) -> bool {
+        matches!(
+            traverse_blocks(from, to, VISIT_LIMIT, |pos| {
+                let blocked = match self.cell(pos) {
+                    RayCell::Empty => false,
+                    RayCell::Cached(shape) => shape.clip(from, to, pos).is_some(),
+                    RayCell::Dynamic(state) => self
+                        .scene
+                        .binding
+                        .collision_shape_with_context(&mut self.scene, state, pos, &self.context)
+                        .map_or(true, |shape| shape.clip(from, to, pos).is_some()),
+                };
+                blocked.then_some(())
+            }),
+            Ok(None)
+        )
+    }
+
+    fn cell(&mut self, p: BlockPos) -> RayCell<'a> {
         // One entity's exposure sends several nearby rays through the same
         // blocks. The level is borrowed immutably for all of those rays.
         let index = ((p.x & 3) | ((p.y & 3) << 2) | ((p.z & 3) << 4)) as usize;
         if let Some((position, cell)) = self.cells[index]
             && position == p
         {
-            return Ok(cell);
+            return cell;
         }
         let state = self.scene.world.block(p.x, p.y, p.z);
         let binding = self.scene.binding;
-        let shape = if binding.has_context_rule(state) {
-            None
+        let cell = if !binding.may_collide(state) {
+            RayCell::Empty
+        } else if binding.has_context_rule(state) {
+            RayCell::Dynamic(state)
         } else {
-            binding.cached_shapes().cached_shape(state).ok().flatten()
+            binding
+                .cached_shapes()
+                .cached_shape(state)
+                .ok()
+                .flatten()
+                .map_or(RayCell::Dynamic(state), RayCell::Cached)
         };
-        let cell = RayCell { state, shape };
         self.cells[index] = Some((p, cell));
-        Ok(cell)
-    }
-    fn fluid_state(&mut self, _: BlockPos) -> io::Result<()> {
-        Ok(())
-    }
-    fn block_shape(
-        &mut self,
-        cell: Self::Block,
-        p: BlockPos,
-        _: RayBlockMode,
-    ) -> io::Result<VoxelShape> {
-        let binding = self.scene.binding;
-        binding
-            .collision_shape_with_context(&mut self.scene, cell.state, p, &self.context)
-            .map_err(|e| io::Error::other(format!("{e:?}")))
-    }
-    fn clip_block(
-        &mut self,
-        cell: Self::Block,
-        p: BlockPos,
-        mode: RayBlockMode,
-        start: Vec3,
-        end: Vec3,
-    ) -> io::Result<Option<BlockHit>> {
-        if let Some(shape) = cell.shape {
-            return Ok(shape.clip(start, end, p));
-        }
-        // Contextual and dynamic shapes still query the entity and the world.
-        // Exposure has no interaction shape to override the collision face.
-        Ok(self.block_shape(cell, p, mode)?.clip(start, end, p))
-    }
-    fn interaction_shape(&mut self, _: Self::Block, _: BlockPos) -> io::Result<VoxelShape> {
-        Ok(VoxelShape::empty())
-    }
-    fn fluid_is_source(&mut self, _: ()) -> io::Result<bool> {
-        Ok(false)
-    }
-    fn fluid_is_empty(&mut self, _: ()) -> io::Result<bool> {
-        Ok(true)
-    }
-    fn fluid_is_water(&mut self, _: ()) -> io::Result<bool> {
-        Ok(false)
-    }
-    fn fluid_shape(&mut self, _: (), _: BlockPos) -> io::Result<VoxelShape> {
-        Ok(VoxelShape::empty())
+        cell
     }
 }

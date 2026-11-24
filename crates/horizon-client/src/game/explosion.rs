@@ -19,7 +19,6 @@ use horizon_world::{
     collision_context::{CollisionContext, CollisionEntity, CollisionItem},
     entity_obstruction::EntityIdentity,
     java_hash_map::{JavaHashMap, JavaKey},
-    world_ray::{RayBlockMode, RayFluidMode, clip_world},
 };
 use std::{cmp::Ordering, io, sync::LazyLock};
 mod rays;
@@ -344,6 +343,7 @@ impl Game<'_> {
         if xs < 0.0 || ys < 0.0 || zs < 0.0 {
             return 0.0;
         }
+        let to = Vec3::new(center[0], center[1], center[2]);
         // ClipContext(..., entity): the entity standing at the box's bottom.
         let mut rays = ColliderRays::new(
             SceneCollisions {
@@ -373,17 +373,7 @@ impl Game<'_> {
                     let y = min[1] + (max[1] - min[1]) * yy;
                     let z = min[2] + (max[2] - min[2]) * zz;
                     let from = Vec3::new(x + x_offset, y, z + z_offset);
-                    let to = Vec3::new(center[0], center[1], center[2]);
-                    let missed = clip_world(
-                        &mut rays,
-                        from,
-                        to,
-                        RayBlockMode::Collider,
-                        RayFluidMode::None,
-                        4096,
-                    )
-                    .is_ok_and(|r| r.miss);
-                    if missed {
+                    if rays.is_clear(from, to) {
                         hits += 1;
                     }
                     count += 1;
@@ -1625,6 +1615,33 @@ fn blast_resistance(base: f32, cap: Option<f32>, wither_immune: bool) -> f32 {
 mod tests {
     use super::*;
     use horizon_world::registry::BlockStateId;
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn blast_exposure_respects_partial_collision_shapes_and_ignores_water() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        let registry = game.pack.assets.registry;
+        let water = registry.default_state("minecraft:water").unwrap();
+        let slab = registry.default_state("minecraft:stone_slab").unwrap();
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let exposure = |game: &Game<'_>, y| {
+            game.seen_percent(
+                [8.5, y, 6.5],
+                [8.25, y - 0.1, 10.25],
+                [8.75, y + 0.1, 10.75],
+            )
+        };
+
+        game.world.set(8, 80, 8, water).unwrap();
+        assert_eq!(exposure(&game, 80.25), 1.0);
+
+        game.world.set(8, 80, 8, slab).unwrap();
+        assert_eq!(exposure(&game, 80.25), 0.0);
+        assert_eq!(exposure(&game, 80.75), 1.0);
+
+        game.world.set(8, 80, 8, stone).unwrap();
+        assert_eq!(exposure(&game, 80.75), 0.0);
+    }
 
     /// `exploded_positions` before rays reused their last block's lookup:
     /// every step looked its block up.
