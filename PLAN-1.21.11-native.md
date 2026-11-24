@@ -5402,6 +5402,11 @@ esources loaded in 2.2s; 29671
 - 9.4: `open_mount_menu` читал броню из `extra.head`. У лошади и ламы она лежит в `equipment.body`, слот открывался пустым, а `mount_sync` при закрытии стирал надетое. Теперь копируется body. Правый клик надевает броню и на зомби-лошадь (`can_wear_horse_armor`), не на скелета и не на осла.
 - Тесты `mount_menu::tests` 4/4: показ body (не головы), ковёр ламы, отказ осла, рука зомби-лошади. Регрессия 26.3: `discover -s tests` — 1041, OK (skipped=9). Полный workspace не запускал: main уже собирает клиент.
 
+## Прогресс lane-qa — прогон 41 (25.11.2026, /time в 1.21.11)
+- Слит `master` `8708b4e` (конфликт только в плане). `lane-net` и `lane-codex` уже предки.
+- 1.21.11 `TimeCommand` — литералы day/noon/night/midnight и query daytime/gametime/day, без часов и маркеров. Датапак маркеров не несёт, поэтому `/time set day` не разбирался, а `commands.time.query.gametime` сырой ключ. Дерево профиля отдельное; 26.3 по-прежнему через маркеры.
+- Пустой `Commands` (нет `commands.json`) больше не затирает локальное дерево. Тест `a_1_21_11_time_command_uses_named_times_not_markers`.
+
 ## Прогон main 65 (25.11.2026, 7.x — /time feedback в 1.21.11)
 - Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`); коммит локальный, автор Rayan-XOO.
 - По исходнику `TimeCommand` 1.21.11: `setTime`/`addTime` берут только значение и всегда шлют `commands.time.set`; формы со именем часов `commands.time.set.absolute` в ваниле 1.21.11 нет (это поздний релиз). `time_set_feedback` выбирал ключ через `lang::has`, поэтому при паке/сборном бандле с этим ключом в 1.21.11 выводился сырой ключ/26.3-текст.

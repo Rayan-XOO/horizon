@@ -44,7 +44,15 @@ pub fn build_for(dev: bool, dedicated: bool) -> Dispatcher {
     build_for_features(dev, dedicated, false)
 }
 fn build_for_features(dev: bool, dedicated: bool, minecart_improvements: bool) -> Dispatcher {
-    let mut d = registered_with_features(dev, minecart_improvements);
+    build_for_time(dev, dedicated, minecart_improvements, false)
+}
+fn build_for_time(
+    dev: bool,
+    dedicated: bool,
+    minecart_improvements: bool,
+    legacy_time: bool,
+) -> Dispatcher {
+    let mut d = registered_with_features(dev, minecart_improvements, legacy_time);
     if dedicated {
         dedicated_selection(&mut d);
     }
@@ -75,9 +83,13 @@ fn dedicated_selection(d: &mut Dispatcher) {
 /// [`vanilla_order`](super::vanilla_order) puts children in vanilla's order
 /// (tools/generate_command_order.py compares the two).
 pub fn registered(dev: bool) -> Dispatcher {
-    registered_with_features(dev, false)
+    registered_with_features(dev, false, false)
 }
-fn registered_with_features(dev: bool, minecart_improvements: bool) -> Dispatcher {
+fn registered_with_features(
+    dev: bool,
+    minecart_improvements: bool,
+    legacy_time: bool,
+) -> Dispatcher {
     let mut d = Dispatcher::new();
     let root = 0;
 
@@ -138,15 +150,21 @@ fn registered_with_features(dev: bool, minecart_improvements: bool) -> Dispatche
     d.redirect(alias, tp);
 
     // time: clock nodes for the dimension's default clock, plus `of <clock>`.
+    // 1.21.11 `TimeCommand` has no clocks: day/noon/night/midnight and
+    // query daytime/gametime/day.
     let time = d.literal(root, "time");
     d.requires(time, GAMEMASTERS);
-    clock_nodes(&mut d, time);
-    let query = d.literal(time, "query");
-    let gt = d.literal(query, "gametime");
-    d.executes(gt, "time.query.gametime");
-    let of = d.literal(time, "of");
-    let clock = d.argument(of, "clock", ArgType::Resource(Resource::Clock));
-    clock_nodes(&mut d, clock);
+    if legacy_time {
+        clock_nodes_1211(&mut d, time);
+    } else {
+        clock_nodes(&mut d, time);
+        let query = d.literal(time, "query");
+        let gt = d.literal(query, "gametime");
+        d.executes(gt, "time.query.gametime");
+        let of = d.literal(time, "of");
+        let clock = d.argument(of, "clock", ArgType::Resource(Resource::Clock));
+        clock_nodes(&mut d, clock);
+    }
 
     // weather (clear|rain|thunder) [<duration>]
     let weather = d.literal(root, "weather");
@@ -472,6 +490,34 @@ fn advancement(d: &mut Dispatcher, root: usize) {
     }
 }
 
+/// 1.21.11 `TimeCommand.register`: named times, then a time argument (minimum 0),
+/// add, and the three queries. No clocks, markers, pause or rate.
+fn clock_nodes_1211(d: &mut Dispatcher, node: usize) {
+    let set = d.literal(node, "set");
+    for (name, id) in [
+        ("day", "time.set.day"),
+        ("noon", "time.set.noon"),
+        ("night", "time.set.night"),
+        ("midnight", "time.set.midnight"),
+    ] {
+        let n = d.literal(set, name);
+        d.executes(n, id);
+    }
+    let t = d.argument(set, "time", ArgType::Time { min: 0 });
+    d.executes(t, "time.set");
+    let add = d.literal(node, "add");
+    let t = d.argument(add, "time", ArgType::Time { min: 0 });
+    d.executes(t, "time.add");
+    let query = d.literal(node, "query");
+    for (name, id) in [
+        ("daytime", "time.query.daytime"),
+        ("gametime", "time.query.gametime"),
+        ("day", "time.query.day"),
+    ] {
+        let n = d.literal(query, name);
+        d.executes(n, id);
+    }
+}
 /// TimeCommand.addClockNodes.
 fn clock_nodes(d: &mut Dispatcher, node: usize) {
     let set = d.literal(node, "set");
@@ -576,16 +622,27 @@ fn apply_vanilla_order(d: &mut Dispatcher) {
 /// (SharedConstants.DEBUG_DEV_COMMANDS), plus Horizon's own commands when
 /// the server turned them on (`set_horizon_commands`).
 pub fn game_dispatcher() -> &'static Dispatcher {
-    game_tree(
-        std::env::var_os("HORIZON_DEV_COMMANDS").is_some(),
-        HORIZON_COMMANDS.load(std::sync::atomic::Ordering::Relaxed),
-        DEDICATED_COMMANDS.load(std::sync::atomic::Ordering::Relaxed),
-    )
+    let dev = std::env::var_os("HORIZON_DEV_COMMANDS").is_some();
+    let horizon = HORIZON_COMMANDS.load(std::sync::atomic::Ordering::Relaxed);
+    let dedicated = DEDICATED_COMMANDS.load(std::sync::atomic::Ordering::Relaxed);
+    if legacy_time() {
+        return game_tree_1211(dev, horizon, dedicated, false);
+    }
+    game_tree(dev, horizon, dedicated)
 }
 /// The server's tree for this world's enabled features. Cache entries are
 /// separate from vanilla-only worlds and from each server/command selection.
 pub fn game_dispatcher_with_features(features: &[String]) -> &'static Dispatcher {
-    if !features.iter().any(|f| f == MINECART_IMPROVEMENTS) {
+    let minecart = features.iter().any(|f| f == MINECART_IMPROVEMENTS);
+    if legacy_time() {
+        return game_tree_1211(
+            std::env::var_os("HORIZON_DEV_COMMANDS").is_some(),
+            HORIZON_COMMANDS.load(std::sync::atomic::Ordering::Relaxed),
+            DEDICATED_COMMANDS.load(std::sync::atomic::Ordering::Relaxed),
+            minecart,
+        );
+    }
+    if !minecart {
         return game_dispatcher();
     }
     static TREES: [std::sync::OnceLock<Dispatcher>; 8] = [const { std::sync::OnceLock::new() }; 8];
@@ -625,6 +682,34 @@ pub fn set_horizon_commands(on: bool) {
 /// The server.properties key that turns `/pregen` on (Horizon's own; vanilla
 /// ignores keys it doesn't know).
 pub const PREGEN_PROPERTY: &str = "horizon-pregen";
+fn legacy_time() -> bool {
+    horizon_core::profile::GameProfile::selected() == horizon_core::profile::GameProfile::V1_21_11
+}
+/// 1.21.11 `TimeCommand`, cached apart from the pinned tree.
+fn game_tree_1211(
+    dev: bool,
+    horizon: bool,
+    dedicated: bool,
+    minecart: bool,
+) -> &'static Dispatcher {
+    static TREES: [std::sync::OnceLock<Dispatcher>; 16] =
+        [const { std::sync::OnceLock::new() }; 16];
+    let index = usize::from(dev)
+        | usize::from(horizon) << 1
+        | usize::from(dedicated) << 2
+        | usize::from(minecart) << 3;
+    TREES[index].get_or_init(|| {
+        let mut d = build_for_time(dev, dedicated, minecart, true);
+        if horizon {
+            horizon_commands(&mut d, 0);
+        }
+        d
+    })
+}
+/// The 1.21.11 tree, built now rather than from the process profile, for tests.
+pub fn dispatcher_1211() -> Dispatcher {
+    build_for_time(true, false, false, true)
+}
 pub(crate) fn game_tree(dev: bool, horizon: bool, dedicated: bool) -> &'static Dispatcher {
     static TREES: [std::sync::OnceLock<Dispatcher>; 8] = [const { std::sync::OnceLock::new() }; 8];
     match (dev, horizon, dedicated) {
