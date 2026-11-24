@@ -510,6 +510,16 @@ impl Native774 {
                 w.bytes(r.rest());
                 Some((nids::play::serverbound::PLAYER_ACTION, w.data))
             }
+            (State::Play, ids::play::serverbound::CLIENT_COMMAND) => {
+                let mut r = Reader::new(payload);
+                let action = r.varint()?;
+                if action == 2 {
+                    return Ok(None);
+                }
+                let mut w = Writer::new();
+                w.varint(action);
+                Some((nids::play::serverbound::CLIENT_COMMAND, w.data))
+            }
             (State::Play, ids::play::serverbound::INTERACT) => {
                 let ((id, body), then) = interact(payload)?;
                 self.outgoing.lock().unwrap().push(then);
@@ -2174,6 +2184,33 @@ mod tests {
         assert_eq!(r.varint().unwrap(), PROTOCOL);
         assert_eq!(r.string(255).unwrap(), "Horizon");
         assert_eq!(server.reading(), State::Login);
+    }
+
+    #[test]
+    fn a_client_command_never_sends_the_removed_game_rules_action() {
+        let n = Native774::new();
+        n.set_writing(State::Play);
+        let mut body2 = Writer::new();
+        body2.varint(2);
+        assert!(
+            n.serverbound(&body(ids::play::serverbound::CLIENT_COMMAND, &body2.data))
+                .unwrap()
+                .is_none()
+        );
+        for action in [0, 1] {
+            let n = Native774::new();
+            n.set_writing(State::Play);
+            let mut payload = Writer::new();
+            payload.varint(action);
+            let out = n
+                .serverbound(&body(ids::play::serverbound::CLIENT_COMMAND, &payload.data))
+                .unwrap()
+                .unwrap();
+            let mut expected = Writer::new();
+            expected.varint(nids::play::serverbound::CLIENT_COMMAND);
+            expected.varint(action);
+            assert_eq!(out, expected.data, "pinned client command {action}");
+        }
     }
 
     #[test]
