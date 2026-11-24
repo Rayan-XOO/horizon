@@ -5518,3 +5518,9 @@ esources loaded in 2.2s; 29671
 - `mesher/fluid.rs`: высота `height()` теперь строго `fluid.kind() == kind`; иначе -1 у твёрдого и 0 у пустого, как в ванили.
 - Тест `mesher::fluid::tests::a_side_height_reads_only_the_same_fluid_kind_like_vanilla`; `cargo test -p horizon-client-render --lib mesher::fluid` 4/4.
 - Парный кадр (порт-эксклюзивные scratch-папки, `target/fast`): бассейн с патчем `sea_pickle[waterlogged=true,pickles=4]` и контрольный кадр с водой на том же месте — верхняя кромка воды на одних и тех же строках, ступени над патчем нет; `block` подтверждает `water[level=0]` и `sea_pickle[...waterlogged=true]`.
+
+## Прогон main 74 (25.11.2026, 7.3 — таблички без доски, кровати без модели)
+- Слиты `lane-codex`/`lane-net`/`lane-qa`; конфликт только в плане (пустая строка lane-net), разрешён.
+- 7.3: в 1.21.11 `oak_sign`/`oak_hanging_sign` (`bed.json`) — заглушка `{particle}`: видимая доска знака приходит от block-entity-рендерера (`entity/signs/<wood>`), а кровать — от `BedRenderer` (`entity/bed/<цвет>.png`), как задумано. Но модельный аудит 1.21.11 показывал 187 «block without texture» — все знаки (66 блоков) и кровати (15) ничем не рисовались: `render_one` для `Kind::Sign` сразу выходил (рисовал только текст), а `Kind::Bed` звал `draw_part`, которому нужны полигоны в пикселях, а `bed_part` давал их в долях блока.
+- `render_sign_board` (`block_entity_render.rs`) теперь рисует доску-планшет (24×12×2 texels) и столб (2×9×2) из `entity/signs/<wood>`, столб на тон темнее (`WoodType`); работает при `sign_board_in_mesh == false` (1.21.11), а у 26.3 доска уже в меше и остаётся только текст. `bed_part`/`bed_cube` приведены к пикселям, чтобы кровать рисовалась из `entity-models.json`-части.
+- Тесты: `a_standing_sign_board_is_drawn_from_its_wood_texture`; `cargo test -p horizon-client-render --lib` 2300/0; `-p horizon-client --lib` 1437/0; ignored decode на ресурсах 1.21.11 1/1; `model_audit` 1.21.11 — 0 no-model/0 missing-sprite.

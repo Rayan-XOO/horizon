@@ -644,7 +644,9 @@ fn sign_text_cache_can_be_disabled_and_reenabled_without_changing_output() {
             hanging: false,
             wall: false,
             angle: 0.0,
+            wood: "oak",
         }],
+        sign_board_in_mesh: true,
         ..Default::default()
     };
     let world = World::new(BlockStateId(0), 1);
@@ -1567,4 +1569,90 @@ fn copper_statue_cache_covers_weathering_waxing_and_all_poses() {
             assert_eq!(renderer.static_geometry.lock().unwrap().len, 1);
         }
     }
+}
+
+/// 1.21.11 binds only a particle stub for a sign (`oak_sign`), so the board
+/// has to be drawn by the block-entity renderer. The standing board is the
+/// plaque plus the post; the post reaches the cell floor.
+#[test]
+fn a_standing_sign_board_is_drawn_from_its_wood_texture() {
+    let renderer = BlockEntityRenderer {
+        kinds: vec![Kind::Sign {
+            hanging: false,
+            wall: false,
+            angle: 0.0,
+            wood: "oak",
+        }],
+        sign_board_in_mesh: false,
+        sign_family: "sign",
+        ..Default::default()
+    };
+    let sprite = Rect {
+        u0: 0.125,
+        v0: 0.25,
+        u1: 0.375,
+        v1: 0.5,
+        w: 32,
+        h: 32,
+    };
+    let sprites = HashMap::from([("entity/signs/oak".to_owned(), sprite)]);
+    let world = World::new(BlockStateId(0), 1);
+    let scene = Scene {
+        camera: DVec3::new(7.5, 64.5, 7.5),
+        orientation: Quat::IDENTITY,
+        anim: &|_| BlockAnim::default(),
+        texts: None,
+        partial: 1.0,
+        game_time: 0,
+        max_y: 320,
+        world: &world,
+        sprites: &sprites,
+        emissive: &Default::default(),
+        translucent_sprites: &HashSet::new(),
+        atlas_revision: 1,
+        nether: false,
+        lid: &|_| 0.0,
+        sign: &|_| None,
+        banner: &|_| Vec::new(),
+        skull: &|_| None,
+        glyph: &|_| Glyph::default(),
+        glyphs: 0,
+        font: None,
+        dynamic_visible: None,
+    };
+    // The block-entity renderer works relative to the camera.
+    let origin = (DVec3::new(7.0, 64.0, 7.0) - scene.camera).as_vec3();
+    let mut out = Vec::new();
+    renderer.render_block(
+        &scene,
+        [7, 64, 7],
+        0,
+        Mat4::from_translation(origin),
+        0xF0,
+        &mut out,
+    );
+    // The plaque's six faces plus the post's six: every quad in the sign's own
+    // wood sprite.
+    assert_eq!(out.len(), 2 * 6 * 4);
+    for v in &out {
+        assert!((sprite.u0..=sprite.u1).contains(&v.uv[0]), "{v:?}");
+        assert!((sprite.v0..=sprite.v1).contains(&v.uv[1]), "{v:?}");
+    }
+    let lo = out
+        .iter()
+        .map(|v| Vec3::from_array(v.pos))
+        .fold(Vec3::splat(f32::INFINITY), Vec3::min);
+    let hi = out
+        .iter()
+        .map(|v| Vec3::from_array(v.pos))
+        .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
+    // The plaque is 12/16 either side on X, the post 1/16; `origin` is the
+    // camera-relative cell corner, so its y is the cell floor and the post
+    // reaches it. (The 24-texel plaque deliberately overhangs the cell, as
+    // `StandingSignRenderer` draws it.)
+    let rel = |v: Vec3| v - origin;
+    assert!((rel(lo).x + 0.25).abs() < 1e-3, "lo={}", rel(lo));
+    assert!((rel(hi).x - 1.25).abs() < 1e-3, "hi={}", rel(hi));
+    assert!((rel(lo).y - 0.3125).abs() < 1e-3, "lo={}", rel(lo));
+    assert!((rel(hi).y - 1.625).abs() < 1e-3, "hi={}", rel(hi));
 }
