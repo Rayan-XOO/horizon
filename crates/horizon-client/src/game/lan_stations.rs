@@ -756,23 +756,11 @@ impl Game<'_> {
             let power = |k: usize| powers[k].as_ref().map(|(id, n)| (*id, n.as_str()));
             updated = Some(menu.beacon_update(env, power(0), power(1)));
         });
-        // handleSetBeaconPacket: effects the beacon can't give, or no payment, disconnect.
-        if updated == Some(false) {
-            let name = host
-                .hub
-                .guests
-                .iter()
-                .find(|g| g.conn == conn)
-                .map(|g| g.name.clone());
-            eprintln!(
-                "Player {} tried to set invalid beacon effects",
-                name.unwrap_or_default()
-            );
-            host.hub.kick(
-                conn,
-                horizon_protocol::text::translatable("multiplayer.disconnect.generic", &[]),
-            );
-        }
+        // handleSetBeaconPacket: updateEffects applies the powers and spends a
+        // payment, and silently does nothing without one. 1.21.11 does not
+        // validate the powers against the pyramid here (the screen keeps an
+        // unaffordable pick out; a level too low applies what it can), so a
+        // sent power is never a disconnect.
         if updated != Some(true) {
             return;
         }

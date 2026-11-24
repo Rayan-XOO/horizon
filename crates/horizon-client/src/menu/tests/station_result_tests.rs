@@ -32,7 +32,11 @@ fn an_anvil_repairs_with_its_material_and_a_take_uses_one() {
         // the cost is the number of materials one diamond can take.
         let repaired = menu.slot(2).cloned().expect("a repaired sword");
         assert_eq!(&*repaired.item, "minecraft:diamond_sword");
-        assert!(repaired.damage < 500, "repaired, damage {}", repaired.damage);
+        assert!(
+            repaired.damage < 500,
+            "repaired, damage {}",
+            repaired.damage
+        );
         assert!(menu.data[0] >= 1, "cost {}", menu.data[0]);
         menu.anvil_take(env);
         // The take consumed the diamond and emptied the input slot.
@@ -52,7 +56,10 @@ fn a_smithing_table_upgrades_and_spends_one_of_each() {
         menu.set_slot(env, 1, stack("diamond_sword", 1));
         assert!(menu.slot(3).is_none(), "no addition, no result");
         menu.set_slot(env, 2, stack("netherite_ingot", 2));
-        assert_eq!(menu.slot(3).map(|s| &*s.item), Some("minecraft:netherite_sword"));
+        assert_eq!(
+            menu.slot(3).map(|s| &*s.item),
+            Some("minecraft:netherite_sword")
+        );
         menu.click(env, 3, 0, Input::QuickMove).unwrap();
         // One of each input was spent; the second ingot stays.
         assert!(menu.slot(0).is_none());
@@ -91,7 +98,10 @@ fn a_cartography_table_copies_a_map_and_a_take_uses_one() {
         // A pinned copy goes into the hand, and a take uses up one map and
         // one pane.
         menu.click(&env, 2, 0, Input::Pickup).unwrap();
-        assert_eq!(menu.carried.as_ref().map(|s| &*s.item), Some("minecraft:filled_map"));
+        assert_eq!(
+            menu.carried.as_ref().map(|s| &*s.item),
+            Some("minecraft:filled_map")
+        );
         assert!(menu.slot(0).is_none());
         assert!(menu.slot(1).is_none());
     });
@@ -119,7 +129,10 @@ fn a_merchant_trade_spends_the_payment_once() {
         };
         menu.merchant = Some(Box::new(crate::merchant::Session::new(vec![offer], true)));
         menu.set_slot(env, 0, stack("emerald", 5));
-        assert_eq!(menu.slot(2).map(|s| (&*s.item, s.count)), Some(("minecraft:glass", 3)));
+        assert_eq!(
+            menu.slot(2).map(|s| (&*s.item, s.count)),
+            Some(("minecraft:glass", 3))
+        );
         // One click on the result takes a trade: two emeralds paid and the
         // uses went up once.
         menu.click(env, 2, 0, Input::Pickup).unwrap();
@@ -147,11 +160,17 @@ fn a_llama_wears_a_carpet_and_not_a_saddle() {
         );
         menu.set_slot(env, hotbar, stack("white_carpet", 1));
         menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
-        assert_eq!(menu.slot(1).map(|s| &*s.item), Some("minecraft:white_carpet"));
+        assert_eq!(
+            menu.slot(1).map(|s| &*s.item),
+            Some("minecraft:white_carpet")
+        );
         menu.carried = stack("saddle", 1);
         menu.click(env, 0, 0, Input::Pickup).unwrap();
         assert!(menu.slot(0).is_none(), "a llama has no saddle slot");
-        assert_eq!(menu.carried.as_ref().map(|s| &*s.item), Some("minecraft:saddle"));
+        assert_eq!(
+            menu.carried.as_ref().map(|s| &*s.item),
+            Some("minecraft:saddle")
+        );
     });
 }
 
@@ -177,5 +196,39 @@ fn a_hopper_and_a_dispenser_take_and_move_any_item() {
             assert!(menu.may_place(env, i, &stack("arrow", 1).unwrap()));
             assert!(menu.may_place(env, i, &stack("stone", 1).unwrap()));
         }
+    });
+}
+
+/// `BeaconMenu.updateEffects` (`ServerboundSetBeaconPacket`): with a payment
+/// the sent powers are stored and one payment is spent, whatever their pyramid
+/// level; 1.21.11 validates only the payment here (the screen keeps an
+/// unaffordable power out, and `BeaconBlockEntity.applyEffects` gives a
+/// secondary only at four levels), so a power a server would not offer is
+/// still applied, never refused or a disconnect. Without a payment nothing
+/// changes.
+#[test]
+fn a_beacon_update_spends_a_payment_and_keeps_any_sent_power() {
+    with_menu(Kind::Beacon, |env, menu| {
+        menu.creative = false;
+        // One level of pyramid, but a tier-four power: the screen would keep
+        // it out, the server applies it anyway.
+        menu.data[0] = 1;
+        menu.containers[MAIN][0] = stack("emerald", 1);
+        let applied = menu.beacon_update(
+            env,
+            Some((9, "minecraft:regeneration")),
+            Some((9, "minecraft:regeneration")),
+        );
+        assert!(applied, "a payment with any power is applied");
+        assert_eq!(menu.data[1], 10, "primary stored as its id + 1");
+        assert_eq!(menu.data[2], 10, "secondary stored as its id + 1");
+        assert!(menu.containers[MAIN][0].is_none(), "the payment is spent");
+
+        // No payment: `updateEffects` does nothing.
+        menu.data[1] = 0;
+        menu.data[2] = 0;
+        let refused = menu.beacon_update(env, Some((1, "minecraft:speed")), None);
+        assert!(!refused, "no payment, no update");
+        assert_eq!(menu.data[1], 0, "the powers stay as they were");
     });
 }

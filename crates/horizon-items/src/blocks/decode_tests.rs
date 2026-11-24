@@ -379,10 +379,24 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
     );
     // `BubbleColumnBlock.getShape` is `Shapes.empty()`: never a pick target.
     assert!(state("minecraft:bubble_column").outline.is_empty());
-    // `WallTorchBlock.SHAPES` (reused by `RedstoneWallTorchBlock`): the drawn
-    // model is rotated, so the class box, not an empty model, is the pick box.
+    // `WallTorchBlock.SHAPES` (reused by `RedstoneWallTorchBlock`):
+    // `rotateHorizontal(boxZ(5, 3, 13, 11, 16))`; facing north gives x 5..11.
     assert_eq!(
         &*state("minecraft:wall_torch").outline,
         [[5.0 / 16.0, 3.0 / 16.0, 11.0 / 16.0, 11.0 / 16.0, 13.0 / 16.0, 1.0]]
+    );
+    // Rotated models leave no axis-aligned element, so the pick used to miss
+    // these. Defaults: amethyst faces up, dripstone tip up.
+    assert_eq!(
+        &*state("minecraft:sugar_cane").outline,
+        [[2.0 / 16.0, 0.0, 2.0 / 16.0, 14.0 / 16.0, 1.0, 14.0 / 16.0]]
+    );
+    assert_eq!(
+        &*state("minecraft:amethyst_cluster").outline,
+        [[3.0 / 16.0, 0.0, 3.0 / 16.0, 13.0 / 16.0, 7.0 / 16.0, 13.0 / 16.0]]
+    );
+    assert_eq!(
+        &*state("minecraft:pointed_dripstone").outline,
+        [[5.0 / 16.0, 0.0, 5.0 / 16.0, 11.0 / 16.0, 11.0 / 16.0, 11.0 / 16.0]]
     );
 }

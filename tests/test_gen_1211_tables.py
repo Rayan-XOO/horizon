@@ -782,6 +782,146 @@ class UnitShapeOutlineTests(unittest.TestCase):
             east,
         )
 
+    def test_a_rotated_model_without_boxes_picks_as_its_class_shape(self):
+        # These models are rotated elements, so `outline_boxes` skips them and
+        # the pick ray used to miss the block. The expected boxes are the
+        # `Block.column` / `boxZ` formulas, not the generator's helpers.
+        def column(width, y0, y1):
+            half = width / 32.0
+            return [[0.5 - half, y0 / 16.0, 0.5 - half, 0.5 + half, y1 / 16.0, 0.5 + half]]
+
+        self.assertEqual(
+            tables.outline_for_state("minecraft:sugar_cane", {}, False, []),
+            column(12, 0, 16),
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:kelp", {}, False, []),
+            column(16, 0, 9),
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:kelp_plant", {}, False, []),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:coral_plant", {}, False, []),
+            column(12, 0, 15),
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:coral_fan", {}, False, []),
+            column(12, 0, 4),
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:weeping_vines", {}, False, []),
+            column(8, 9, 16),
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:twisting_vines", {}, False, []),
+            column(8, 0, 15),
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:cave_vines_plant", {}, False, []),
+            column(14, 0, 16),
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:bamboo_sapling", {}, False, []),
+            column(8, 0, 12),
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:conduit", {}, False, []),
+            [[5 / 16, 5 / 16, 5 / 16, 11 / 16, 11 / 16, 11 / 16]],
+        )
+        # WallTorchBlock.boxZ(5, 3, 13, 11, 16) kept for facing north.
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:wall_torch", {"facing": "north"}, False, []
+            ),
+            [[5.5 / 16, 3 / 16, 11 / 16, 10.5 / 16, 13 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:redstone_wall_torch", {"facing": "east"}, False, []
+            ),
+            [[0.0, 3 / 16, 5.5 / 16, 5 / 16, 13 / 16, 10.5 / 16]],
+        )
+        # BaseCoralWallFanBlock.boxZ(16, 8, 5, 16) sits on the facing's wall.
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:coral_wall_fan", {"facing": "north"}, False, []
+            ),
+            [[0.0, 4 / 16, 5 / 16, 1.0, 12 / 16, 1.0]],
+        )
+        # BigDripleafStemBlock: column(6, 0, 16) shifted 0.25 toward facing.
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:big_dripleaf_stem", {"facing": "north"}, False, []
+            ),
+            [[5 / 16, 0.0, 9 / 16, 11 / 16, 1.0, 15 / 16]],
+        )
+        # StemBlock: column(2, 0, 2 + age*2). Age 0 is 2 tall, age 7 is 16.
+        self.assertEqual(
+            tables.outline_for_state("minecraft:stem", {"age": "0"}, False, []),
+            column(2, 0, 2),
+        )
+        self.assertEqual(
+            tables.outline_for_state("minecraft:stem", {"age": "7"}, False, []),
+            column(2, 0, 16),
+        )
+        # Hanging propagule uses SHAPE_MIN_Y[age]; a planted one is age 4.
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:mangrove_propagule",
+                {"hanging": "true", "age": "0"},
+                False,
+                [],
+            ),
+            column(2, 13, 16),
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:mangrove_propagule", {"hanging": "false", "age": "0"}, False, []
+            ),
+            column(2, 0, 16),
+        )
+        # PointedDripstoneBlock: tip down starts at y=5, tip up ends at y=11.
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:pointed_dripstone",
+                {"thickness": "tip", "vertical_direction": "down"},
+                False,
+                [],
+            ),
+            column(6, 5, 16),
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:pointed_dripstone",
+                {"thickness": "tip", "vertical_direction": "up"},
+                False,
+                [],
+            ),
+            column(6, 0, 11),
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:pointed_dripstone", {"thickness": "base"}, False, []
+            ),
+            column(12, 0, 16),
+        )
+        # AmethystClusterBlock facing up is boxZ(width, 16-height, 16) turned
+        # onto the floor: a centered column of that height.
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:amethyst_cluster", {"facing": "up"}, False, []
+            ),
+            column(10, 0, 7),
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:small_amethyst_bud", {"facing": "down"}, False, []
+            ),
+            column(8, 13, 16),
+        )
+
 
 class MovementCoefficientTests(unittest.TestCase):
     """The physics blocks carry vanilla's coefficients, per the 26.3 export."""

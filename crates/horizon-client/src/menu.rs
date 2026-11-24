@@ -1197,9 +1197,12 @@ impl Menu {
     /// `AnvilMenu.setItemName` (`ServerboundRenameItemPacket`): false when
     /// the name is refused or unchanged.
     /// `BeaconMenu.updateEffects` (`ServerboundSetBeaconPacket`): with a
-    /// payment, powers `BeaconBlockEntity.validateEffects` allows for the
-    /// pyramid's levels (data 0) become data 1 and 2 and the payment is used.
-    /// Each power is its `mob_effect` id and name. False when refused.
+    /// payment, the chosen powers become data 1 and 2 and one payment is
+    /// used. Each power is its `mob_effect` id and name. 1.21.11 validates
+    /// only the payment here (`if (this.paymentSlot.hasItem())`); the screen
+    /// keeps an unaffordable power from being picked, and a level too low for
+    /// a power simply applies what it can (`BeaconBlockEntity.applyEffects`
+    /// gives the secondary only at four levels). False with no payment.
     pub fn beacon_update(
         &mut self,
         env: &Env,
@@ -1207,19 +1210,6 @@ impl Menu {
         secondary: Option<(i32, &str)>,
     ) -> bool {
         if self.kind != Kind::Beacon || self.containers[MAIN][0].is_none() {
-            return false;
-        }
-        let levels = self.data[0];
-        let (p, s) = (
-            beacon_required_levels(primary.map(|e| e.1)),
-            beacon_required_levels(secondary.map(|e| e.1)),
-        );
-        let valid = !(secondary.is_some() && levels < 4)
-            && p <= levels
-            && s <= levels
-            && p < 4
-            && !(s != 0 && s < 4 && primary.map(|e| e.0) != secondary.map(|e| e.0));
-        if !valid {
             return false;
         }
         self.data[1] = primary.map_or(0, |e| e.0 + 1);
