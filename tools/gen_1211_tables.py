@@ -1566,21 +1566,91 @@ def _fill_cells(cells, box):
                 cells[x][y][z] = True
 
 
-def outline_for_state(kind, properties, is_full, block_boxes=None):
+def column_box(width, y0, y1):
+    """`Block.column(width, y0, y1)` in block space.
+
+    `column` builds `box(8 - width/2, y0, 8 - width/2, 8 + width/2, y1, 8 + width/2)`
+    in pixels. The pick ray and break crumbs read this, not the drawn model.
+    """
+    half = width / 32.0
+    return [[0.5 - half, y0 / 16.0, 0.5 - half, 0.5 + half, y1 / 16.0, 0.5 + half]]
+
+
+def _named(shape, *shorts):
+    return {f"minecraft:{short}": shape for short in shorts}
+
+
+# A rotated `cross` model has no axis-aligned element, so `outline_boxes` is
+# empty and the block cannot be targeted. These are the classes' own
+# `getShape`, from 1.21.11, used only when the model produced no box.
+# A `"full"` entry is `Shapes.block()`: the class does not override `getShape`.
+CROSS_PICK_SHAPES = {}
+CROSS_PICK_SHAPES.update(_named(
+    (6, 0, 10),
+    # `FlowerBlock.SHAPE`.
+    "dandelion", "torchflower", "poppy", "blue_orchid", "allium", "azure_bluet",
+    "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy",
+    "cornflower", "wither_rose", "lily_of_the_valley", "open_eyeblossom",
+    "closed_eyeblossom",
+))
+CROSS_PICK_SHAPES.update(_named(
+    (12, 0, 12),
+    # `SaplingBlock.SHAPE`.
+    "oak_sapling", "spruce_sapling", "birch_sapling", "jungle_sapling",
+    "acacia_sapling", "cherry_sapling", "dark_oak_sapling", "pale_oak_sapling",
+))
+CROSS_PICK_SHAPES.update(_named(
+    (12, 0, 13),
+    # `TallGrassBlock.SHAPE` (short_grass, fern) and `DryVegetationBlock.SHAPE`.
+    "short_grass", "fern", "dead_bush",
+))
+CROSS_PICK_SHAPES.update(_named((16, 0, 13), "bush"))  # BushBlock
+CROSS_PICK_SHAPES.update(_named((12, 0, 10), "short_dry_grass"))  # ShortDryGrassBlock
+CROSS_PICK_SHAPES.update(_named((14, 0, 16), "tall_dry_grass"))  # TallDryGrassBlock
+CROSS_PICK_SHAPES.update(_named((6, 0, 6), "brown_mushroom", "red_mushroom"))  # MushroomBlock
+CROSS_PICK_SHAPES.update(_named((8, 0, 9), "crimson_fungus", "warped_fungus"))  # FungusBlock
+CROSS_PICK_SHAPES.update(_named((12, 0, 13), "crimson_roots", "warped_roots"))  # RootsBlock
+CROSS_PICK_SHAPES.update(_named((12, 0, 3), "nether_sprouts"))  # NetherSproutsBlock
+CROSS_PICK_SHAPES.update(_named((14, 0, 12), "cactus_flower"))  # CactusFlowerBlock
+CROSS_PICK_SHAPES.update(_named((12, 10, 16), "hanging_roots"))  # HangingRootsBlock
+CROSS_PICK_SHAPES.update(_named(
+    "full",
+    # `TallFlowerBlock` / `DoublePlantBlock` / `FireflyBushBlock` keep
+    # `Shapes.block()`.
+    "sunflower", "lilac", "rose_bush", "peony", "tall_grass", "large_fern",
+    "pitcher_plant", "firefly_bush",
+))
+CROSS_PICK_SHAPES["minecraft:pale_hanging_moss"] = "moss"
+
+
+def cross_pick_boxes(name, properties):
+    """The class `getShape` for a cross-model block, or None if it has none."""
+    spec = CROSS_PICK_SHAPES.get(name)
+    if spec == "full":
+        return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+    if spec == "moss":
+        # `HangingMossBlock`: the tip starts two pixels up.
+        if (properties or {}).get("tip") == "true":
+            return column_box(14, 2, 16)
+        return column_box(14, 0, 16)
+    if spec:
+        return column_box(*spec)
+    return None
+
+
+def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     """The outline boxes of one state as `gameplay-facts.json` carries them,
     in block space: a full state is the unit cube (its model may have several
     identical elements, or none as a family rule), a non-full state its own
     model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
     their `getShape` through `unit_shape_get_shape`, so the drawn model never
-    decides their outline."""
+    decides their outline. A rotated cross has no box; its class shape does."""
     if kind in UNIT_SHAPE_TYPES:
-        return unit_shape_get_shape(kind, properties)
-    if kind == "minecraft:cactus_flower":
-        # `CactusFlowerBlock.getShape` = `Block.column(14.0, 0.0, 12.0)`. Its
-        # drawn model is the vanilla `cross` template, two 45°-rotated planes
-        # whose axis-aligned box would cover the whole block; the outline, pick
-        # ray and break particles use the class's own 14/16 column instead.
-        return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 12.0 / 16, 15.0 / 16]]
+        return unit_shape_get_shape(kind, properties, name)
+    if not block_boxes:
+        picked = cross_pick_boxes(name or kind, properties)
+        if picked:
+            return picked
     if is_full:
         return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
     return block_boxes or []
@@ -2243,14 +2313,14 @@ def main():
                 elif cells is not None:
                     is_full = state_is_full(cells, is_full)
                     if is_full or state_boxes:
-                        boxes = outline_for_state(kind, properties, is_full, state_boxes)
-                    elif kind == "minecraft:cactus_flower":
-                        # Its drawn model is the vanilla `cross` template, two
-                        # 45°-rotated planes `outline_boxes` cannot box, so no
-                        # state boxes come out; the class's own
-                        # `Block.column(14, 0, 12)` is the pick box and the
-                        # break-particle volume.
-                        boxes = outline_for_state(kind, properties, False, None)
+                        boxes = outline_for_state(kind, properties, is_full, state_boxes, name)
+                    elif picked := cross_pick_boxes(name, properties):
+                        # A rotated `cross` has no axis-aligned element, so the
+                        # model yields no box. The class `getShape` is still the
+                        # pick ray and the break-particle volume.
+                        boxes = picked
+                elif picked := cross_pick_boxes(name, properties):
+                    boxes = picked
         emission = state_emission(kind, name, properties)
         # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
         # only thing its default reads) looks at the state's own shape, not the
