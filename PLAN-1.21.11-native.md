@@ -5532,3 +5532,7 @@ esources loaded in 2.2s; 29671
 - Слиты `master`/`lane-net`/`lane-codex` (конфликт только в плане — оставлены обе записи); дерево чистое.
 - Полный `cargo test --workspace --offline -j 6`: 252 цели, 10497 passed, 0 failed, все doctests (`.local/qa-r51-workspace.log`). Регрессия 26.3: `python3 -m unittest discover -s tests` — Ran 1066, OK (skipped=8). Модель 1.21.11: `model_audit` — 0 no-model, 0 missing-sprite, 0 hole-side (7.2/7.3 чисто на слое моделей).
 - 9.4 картография: был покрыт только копия-стеклом. Новый тест `a_cartography_table_scales_with_paper_and_copies_with_a_map` берёт бумагу (масштаб `<4`, оставляет директиву `map_post_processing=1`), вторую карту (`count=2`, без директивы), отказ бумаги на `scale 4` и запертую карту (`locked` — ни бумага, ни стекло, но копия картой проходит). `menu::tests::station_result_tests` 10/10.
+
+## Прогресс lane-qa — прогон 52 (25.11.2026, 9.4 маяк)
+- Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
+- 9.4 маяк: `beacon_required_levels`/`beacon_update` не были покрыты. Новый тест `a_beacon_power_needs_its_tier_and_confirming_spends_one_payment` проверяет тиры (`speed`=1, `jump_boost`=2, `strength`=3, `regeneration`=4, посторонний эффект=`i32::MAX`, «нет силы»=0) и подтверждение: без оплаты — отказ, с оплатой — `encodeEffect` в data 1/2 (`id+1`) и расход одного предмета. Сверено с `BeaconMenu.updateEffects`/`BeaconBlockEntity.BEACON_EFFECTS`. `menu::tests` (client-lib) green.
