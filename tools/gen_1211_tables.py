@@ -1578,6 +1578,13 @@ def outline_for_state(kind, properties, is_full, block_boxes=None):
         # whose axis-aligned box would cover the whole block; the outline, pick
         # ray and break particles use the class's own 14/16 column instead.
         return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 12.0 / 16, 15.0 / 16]]
+    if kind == "minecraft:dried_ghast":
+        # `DriedGhastBlock.SHAPE = Block.column(10.0, 10.0, 0.0, 10.0)`: a 10/16
+        # wide, 10/16 tall body, though it collides as the unit cube.
+        return [[3.0 / 16, 0.0, 3.0 / 16, 13.0 / 16, 10.0 / 16, 13.0 / 16]]
+    if kind in ("minecraft:copper_golem_statue", "minecraft:weathering_copper_golem_statue"):
+        # `CopperGolemStatueBlock.SHAPE = Block.column(10.0, 0.0, 14.0)`.
+        return [[3.0 / 16, 0.0, 3.0 / 16, 13.0 / 16, 14.0 / 16, 13.0 / 16]]
     if is_full:
         return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
     return block_boxes or []
@@ -2241,12 +2248,15 @@ def main():
                     is_full = state_is_full(cells, is_full)
                     if is_full or state_boxes:
                         boxes = outline_for_state(kind, properties, is_full, state_boxes)
-                    elif kind == "minecraft:cactus_flower":
-                        # Its drawn model is the vanilla `cross` template, two
-                        # 45°-rotated planes `outline_boxes` cannot box, so no
-                        # state boxes come out; the class's own
-                        # `Block.column(14, 0, 12)` is the pick box and the
-                        # break-particle volume.
+                    elif kind in (
+                        "minecraft:cactus_flower",
+                        "minecraft:dried_ghast",
+                        "minecraft:copper_golem_statue",
+                        "minecraft:weathering_copper_golem_statue",
+                    ):
+                        # A class whose drawn model boxes are not its `getShape`
+                        # (the diagonal `cross` template, or an empty
+                        # block-entity model): answer the class's own box.
                         boxes = outline_for_state(kind, properties, False, None)
         emission = state_emission(kind, name, properties)
         # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
