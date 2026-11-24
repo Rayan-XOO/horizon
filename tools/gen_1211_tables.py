@@ -1639,6 +1639,22 @@ def cross_pick_boxes(name, properties):
         if (properties or {}).get("tip") == "true":
             return column_box(14, 2, 16)
         return column_box(14, 0, 16)
+    properties = properties or {}
+    if name == "minecraft:standing_sign":
+        # `SignBlock.getShape = Block.column(8, 0, 16)`, rotation-invariant.
+        return column_box(8, 0, 16)
+    if name == "minecraft:wall_sign":
+        # `WallSignBlock`: boxZ(16, 4.5, 12.5, 14, 16) turned to the facing.
+        base = [0.0, 4.5 / 16, 14.0 / 16, 1.0, 12.5 / 16, 1.0]
+        return [_rotate_horizontal(base, properties.get("facing", "north"))]
+    if name in ("minecraft:chain", "minecraft:weathering_copper_chain"):
+        # `ChainBlock`: a 3/16 bar the whole length of `axis`.
+        axis = properties.get("axis", "y")
+        if axis == "x":
+            return [[0.0, 6.5 / 16, 6.5 / 16, 1.0, 9.5 / 16, 9.5 / 16]]
+        if axis == "z":
+            return [[6.5 / 16, 6.5 / 16, 0.0, 9.5 / 16, 9.5 / 16, 1.0]]
+        return [[6.5 / 16, 0.0, 6.5 / 16, 9.5 / 16, 1.0, 9.5 / 16]]
     if spec:
         return column_box(*spec)
     return None

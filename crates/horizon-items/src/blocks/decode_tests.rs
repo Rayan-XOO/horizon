@@ -323,4 +323,17 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
         &*state("minecraft:copper_golem_statue").outline,
         [[3.0 / 16.0, 0.0, 3.0 / 16.0, 13.0 / 16.0, 14.0 / 16.0, 13.0 / 16.0]]
     );
+    // `SignBlock.getShape = Block.column(8, 0, 16)` and
+    // `ChainBlock.SHAPES = rotateAllAxis(Block.cube(3, 3, 16))`: signs and chains
+    // draw through block entities, so a model-derived outline was the full cube
+    // and the cursor/break particles covered the whole cell.
+    assert_eq!(
+        &*state("minecraft:oak_sign").outline,
+        [[4.0 / 16.0, 0.0, 4.0 / 16.0, 12.0 / 16.0, 1.0, 12.0 / 16.0]]
+    );
+    // `default_state` is `axis=y`, so the 3/16 bar runs the whole height.
+    assert_eq!(
+        &*state("minecraft:iron_chain").outline,
+        [[6.5 / 16.0, 0.0, 6.5 / 16.0, 9.5 / 16.0, 1.0, 9.5 / 16.0]]
+    );
 }
