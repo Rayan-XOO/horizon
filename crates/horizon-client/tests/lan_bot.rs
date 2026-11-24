@@ -2300,3 +2300,61 @@ fn older_clients_of_each_release_join_and_are_sent_chunks() {
         assert!(chunks > 0, "{}: no chunks", version.name());
     }
 }
+
+/// A native 1.21.11 (774) guest that joins, leaves and comes back does not
+/// tear the host: the hub stays up and the second login also gets chunks. This
+/// is the path where a guest's disconnect used to take the host with it.
+#[test]
+fn a_1_21_11_guest_leaves_and_rejoins_without_tearing_the_host() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let join_until_chunks = |s: &mut Server, name: &'static str| {
+        run(s, move || {
+            let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, name, true)
+                .map_err(|e| format!("{name}: join: {e}"))?
+                .map_err(|r| format!("{name}: refused: {r}"))?;
+            let mut chunks = 0;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline && chunks < 9 {
+                let (id, _) = bot.recv().map_err(|e| format!("{name}: {e}"))?;
+                use horizon_protocol::ids::play::clientbound as cb;
+                if id == cb::DISCONNECT {
+                    return Err(format!("{name}: disconnected"));
+                }
+                if id == cb::LEVEL_CHUNK_WITH_LIGHT {
+                    chunks += 1;
+                }
+            }
+            Ok(chunks)
+        })
+    };
+    assert!(
+        join_until_chunks(&mut s, "Old") > 0,
+        "first login got no chunks"
+    );
+    // The first bot is dropped here, closing its connection; tick until the hub
+    // notices the leave and the guest list is empty.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !s.hub.guests.is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "guest never left: {} still here",
+            s.hub.guests.len()
+        );
+        s.tick(&[]);
+        thread::sleep(Duration::from_millis(10));
+    }
+    // The host is still serving: a second 774 login gets chunks again.
+    assert!(
+        join_until_chunks(&mut s, "Back") > 0,
+        "rejoin got no chunks; the host did not survive the first guest"
+    );
+}
