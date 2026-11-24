@@ -350,4 +350,22 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
             [1.0 / 16.0, 0.0, 7.0 / 16.0, 15.0 / 16.0, 10.0 / 16.0, 9.0 / 16.0],
         ]
     );
+    // Rotated models leave no axis-aligned element, so the pick used to miss
+    // these. Defaults: wall torch faces north, amethyst faces up, dripstone tip up.
+    assert_eq!(
+        &*state("minecraft:sugar_cane").outline,
+        [[2.0 / 16.0, 0.0, 2.0 / 16.0, 14.0 / 16.0, 1.0, 14.0 / 16.0]]
+    );
+    assert_eq!(
+        &*state("minecraft:wall_torch").outline,
+        [[5.5 / 16.0, 3.0 / 16.0, 11.0 / 16.0, 10.5 / 16.0, 13.0 / 16.0, 1.0]]
+    );
+    assert_eq!(
+        &*state("minecraft:amethyst_cluster").outline,
+        [[3.0 / 16.0, 0.0, 3.0 / 16.0, 13.0 / 16.0, 7.0 / 16.0, 13.0 / 16.0]]
+    );
+    assert_eq!(
+        &*state("minecraft:pointed_dripstone").outline,
+        [[5.0 / 16.0, 0.0, 5.0 / 16.0, 11.0 / 16.0, 11.0 / 16.0, 11.0 / 16.0]]
+    );
 }
