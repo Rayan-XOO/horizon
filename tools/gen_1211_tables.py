@@ -1934,6 +1934,7 @@ def unit_shape_get_shape(kind, properties, name=None):
         "minecraft:chest",
         "minecraft:trapped_chest",
         "minecraft:ender_chest",
+        "minecraft:copper_chest",
         "minecraft:weathering_copper_chest",
     ):
         # `ChestBlock.getShape` for every chest family, copper chests included
@@ -2118,6 +2119,9 @@ def state_is_full(cells, block_fallback):
 # own small box, and a moving piston is an entity, so neither is listed.
 UNIT_SHAPE_TYPES = {
     "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:ender_chest",
+    "minecraft:copper_chest",
     "minecraft:shulker_box",
     "minecraft:banner",
     "minecraft:wall_banner",
