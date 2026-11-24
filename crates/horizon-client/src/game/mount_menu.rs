@@ -72,8 +72,27 @@ struct Open {
 }
 
 /// `EntityTypeTags.CAN_WEAR_HORSE_ARMOR`.
-fn can_wear_horse_armor(species: Species) -> bool {
+pub(super) fn can_wear_horse_armor(species: Species) -> bool {
     matches!(species, Species::Horse | Species::ZombieHorse)
+}
+/// Right-click equips horse armour only on that tag, and only onto a tamed
+/// adult whose body slot is empty (`Horse.mobInteract`).
+pub(super) fn hand_places_horse_armor(
+    species: Species,
+    item: &str,
+    tame: bool,
+    worn: bool,
+) -> bool {
+    item.ends_with("_horse_armor") && can_wear_horse_armor(species) && tame && !worn
+}
+/// The body item the open menu shows. Horse armour and a llama's carpet live
+/// in `equipment.body`, not on the head; reading the head left the slot empty
+/// and `mount_sync` then cleared the worn item on close.
+fn shown_body<'a>(species: Species, body: Option<&'a str>) -> Option<&'a str> {
+    shows_body(species).then_some(body).flatten()
+}
+fn worn_body_stack(m: &Mob) -> Option<ItemStack> {
+    shown_body(m.species(), m.extra.body.as_deref()).map(|i| ItemStack::new(i, 1))
 }
 /// Whether `item` fits the body slot of the species (`isEquippableInSlot`).
 fn body_armor_fits(species: Species, item: &str) -> bool {
@@ -110,12 +129,7 @@ impl Game<'_> {
             species,
             columns: mount_columns(m),
             saddle: m.saddle_item(),
-            armor: m
-                .extra
-                .head
-                .as_deref()
-                .filter(|_| show_armor)
-                .map(|i| ItemStack::new(i, 1)),
+            armor: worn_body_stack(m),
             items,
             show_saddle: shows_saddle(species),
             show_armor,
@@ -604,6 +618,76 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The open inventory copies `equipment.body` only. A helmet is not that
+    /// slot, and a donkey has no body slot to show armour in.
+    #[test]
+    fn the_open_menu_shows_body_armour_not_the_head() {
+        assert_eq!(
+            shown_body(Species::Horse, Some("minecraft:diamond_horse_armor")),
+            Some("minecraft:diamond_horse_armor")
+        );
+        assert_eq!(
+            shown_body(Species::ZombieHorse, Some("minecraft:iron_horse_armor")),
+            Some("minecraft:iron_horse_armor")
+        );
+        assert_eq!(
+            shown_body(Species::Llama, Some("minecraft:white_carpet")),
+            Some("minecraft:white_carpet")
+        );
+        assert_eq!(
+            shown_body(Species::Donkey, Some("minecraft:diamond_horse_armor")),
+            None
+        );
+        assert_eq!(shown_body(Species::Horse, None), None);
+    }
+
+    /// `EntityTypeTags.CAN_WEAR_HORSE_ARMOR` plus an empty body on a tamed mount.
+    #[test]
+    fn a_zombie_horse_takes_horse_armor_in_hand_a_skeleton_horse_does_not() {
+        assert!(hand_places_horse_armor(
+            Species::ZombieHorse,
+            "minecraft:diamond_horse_armor",
+            true,
+            false
+        ));
+        assert!(hand_places_horse_armor(
+            Species::Horse,
+            "minecraft:iron_horse_armor",
+            true,
+            false
+        ));
+        assert!(!hand_places_horse_armor(
+            Species::SkeletonHorse,
+            "minecraft:diamond_horse_armor",
+            true,
+            false
+        ));
+        assert!(!hand_places_horse_armor(
+            Species::Donkey,
+            "minecraft:iron_horse_armor",
+            true,
+            false
+        ));
+        assert!(!hand_places_horse_armor(
+            Species::Horse,
+            "minecraft:diamond_horse_armor",
+            false,
+            false
+        ));
+        assert!(!hand_places_horse_armor(
+            Species::Horse,
+            "minecraft:diamond_horse_armor",
+            true,
+            true
+        ));
+        assert!(!hand_places_horse_armor(
+            Species::ZombieHorse,
+            "minecraft:white_carpet",
+            true,
+            false
+        ));
+    }
 
     #[test]
     fn only_horses_wear_horse_armour() {
