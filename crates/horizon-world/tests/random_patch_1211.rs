@@ -106,6 +106,11 @@ fn legacy_patch_matches_vanilla_positions_nested_randomness_and_success() {
                 cobblestone: BlockStateId(2),
                 end_stone: BlockStateId(3),
                 obsidian: BlockStateId(4),
+                glowstone: BlockStateId(5),
+                netherrack: BlockStateId(6),
+                basalt: BlockStateId(7),
+                blackstone: BlockStateId(8),
+                airs: [BlockStateId(0), BlockStateId(9), BlockStateId(10)],
             };
             assert_eq!(
                 feature

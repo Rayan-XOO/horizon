@@ -3650,6 +3650,54 @@ pub(crate) mod tests {
         });
     }
 
+    /// `EnchantmentMenu.clickMenuButton`: an offer is refused unless its slot
+    /// index is one of the three, the lapis covers its cost, the item slot is
+    /// filled, the cost is set, and (outside creative) the player has the
+    /// levels; a valid one records the button for the caller to enchant.
+    #[test]
+    fn an_enchanting_offer_needs_its_lapis_and_levels() {
+        with_menu(Kind::Enchanting, |env, menu| {
+            // A real menu is not creative: the lapis and level checks apply.
+            menu.creative = false;
+            menu.set_slot(env, 0, stack("diamond_sword", 1));
+            // The offers a server's `enchant_offers` would have rolled; set
+            // last, since a slot change recomputes them from the item.
+            let offers = |menu: &mut Menu| {
+                menu.data[0] = 2;
+                menu.data[1] = 4;
+                menu.data[2] = 6;
+            };
+            // No lapis yet: every offer is refused.
+            offers(menu);
+            for id in 0..3 {
+                assert!(!menu.button(env, id), "no lapis, offer {id}");
+                assert!(menu.enchant_button.is_none());
+            }
+            // One lapis covers only the first offer (needs cost 1).
+            menu.set_slot(env, 1, stack("lapis_lazuli", 1));
+            offers(menu);
+            assert!(!menu.button(env, 1), "one lapis cannot pay cost 2");
+            assert!(menu.enchant_button.is_none());
+            // Plenty of lapis, but no levels: refused until the levels cover
+            // both the button's need and its rolled cost.
+            menu.set_slot(env, 1, stack("lapis_lazuli", 3));
+            offers(menu);
+            assert!(!menu.button(env, 2), "levels 0 cannot pay cost 6");
+            assert!(menu.enchant_button.is_none());
+            menu.levels = 6;
+            assert!(menu.button(env, 2));
+            assert_eq!(menu.enchant_button, Some(2));
+        });
+        // An index outside 0..3, or an empty item slot, is refused.
+        with_menu(Kind::Enchanting, |env, menu| {
+            menu.data[0] = 1;
+            assert!(!menu.button(env, 3), "index 3 is not an offer");
+            assert!(!menu.button(env, -1));
+            assert!(!menu.button(env, 0), "empty item slot");
+            assert!(menu.enchant_button.is_none());
+        });
+    }
+
     /// `BrewingStandMenu.FuelSlot` and `quickMoveStack` use the same component.
     #[test]
     fn brewing_fuel_slot_and_quick_move_use_stack_components() {
