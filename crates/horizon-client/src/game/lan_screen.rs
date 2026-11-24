@@ -14,11 +14,15 @@ use horizon_client::{
     ui::{self, EditBox},
     widgets::{self, Narratable, join_for_narration},
 };
-use horizon_protocol::packets::play::{self, Serverbound as S};
+use horizon_protocol::{
+    adapter::ServerVersion,
+    packets::play::{self, Serverbound as S},
+};
 use winit::{event::KeyEvent, keyboard::PhysicalKey};
 
 pub(super) struct WorldOptions {
     remote: bool,
+    game_rules: bool,
     gamemaster: bool,
     default_mode: i32,
     personal_mode: i32,
@@ -124,12 +128,15 @@ impl WorldOptions {
         }
         let x = Self::left(w);
         let top = self.top();
-        vec![
+        let mut rows = vec![
             (Button::Difficulty, x, top + 29.0, 130.0),
             (Button::Lock, x + 130.0, top + 29.0, 20.0),
-            (Button::GameRules, x + 158.0, top + 29.0, 150.0),
-            (Button::Restrictions, x, top + 53.0, 150.0),
-        ]
+        ];
+        if self.game_rules {
+            rows.push((Button::GameRules, x + 158.0, top + 29.0, 150.0));
+        }
+        rows.push((Button::Restrictions, x, top + 53.0, 150.0));
+        rows
     }
     fn content_height(&self) -> f32 {
         if self.remote { 81.0 } else { CONTENT }
@@ -378,7 +385,7 @@ impl WorldOptions {
                 Button::Difficulty | Button::Lock => {
                     self.gamemaster && !self.hardcore && !self.difficulty_locked
                 }
-                Button::GameRules => self.gamemaster,
+                Button::GameRules => self.game_rules && self.gamemaster,
                 Button::Restrictions | Button::Cancel => true,
                 Button::Apply => self.gamemaster && self.changed(),
                 _ => false,
@@ -630,6 +637,9 @@ impl Game<'_> {
         }
         let mut options = WorldOptions {
             remote: self.external_server(),
+            game_rules: self.remote.as_ref().map_or(true, |r| {
+                !r.session.server_version().at_most(ServerVersion::V1_21_11)
+            }),
             gamemaster: self.ui.registries.permission >= 2,
             default_mode: state.default_mode,
             personal_mode: state.personal_mode,
@@ -1763,6 +1773,7 @@ mod tests {
     fn options(cheats: bool, hardcore: bool) -> WorldOptions {
         let mut o = WorldOptions {
             remote: false,
+            game_rules: true,
             gamemaster: cheats,
             default_mode: 1,
             personal_mode: 1,
@@ -1846,6 +1857,23 @@ mod tests {
         o.scroll = 44.0;
         assert_eq!(o.hit((100.0, 30.0), (427.0, 240.0)), None);
         assert_eq!(o.hit((100.0, 70.0), (427.0, 240.0)), Some(Button::Cheats));
+    }
+
+    #[test]
+    fn remote_1_21_11_hides_the_game_rules_button() {
+        let mut o = options(false, false);
+        o.remote = true;
+        o.gamemaster = true;
+        o.game_rules = false;
+        assert_eq!(
+            o.visible_buttons(427.0)
+                .iter()
+                .map(|b| b.0)
+                .collect::<Vec<_>>(),
+            vec![Button::Difficulty, Button::Lock, Button::Restrictions]
+        );
+        assert!(!o.active(Button::GameRules));
+        assert_eq!(o.hit((240.0, 70.0), (427.0, 240.0)), None);
     }
 
     #[test]

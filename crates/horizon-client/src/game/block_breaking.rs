@@ -3,11 +3,13 @@
 //! bundle dropping its content.
 use super::*;
 
-/// `MultiPlayerGameMode.continueDestroyBlock` / `ServerPlayerGameMode`: the
-/// hit sound plays on the break's first dig tick and every fourth one after,
-/// keyed by the count *before* this tick (`destroyTicks % 4 == 0`).
-pub(super) fn hit_sound_tick(ticks_before: u32) -> bool {
-    ticks_before.is_multiple_of(4)
+/// `ServerPlayerGameMode.tick`: the hit sound plays every fourth ongoing dig
+/// tick, keyed by the 1-based tick that just finished
+/// (`ticksSpentDestroying % 4 == 0`, so 4, 8, 12, ...). The very first sound
+/// of a dig is not one of these: `startDestroyBlock` plays it once through
+/// `addBreakingBlockEffects(..., true)` before any ongoing tick.
+pub(super) fn hit_sound_tick(tick_number: u32) -> bool {
+    tick_number != 0 && tick_number.is_multiple_of(4)
 }
 
 impl Game<'_> {

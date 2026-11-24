@@ -291,4 +291,18 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
     assert_eq!(state("minecraft:cobweb").max_offset(), None);
     assert_eq!(state("minecraft:tube_coral").max_offset(), None);
     assert_eq!(state("minecraft:red_mushroom").max_offset(), None);
+    // A chest collides as the unit cube (`full_collision`) but its `getShape`
+    // — the pick box and the volume `addDestroyBlockEffect` fills with crumbs
+    // — is `Block.column(14, 0, 14)`, not the whole block. The old export gave
+    // every `UNIT_SHAPE_TYPES` block the full cube for both, so the cursor and
+    // the break particles covered the whole cell instead of the chest.
+    assert!(state("minecraft:chest").full_collision);
+    assert_eq!(
+        &*state("minecraft:chest").outline,
+        [[1.0 / 16.0, 0.0, 1.0 / 16.0, 15.0 / 16.0, 14.0 / 16.0, 15.0 / 16.0]]
+    );
+    assert_eq!(
+        &*state("minecraft:skeleton_skull").outline,
+        [[4.0 / 16.0, 0.0, 4.0 / 16.0, 12.0 / 16.0, 8.0 / 16.0, 12.0 / 16.0]]
+    );
 }

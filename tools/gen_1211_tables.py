@@ -1163,6 +1163,9 @@ NO_OCCLUSION_TYPES = {
     "minecraft:stained_glass",
     "minecraft:tinted_glass",
     "minecraft:ice",
+    # `blue_ice` is a `HalfTransparentBlock`, registered `.noOcclusion()` like
+    # ice; it draws a full cube but never hides a neighbour's face.
+    "minecraft:half_transparent",
     "minecraft:frosted_ice",
     "minecraft:slime",
     "minecraft:honey",
@@ -1179,6 +1182,56 @@ NO_OCCLUSION_TYPES = {
 # `Blocks.leavesProperties` calls `.noOcclusion()` for every leaf block, so no
 # leaf stays solid however full its model is.
 NO_OCCLUSION_NAMES = set()
+
+# `SkipRendering` (`render-definitions.json`'s `rule`) by block type, as
+# 26.3's Java exporter answers it from each `Block`'s `skipRendering`.
+# `same_block`: a face between two blocks of the same type is hidden (glass,
+# stained glass, ice, blue ice, frosted ice, slime, honey, copper grate,
+# tinted glass, powder snow) — without it two adjacent panes each draw the
+# shared face and the seam shows through. `bars`: a face between two of the
+# type is hidden only when their connections line up (glass panes, copper and
+# iron bars). `leaves`: opaque leaves skip their interior faces. `liquid`:
+# water and lava. `mangrove_roots`: its own rule. Everything else is `never`.
+SAME_BLOCK_TYPES = {
+    "minecraft:transparent",
+    "minecraft:stained_glass",
+    "minecraft:tinted_glass",
+    "minecraft:ice",
+    "minecraft:blue_ice",
+    "minecraft:half_transparent",
+    "minecraft:frosted_ice",
+    "minecraft:slime",
+    "minecraft:honey",
+    "minecraft:weathering_copper_grate",
+    "minecraft:waterlogged_transparent",
+    "minecraft:powder_snow",
+}
+BARS_TYPES = {
+    "minecraft:iron_bars",
+    "minecraft:stained_glass_pane",
+    "minecraft:weathering_copper_bar",
+}
+LIQUID_TYPES = {"minecraft:liquid"}
+MANGROVE_ROOTS_TYPES = {"minecraft:mangrove_roots"}
+
+
+def render_rule(kind):
+    """`SkipRendering` for a block definition type (see the sets above). The
+    bars tag is separate (`minecraft:bars` membership); a `bars` rule only says
+    the shared face is hidden when both blocks connect."""
+    if kind in LEAVES_TYPES:
+        return "leaves"
+    if kind in LIQUID_TYPES:
+        return "liquid"
+    if kind in MANGROVE_ROOTS_TYPES:
+        return "mangrove_roots"
+    if kind in SAME_BLOCK_TYPES:
+        return "same_block"
+    if kind in BARS_TYPES:
+        return "bars"
+    return "never"
+
+
 # `TransparentBlock.propagatesSkylightDown` is true, and `StainedGlassBlock`
 # inherits it; every other no-occlusion cube keeps `BlockBehaviour`'s default
 # (full shape -> false). Matched by type so every coloured pane is covered.
@@ -1514,10 +1567,100 @@ def outline_for_state(kind, properties, is_full, block_boxes=None):
     """The outline boxes of one state as `gameplay-facts.json` carries them,
     in block space: a full state is the unit cube (its model may have several
     identical elements, or none as a family rule), a non-full state its own
-    model's boxes, the block's answer otherwise."""
+    model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
+    their `getShape` through `unit_shape_get_shape`, so the drawn model never
+    decides their outline."""
+    if kind in UNIT_SHAPE_TYPES:
+        return unit_shape_get_shape(kind, properties)
     if is_full:
         return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
     return block_boxes or []
+
+
+# `Shapes.rotateHorizontal`'s order: NORTH is the shape as written, and each
+# step of one turns it a quarter clockwise about the block center, which maps
+# (x, z) -> (1 - z, x). `Direction.getClockWise` walks the same order.
+_HORIZONTAL_ORDER = ["north", "east", "south", "west"]
+
+
+def _rotate_horizontal(box, direction):
+    """A box after `Shapes.rotateHorizontal`'s rotation for `direction`."""
+    for _ in range(_HORIZONTAL_ORDER.index(direction)):
+        box = [1.0 - box[5], box[1], box[0], 1.0 - box[2], box[4], box[3]]
+    return box
+
+
+def unit_shape_get_shape(kind, properties, name=None):
+    """`getShape` of a `UNIT_SHAPE_TYPES` state in block space, box for box.
+
+    These blocks are the unit cube for collision, but `getShape` (the pick box
+    and the shape `addDestroyBlockEffect` fills with crumbs) is a narrower box
+    from the class's own `Block.box`/`Block.column`/`Block.boxZ` table, turned
+    per facing where the shape is directional. Giving them the unit cube put
+    the cursor's outline and the break particles round the whole block instead
+    of the chest or banner drawn there."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    if kind in ("minecraft:chest", "minecraft:trapped_chest", "minecraft:ender_chest"):
+        # `ChestBlock.SHAPE = Block.column(14, 0, 14)` for a single chest;
+        # `HALF_SHAPES = rotateHorizontal(boxZ(14, 0, 14, 0, 15))` for the two
+        # halves of a double one, keyed by `getConnectedDirection`: LEFT is
+        # `facing.getClockWise()`, RIGHT `getCounterClockWise()`.
+        if properties.get("type", "single") == "single":
+            return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 14.0 / 16, 15.0 / 16]]
+        index = _HORIZONTAL_ORDER.index(facing)
+        if properties.get("type") == "left":
+            connected = _HORIZONTAL_ORDER[(index + 1) % 4]
+        else:
+            connected = _HORIZONTAL_ORDER[(index - 1) % 4]
+        half = [1.0 / 16, 0.0, 0.0, 15.0 / 16, 14.0 / 16, 15.0 / 16]
+        return [_rotate_horizontal(half, connected)]
+    if kind == "minecraft:bed":
+        # `BedBlock.SHAPES = rotateHorizontal(or(column(16, 3, 9),
+        # box(0,0,0,3,3,3), rotate(box(0,0,0,3,3,3), Y_90)))`: the mattress slab
+        # plus two foot posts; `getShape` reads the direction opposite to
+        # `getConnectedDirection` (facing, or its opposite for the head).
+        base = [
+            [0.0, 3.0 / 16, 0.0, 1.0, 9.0 / 16, 1.0],
+            [0.0, 0.0, 0.0, 3.0 / 16, 3.0 / 16, 3.0 / 16],
+            [0.0, 0.0, 13.0 / 16, 3.0 / 16, 3.0 / 16, 1.0],
+        ]
+        direction = facing
+        if properties.get("part", "foot") == "head":
+            direction = _HORIZONTAL_ORDER[(_HORIZONTAL_ORDER.index(facing) + 2) % 4]
+        # `SHAPES.get(connectedDirection(facing).getOpposite())`.
+        shape_direction = _HORIZONTAL_ORDER[(_HORIZONTAL_ORDER.index(direction) + 2) % 4]
+        return [_rotate_horizontal(b, shape_direction) for b in base]
+    if kind == "minecraft:shulker_box":
+        # Closed shell is `Shapes.block()`; the open lid grows with the
+        # animation (the game's `context_outline` handles the open box).
+        return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+    if kind == "minecraft:banner":
+        # `BannerBlock.SHAPE = Block.column(8, 0, 16)`: a square post, so its
+        # rotation leaves the box unchanged.
+        return [[4.0 / 16, 0.0, 4.0 / 16, 12.0 / 16, 1.0, 12.0 / 16]]
+    if kind == "minecraft:wall_banner":
+        # `WallBannerBlock.SHAPES = rotateHorizontal(boxZ(16, 0, 12.5, 14, 16))`
+        # = box(0, 0, 14/16, 1, 12.5/16, 1), turned to the facing.
+        base = [0.0, 0.0, 14.0 / 16, 1.0, 12.5 / 16, 1.0]
+        return [_rotate_horizontal(base, facing)]
+    if kind == "minecraft:skull":
+        # `SkullBlock.SHAPE = Block.column(8, 0, 8)`, `SHAPE_PIGLIN =
+        # Block.column(10, 0, 8)` for the piglin head only: an 8- or 10-wide
+        # cube on the floor, the same for any rotation.
+        piglin = name == "minecraft:piglin_head"
+        width = 10.0 / 16 if piglin else 8.0 / 16
+        low = 8.0 / 16 - width / 2
+        return [[low, 0.0, low, low + width, 8.0 / 16, low + width]]
+    if kind == "minecraft:wall_skull":
+        # `WallSkullBlock.SHAPES = rotateHorizontal(boxZ(8, 8, 16))` =
+        # box(4/16, 4/16, 8/16, 12/16, 12/16, 1), turned to the facing.
+        base = [4.0 / 16, 4.0 / 16, 8.0 / 16, 12.0 / 16, 12.0 / 16, 1.0]
+        return [_rotate_horizontal(base, facing)]
+    if kind == "minecraft:decorated_pot":
+        # `DecoratedPotBlock.SHAPE = Block.column(14, 0, 16)`.
+        return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 1.0, 15.0 / 16]]
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
 
 
 def state_geometry(models, assets, name, properties):
@@ -2079,8 +2222,11 @@ def main():
             # own `getShape`/`getCollisionShape` report, whatever its model's
             # bounding box says.
             if kind in UNIT_SHAPE_TYPES:
+                # Collision and occlusion are the unit cube (the shapes list
+                # keeps 0/1 canonical), but `getShape` (the pick box and the
+                # destroy-particle volume) is the class's own narrower box.
                 is_full = True
-                boxes = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+                boxes = unit_shape_get_shape(kind, properties, name)
             else:
                 cells, state_boxes = state_geometry(models, assets, name, properties)
                 if name in MODEL_FULL_SHAPE_PARTIAL:
@@ -2277,6 +2423,99 @@ def main():
     )
     write_nbt(root / "cached-collision.nbt", collision)
 
+    # occlusion.nbt: the per-state occlusion shape (`getFaceOcclusionShape`
+    # feeds `BlockStatePairKey`'s face test), in the same `cached_shapes`
+    # layout as cached-collision.nbt. A state that does not occlude
+    # (`can_occlude` false — glass, ice, leaves, fluids, doors, every plant)
+    # gets the empty canonical shape, so its face never hides a neighbour's.
+    # A full occluding cube is the canonical block shape; anything else keeps
+    # its own geometry, whose faces `FaceVisibility` reads per direction.
+    # `FaceVisibility::new` then culls glass-against-glass, leaves and panes
+    # exactly as vanilla's `skipRendering` does.
+    occlusion_shapes = [empty_shape, block_shape]
+    occlusion_keys = {}
+    occlusion_cached = []
+    can_occlude_by_block = {}
+    for name in names:
+        kind = kinds[name]
+        can_occlude_by_block[name] = occlusion_facts(
+            kind, name, full[name], kind == "minecraft:liquid", kind in LEAVES_TYPES
+        )[0]
+    for name, properties in states:
+        kind = kinds[name]
+        if not can_occlude_by_block[name]:
+            occlusion_cached.append(0)
+            continue
+        cells = collision_cells(kind, models, assets, name, properties)
+        if cells is None:
+            occlusion_cached.append(1)
+            continue
+        grid = compressed_grid(cells)
+        if grid is None:
+            occlusion_cached.append(0)
+            continue
+        coords, occupied = grid
+        if coords == [[0.0, 1.0], [0.0, 1.0], [0.0, 1.0]] and all(occupied):
+            occlusion_cached.append(1)
+            continue
+        key = (
+            tuple(_bits(v) for axis in coords for v in axis),
+            bytes(occupied),
+        )
+        index = occlusion_keys.get(key)
+        if index is None:
+            index = len(occlusion_shapes)
+            occlusion_keys[key] = index
+            occlusion_shapes.append(grid_shape(coords, occupied))
+        occlusion_cached.append(index)
+    occlusion = (
+        TAG_COMPOUND,
+        [
+            ("DataVersion", (TAG_INT, DATA_VERSION)),
+            (
+                "states",
+                (TAG_LIST, (TAG_COMPOUND, [state_tag(n, p) for n, p in states])),
+            ),
+            (
+                "shapes",
+                (TAG_LIST, (TAG_COMPOUND, occlusion_shapes)),
+            ),
+            ("cached_shapes", (TAG_INT_ARRAY, occlusion_cached)),
+        ],
+    )
+    write_nbt(root / "occlusion.nbt", occlusion)
+
+    # render-definitions.json: per block the `SkipRendering` rule, the bars tag
+    # and the occlusion flags the mesher reads. Without it the 1.21.11 client
+    # fell back to an empty `FaceVisibility`, which draws every face with no
+    # neighbour-pair culling: two glass blocks each drew their shared face.
+    state_ids = {}
+    for state_id, (name, _properties) in enumerate(states):
+        state_ids.setdefault(name, []).append(state_id)
+    # `bars_tag` is membership in the `minecraft:bars` block tag (the copper
+    # and iron bars), not the `IronBarsBlock` type: plain and stained glass
+    # panes share that type but are not bars, so their joining shape is the
+    # pane rule alone.
+    bars_members = set()
+    for bars_path in root.glob("data/*/tags/block/bars.json"):
+        for value in json.loads(bars_path.read_text(encoding="utf-8")).get("values", []):
+            bars_members.add(value)
+    render_definitions = {}
+    for name in names:
+        kind = kinds[name]
+        rule = render_rule(kind)
+        bars_tag = rule == "bars" and name in bars_members
+        render_definitions[name] = {
+            "can_occlude": can_occlude_by_block[name],
+            "bars_tag": bars_tag,
+            "rule": rule,
+            "states": state_ids[name],
+            "default": state_ids[name][0],
+        }
+    (root / "render-definitions.json").write_text(
+        json.dumps(render_definitions, ensure_ascii=False, sort_keys=True),
+        encoding="utf-8",
+    )
 
     # JSON text, plus the heightmap motion and suffocation tags 1.21.11 does
     # not have yet (26.3's generator adds them).

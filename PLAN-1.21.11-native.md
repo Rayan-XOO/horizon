@@ -1229,6 +1229,7 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 97 (нативный 1.21.11: удалённые World Options, свой порт 25567). Дефект: Horizon показывал оператору кнопку Game Rules и по ней слал `ClientCommand.action = 2` (`REQUEST_GAME_RULES`), которого в 774 нет — ванильный `ServerboundClientCommandPacket` знает только `PERFORM_RESPAWN` и `REQUEST_STATS`. Теперь кнопка скрывается для серверов `<= V1_21_11`, а слой 774 на всякий случай дропает этот action и не шлёт невалидный пакет. Тесты: `a_client_command_never_sends_the_removed_game_rules_action`, `remote_1_21_11_hides_the_game_rules_button`; `horizon-protocol` 520 passed, `game::lan_screen::tests` 9 passed. Живая фикстура `.local/net-r97-gamerules.py`: ванильный сервер 1.21.11, вход оператора, `World Options...` открылся (`world-options`), кнопки правил нет, `ClientCommand`/дисконнектов нет, `pass:true` (`.local/net-r97-iq06zkhu`).
 - Прогон 93 (этап 9 п.9.4: выбор оффера стола зачарований через `ContainerButtonClick`, свой порт 25567). `tools/check_native_menus.py` двигал предмет в слот входа (600/601), но никогда не выбирал оффер-кнопку (это прямоугольник GUI, не слот). Добавлен сценарий `enchanting_offer`: меч в 600, лапис в 601 (стоимость оффера 2), клик `click-at 266 75` по офферу 0 — сервер вернул зачарованный меч (`minecraft:sharpness 1`) в слот 600.
   Заодно убран флейк порядка: курсор от предыдущего кейса мог стоять над оффером, и только что открытый стол зачарований принимал это за клик; перед `interact` курсор ставится в `click-at 1 1`.
   Два полных прогона: 13 контейнеров + `enchanting_offer` + `grindstone_result` `pass:true` (`.local/native-menus-hxw30_vj`, `.local/native-menus-6fpxxx8p`), порт 25567 свободен.
@@ -3067,6 +3068,13 @@ esources loaded in 2.2s; 29671
   `station:"Merchant"` (39 слотов) и отправил `Interact`; полная сделка прошла —
   оплата в слот 600, получение результата из слота 650, предмет у игрока.
   Повторные проверки контейнеров и books не делались.
+- Найден и исправлен 774-баг: `native.rs` выбрасывал `PLAYER_ACTION` с pin-кодом
+  8 (STAB), из-за чего удар копьём по серверу 1.21.11 не наносил урона.
+  Теперь 8 переводится в нативный 7, а pin-код 1 (change destroy direction)
+  по-прежнему не имеет пары и отбрасывается.
+- Проверка на живом сервере 1.21.11: три удара железным копьём по корове
+  (health через `data get`) дали 10 → 7 → 4 → 1. Юнит-тест кодека и mapping
+  обновлены; закрытые проверки не повторялись.
 
 
 ## Прогресс qa
@@ -5341,3 +5349,22 @@ esources loaded in 2.2s; 29671
 - 8.2: вложенный inline-граф успевал переполнить стандартный стек тестового потока до срабатывания лимита глубины.
   Декодирование признаков без вложенных графов вынесено в отдельный вызов. Порядок разбора и границы глубины и числа узлов сохранены.
   `horizon-world --test feature_graph_bounds` — 3/3, включая прежний тест отказа на глубоком графе со стандартным стеком.
+
+## Прогон main 61 (23.11.2026, 9.3 — каденс звука удара киркой)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое (кроме `shaderpacks/`), коммит локальный, автор Rayan-XOO.
+- 9.3: `hit_sound_tick` играл удар на завершённых тиках 1,5,9 (`prev % 4 == 0`), а ваниль (`ServerPlayerGameMode.tick`, `ticksSpentDestroying % 4 == 0`) — на 4,8,12; старт (`startDestroyBlock`) играет свой звук отдельно. Из-за сдвига на тике 1 звук дублировал старт, дальше ритм был смещён.
+- Теперь функция принимает 1-based завершённый тик (`!= 0 && % 4 == 0`), `remote.rs`/`hand.rs` передают `ticks`/`d.ticks`. Проверка: `game::breaking_feedback_tests` 1/1, `tests.test_remote_mining` (новый случай медленной копки: звук ровно на 4 и 8) 1/1. Clippy по изменённым файлам чист; 10 ошибок `-D warnings` в `touch.rs`/`sdk_mods.rs`/`perf_log.rs` — пре-существующие, не мои.
+
+## Прогон main 62 (24.11.2026, 7.3 — 1.21.11 без culling: стекло рисовало общую грань)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево было чистым (кроме `shaderpacks/`); коммиты локальные, автор Rayan-XOO.
+- 7.3 корень: у профиля 1.21.11 не было `render-definitions.json`/`occlusion.nbt`, поэтому `models::load_visibility` возвращал `FaceVisibility::empty()`. Полнокубовое отсечение (`full_faces`) шло из фактов, а парные правила `SkipRendering` (стекло+стекло, лёд, листва, стеклянные панели) не работали — две соседние стеклянные грани рисовались обе, шов просвечивал. У 26.3 оба файла пишет Java-экспортёр, у 1.21.11 их нет.
+- `gen_1211_tables.py` теперь синтезирует оба: `render-definitions.json` (rule из `SkipRendering`, `bars_tag` = членство в теге `minecraft:bars`, `can_occlude` из `occlusion_facts`), `occlusion.nbt` (форма грани на состояние в раскладке `cached_shapes`: пусто для не-окклюдантов, полный куб либо своя геометрия). `half_transparent` (blue_ice) добавлен в `NO_OCCLUSION_TYPES` — рисует куб, но не окклюдирует.
+- Проверка: `tests.test_gen_1211_tables` 63/63 (новый `test_render_rule_matches_vanilla_skip_rendering_by_type`); `occlusion.nbt` 29671 состояние / 15 форм / DataVersion 4671, `render-definitions.json` покрывает все состояния (32 same_block, 26 bars, 9 bars_tag, 11 leaves — как у 26.3 с поправкой на реестр). Stale `horizon-data.bin` удалён.
+- Проверка на настоящих ресурсах: `cargo test -p horizon-client-render --lib adjacent_glass_hides_its_shared_face -- --ignored` (HORIZON_TEST_RESOURCES=1.21.11, HORIZON_GAME_VERSION=1.21.11) — 1/1 зелёный: glass/glass, ice/ice, stone/stone скрывают общую грань, glass/air и stone/air видны (с `empty` тест падал бы на `.unwrap()`). `cargo check -p horizon-client-render --lib --tests` чист. Живое окно 1.21.11 с обновлёнными файлами остаётся на следующий прогон (нужна сборка клиента, сейчас идут чужие).
+- Уточнение масштаба: `MeshTables::new` заполняет `face[d]` через `visibility.occlusion_face`; при `empty()` цикл пропускается и `full_faces` остаётся нулевым — то есть до фикса 1.21.11 вообще не отсекал скрытые грани (весь внутренний overdraw между сплошными блоками), а не только парные правила. Теперь полнокубовое отсечение восстановлено вместе со `SkipRendering`.
+
+## Прогон main 63 (24.11.2026, 7.3 — контур блока-энтити и частицы: не полный куб)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — `Already up to date`; дерево чистое (кроме `shaderpacks/`); коммиты локальные, автор Rayan-XOO.
+- 7.3: `gen_1211_tables.py` давал ЛЮБОМУ `UNIT_SHAPE_TYPES` (сундук, ловушка/эндер-сундук, кровать, шалкер, баннер/настенный, череп/настенный, глиняный горшок) `outline` = полный unit cube. В ванили `getShape` у них уже (`ChestBlock.SHAPE=column(14,0,14)`, `HALF_SHAPES` для двойного, `BedBlock.SHAPES` матрас+ножки, `BannerBlock.SHAPE=column(8,0,16)`, `SkullBlock.SHAPE=column(8,0,8)`, `SHAPE_PIGLIN=column(10,0,8)`, `WallSkullBlock` boxZ(8,8,16), `DecoratedPotBlock=column(14,0,16)`), с поворотом `rotateHorizontal` по `facing`. Из-за куба курсор обводил весь блок, а `addDestroyBlockEffect` (крошка по `getShape().bounds()`) сыпал частицы по 1×1×1.
+- Добавлены `unit_shape_get_shape`/`_rotate_horizontal` (поворот `(x,z)->(1-z,x)`, как `ROT_90_Y_NEG`); коллизия/окклюзия по-прежнему unit cube (`is_full=True`), меняется только `outline`. Перегенерация 1.21.11: 808 outline-состояний у 59 блоков (черепа/головы ×5, сундук 24, 16 кроватей, 16 баннеров, настенные, горшок, шалкер), других полей 0 изменений.
+- Проверка: `tests.test_gen_1211_tables.UnitShapeOutlineTests` 9/9 (значения — формулы `Block.box/column/boxZ` из 1.21.11, не этого кода; все 72 Python зелёные); реальный decode `horizon-items` `one_twenty_one_eleven_tables_decode_in_registry_order --ignored` 1/1 (chest/skull outline совпал); `horizon-items --lib` 129/129; `cargo check -p horizon-client --lib` чист. Headless-загрузка 1.21.11 (`--headless`, свой scratch, seed 1): 637 чанков, игрок вошёл, ни panic/`missing`/`invalid` в логе; свой процесс закрыт, порт 25566 свободен.

@@ -502,13 +502,23 @@ impl Native774 {
                 let mut r = Reader::new(payload);
                 let action = match r.varint()? {
                     0 => 0,
-                    1 | 8 => return Ok(None),
+                    1 => return Ok(None),
                     n => n - 1,
                 };
                 let mut w = Writer::new();
                 w.varint(action);
                 w.bytes(r.rest());
                 Some((nids::play::serverbound::PLAYER_ACTION, w.data))
+            }
+            (State::Play, ids::play::serverbound::CLIENT_COMMAND) => {
+                let mut r = Reader::new(payload);
+                let action = r.varint()?;
+                if action == 2 {
+                    return Ok(None);
+                }
+                let mut w = Writer::new();
+                w.varint(action);
+                Some((nids::play::serverbound::CLIENT_COMMAND, w.data))
             }
             (State::Play, ids::play::serverbound::INTERACT) => {
                 let ((id, body), then) = interact(payload)?;
@@ -2177,6 +2187,33 @@ mod tests {
     }
 
     #[test]
+    fn a_client_command_never_sends_the_removed_game_rules_action() {
+        let n = Native774::new();
+        n.set_writing(State::Play);
+        let mut body2 = Writer::new();
+        body2.varint(2);
+        assert!(
+            n.serverbound(&body(ids::play::serverbound::CLIENT_COMMAND, &body2.data))
+                .unwrap()
+                .is_none()
+        );
+        for action in [0, 1] {
+            let n = Native774::new();
+            n.set_writing(State::Play);
+            let mut payload = Writer::new();
+            payload.varint(action);
+            let out = n
+                .serverbound(&body(ids::play::serverbound::CLIENT_COMMAND, &payload.data))
+                .unwrap()
+                .unwrap();
+            let mut expected = Writer::new();
+            expected.varint(nids::play::serverbound::CLIENT_COMMAND);
+            expected.varint(action);
+            assert_eq!(out, expected.data, "pinned client command {action}");
+        }
+    }
+
+    #[test]
     fn recorded_serverbound_packets_have_a_1_21_11_id_or_a_rewrite() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/1.21.11-capture-5m/play.jsonl");
@@ -2231,15 +2268,15 @@ mod tests {
     }
 
     #[test]
-    fn a_player_action_loses_the_destroy_direction_of_26_3() {
-        // 26.3 inserted CHANGE_DESTROY_DIRECTION at 1, so 1.21.11's actions shift
-        // down by one after it and 26.3's 1 and 8 have no 1.21.11 counterpart.
+    fn a_player_action_maps_stab_to_1_21_11_seven() {
+        // 26.3 inserted CHANGE_DESTROY_DIRECTION at 1, so later actions shift
+        // down by one: pinned STAB 8 is native 7, while pinned 1 has no counterpart.
         for (pinned, native) in [
             (0, Some(0)),
             (2, Some(1)),
             (5, Some(4)),
             (1, None),
-            (8, None),
+            (8, Some(7)),
         ] {
             let n = Native774::new();
             n.set_writing(State::Play);

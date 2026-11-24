@@ -448,7 +448,8 @@ class FamilyTests(unittest.TestCase):
 
     # `BlockBehaviour` gives these the unit cube for `getShape` whatever their
     # model draws, so a bed or a chest must occlude and collide like a cube
-    # instead of leaving a see-through outline with no pick target.
+    # (its `getShape` outline, narrower than the cube, is
+    # `unit_shape_get_shape`'s job, see UnitShapeOutlineTests).
     def test_entity_bodies_take_the_unit_cube_shape(self):
         for kind in ("minecraft:bed", "minecraft:chest", "minecraft:shulker_box",
                      "minecraft:banner", "minecraft:wall_banner", "minecraft:skull",
@@ -471,6 +472,84 @@ class FamilyTests(unittest.TestCase):
         ]:
             with self.subTest(kind=kind):
                 self.assertNotIn(kind, tables.NO_COLLISION_TYPES)
+
+
+class UnitShapeOutlineTests(unittest.TestCase):
+    """`UNIT_SHAPE_TYPES` blocks collide as the unit cube, but `getShape` (the
+    pick box and the destroy-particle volume) is the class's own box from
+    `Block.box`/`Block.column`/`Block.boxZ`, turned to the facing. The values
+    below are those boxes computed from the 1.21.11 sources, not this code."""
+
+    def test_a_single_chest_is_the_14_wide_14_tall_box(self):
+        # `ChestBlock.SHAPE = Block.column(14, 0, 14)`.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:chest", {"type": "single"}),
+            [[1 / 16, 0.0, 1 / 16, 15 / 16, 14 / 16, 15 / 16]],
+        )
+
+    def test_a_left_half_of_a_north_chest_fills_its_east_side(self):
+        # `getConnectedDirection(LEFT) = facing.getClockWise()`: north -> east;
+        # `HALF_SHAPES = rotateHorizontal(boxZ(14, 0, 14, 0, 15))` fills the
+        # side the connected chest sits on, so a left(north) half reaches x=1.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:chest", {"type": "left", "facing": "north"}),
+            [[1 / 16, 0.0, 1 / 16, 1.0, 14 / 16, 15 / 16]],
+        )
+
+    def test_a_right_half_of_a_north_chest_fills_its_west_side(self):
+        # `getCounterClockWise()`: north -> west, so the half reaches x=0.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:chest", {"type": "right", "facing": "north"}),
+            [[0.0, 0.0, 1 / 16, 15 / 16, 14 / 16, 15 / 16]],
+        )
+
+    def test_a_banner_is_its_8_wide_post(self):
+        # `BannerBlock.SHAPE = Block.column(8, 0, 16)`, rotation-invariant.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:banner", {"rotation": "0"}),
+            [[4 / 16, 0.0, 4 / 16, 12 / 16, 1.0, 12 / 16]],
+        )
+
+    def test_a_north_wall_banner_sits_on_its_north_face(self):
+        # `WallBannerBlock.SHAPES = rotateHorizontal(boxZ(16, 0, 12.5, 14, 16))`
+        # = box(0, 0, 14/16, 1, 12.5/16, 1); facing north keeps it as written.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:wall_banner", {"facing": "north"}),
+            [[0.0, 0.0, 14 / 16, 1.0, 12.5 / 16, 1.0]],
+        )
+
+    def test_an_east_wall_banner_sits_on_its_east_face(self):
+        # A quarter clockwise about the center turns the north box's z edge
+        # into the east box's x edge: box(0, 0, 0, 1/8, 12.5/16, 1).
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:wall_banner", {"facing": "east"}),
+            [[0.0, 0.0, 0.0, 0.125, 12.5 / 16, 1.0]],
+        )
+
+    def test_a_floor_skull_is_its_8_cube_and_a_piglin_head_its_10_cube(self):
+        # `SkullBlock.SHAPE = column(8, 0, 8)`, `SHAPE_PIGLIN = column(10, 0, 8)`.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:skull", {}),
+            [[4 / 16, 0.0, 4 / 16, 12 / 16, 8 / 16, 12 / 16]],
+        )
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:skull", {}, "minecraft:piglin_head"),
+            [[3 / 16, 0.0, 3 / 16, 13 / 16, 8 / 16, 13 / 16]],
+        )
+
+    def test_a_decorated_pot_is_the_14_wide_full_height_box(self):
+        # `DecoratedPotBlock.SHAPE = Block.column(14, 0, 16)`.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:decorated_pot", {}),
+            [[1 / 16, 0.0, 1 / 16, 15 / 16, 1.0, 15 / 16]],
+        )
+
+    def test_a_shulker_box_picks_as_a_full_cube(self):
+        # `ShulkerBoxBlock.getShape` is `Shapes.block()` when closed.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:shulker_box", {"facing": "up"}),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
 
 
 class MovementCoefficientTests(unittest.TestCase):
@@ -775,6 +854,25 @@ class OcclusionTests(unittest.TestCase):
         self.assertEqual(
             tables.shaped_skylight("minecraft:shulker_box", {"facing": "north"}, None), (1, False)
         )
+
+    def test_render_rule_matches_vanilla_skip_rendering_by_type(self):
+        # `SkipRendering` answers 26.3's exporter from each block's class. A
+        # glass block hides a face shared with another glass block; a pane and
+        # a set of bars hide a shared face only when their joining shape lines
+        # up; leaves, fluids and mangrove roots have their own rule.
+        self.assertEqual(tables.render_rule("minecraft:transparent"), "same_block")
+        self.assertEqual(tables.render_rule("minecraft:stained_glass"), "same_block")
+        self.assertEqual(tables.render_rule("minecraft:ice"), "same_block")
+        self.assertEqual(tables.render_rule("minecraft:half_transparent"), "same_block")
+        self.assertEqual(tables.render_rule("minecraft:iron_bars"), "bars")
+        self.assertEqual(tables.render_rule("minecraft:stained_glass_pane"), "bars")
+        self.assertEqual(tables.render_rule("minecraft:tinted_particle_leaves"), "leaves")
+        self.assertEqual(tables.render_rule("minecraft:liquid"), "liquid")
+        self.assertEqual(tables.render_rule("minecraft:mangrove_roots"), "mangrove_roots")
+        self.assertEqual(tables.render_rule("minecraft:block"), "never")
+        # Blue ice draws a full cube but is `.noOcclusion()` like ice: it never
+        # hides a neighbour's face.
+        self.assertIn("minecraft:half_transparent", tables.NO_OCCLUSION_TYPES)
 
     def test_a_wall_lets_the_sky_through_unless_it_is_a_waterlogged_post(self):
         self.assertIn("minecraft:wall", tables.WATERLOGGED_SKYLIGHT_TYPES)

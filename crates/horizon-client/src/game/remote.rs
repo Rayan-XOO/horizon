@@ -7856,11 +7856,12 @@ impl Game<'_> {
                 r.destroying = Some((pos, face, done));
             }
             // Minecraft.continueAttack: continueDestroyBlock plays the hit
-            // sound every fourth tick since the break began, then
-            // ClientLevel.addBreakingBlockEffect leaves a crumb on the face
-            // each tick. The server sends the digger no 2019/2020 of its own,
-            // so the window predicts both here.
-            if crate::game::block_breaking::hit_sound_tick(prev_ticks) {
+            // sound on every fourth ongoing tick of the break (the start's own
+            // sound is separate), then ClientLevel.addBreakingBlockEffect
+            // leaves a crumb on the face each tick. A single player's server
+            // sends the digger no 2019/2020 of its own (its level events are
+            // not published), so the window predicts both here.
+            if crate::game::block_breaking::hit_sound_tick(ticks) {
                 let sounds = self.res.facts().get(state).sounds.clone();
                 // ClientLevel.playLocalSound: only the digger hears the prediction, and a
                 // lan host's own window is the client of its server thread. The server's
