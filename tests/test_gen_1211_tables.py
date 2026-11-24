@@ -605,6 +605,21 @@ class UnitShapeOutlineTests(unittest.TestCase):
         # `BubbleColumnBlock`/`MovingPistonBlock.getShape` are `Shapes.empty()`.
         self.assertEqual(tables.class_pick_shape("minecraft:bubble_column", {}), [])
 
+    def test_a_wall_torch_points_out_of_its_face(self):
+        # `WallTorchBlock.SHAPES = rotateHorizontal(boxZ(5, 3, 13, 11, 16))`
+        # = box(5/16, 3/16, 11/16, 11/16, 13/16, 1); facing north keeps it.
+        for name in (
+            "minecraft:wall_torch",
+            "minecraft:soul_wall_torch",
+            "minecraft:copper_wall_torch",
+            "minecraft:redstone_wall_torch",
+        ):
+            self.assertEqual(
+                tables.class_pick_shape(name, {"facing": "north"}),
+                [[5 / 16, 3 / 16, 11 / 16, 11 / 16, 13 / 16, 1.0]],
+                name,
+            )
+
     def test_a_decorated_pot_is_the_14_wide_full_height_box(self):
         # `DecoratedPotBlock.SHAPE = Block.column(14, 0, 16)`.
         self.assertEqual(

@@ -379,4 +379,10 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
     );
     // `BubbleColumnBlock.getShape` is `Shapes.empty()`: never a pick target.
     assert!(state("minecraft:bubble_column").outline.is_empty());
+    // `WallTorchBlock.SHAPES` (reused by `RedstoneWallTorchBlock`): the drawn
+    // model is rotated, so the class box, not an empty model, is the pick box.
+    assert_eq!(
+        &*state("minecraft:wall_torch").outline,
+        [[5.0 / 16.0, 3.0 / 16.0, 11.0 / 16.0, 11.0 / 16.0, 13.0 / 16.0, 1.0]]
+    );
 }

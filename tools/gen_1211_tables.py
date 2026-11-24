@@ -1801,6 +1801,18 @@ def class_pick_shape(name, properties):
         # `TorchflowerCropBlock.SHAPES = boxes(1, column(6, 0, 6 + age * 4))`.
         age = int(properties.get("age", "0"))
         return column_box(6, 0, 6 + age * 4)
+    if name in (
+        "minecraft:wall_torch",
+        "minecraft:soul_wall_torch",
+        "minecraft:copper_wall_torch",
+        "minecraft:redstone_wall_torch",
+    ):
+        # `WallTorchBlock.SHAPES = rotateHorizontal(Block.boxZ(5, 3, 13, 11,
+        # 16))`; `RedstoneWallTorchBlock` reuses it. The drawn model is rotated
+        # so its elements give no axis-aligned box, and the torch could not be
+        # picked or crack while mining.
+        base = [5.0 / 16, 3.0 / 16, 11.0 / 16, 11.0 / 16, 13.0 / 16, 1.0]
+        return [_rotate_horizontal(base, properties.get("facing", "north"))]
     if name.startswith(("minecraft:player_head", "minecraft:player_wall_head",
                         "minecraft:piglin_head", "minecraft:piglin_wall_head",
                         "minecraft:wither_skeleton_skull",
