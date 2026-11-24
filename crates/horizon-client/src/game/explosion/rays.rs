@@ -8,6 +8,39 @@ use horizon_world::{collision_context::CollisionContext, registry::BlockStateId}
 
 const VISIT_LIMIT: usize = 4096;
 
+/// Every sample ray stays inside this box. A section palette can prove
+/// that none of its cells has a collision shape, even across chunk borders.
+pub(super) fn exposure_volume_is_clear(
+    scene: &SceneCollisions<'_, '_>,
+    center: [f64; 3],
+    min: [f64; 3],
+    max: [f64; 3],
+) -> bool {
+    let mut lo = [0; 3];
+    let mut hi = [0; 3];
+    for axis in 0..3 {
+        if min[axis] > max[axis]
+            || ![center[axis], min[axis], max[axis]]
+                .iter()
+                .all(|value| value.abs() <= 30_000_000.0)
+        {
+            return false;
+        }
+        let lower = center[axis].min(min[axis]);
+        let upper = center[axis].max(max[axis]);
+        if upper - lower > 16.0 {
+            return false;
+        }
+        // At this distance, one extra cell covers the traversal's endpoint
+        // expansion and rounding when interpolating the sample positions.
+        lo[axis] = lower.floor() as i32 - 1;
+        hi[axis] = upper.floor() as i32 + 1;
+    }
+    !scene
+        .world
+        .may_hold(lo, hi, |state| scene.binding.may_collide(state))
+}
+
 /// `Level.clip` with the collision context of the entity whose exposure is measured.
 pub(super) struct ColliderRays<'a, 'r> {
     scene: SceneCollisions<'a, 'r>,
