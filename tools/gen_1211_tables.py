@@ -1575,6 +1575,12 @@ def outline_for_state(kind, properties, is_full, block_boxes=None):
     decides their outline."""
     if kind in UNIT_SHAPE_TYPES:
         return unit_shape_get_shape(kind, properties)
+    if kind == "minecraft:cactus_flower":
+        # `CactusFlowerBlock.getShape` = `Block.column(14.0, 0.0, 12.0)`. Its
+        # drawn model is the vanilla `cross` template, two 45°-rotated planes
+        # whose axis-aligned box would cover the whole block; the outline, pick
+        # ray and break particles use the class's own 14/16 column instead.
+        return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 12.0 / 16, 15.0 / 16]]
     if is_full:
         return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
     return block_boxes or []
@@ -2238,6 +2244,13 @@ def main():
                     is_full = state_is_full(cells, is_full)
                     if is_full or state_boxes:
                         boxes = outline_for_state(kind, properties, is_full, state_boxes)
+                    elif kind == "minecraft:cactus_flower":
+                        # Its drawn model is the vanilla `cross` template, two
+                        # 45°-rotated planes `outline_boxes` cannot box, so no
+                        # state boxes come out; the class's own
+                        # `Block.column(14, 0, 12)` is the pick box and the
+                        # break-particle volume.
+                        boxes = outline_for_state(kind, properties, False, None)
         emission = state_emission(kind, name, properties)
         # `BlockBehaviour.propagatesSkylightDown` (and `isShapeFullBlock`, the
         # only thing its default reads) looks at the state's own shape, not the
