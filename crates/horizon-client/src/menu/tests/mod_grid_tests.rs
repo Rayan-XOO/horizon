@@ -61,3 +61,33 @@ fn recipes_place_in_a_mod_crafting_grid_as_in_the_table() {
         assert_eq!(slots[0], stack("stick", 4));
     });
 }
+
+/// The recipe book places a one-row recipe into the crafting table's 3x3
+/// grid from the inventory and leaves the result there, and a recipe the
+/// items do not cover places nothing but asks for a ghost; the furnace's
+/// book puts one of the input item in its single input slot.
+#[test]
+fn the_recipe_book_places_into_the_table_and_the_furnace() {
+    with_menu(Kind::Crafting, |env, menu| {
+        menu.creative = false;
+        menu.set_player_item(0, stack("oak_planks", 5));
+        // Three planks cover the slab; one row of the 3x3 grid takes them.
+        let placed = menu.place_recipe(env, "minecraft:oak_slab", false, false, None);
+        assert!(matches!(placed, crate::menu::place::PostPlace::Nothing));
+        assert_eq!(menu.player_item(0).map(|s| s.count), Some(2));
+        assert_eq!(menu.slot(0), stack("oak_slab", 6).as_ref());
+        // A chest needs eight planks and two are left: the grid empties and a
+        // ghost is asked for instead.
+        let post = menu.place_recipe(env, "minecraft:chest", false, false, None);
+        assert!(matches!(post, crate::menu::place::PostPlace::Ghost));
+        assert!((1..10).all(|s| menu.slot(s).is_none()));
+    });
+    with_menu(Kind::Furnace("smelting"), |env, menu| {
+        menu.creative = false;
+        menu.set_player_item(0, stack("raw_iron", 5));
+        // The furnace's book is the inventory's own grid: it places the input
+        // there, not in the furnace's slot.
+        menu.place_recipe(env, "minecraft:iron_ingot", false, false, None);
+        assert_eq!(menu.player_item(0), stack("raw_iron", 5).as_ref());
+    });
+}

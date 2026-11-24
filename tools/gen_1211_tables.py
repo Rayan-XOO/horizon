@@ -1567,10 +1567,100 @@ def outline_for_state(kind, properties, is_full, block_boxes=None):
     """The outline boxes of one state as `gameplay-facts.json` carries them,
     in block space: a full state is the unit cube (its model may have several
     identical elements, or none as a family rule), a non-full state its own
-    model's boxes, the block's answer otherwise."""
+    model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
+    their `getShape` through `unit_shape_get_shape`, so the drawn model never
+    decides their outline."""
+    if kind in UNIT_SHAPE_TYPES:
+        return unit_shape_get_shape(kind, properties)
     if is_full:
         return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
     return block_boxes or []
+
+
+# `Shapes.rotateHorizontal`'s order: NORTH is the shape as written, and each
+# step of one turns it a quarter clockwise about the block center, which maps
+# (x, z) -> (1 - z, x). `Direction.getClockWise` walks the same order.
+_HORIZONTAL_ORDER = ["north", "east", "south", "west"]
+
+
+def _rotate_horizontal(box, direction):
+    """A box after `Shapes.rotateHorizontal`'s rotation for `direction`."""
+    for _ in range(_HORIZONTAL_ORDER.index(direction)):
+        box = [1.0 - box[5], box[1], box[0], 1.0 - box[2], box[4], box[3]]
+    return box
+
+
+def unit_shape_get_shape(kind, properties, name=None):
+    """`getShape` of a `UNIT_SHAPE_TYPES` state in block space, box for box.
+
+    These blocks are the unit cube for collision, but `getShape` (the pick box
+    and the shape `addDestroyBlockEffect` fills with crumbs) is a narrower box
+    from the class's own `Block.box`/`Block.column`/`Block.boxZ` table, turned
+    per facing where the shape is directional. Giving them the unit cube put
+    the cursor's outline and the break particles round the whole block instead
+    of the chest or banner drawn there."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    if kind in ("minecraft:chest", "minecraft:trapped_chest", "minecraft:ender_chest"):
+        # `ChestBlock.SHAPE = Block.column(14, 0, 14)` for a single chest;
+        # `HALF_SHAPES = rotateHorizontal(boxZ(14, 0, 14, 0, 15))` for the two
+        # halves of a double one, keyed by `getConnectedDirection`: LEFT is
+        # `facing.getClockWise()`, RIGHT `getCounterClockWise()`.
+        if properties.get("type", "single") == "single":
+            return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 14.0 / 16, 15.0 / 16]]
+        index = _HORIZONTAL_ORDER.index(facing)
+        if properties.get("type") == "left":
+            connected = _HORIZONTAL_ORDER[(index + 1) % 4]
+        else:
+            connected = _HORIZONTAL_ORDER[(index - 1) % 4]
+        half = [1.0 / 16, 0.0, 0.0, 15.0 / 16, 14.0 / 16, 15.0 / 16]
+        return [_rotate_horizontal(half, connected)]
+    if kind == "minecraft:bed":
+        # `BedBlock.SHAPES = rotateHorizontal(or(column(16, 3, 9),
+        # box(0,0,0,3,3,3), rotate(box(0,0,0,3,3,3), Y_90)))`: the mattress slab
+        # plus two foot posts; `getShape` reads the direction opposite to
+        # `getConnectedDirection` (facing, or its opposite for the head).
+        base = [
+            [0.0, 3.0 / 16, 0.0, 1.0, 9.0 / 16, 1.0],
+            [0.0, 0.0, 0.0, 3.0 / 16, 3.0 / 16, 3.0 / 16],
+            [0.0, 0.0, 13.0 / 16, 3.0 / 16, 3.0 / 16, 1.0],
+        ]
+        direction = facing
+        if properties.get("part", "foot") == "head":
+            direction = _HORIZONTAL_ORDER[(_HORIZONTAL_ORDER.index(facing) + 2) % 4]
+        # `SHAPES.get(connectedDirection(facing).getOpposite())`.
+        shape_direction = _HORIZONTAL_ORDER[(_HORIZONTAL_ORDER.index(direction) + 2) % 4]
+        return [_rotate_horizontal(b, shape_direction) for b in base]
+    if kind == "minecraft:shulker_box":
+        # Closed shell is `Shapes.block()`; the open lid grows with the
+        # animation (the game's `context_outline` handles the open box).
+        return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+    if kind == "minecraft:banner":
+        # `BannerBlock.SHAPE = Block.column(8, 0, 16)`: a square post, so its
+        # rotation leaves the box unchanged.
+        return [[4.0 / 16, 0.0, 4.0 / 16, 12.0 / 16, 1.0, 12.0 / 16]]
+    if kind == "minecraft:wall_banner":
+        # `WallBannerBlock.SHAPES = rotateHorizontal(boxZ(16, 0, 12.5, 14, 16))`
+        # = box(0, 0, 14/16, 1, 12.5/16, 1), turned to the facing.
+        base = [0.0, 0.0, 14.0 / 16, 1.0, 12.5 / 16, 1.0]
+        return [_rotate_horizontal(base, facing)]
+    if kind == "minecraft:skull":
+        # `SkullBlock.SHAPE = Block.column(8, 0, 8)`, `SHAPE_PIGLIN =
+        # Block.column(10, 0, 8)` for the piglin head only: an 8- or 10-wide
+        # cube on the floor, the same for any rotation.
+        piglin = name == "minecraft:piglin_head"
+        width = 10.0 / 16 if piglin else 8.0 / 16
+        low = 8.0 / 16 - width / 2
+        return [[low, 0.0, low, low + width, 8.0 / 16, low + width]]
+    if kind == "minecraft:wall_skull":
+        # `WallSkullBlock.SHAPES = rotateHorizontal(boxZ(8, 8, 16))` =
+        # box(4/16, 4/16, 8/16, 12/16, 12/16, 1), turned to the facing.
+        base = [4.0 / 16, 4.0 / 16, 8.0 / 16, 12.0 / 16, 12.0 / 16, 1.0]
+        return [_rotate_horizontal(base, facing)]
+    if kind == "minecraft:decorated_pot":
+        # `DecoratedPotBlock.SHAPE = Block.column(14, 0, 16)`.
+        return [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 1.0, 15.0 / 16]]
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
 
 
 def state_geometry(models, assets, name, properties):
@@ -2132,8 +2222,11 @@ def main():
             # own `getShape`/`getCollisionShape` report, whatever its model's
             # bounding box says.
             if kind in UNIT_SHAPE_TYPES:
+                # Collision and occlusion are the unit cube (the shapes list
+                # keeps 0/1 canonical), but `getShape` (the pick box and the
+                # destroy-particle volume) is the class's own narrower box.
                 is_full = True
-                boxes = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+                boxes = unit_shape_get_shape(kind, properties, name)
             else:
                 cells, state_boxes = state_geometry(models, assets, name, properties)
                 if name in MODEL_FULL_SHAPE_PARTIAL:
