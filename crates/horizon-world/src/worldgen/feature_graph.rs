@@ -85,6 +85,7 @@ pub enum FeatureDefinition {
     MonsterRoom(Box<super::cave::MonsterRoomFeature>),
     Geode(Box<super::cave::GeodeFeature>),
     Iceberg(Box<super::iceberg::IcebergFeature>),
+    IceSpike(super::ice_spike::IceSpikeFeature),
     RootSystem(Box<super::root_system::RootSystemFeature>),
     SpeleothemCluster(Box<super::dripstone::SpeleothemClusterFeature>),
     LargeDripstone(Box<super::dripstone::LargeDripstoneFeature>),
@@ -899,6 +900,11 @@ impl FeatureDefinition {
                 blocks.ok_or(DecodeError::Field("iceberg bindings"))?,
             )
             .map(|f| Self::Iceberg(Box::new(f))),
+            "minecraft:ice_spike" => super::ice_spike::IceSpikeFeature::decode(
+                json,
+                blocks.ok_or(DecodeError::Field("ice spike bindings"))?,
+            )
+            .map(Self::IceSpike),
             "minecraft:multiface_growth" => super::vegetation::MultifaceGrowthFeature::decode(
                 json,
                 blocks.ok_or(DecodeError::Field("multiface bindings"))?,
@@ -1194,6 +1200,7 @@ impl FeatureDefinition {
             Self::MonsterRoom(feature) => feature.place(world, random, origin),
             Self::Geode(feature) => feature.place(world, random, origin),
             Self::Iceberg(feature) => feature.place(world, random, origin),
+            Self::IceSpike(feature) => feature.place(world, random, origin),
             Self::SpeleothemCluster(feature) => feature.place(world, random, origin),
             Self::LargeDripstone(feature) => feature.place(world, random, origin),
             Self::Seagrass(feature) => feature.place(world, random, origin),
