@@ -537,6 +537,89 @@ class UnitShapeOutlineTests(unittest.TestCase):
             [[3 / 16, 0.0, 3 / 16, 13 / 16, 8 / 16, 13 / 16]],
         )
 
+    def test_player_and_wither_heads_pick_as_their_8_cube(self):
+        # `PlayerHeadBlock`/`WitherSkullBlock` inherit `SkullBlock.SHAPE`
+        # (`column(8, 0, 8)`); the type-only lookup must find it by name.
+        for name in ("minecraft:player_head", "minecraft:wither_skeleton_skull"):
+            self.assertEqual(
+                tables.unit_shape_get_shape("minecraft:player_head", {}, name),
+                [[4 / 16, 0.0, 4 / 16, 12 / 16, 8 / 16, 12 / 16]],
+                name,
+            )
+
+    def test_a_wall_head_picks_as_boxz_8_8_16_on_its_face(self):
+        # `WallSkullBlock.SHAPES = rotateHorizontal(boxZ(8, 8, 16))`.
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:player_wall_head", {"facing": "north"}, "minecraft:player_wall_head"
+            ),
+            [[4 / 16, 4 / 16, 8 / 16, 12 / 16, 12 / 16, 1.0]],
+        )
+
+    def test_a_copper_chest_picks_as_the_14_wide_chest_column(self):
+        # `CopperChestBlock` inherits `ChestBlock.SHAPE = column(14, 0, 14)`.
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:weathering_copper_chest",
+                {"type": "single", "facing": "north"},
+                "minecraft:copper_chest",
+            ),
+            [[1 / 16, 0.0, 1 / 16, 15 / 16, 14 / 16, 15 / 16]],
+        )
+
+    def test_an_end_portal_picks_as_its_16_by_6_column(self):
+        # `EndPortalBlock.SHAPE = Block.column(16, 6, 12)`.
+        self.assertEqual(
+            tables.unit_shape_get_shape("minecraft:end_portal", {}, "minecraft:end_portal"),
+            [[0.0, 6 / 16, 0.0, 1.0, 12 / 16, 1.0]],
+        )
+
+    def test_a_sweet_berry_bush_picks_by_its_growth_stage(self):
+        # `SweetBerryBushBlock.getShape`: age 0 `column(10, 0, 8)`, ripe the
+        # unit block, otherwise `column(14, 0, 16)`.
+        self.assertEqual(
+            tables.class_pick_shape("minecraft:sweet_berry_bush", {"age": "0"}),
+            [[3 / 16, 0.0, 3 / 16, 13 / 16, 8 / 16, 13 / 16]],
+        )
+        self.assertEqual(
+            tables.class_pick_shape("minecraft:sweet_berry_bush", {"age": "3"}),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+        self.assertEqual(
+            tables.class_pick_shape("minecraft:sweet_berry_bush", {"age": "2"}),
+            [[1 / 16, 0.0, 1 / 16, 15 / 16, 1.0, 15 / 16]],
+        )
+
+    def test_a_torchflower_crop_grows_its_6_wide_column(self):
+        # `TorchflowerCropBlock.SHAPES = boxes(1, column(6, 0, 6 + age * 4))`.
+        self.assertEqual(
+            tables.class_pick_shape("minecraft:torchflower_crop", {"age": "0"}),
+            [[5 / 16, 0.0, 5 / 16, 11 / 16, 6 / 16, 11 / 16]],
+        )
+        self.assertEqual(
+            tables.class_pick_shape("minecraft:torchflower_crop", {"age": "1"}),
+            [[5 / 16, 0.0, 5 / 16, 11 / 16, 10 / 16, 11 / 16]],
+        )
+
+    def test_bubble_column_and_moving_piston_have_no_pick_shape(self):
+        # `BubbleColumnBlock`/`MovingPistonBlock.getShape` are `Shapes.empty()`.
+        self.assertEqual(tables.class_pick_shape("minecraft:bubble_column", {}), [])
+
+    def test_a_wall_torch_points_out_of_its_face(self):
+        # `WallTorchBlock.SHAPES = rotateHorizontal(boxZ(5, 3, 13, 11, 16))`
+        # = box(5/16, 3/16, 11/16, 11/16, 13/16, 1); facing north keeps it.
+        for name in (
+            "minecraft:wall_torch",
+            "minecraft:soul_wall_torch",
+            "minecraft:copper_wall_torch",
+            "minecraft:redstone_wall_torch",
+        ):
+            self.assertEqual(
+                tables.class_pick_shape(name, {"facing": "north"}),
+                [[5 / 16, 3 / 16, 11 / 16, 11 / 16, 13 / 16, 1.0]],
+                name,
+            )
+
     def test_a_decorated_pot_is_the_14_wide_full_height_box(self):
         # `DecoratedPotBlock.SHAPE = Block.column(14, 0, 16)`.
         self.assertEqual(
