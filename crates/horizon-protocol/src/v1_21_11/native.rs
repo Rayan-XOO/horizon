@@ -502,7 +502,7 @@ impl Native774 {
                 let mut r = Reader::new(payload);
                 let action = match r.varint()? {
                     0 => 0,
-                    1 | 8 => return Ok(None),
+                    1 => return Ok(None),
                     n => n - 1,
                 };
                 let mut w = Writer::new();
@@ -2231,15 +2231,15 @@ mod tests {
     }
 
     #[test]
-    fn a_player_action_loses_the_destroy_direction_of_26_3() {
-        // 26.3 inserted CHANGE_DESTROY_DIRECTION at 1, so 1.21.11's actions shift
-        // down by one after it and 26.3's 1 and 8 have no 1.21.11 counterpart.
+    fn a_player_action_maps_stab_to_1_21_11_seven() {
+        // 26.3 inserted CHANGE_DESTROY_DIRECTION at 1, so later actions shift
+        // down by one: pinned STAB 8 is native 7, while pinned 1 has no counterpart.
         for (pinned, native) in [
             (0, Some(0)),
             (2, Some(1)),
             (5, Some(4)),
             (1, None),
-            (8, None),
+            (8, Some(7)),
         ] {
             let n = Native774::new();
             n.set_writing(State::Play);
