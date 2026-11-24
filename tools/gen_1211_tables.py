@@ -1566,6 +1566,39 @@ def _fill_cells(cells, box):
                 cells[x][y][z] = True
 
 
+def ceiling_hanging_sign_boxes(rotation):
+    """`CeilingHangingSignBlock.getShape`.
+
+    Cardinal `rotation` segments (0/4/8/12, `RotationSegment.convertToSegment`)
+    read `Shapes.rotateHorizontal(Block.column(14, 2, 0, 10))`. Every other
+    segment misses that map and falls back to `Block.column(10, 0, 16)`.
+    `attached` does not change the shape.
+    """
+    segment = int(rotation)
+    # `column(14, 2, 0, 10)` = box(1, 0, 7, 15, 10, 9): wide on X, thin on Z.
+    # A quarter turn swaps the axes; 180° leaves it unchanged.
+    if segment in (0, 8):
+        return [[1.0 / 16, 0.0, 7.0 / 16, 15.0 / 16, 10.0 / 16, 9.0 / 16]]
+    if segment in (4, 12):
+        return [[7.0 / 16, 0.0, 1.0 / 16, 9.0 / 16, 10.0 / 16, 15.0 / 16]]
+    return column_box(10, 0, 16)
+
+
+def wall_hanging_sign_boxes(facing):
+    """`WallHangingSignBlock.getShape` for one facing.
+
+    `SHAPES` is `rotateHorizontalAxis` of the Z-axis union: the plank
+    `column(16, 4, 14, 16)` and the chains `column(14, 2, 0, 10)`. North and
+    south share the Z axis; east and west the X axis. Collision is the plank
+    alone; the pick ray uses this union.
+    """
+    plank = [0.0, 14.0 / 16, 6.0 / 16, 1.0, 1.0, 10.0 / 16]
+    chains = [1.0 / 16, 0.0, 7.0 / 16, 15.0 / 16, 10.0 / 16, 9.0 / 16]
+    if facing in ("east", "west"):
+        return [_rotate_horizontal(plank, "east"), _rotate_horizontal(chains, "east")]
+    return [plank, chains]
+
+
 def column_box(width, y0, y1):
     """`Block.column(width, y0, y1)` in block space.
 
@@ -1655,6 +1688,10 @@ def cross_pick_boxes(name, properties):
         if axis == "z":
             return [[6.5 / 16, 6.5 / 16, 0.0, 9.5 / 16, 9.5 / 16, 1.0]]
         return [[6.5 / 16, 0.0, 6.5 / 16, 9.5 / 16, 1.0, 9.5 / 16]]
+    if name == "minecraft:ceiling_hanging_sign":
+        return ceiling_hanging_sign_boxes(properties.get("rotation", "0"))
+    if name == "minecraft:wall_hanging_sign":
+        return wall_hanging_sign_boxes(properties.get("facing", "north"))
     if spec:
         return column_box(*spec)
     return None

@@ -645,6 +645,60 @@ class UnitShapeOutlineTests(unittest.TestCase):
             [[6.5 / 16, 6.5 / 16, 0.0, 9.5 / 16, 9.5 / 16, 1.0]],
         )
 
+    def test_a_ceiling_hanging_sign_picks_as_its_chains_or_the_default_column(self):
+        # `CeilingHangingSignBlock.getShape`: cardinal segments are
+        # `rotateHorizontal(column(14, 2, 0, 10))`; the rest is `column(10, 0, 16)`.
+        chains_z = [[1 / 16, 0.0, 7 / 16, 15 / 16, 10 / 16, 9 / 16]]
+        chains_x = [[7 / 16, 0.0, 1 / 16, 9 / 16, 10 / 16, 15 / 16]]
+        default = [[3 / 16, 0.0, 3 / 16, 13 / 16, 1.0, 13 / 16]]
+        for rotation, shape in (("0", chains_z), ("8", chains_z), ("4", chains_x), ("12", chains_x)):
+            self.assertEqual(
+                tables.outline_for_state(
+                    "minecraft:ceiling_hanging_sign",
+                    {"rotation": rotation, "attached": "true"},
+                    False,
+                    [],
+                ),
+                shape,
+                rotation,
+            )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:ceiling_hanging_sign", {"rotation": "1"}, False, []
+            ),
+            default,
+        )
+
+    def test_a_wall_hanging_sign_picks_as_its_plank_and_chains(self):
+        # `WallHangingSignBlock.SHAPES`: plank `column(16, 4, 14, 16)` union
+        # chains `column(14, 2, 0, 10)`, then `rotateHorizontalAxis`.
+        north = [
+            [0.0, 14 / 16, 6 / 16, 1.0, 1.0, 10 / 16],
+            [1 / 16, 0.0, 7 / 16, 15 / 16, 10 / 16, 9 / 16],
+        ]
+        east = [
+            [6 / 16, 14 / 16, 0.0, 10 / 16, 1.0, 1.0],
+            [7 / 16, 0.0, 1 / 16, 9 / 16, 10 / 16, 15 / 16],
+        ]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:wall_hanging_sign", {"facing": "north"}, False, []
+            ),
+            north,
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:wall_hanging_sign", {"facing": "south"}, False, []
+            ),
+            north,
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:wall_hanging_sign", {"facing": "east"}, False, []
+            ),
+            east,
+        )
+
 
 class MovementCoefficientTests(unittest.TestCase):
     """The physics blocks carry vanilla's coefficients, per the 26.3 export."""
