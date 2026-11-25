@@ -2060,6 +2060,24 @@ impl Game<'_> {
         }
     }
 
+    /// `Mod::disconnect` for each started mod that opted in, when the player is
+    /// dropped from a server: `reason` the server's message as plain text,
+    /// empty when it gave none. Not called for an intentional leave or the
+    /// single-player world closing.
+    pub(super) fn sdk_disconnect(&mut self, reason: &str) {
+        if !self.native_window() {
+            return;
+        }
+        let reason = reason.to_owned();
+        for id in ids() {
+            let wants = with_mod(&id, |m| m.started == Some(true) && m.lib.wants_disconnect())
+                .unwrap_or(false);
+            if wants {
+                call(self, &id, Call::Disconnect(reason.clone()));
+            }
+        }
+    }
+
     /// `Mod::chat` for each started mod that registered `on_chat`.
     fn sdk_chat_line(&mut self, text: &str) {
         let text = text.to_owned();

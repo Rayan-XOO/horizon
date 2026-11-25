@@ -1538,6 +1538,11 @@ impl Game<'_> {
         if reason.is_none() && self.integrated.as_ref().is_some_and(|s| !s.stopped()) {
             return self.begin_closing_save(false);
         }
+        // A drop from a server, not an intentional leave: let SDK mods that
+        // opted in hear the reason before the world is torn down.
+        if let Some(reason) = &reason {
+            self.sdk_disconnect(reason);
+        }
         self.finish_perf();
         if reason.is_none() {
             // Leaving on purpose: nothing for auto-reconnect to retry.

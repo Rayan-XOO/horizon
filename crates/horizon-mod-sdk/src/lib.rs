@@ -1518,6 +1518,17 @@ pub trait Mod: Sized + 'static {
     /// overlay, sender and chat-type fields. Read only, taken after vanilla
     /// and native mods shaped the line.
     fn chat_info(&mut self, _line: chat::ChatLine) {}
+    /// Opt in to hearing when the player is dropped from a server (a kick, a
+    /// network loss, a server shutdown) or otherwise leaves it (SDK 0.4). Kept
+    /// opt-in so a mod that does not track the connection pays nothing.
+    fn wants_disconnect() -> bool {
+        false
+    }
+    /// The player is no longer on the server (SDK 0.4): `reason` is the
+    /// disconnect message as plain text, empty when the server gave none,
+    /// called only when [`Mod::wants_disconnect`] is true. Read only: a mod
+    /// can log it, close its own HUD, or play a sound.
+    fn disconnect(&mut self, _reason: &str) {}
 }
 
 impl Registration {
@@ -1583,6 +1594,7 @@ macro_rules! export_mod {
                 __mod_with(|m| $crate::Mod::plugin_message(m, channel, data))
             },
             chat_info: |line| __mod_with(|m| $crate::Mod::chat_info(m, line)),
+            disconnect: |reason| __mod_with(|m| $crate::Mod::disconnect(m, reason)),
         };
         /// The transport version requested by this prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1607,6 +1619,12 @@ macro_rules! export_mod {
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_wants_chat_info() -> u32 {
             <$t as $crate::Mod>::wants_chat_info() as u32
+        }
+        /// Whether this mod wants to hear when the player leaves a server.
+        /// Optional export: an old mod lacks it and the game never sends one.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_disconnect() -> u32 {
+            <$t as $crate::Mod>::wants_disconnect() as u32
         }
         /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1641,6 +1659,7 @@ pub mod __host {
         pub player_chat: fn(&str),
         pub plugin_message: fn(&str, &[u8]),
         pub chat_info: fn(super::chat::ChatLine),
+        pub disconnect: fn(&str),
     }
 
     /// The game's answers to `atlas`, given by the glue (and again when the resources load anew): lookups over the
@@ -1873,6 +1892,9 @@ pub mod wire {
     /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
     /// [`Call::ChatInfo`]. Absent on mods that don't.
     pub const CHAT_INFO_ENTRY: &str = "horizon_sdk_wants_chat_info";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::Disconnect`]. Absent on mods that don't.
+    pub const DISCONNECT_ENTRY: &str = "horizon_sdk_wants_disconnect";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
@@ -1968,6 +1990,10 @@ pub mod wire {
         /// (`system`, `overlay`, the sender's UUID when a player sent it, the
         /// chat type's registry name) and its plain text.
         ChatInfo(chat::ChatLine),
+        /// The player was dropped from a server (or left it), for a mod that
+        /// exports the disconnect opt-in symbol: the disconnect reason as
+        /// plain text, empty when the server gave none. Read-only.
+        Disconnect(String),
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -2120,6 +2146,7 @@ pub mod wire {
             Call::PlayerChat(t) => (exports.player_chat)(&t),
             Call::PluginMessage { channel, data } => (exports.plugin_message)(&channel, &data),
             Call::ChatInfo(line) => (exports.chat_info)(line),
+            Call::Disconnect(reason) => (exports.disconnect)(&reason),
             Call::Sync => {}
         }
         ATLAS.with(|a| a.set(None));
@@ -2208,6 +2235,7 @@ pub mod host {
         wants_player_chat: bool,
         wants_plugin_messages: bool,
         wants_chat_info: bool,
+        wants_disconnect: bool,
     }
 
     /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
@@ -2269,6 +2297,12 @@ pub mod host {
             }
             .map(|f| f() != 0)
             .unwrap_or(false);
+            // SAFETY: the optional symbol has this type by the ABI.
+            let wants_disconnect = unsafe {
+                lib.get::<extern "C" fn() -> u32>(wire::DISCONNECT_ENTRY.as_bytes())
+            }
+            .map(|f| f() != 0)
+            .unwrap_or(false);
             let mut sdk = Self {
                 _lib: lib,
                 entry,
@@ -2277,6 +2311,7 @@ pub mod host {
                 wants_player_chat,
                 wants_plugin_messages,
                 wants_chat_info,
+                wants_disconnect,
             };
             if version == 1 {
                 sdk.legacy = super::legacy::detect(|bytes| {
@@ -2312,6 +2347,12 @@ pub mod host {
         /// system/overlay/sender/chat-type fields.
         pub fn wants_chat_info(&self) -> bool {
             self.wants_chat_info
+        }
+
+        /// Whether this mod exported the opt-in to hear when the player
+        /// leaves a server.
+        pub fn wants_disconnect(&self) -> bool {
+            self.wants_disconnect
         }
 
         /// One call; none when the mod's answer can't be read.
@@ -2752,5 +2793,41 @@ mod tests {
             }
         }
         assert!(!<Quiet as super::Mod>::wants_chat_info());
+    }
+
+    /// `Disconnect` carries the reason through the wire, appended after
+    /// `ChatInfo` so the earlier variants keep their numbers.
+    #[test]
+    fn disconnect_is_an_appended_call() {
+        let call = super::wire::Call::Disconnect("Server is restarting".into());
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&bytes).unwrap(),
+            super::wire::Call::Disconnect(reason) if reason == "Server is restarting"
+        ));
+        // `ChatInfo` keeps tag 8: the appended `Disconnect` takes 9.
+        let info = postcard::to_allocvec(&super::wire::Call::ChatInfo(chat::ChatLine {
+            text: String::new(),
+            system: false,
+            overlay: false,
+            sender: String::new(),
+            chat_type: String::new(),
+        }))
+        .unwrap();
+        assert_eq!(info[0], 8);
+        assert_eq!(bytes[0], 9);
+    }
+
+    /// The disconnect hook is opt-in: a mod that never overrides it is not
+    /// offered the call.
+    #[test]
+    fn disconnect_is_opt_in() {
+        struct Quiet;
+        impl super::Mod for Quiet {
+            fn init() -> Result<(Self, super::Registration), String> {
+                Ok((Quiet, super::Registration::new()))
+            }
+        }
+        assert!(!<Quiet as super::Mod>::wants_disconnect());
     }
 }
