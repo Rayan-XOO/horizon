@@ -5,8 +5,8 @@
 //! `__host`. The WebAssembly sandbox's per-call caps are left out; value clamps stay.
 //!
 //! SDK 0.4 uses wire v2 for the player state and held input. Its host also loads wire v1 mods.
-//! SDK 0.3 added the network surfaces a HUD or a chat mod uses (ABI 4 and wire 1 stay: the
-//! `.hnmod` loads the same and `wire::VERSION` did not grow): `game::latency`, `chat::tell` and
+//! SDK 0.3 adds the network surfaces a HUD or a chat mod uses (ABI 4 stays: the `.hnmod`
+//! loads the same and `wire::VERSION` did not grow): `game::latency`, `chat::tell` and
 //! `chat::client`, the `net` payload packets (`net::send`, `net::send_raw`) and `clipboard`.
 //! New `Output` ends go after `Carry`, so the wire-1 variant numbers hold; raise
 //! [`wire::VERSION`] only when existing `Request` or `Reply` fields change.
@@ -530,6 +530,15 @@ pub mod render {
     pub fn item_pose(hand: Hand, pose: Pose) {
         super::__host::with(|s| {
             s.out.push(super::__host::Output::ItemPose { hand, pose: sanitized(pose) })
+        });
+    }
+
+    /// Show or hide one first-person hand for this frame. Hiding skips its arm,
+    /// empty hand, held item and map geometry, so a mod can draw its own instead.
+    /// Call every frame from `Mod::frame`; a frame without a call shows it again.
+    pub fn hand_visible(hand: Hand, visible: bool) {
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::HandVisible { hand, visible })
         });
     }
 
@@ -1181,6 +1190,8 @@ pub mod __host {
         },
         /// `render.entity_tint`: one entity's render-only model colour this frame.
         EntityTint { entity_id: u32, color: Option<u32> },
+        /// `render.hand_visible`: whether one first-person hand and its held item are drawn this frame.
+        HandVisible { hand: super::render::Hand, visible: bool },
     }
 
     #[derive(Default)]
@@ -1741,10 +1752,6 @@ mod tests {
                 if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
         ));
     }
-<<<<<<< HEAD
-=======
-
->>>>>>> lane-net
     fn state<T>(f: impl FnOnce(&mut __host::State) -> T) -> T {
         __host::with(f)
     }

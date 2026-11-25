@@ -32,6 +32,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: добавлен `render::entity_scale`: размер модели сущности меняется только в `base_transform_at` через `sdk_visuals`, без правки размеров и серверного состояния. Множитель 0.01..100, `None` возвращает ванильный размер, нечисловые значения игнорируются. Вариант добавлен в конец `Output`, wire v1 не тронут. Тест на transform в `horizon-client-lib` и тест SDK зелёные. Документация обновлена.
 - 25.11.2026: слиты новые коммиты lane-codex и lane-qa, конфликт в `Output` решён сохранением всех добавленных вариантов в конце перечисления. Тесты SDK (14 + 14) и smoke зелёные.
 - 25.11.2026: добавлен `render::entity_tint`: цвет тела и слоёв модели одной сущности задаётся через `sdk_visuals` как `0xAARRGGBB`, `None` возвращает ванильные цвета. Вариант добавлен в конец `Output`, wire v1 и v2 совместимы. Тесты SDK, wire v1 и transform/color в `horizon-client-lib` зелёные. Документация обновлена.
+- 25.11.2026: добавлен `render::hand_visible(hand, bool)`: SDK-мод может убрать руку, пустую кисть, предмет и карту на кадр и вернуть их ванильный вид. Хост скрывает руку через отмену в `native_render_hand`, флаги сбрасываются каждый кадр, активный мод с `false` имеет приоритет. Вариант добавлен в конец `Output`, wire v1 не тронут. Тесты SDK и хоста зелёные, документация обновлена.
 
 ## Прогресс lane-codex (codex)
 
@@ -99,6 +100,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: загруженная хостом библиотека демо проверяет весь цикл анимации: событие `fp_action` переключает swing и inspect, каждый кадр заново публикует позы руки и предмета, после окончания анимации демо возвращается в idle. Два теста одной библиотеки защищены общим локом. Smoke ABI 4 и упаковка .hnmod зелёные.
 
 ## Прогресс lane-net (net)
+
+Фокус: сетевые хуки (ping/latency, перехват исходящего чата, буфер обмена, свои пакеты, список игроков), без повтора работы main/codex.
 
 - 2026-11-25 net: network ABI surfaces. SDK 0.3 (wire 1 in the C call, ABI 4 unchanged, wire-1 mods still load): `game::latency` (server-sampled ping, the tab/F3 number), `chat::tell` (line as the player; `/` runs a command, target = `/tell`), `chat::client`, `net::available`/`net::send` (Horizon mod messages to the server mods) and `net::send_raw` (plain plugin channel packet to any server). Server halves answer `tell` through broadcast/tell, keeping the `broadcast_message` hook; `net` lands on the `native_net_send_to_server`/`native_send_packet` paths. Lua/Rust docs updated in docs/android-mods.md (ru+en).
 - 2026-11-25 net: tests: horizon-mod-sdk `wire_tests` (host-side: no server refuses, mod_net gating, raw channel rules, latency snapshot, empty target); horizon-client-lib `chat_as_tests` 2/2 (disguised `chat_as` line reaches the guest as `<Bob> text`; an offline target gets nothing). Client check, clippy for the SDK, public tree green.
