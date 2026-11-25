@@ -8,8 +8,8 @@
 //! See [`game::player_state`] and [`input::hand_state`] for the player and hand snapshots.
 //! [`net::players`] reads the server tab list, [`net::tab_header`] and [`net::tab_footer`]
 //! read its header and footer text, [`net::server_brand`] gives the server's brand,
-//! [`net::scoreboard`] reads the sidebar scoreboard, and [`game::latency`] gives the
-//! local latency.
+//! [`net::server_address`] gives the address it connected to, [`net::scoreboard`] reads
+//! the sidebar scoreboard, and [`game::latency`] gives the local latency.
 //! Append new `Output` variants to preserve existing postcard tags. Version the transport
 //! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
@@ -549,6 +549,14 @@ pub mod net {
     /// before its brand arrives. Read in any callback.
     pub fn server_brand() -> String {
         super::__host::with(|s| s.snapshot.server_brand.clone())
+    }
+
+    /// The address this player connected to (`Minecraft.getCurrentServer`,
+    /// its `ServerData.ip`): `host` or `host:port`, as the server list holds
+    /// it. Empty on the single-player world and when there is no server
+    /// behind the player. Read in any callback.
+    pub fn server_address() -> String {
+        super::wire::lookup(super::wire::SERVER_ADDRESS_READ, &()).unwrap_or_default()
     }
 
     /// One row of the sidebar: the holder's name and its score, as the
@@ -1460,12 +1468,14 @@ pub mod wire {
     pub const HAND_STATE_READ: u32 = 8;
     #[doc(hidden)]
     pub const SCOREBOARD_READ: u32 = 9;
+    #[doc(hidden)]
+    pub const SERVER_ADDRESS_READ: u32 = 10;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
     /// read and list resources. Kinds 4 through 9 read camera, inventory,
     /// effects, the server player list, hand animation state and the sidebar
-    /// scoreboard.
+    /// scoreboard, kind 10 the server address.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

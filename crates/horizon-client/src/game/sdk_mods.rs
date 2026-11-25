@@ -470,6 +470,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::SCOREBOARD_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_scoreboard()).unwrap_or_default();
             }
+            wire::SERVER_ADDRESS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_server_address())
+                    .unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();

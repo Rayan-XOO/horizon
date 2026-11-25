@@ -159,4 +159,14 @@ impl Game<'_> {
             })
             .collect()
     }
+
+    /// `net::server_address`: the address this player connected to, as the
+    /// server list holds it. Empty on the single-player world, where the
+    /// server thread sets no address, and with no server behind the player.
+    pub(in crate::game) fn sdk_server_address(&self) -> String {
+        self.remote
+            .as_ref()
+            .map(|r| r.session.address.clone())
+            .unwrap_or_default()
+    }
 }

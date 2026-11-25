@@ -227,6 +227,18 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        chat::show(&net::server_address());
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -344,6 +356,9 @@ extern "C" fn atlas(
             ],
         }))
         .unwrap(),
+        wire::SERVER_ADDRESS_READ => {
+            postcard::to_allocvec(&"example.org:25565".to_string()).unwrap()
+        }
         wire::HAND_STATE_READ => {
             use horizon_mod_sdk::input::{HandState, HandSwing, HandUse};
 
@@ -806,6 +821,19 @@ fn a_frame_reads_the_sidebar_scoreboard() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "obj:Server:Alice=10,Bob=3"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_server_address() {
+    let reply = call_with(
+        &SERVER_ADDRESS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "example.org:25565"
     )));
 }
 
