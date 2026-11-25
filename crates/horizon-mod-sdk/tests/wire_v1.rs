@@ -594,6 +594,21 @@ const BLOCK_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
 };
 
+const TIME_SINCE_REST_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let rest = world::time_since_rest().map_or_else(|| "none".into(), |t| t.to_string());
+        chat::show(&rest);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -854,6 +869,10 @@ extern "C" fn atlas(
             let (kind, key): (String, String) = postcard::from_bytes(query).unwrap();
             let value = (kind == "minecraft:custom" && key == "minecraft:jump").then_some(42);
             postcard::to_allocvec(&value).unwrap()
+        }
+        wire::TIME_SINCE_REST_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&Some(1200_u32)).unwrap()
         }
         wire::HUD_LAYERS_READ => postcard::to_allocvec(&vec![
             hud::VanillaLayer::Hotbar,
@@ -1834,6 +1853,19 @@ fn a_frame_reads_blocks_of_the_loaded_world() {
         o,
         __host::Output::Chat { text, .. }
             if text == "minecraft:stone#1|air|minecraft:badlands|none|true/false/0.75/0.00"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_time_since_rest() {
+    let reply = call_with(
+        &TIME_SINCE_REST_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "1200"
     )));
 }
 

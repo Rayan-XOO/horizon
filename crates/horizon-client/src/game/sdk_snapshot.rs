@@ -55,6 +55,13 @@ impl Game<'_> {
         u32::try_from(*stats.get("minecraft:time_since_rest")?).ok()
     }
 
+    /// `world::time_since_rest`: the player's `time_since_rest` statistic the
+    /// mod may read in any callback. `None` outside a world or before the
+    /// statistic is known.
+    pub(in crate::game) fn sdk_time_since_rest(&self) -> Option<u32> {
+        self.mod_time_since_rest()
+    }
+
     pub(super) fn mod_refresh_stats(&self) {
         // The client normally only requests statistics when opening the stats
         // screen. Ask at most once every five seconds while a mod can read them.

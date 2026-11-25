@@ -575,6 +575,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::WEATHER_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_weather()).unwrap_or_default();
             }
+            wire::TIME_SINCE_REST_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_time_since_rest())
+                    .unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();

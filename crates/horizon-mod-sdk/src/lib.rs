@@ -1440,6 +1440,14 @@ pub mod render {
 }
 
 pub mod world {
+    /// How long the local player has gone without sleeping, in game ticks
+    /// (`ServerPlayer.timeSinceRest`, what the `time_since_rest` statistic
+    /// counts). The game resets it on sleep or respawn and keeps counting
+    /// while a phantom's timer would. Read in any callback; `None` outside
+    /// a world.
+    pub fn time_since_rest() -> Option<u32> {
+        super::wire::lookup(super::wire::TIME_SINCE_REST_READ, &()).flatten()
+    }
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Hit {
         pub block_x: i32,
@@ -2160,6 +2168,8 @@ pub mod wire {
     pub const BIOME_READ: u32 = 25;
     #[doc(hidden)]
     pub const WEATHER_READ: u32 = 26;
+    #[doc(hidden)]
+    pub const TIME_SINCE_REST_READ: u32 = 27;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
