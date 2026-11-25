@@ -11,6 +11,7 @@ pub(crate) enum Layout {
     NetworkClipboard,
     Combined,
     NetworkBeforeHand,
+    V2NetworkBeforeHand,
 }
 
 #[derive(Serialize)]
@@ -85,6 +86,7 @@ impl Layout {
                 input.legacy_input(input.snapshot.as_ref()),
                 input.hand_post_have,
             )),
+            Self::V2NetworkBeforeHand => postcard::to_allocvec(req),
         }
     }
 
@@ -92,7 +94,7 @@ impl Layout {
         if matches!(self, Self::Original | Self::AfterHand | Self::Combined) {
             return postcard::from_bytes(bytes);
         }
-        // Translate one-byte output tags in v1 builds that ordered the network outputs differently.
+        // Translate one-byte output tags in builds that ordered the network outputs differently.
         let (count, rest) = reply_outputs(bytes)?;
         let mut offset = bytes.len() - rest.len();
         for _ in 0..count {
@@ -100,7 +102,7 @@ impl Layout {
                 .get_mut(offset)
                 .ok_or(postcard::Error::DeserializeUnexpectedEnd)?;
             *tag = match self {
-                Self::NetworkBeforeHand => match *tag {
+                Self::NetworkBeforeHand | Self::V2NetworkBeforeHand => match *tag {
                     11..=14 => *tag + 4,
                     15..=18 => *tag - 4,
                     i => i,
@@ -163,11 +165,27 @@ pub(crate) fn detect(mut reply: impl FnMut(&[u8]) -> Vec<u8>) -> Option<Layout> 
         // builds with the same request fields that put the network replies first.
         probe.input.hand_post_have.0 = 1;
         let bytes = reply(&layout.encode(&probe).ok()?);
-        if matches!(reply_outputs(&bytes), Ok((1, [17, ..]))) {
+        if network_before_hand(&bytes) {
             return Some(Layout::NetworkBeforeHand);
         }
     }
     Some(layout)
+}
+
+fn network_before_hand(reply: &[u8]) -> bool {
+    matches!(reply_outputs(reply), Ok((1, [17, ..])))
+}
+
+pub(crate) fn detect_v2(reply: impl FnOnce(&[u8]) -> Vec<u8>) -> Option<Layout> {
+    let probe = wire::Request {
+        call: wire::Call::Sync,
+        input: wire::Input {
+            hand_post_have: (1, 0),
+            ..wire::Input::default()
+        },
+    };
+    let bytes = postcard::to_allocvec(&probe).ok()?;
+    network_before_hand(&reply(&bytes)).then_some(Layout::V2NetworkBeforeHand)
 }
 
 #[cfg(test)]

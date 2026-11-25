@@ -1529,6 +1529,10 @@ pub mod host {
                 if sdk.legacy.is_none() {
                     return Err("unsupported wire v1 SDK layout".into());
                 }
+            } else {
+                sdk.legacy = super::legacy::detect_v2(|bytes| {
+                    sdk.call_bytes(bytes, 0, &|_, _| Vec::new())
+                });
             }
             Ok(Some(sdk))
         }
