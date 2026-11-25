@@ -34,6 +34,7 @@ from pathlib import Path
 SOUND_EVENT = re.compile(r'public static final SoundEvent ([A-Z0-9_]+) = register\("([^"]+)"\)')
 SOUND_TYPE = re.compile(r"public static final SoundType ([A-Z_]+) = new SoundType\(")
 BLOCK_NAME = re.compile(r'ldc_w "([a-z0-9_]+)"$')
+BLOCK_KEY = re.compile(r"getstatic net/minecraft/references/Blocks\.([A-Z0-9_]+) Lnet/minecraft/resources/ResourceKey;")
 BLOCK_SOUND = re.compile(r"SoundType\.([A-Z_]+)")
 
 
@@ -77,6 +78,10 @@ def block_sounds(minecraft, report_blocks):
         m = BLOCK_NAME.search(line.strip())
         if m:
             calls.append([m.group(1), None])
+            continue
+        m = BLOCK_KEY.search(line)
+        if m:
+            calls.append([m.group(1).lower(), None])
             continue
         if calls:
             m = BLOCK_SOUND.search(line)
@@ -133,7 +138,10 @@ def main():
     failures = []
     if module.SOUND_TYPES != types:
         failures.append("SOUND_TYPES")
-    if module.SOUND_BLOCKS != groups:
+    def normalized(table):
+        return {key: " ".join(sorted(value.split())) for key, value in table.items()}
+
+    if normalized(module.SOUND_BLOCKS) != normalized(groups):
         failures.append("SOUND_BLOCKS")
     print("ok" if not failures else "behind: " + ", ".join(failures))
     return 0 if not failures else 1
