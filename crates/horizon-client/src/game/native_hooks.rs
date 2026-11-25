@@ -2746,6 +2746,7 @@ impl Game<'_> {
             visible,
             text,
         );
+        self.sdk_render_name_tag(entity_id, visible, text);
     }
     /// Whether an entity the client draws has the glowing outline, and in which
     /// colour (`Entity.isCurrentlyGlowing` and `getTeamColor`, what Fabric's and
