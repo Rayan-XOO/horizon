@@ -1849,6 +1849,7 @@ packet!(
     /// index of its selected item (-1: none).
     SelectBundleItem { slot: i32 => VarInt, index: i32 => VarInt }
 );
+packet!(SwingHand { hand: i32 => VarInt });
 packet!(SetCarriedItem { slot: i16 => Short });
 packet!(SetCreativeModeSlot { slot: i16 => Short, item: Option<Stack> => DelimitedSlot });
 packet!(UseItem { hand: i32 => VarInt, sequence: i32 => VarInt, yaw: f32 => Float, pitch: f32 => Float });
@@ -1924,6 +1925,7 @@ packet_enum!(Serverbound, crate::ids::play::serverbound {
     SeenAdvancements(SeenAdvancements) = SEEN_ADVANCEMENTS,
     ContainerSlotStateChanged(ContainerSlotStateChanged) = CONTAINER_SLOT_STATE_CHANGED,
     Punch(Empty) = PUNCH,
+    SwingHand(SwingHand) = SWING_HAND,
     JigsawGenerate(JigsawGenerate) = JIGSAW_GENERATE,
     ResourcePack(ResourcePackResponse) = RESOURCE_PACK,
     SelectBundleItem(SelectBundleItem) = BUNDLE_ITEM_SELECTED,

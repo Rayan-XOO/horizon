@@ -3896,7 +3896,12 @@ impl Hub {
         // (the swing starts the attack strength again, #7817).
         let mut held = false;
         while budget > 0 {
-            if held && !matches!(self.guests[i].inbox.front(), Some((S::Punch(_), _))) {
+            if held
+                && !matches!(
+                    self.guests[i].inbox.front(),
+                    Some((S::Punch(_) | S::SwingHand(_), _))
+                )
+            {
                 break;
             }
             let Some((packet, bytes)) = self.guests[i].inbox.pop_front() else {
@@ -4005,6 +4010,10 @@ impl Hub {
                 S::Punch(p) => {
                     self.anticheat_swing(i);
                     events.push(HostEvent::Packet(conn, Box::new(S::Punch(p))));
+                }
+                S::SwingHand(p) => {
+                    self.anticheat_swing(i);
+                    events.push(HostEvent::Packet(conn, Box::new(S::SwingHand(p))));
                 }
                 S::ClientTickEnd(_) => {
                     // handleClientTickEnd: no move this tick, no known movement.

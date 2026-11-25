@@ -2746,7 +2746,7 @@ mod tests {
             );
             assert_eq!(
                 reverse.serverbound(swing, vec![1]).unwrap(),
-                None,
+                Some((packet_ids::play::serverbound::SWING_HAND, vec![1])),
                 "{version:?}"
             );
         }

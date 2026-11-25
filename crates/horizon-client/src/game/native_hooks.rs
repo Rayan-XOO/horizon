@@ -6863,7 +6863,7 @@ impl Game<'_> {
     pub(super) fn native_player_input(&mut self, player: u128, name: &str, flags: i32) {
         mod_api::dispatch_player_input(self, mod_api::mods(), player, name, flags);
     }
-    /// A guest's arm swing was handled by the server. `hand` is `mainhand`. Server-side. 340.
+    /// A guest's arm swing was handled by the server. `hand` is `mainhand` or `offhand`. Server-side. 340.
     pub(super) fn native_player_arm_swing(&mut self, player: u128, name: &str, hand: &str) {
         mod_api::dispatch_player_arm_swing(self, mod_api::mods(), player, name, hand);
     }

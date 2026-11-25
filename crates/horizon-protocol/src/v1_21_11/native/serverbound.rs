@@ -29,8 +29,15 @@ impl Native774 {
         }
         if state == State::Play && wire == nids::play::serverbound::SWING {
             self.server_place.lock().unwrap().interact_at = None;
-            return Ok((Reader::new(payload).varint()? == 0)
-                .then(|| play::Serverbound::Punch(crate::packets::Empty).encode()));
+            let hand = Reader::new(payload).varint()?;
+            return Ok(Some(
+                if hand == 0 {
+                    play::Serverbound::Punch(crate::packets::Empty)
+                } else {
+                    play::Serverbound::SwingHand(play::SwingHand { hand })
+                }
+                .encode(),
+            ));
         }
         let Some(id) = VERSION.serverbound_id_up(state, wire) else {
             return Ok(None);

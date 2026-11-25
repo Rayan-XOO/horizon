@@ -2114,7 +2114,7 @@ fn a_26_2_client_joins_only_a_server_that_accepts_older_clients() {
 
 /// The serverbound packets whose layout 26.3 changed reach the game from a 26.2 client as 26.3's: its
 /// teleport confirmations (the id alone) are taken, so its walk counts; its digging actions past 0 are one
-/// up (start 0 stays 0, stop 2 is 3); its main-hand swing is a punch and its off-hand swing nothing.
+/// up (start 0 stays 0, stop 2 is 3); its main-hand swing is a punch and its off-hand swing keeps its hand.
 #[test]
 fn a_26_2_clients_walk_dig_swing_and_teleport_confirmations_read_as_26_3s() {
     let Some(resources) = resources() else {
@@ -2247,6 +2247,89 @@ fn a_26_2_clients_walk_dig_swing_and_teleport_confirmations_read_as_26_3s() {
         .filter(|p| matches!(p, S::Punch(_)))
         .count();
     assert_eq!(punches, 1);
+    let hands: Vec<i32> = s
+        .packets
+        .iter()
+        .filter_map(|p| match p {
+            S::SwingHand(h) => Some(h.hand),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hands, [1], "the off-hand swing was dropped");
+}
+
+#[test]
+fn a_1_21_11_guest_offhand_swing_reaches_the_host_with_its_hand() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let _bot = run(&mut s, move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Swing", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        let mut chunks = 0;
+        let mut sent = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            let (id, payload) = bot.recv().map_err(|e| format!("packet: {e}"))?;
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".into());
+            }
+            if let Ok(C::ChunkBatchFinished(_)) = C::decode(id, &payload) {
+                bot.send(
+                    S::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick: 20.0,
+                    })
+                    .encode(),
+                )?;
+            } else if let Ok(C::LevelChunkWithLight(_)) = C::decode(id, &payload) {
+                chunks += 1;
+            }
+            if let Ok(C::BlockChangedAck(a)) = C::decode(id, &payload)
+                && a.sequence == 77
+            {
+                break;
+            }
+            if chunks >= 9 && !sent {
+                sent = true;
+                bot.send_raw(
+                    horizon_protocol::v1_21_11_ids::play::serverbound::SWING,
+                    &[1],
+                )?;
+                bot.send(
+                    S::UseItemOn(play::UseItemOn {
+                        hand: 0,
+                        pos: [12, MIN_Y + 4, 12],
+                        face: 1,
+                        cursor: [0.5, 1.0, 0.5],
+                        inside: false,
+                        world_border: false,
+                        sequence: 77,
+                    })
+                    .encode(),
+                )?;
+            }
+        }
+        assert!(sent, "the client never got its chunks");
+        Ok(bot)
+    });
+    let hands: Vec<i32> = s
+        .packets
+        .iter()
+        .filter_map(|p| match p {
+            S::SwingHand(h) => Some(h.hand),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hands, [1], "the host never saw the off-hand swing");
+    assert!(s.hub.guests[0].left_reason.is_empty());
 }
 
 /// A client of each older release the adapter knows (26.1 down to 1.20.5) gets past configuration and is sent chunks without being

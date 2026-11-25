@@ -2375,6 +2375,24 @@ impl Game<'_> {
                 self.native_player_attack_cooldown_reset(player, &name);
                 self.native_player_arm_swing(player, &name, "mainhand");
             }
+            S::SwingHand(p) => {
+                let offhand = p.hand != 0;
+                let (player, name) = {
+                    let g = &host.hub.guests[gi];
+                    (g.uuid, g.name.clone())
+                };
+                self.as_guest(host, conn, |g| {
+                    g.swing_hand(
+                        if offhand { Hand::Off } else { Hand::Main },
+                        SwingAnimation::DEFAULT,
+                    );
+                });
+                self.native_player_arm_swing(
+                    player,
+                    &name,
+                    if offhand { "offhand" } else { "mainhand" },
+                );
+            }
             S::UseItemOn(p) => {
                 host.hub.ack(conn, p.sequence);
                 // handleUseItemOn: within reach, then the hit point within

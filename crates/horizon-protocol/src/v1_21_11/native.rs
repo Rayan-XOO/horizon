@@ -2640,6 +2640,22 @@ mod interact_tests {
     }
 
     #[test]
+    fn a_served_offhand_swing_keeps_its_hand() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        let out = server
+            .serverbound(&[nids::play::serverbound::SWING as u8, 1])
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&out);
+        assert_eq!(r.varint().unwrap(), ids::play::serverbound::SWING_HAND);
+        assert_eq!(
+            play::Serverbound::decode(ids::play::serverbound::SWING_HAND, r.rest()).unwrap(),
+            play::Serverbound::SwingHand(play::SwingHand { hand: 1 })
+        );
+    }
+
+    #[test]
     fn a_pinned_interact_becomes_a_1_21_11_interact_at_and_interact() {
         let mut w = Writer::new();
         w.varint(12); // entity
