@@ -5657,3 +5657,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 288 состояний железных и медных решёток модель добавляла почти нулевые плоскости (1/160) к ванильному кресту 2/16; курсор и крошка ломания цеплялись за лишние тонкие грани.
 - `gen_1211_tables.py`: `IronBarsBlock.getShape` — центральный столб 2/16 на полную высоту плюс рука 2/16×8/16 к каждому `true`-соседу; добавлен в общий `special_pick_shape` для `iron_bars` и `weathering_copper_bar`.
 - Регенерация 1.21.11: решётки 0/288 несовпадений с Java, всего 4261 (было 4549); `tests.test_gen_1211_tables` 107/107, `model_audit` — 0 no-model/0 missing-sprite/0 hole-side.
+
+## Прогон main 80 (25.11.2026, 7.2/7.3 — контур огня и мхового ковра)
+- Java-зонд 1.21.11: у 513 состояний огня (`BaseFireBlock.column(16,0,1)` и панели по горящим граням) и 161 состояния `pale_moss_carpet` (`MossyCarpetBlock`: дно + низкие/полные полосы по стенам, пусто → полный куб) модельный контур давал нулевые плоскости, курсор и крошка ломания промахивались.
+- `gen_1211_tables.py`: `fire_pick_shape`/`mossy_carpet_pick_shape` на общих `_rotate_all`/`_box_z`, подключены в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: расхождений с зондом 3587 (было 4261, −674), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 111/111 (новые `FirePickShapeTests`, `MossyCarpetPickShapeTests`), полный `unittest discover -s tests` 1081 OK; `model_audit` — 0 no-model/0 missing-sprite/0 hole-side. 26.3 не задет.

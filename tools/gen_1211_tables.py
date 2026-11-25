@@ -1904,6 +1904,45 @@ def bars_pick_shape(properties):
     return boxes
 
 
+FIRE_KINDS = {"minecraft:fire", "minecraft:soul_fire"}
+
+
+def fire_pick_shape(properties):
+    """`FireBlock.makeShapes`: a 1 px plate on every burning face, or a flat
+    bottom plate when none burns. `BaseFireBlock.SHAPE = column(16, 0, 1)` is
+    the empty answer. The drawn cross model's zero-thick planes gave neither
+    the cursor nor the break crumbs a shape to hit."""
+    properties = properties or {}
+    panel = _box_z(16.0, 0.0, 16.0, 0.0, 1.0)
+    boxes = [
+        _rotate_all(panel, side)
+        for side in ("north", "east", "south", "west", "up")
+        if properties.get(side) == "true"
+    ]
+    return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0 / 16.0, 1.0]]
+
+
+MOSSY_CARPET_KINDS = {"minecraft:mossy_carpet"}
+
+
+def mossy_carpet_pick_shape(properties):
+    """`MossyCarpetBlock.makeShapes`: a bottom plate when `bottom` is set, a
+    10 px wall strip for `low` and a full-height one for `tall`, each side
+    rotated to its face. With no face at all vanilla falls back to the unit
+    block. The model's thin cross planes were not the class pick shape."""
+    properties = properties or {}
+    tall = _box_z(16.0, 0.0, 16.0, 0.0, 1.0)
+    low = _box_z(16.0, 0.0, 10.0, 0.0, 1.0)
+    boxes = [[0.0, 0.0, 0.0, 1.0, 1.0 / 16.0, 1.0]] if properties.get("bottom") == "true" else []
+    for side in ("north", "east", "south", "west"):
+        value = properties.get(side, "none")
+        if value == "low":
+            boxes.append(_rotate_horizontal(low, side))
+        elif value == "tall":
+            boxes.append(_rotate_horizontal(tall, side))
+    return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
 def special_pick_shape(kind, name, properties):
     """The class outline for families whose model box is not their `getShape`."""
     if kind == "minecraft:wall":
@@ -1912,6 +1951,10 @@ def special_pick_shape(kind, name, properties):
         return gate_pick_shape(properties)
     if kind in BAR_KINDS:
         return bars_pick_shape(properties)
+    if kind in FIRE_KINDS:
+        return fire_pick_shape(properties)
+    if kind in MOSSY_CARPET_KINDS:
+        return mossy_carpet_pick_shape(properties)
     if kind in MULTIFACE_KINDS:
         return multiface_pick_shape(properties)
     return class_pick_shape(name, properties)
@@ -1928,6 +1971,8 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         kind == "minecraft:wall"
         or kind == "minecraft:fence_gate"
         or kind in BAR_KINDS
+        or kind in FIRE_KINDS
+        or kind in MOSSY_CARPET_KINDS
         or kind in MULTIFACE_KINDS
     ):
         return special_pick_shape(kind, name, properties)

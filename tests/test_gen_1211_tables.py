@@ -1589,5 +1589,58 @@ class BarsPickShapeTests(unittest.TestCase):
         )
 
 
+class FirePickShapeTests(unittest.TestCase):
+    def test_a_fire_outline_is_one_plate_per_burning_face(self):
+        cold = {"north": "false", "east": "false", "south": "false", "west": "false", "up": "false"}
+        plate = [[0.0, 0.0, 0.0, 1.0, 1 / 16, 1.0]]
+        self.assertEqual(tables.fire_pick_shape(cold), plate)
+        up = {**cold, "up": "true"}
+        self.assertEqual(
+            tables.fire_pick_shape(up), [[0.0, 15 / 16, 0.0, 1.0, 1.0, 1.0]]
+        )
+        north = {**cold, "north": "true"}
+        facing = [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]]
+        self.assertEqual(tables.fire_pick_shape(north), facing)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:fire",
+                north,
+                False,
+                [[0.0, 0.0, 1 / 160, 1.0, 1.4, 1 / 160]],
+                "minecraft:fire",
+            ),
+            facing,
+        )
+        self.assertEqual(tables.fire_pick_shape({}), plate)
+
+
+class MossyCarpetPickShapeTests(unittest.TestCase):
+    def test_a_mossy_carpet_outline_is_its_base_and_wall_strips(self):
+        sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
+        base = [[0.0, 0.0, 0.0, 1.0, 1 / 16, 1.0]]
+        low = {**sides, "bottom": "true", "west": "low"}
+        self.assertEqual(
+            tables.mossy_carpet_pick_shape(low),
+            base + [[0.0, 0.0, 0.0, 1 / 16, 10 / 16, 1.0]],
+        )
+        tall = {**sides, "bottom": "false", "north": "tall"}
+        expected = [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]]
+        self.assertEqual(tables.mossy_carpet_pick_shape(tall), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:mossy_carpet",
+                tall,
+                False,
+                [[0.5 / 16, 0.0, 1 / 160, 1.0, 1.4, 1 / 160]],
+                "minecraft:pale_moss_carpet",
+            ),
+            expected,
+        )
+        self.assertEqual(
+            tables.mossy_carpet_pick_shape({**sides, "bottom": "false"}),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
