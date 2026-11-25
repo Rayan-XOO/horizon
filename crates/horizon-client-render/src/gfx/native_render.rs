@@ -145,6 +145,25 @@ pub struct HandDrawn<'a> {
     pub quad_indices: &'a wgpu::Buffer,
 }
 
+/// What a mod's pass draws with just before the HUD ([`native_hud_pre`]): after the camera effects,
+/// before the HUD's backdrop is kept. `color` holds the frame's picture (copy it out before reading it).
+#[non_exhaustive]
+pub struct HudPreDrawn<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The frame's target and a view of it in `color_format`.
+    pub color: &'a wgpu::Texture,
+    pub color_view: &'a wgpu::TextureView,
+    pub color_format: wgpu::TextureFormat,
+    /// The depth the world was drawn with, for a pass that samples it.
+    pub depth: &'a wgpu::TextureView,
+    /// The size of `color`.
+    pub size: [u32; 2],
+    /// The camera's position in the world.
+    pub camera: DVec3,
+}
+
 /// What the mods need from a frame that the game doesn't make for itself. Each mod sets what it
 /// needs and leaves the rest, so several can ask.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -172,6 +191,13 @@ pub fn native_hand_drawn(hand: &mut HandDrawn<'_>) {
     generated::dispatch_hand_drawn(RENDERERS.get().map_or(&[], |renderers| renderers), hand);
     // Prebuilt SDK mods' passes over the frame with the hand in it (mod ABI 4).
     crate::sdk_post::draw_hand(hand);
+}
+
+/// The camera effects are drawn (see [`HudPreDrawn`]), on every frame [`native_hand_drawn`]
+/// runs. Prebuilt SDK mods' passes just before the HUD.
+#[inline(never)]
+pub fn native_hud_pre(hud: &mut HudPreDrawn<'_>) {
+    crate::sdk_post::draw_hud_pre(hud);
 }
 
 /// Asked as a frame is built and drawn: set what your mod needs.

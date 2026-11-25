@@ -86,6 +86,9 @@ pub(super) struct SdkMod {
     item_pose: [Option<[f32; 7]>; 2],
     arm_pose: [Option<[f32; 7]>; 2],
     hand_visible: [bool; 2],
+    hud_pre: Option<(Arc<str>, u64)>,
+    hud_pre_params: Option<[f32; host::POST_PARAMS]>,
+    hud_pre_data: Option<(Arc<[u32]>, u64)>,
     /// Glow overrides asked for this frame, by entity id.
     outlines: BTreeMap<u32, Option<u32>>,
     /// Block outlines and light numbers asked for this frame.
@@ -184,6 +187,9 @@ pub(super) fn open(
             item_pose: [None, None],
             arm_pose: [None, None],
             hand_visible: [true, true],
+            hud_pre: None,
+            hud_pre_params: None,
+            hud_pre_data: None,
             outlines: BTreeMap::new(),
             highlights: Vec::new(),
             light_markers: Vec::new(),
@@ -774,6 +780,27 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     }
                 });
             }
+            host::Output::HudPre { hash, source, params, data_version, data, no_data, clear } => {
+                with_mod(id, |m| {
+                    if clear {
+                        m.hud_pre = None;
+                        m.hud_pre_params = None;
+                        m.hud_pre_data = None;
+                    } else {
+                        if let Some(src) = source {
+                            m.hud_pre = Some((Arc::from(src.as_str()), hash));
+                        }
+                        if let Some(p) = params {
+                            m.hud_pre_params = Some(p);
+                        }
+                        if let Some(d) = data {
+                            m.hud_pre_data = Some((Arc::from(&d[..]), data_version));
+                        } else if no_data {
+                            m.hud_pre_data = None;
+                        }
+                    }
+                });
+            }
             host::Output::Screen { open: false } => {
                 game.native_mod_screen_close(id);
                 with_mod(id, |m| m.client.screen_open = false);
@@ -830,6 +857,18 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
     })
     .flatten();
     horizon_client_render::sdk_post::set_hand(id, hand_pass);
+    let hud_pass = with_mod(id, |m| match (&m.hud_pre, m.hud_pre_params) {
+        (Some((source, version)), Some(params)) => Some(horizon_client_render::sdk_post::Pass {
+            source: source.clone(),
+            version: *version,
+            params,
+            data: m.hud_pre_data.clone(),
+            day_time,
+        }),
+        _ => None,
+    })
+    .flatten();
+    horizon_client_render::sdk_post::set_hud_pre(id, hud_pass);
 }
 
 fn sync_flying_speed(game: &mut Game<'_>, id: &str, want: Option<f32>) {

@@ -37,6 +37,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: слиты lane-net, lane-qa и lane-codex (уже актуальны), `cargo check --workspace` зелёный.
 - 25.11.2026: SDK 0.4 получил `render::arm_pose(hand, pose)`: отдельная поза пустой руки и рук под картой поверх позы руки, предмет не двигается. Хост хранит позу на кадр и применяет её в `pose_view` после позы руки. Вариант добавлен в конец `Output`, wire v1 не тронут.
 - 25.11.2026: тест wire v1 проверяет позу руки в ответе, тест `pose_view` проверяет порядок сложения. RU/EN документация обновлена.
+- 25.11.2026: слиты новые коммиты lane-net (титлы, сайдбар, босс-бары и адрес сервера), проверки зелёные.
+- 25.11.2026: SDK 0.4 получил третий проход `render::set_hud_pre` с параметрами, данными и очисткой. Он рисуется после эффектов камеры, перед HUD и его фоном, в отдельной карте проходов. Публикация идёт из `Mod::frame`, источник и данные пересылаются только при изменении. Вариант добавлен в конец `Output`, `Input` не менялся, старые моды не ломаются. Тесты SDK, новый тест прохода и `cargo check -p horizon-client --lib` зелёные, RU/EN документация обновлена.
 
 ## Прогресс lane-codex (codex)
 
@@ -119,6 +121,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: слит `render::entity_tint` из master, конфликт в `Output` решён сохранением HUD-вариантов и tint. Хостовой тест wire v1 проверяет цвет и возврат к ванильному. 19 тестов SDK, smoke ABI 4 и .hnmod зелёные, `cargo check -p horizon-client --lib` проходит.
 - 25.11.2026: загруженная хостом библиотека демо проверяет весь цикл анимации: событие `fp_action` переключает swing и inspect, каждый кадр заново публикует позы руки и предмета, после окончания анимации демо возвращается в idle. Два теста одной библиотеки защищены общим локом. Smoke ABI 4 и упаковка .hnmod зелёные.
 - 25.11.2026: слияние master, lane-net и lane-codex в lane-qa, конфликты в PLAN-mod-api.md, crates/horizon-mod-sdk/src/lib.rs и docs/android-mods.md разрешены. Проверено: cargo check -p horizon-native-abi -p horizon-mod-sdk, cargo check --manifest-path mods/first-person-demo/Cargo.toml, 4 теста demo/pose, 14 тестов SDK lib, 20 тестов wire_v1, 1 тест abi4_layout, 2 теста sdk_load, smoke tools/mod_api_smoke.py — все зелёные. ABI 4 / wire v1 моды по-прежнему грузятся. Демо мод first-person-demo перемещает руку и предмет через render::hand_pose и render::item_pose.
+- 25.11.2026: добавлен хостовой тест wire_v1 на серверную информацию: мод читает latency, заголовок и подпись таб-листа, бренд сервера, пустые значения при отсутствии сервера. Выбор строк сайдбара вынесен в `sdk_sidebar_rows`, тест проверяет тот же порядок, скрытие, формат и лимит 15, что и HUD. Проверено: 1 тест scoreboard, 23 теста SDK lib, 26 тестов wire_v1, smoke ABI 4 и .hnmod зелёные.
 
 ## Прогресс lane-net (net)
 
