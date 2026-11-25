@@ -140,6 +140,18 @@ impl Native774 {
         let mut r = Reader::new(body);
         let id = r.varint()?;
         let payload = r.rest();
+        // The pinned release split arm swings into their own packet; 1.21.11
+        // sends them as `animate` actions 0 and 3.
+        if state == State::Play && id == ids::play::clientbound::SWING_ANIMATION {
+            let Some(animate) = VERSION.clientbound_id_down(state, ids::play::clientbound::ANIMATE)
+            else {
+                return Ok(None);
+            };
+            let mut w = Writer::new();
+            w.varint(animate);
+            w.bytes(&swing_to_client(payload)?);
+            return Ok(Some(w.data));
+        }
         let Some(old) = VERSION.clientbound_id_down(state, id) else {
             return Ok(None);
         };
@@ -1354,6 +1366,16 @@ fn advancements_to_client(payload: &[u8]) -> Result<Vec<u8>> {
     Ok(w.data)
 }
 
+/// The pinned `swing_animation` as 1.21.11's `animate`: the hand is the only
+/// part of the swing this packet carries, as action 0 (main) or 3 (off).
+fn swing_to_client(payload: &[u8]) -> Result<Vec<u8>> {
+    let swing = play::SwingAnimation::read(&mut Reader::new(payload))?;
+    let mut w = Writer::new();
+    w.varint(swing.id);
+    w.u8(if swing.hand == 1 { 3 } else { 0 });
+    Ok(w.data)
+}
+
 /// The pinned `animate` (a byte action) as 1.21.11's own, back the way `animate`
 /// renumbered it (wake up 0 -> 2, critical hits 1, 2 -> 4, 5).
 fn animate_to_client(payload: &[u8]) -> Result<Vec<u8>> {
@@ -1807,6 +1829,31 @@ mod tests {
         // Actual particle registries: explosion is 30 pinned and 23 in 1.21.11.
         assert_eq!(r.varint().unwrap(), 23);
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn a_host_swing_reaches_a_774_guest_with_its_hand() {
+        for (hand, action) in [(0, 0), (1, 3)] {
+            let packet = play::Clientbound::SwingAnimation(play::SwingAnimation {
+                id: 42,
+                hand,
+                kind: 1,
+                duration: 6,
+            })
+            .encode();
+            let server = std::sync::Arc::new(Native774::new()).server_session();
+            server.set_writing(State::Play);
+            let served = server.serving_clientbound(&packet).unwrap().unwrap();
+            let mut r = Reader::new(&served);
+            assert_eq!(
+                r.varint().unwrap(),
+                nids::play::clientbound::ANIMATE,
+                "hand {hand}"
+            );
+            assert_eq!(r.varint().unwrap(), 42);
+            assert_eq!(r.u8().unwrap(), action);
+            assert_eq!(r.remaining(), 0);
+        }
     }
 
     #[test]
