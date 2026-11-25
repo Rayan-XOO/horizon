@@ -128,6 +128,11 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Отображаемые имена доступны через запрос 17. На старом хосте SDK читает исходный список и возвращает `display_name: None`.
   Проверены оба формата списка, готовая библиотека с SDK из 0b55e33, загрузка ABI 4 и wire v1, workspace, Android arm64 (ABI и SDK) и smoke демо .hnmod.
 
+- 25.11.2026: `inventory::components` читает SNBT компонентов по слоту, включая `Slot::Carried` в открытом инвентаре. Тот же слот принимает `inventory::tooltip`.
+  Запрос добавлен в конец перечня, ABI 5 / SDK 0.4 / wire v2 сохранены. Обновлены RU/EN и rustdocs.
+  Проверены workspace, ABI/SDK на Android arm64 API 26, тесты на хосте, готовая библиотека ABI 4, две схемы wire v1 и smoke демо `.hnmod`.
+  Клиентский тест на ресурсах 26.3 проверил чтение `custom_data` под курсором и пустой ответ после закрытия инвентаря.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.

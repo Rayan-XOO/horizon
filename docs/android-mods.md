@@ -153,6 +153,7 @@ Android-библиотеки, там будет написано почему о
 - `input::held()` читает предмет в основной руке из последнего снимка тика. Поля `custom_name` и `custom_data` содержат соответствующие компоненты предмета в формате SNBT, если они заданы. Те же поля доступны у предмета во второй руке в `game::player_state()`.
 - `input::hand_state()` возвращает ведущую руку, высоту обеих рук от 0 (опущена) до 1 (поднята), руку и прогресс взмаха, а также активное использование предмета. Для использования доступны ID предмета, рука, прошедшие и оставшиеся тики. Если мод обрабатывает использование через `input::claim_items`, оставшееся время равно `None`. Например, мод может отследить еду во второй руке и применить позу в `Mod::frame`.
 - `inventory::get()` читает 36 слотов игрока, выбранную ячейку хотбара, броню и вторую руку. Данные предмета включают износ, максимальную прочность и обычные/сохранённые чары. `inventory::menu()` читает видимые слоты открытого контейнера и предмет на курсоре. `inventory::tooltip(slot)` возвращает локализованные текстовые строки с цветом. `game::status_effects()` возвращает активные эффекты, уровень с нуля, оставшиеся тики или `None` для бесконечного эффекта, флаги частиц и значка.
+- `inventory::components(slot)` возвращает SNBT с изменениями компонентов конкретной стопки, включая `minecraft:custom_name`, `minecraft:custom_data` и явные удаления. `Slot::Carried` читает стопку на курсоре открытого инвентаря или контейнера и доступен также для `inventory::tooltip`. Для стопки без изменений результат равен `Some("{}")`. Пустой слот, старый хост или ответ больше 256 КиБ дают `None`.
 - В `Mod::frame` вызов `hud::overlay` помещает до 512 примитивов поверх хотбара, здоровья с бронёй или эффектов. Координаты считаются от центра GUI. `hud::append_tooltip(item_id, lines)` добавляет до 16 строк к подсказке указанного предмета в том же кадре.
 - `input::poll()` получает `Event::Scroll { horizontal, vertical }` с учётом чувствительности колеса и дискретной прокрутки. Обычная обработка колеса продолжается. `input::click_attack()` и `input::click_use()` ставят один клик в обычную очередь игровых действий.
 - `camera::get()` возвращает координаты, yaw/pitch и FOV последнего кадра, режим обзора и данные текущей анимации урона. `camera::set_angles(yaw, pitch)` поворачивает камеру, а `camera::look(yaw, pitch)` направляет самого игрока с обычными ограничениями транспорта. `camera::set_perspective` меняет режим как F5. В `Mod::frame` можно задать `set_fov` (1..=179 градусов), `set_third_person_distance` (0..=1024 блока до проверки препятствий) и `set_hurt_scale` (0..=4 от настройки наклона при уроне).
@@ -385,6 +386,10 @@ A mod can track offhand eating and apply a pose in `Mod::frame`.
 `inventory::get()` reads the 36 player slots, selected hotbar slot, armor and offhand, with durability
 and applied or stored enchantments. `inventory::menu()` reads the visible slots and cursor stack of the
 open container. `inventory::tooltip(slot)` reads its localized text lines and colors.
+`inventory::components(slot)` reads the stack's component patch as SNBT, including values such as
+`minecraft:custom_name`, `minecraft:custom_data` and explicit component removals. Both calls accept
+`Slot::Carried` for the cursor stack while an inventory or container is open. An occupied slot with
+an empty patch returns `Some("{}")`. An empty slot, an older host, or a result over 256 KiB returns `None`.
 `game::status_effects()` reads active effects, zero-based amplifier, remaining game ticks (None for
 infinite duration), and particle and icon flags. In `Mod::frame`, `hud::overlay` draws up to 512 primitives
 from the GUI center after the hotbar, health and armor, or effects layer. `hud::append_tooltip(item_id, lines)`

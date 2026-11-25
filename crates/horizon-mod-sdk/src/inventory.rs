@@ -43,6 +43,8 @@ pub enum Slot {
     Offhand,
     /// A visible slot from the current menu's `slots`.
     Menu(u32),
+    /// The stack on the cursor of the open inventory or container.
+    Carried,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,7 @@ pub enum Query {
     Inventory,
     Menu,
     Tooltip(Slot),
+    Components(Slot),
 }
 
 /// Reads the player's inventory and equipment. None outside a world.
@@ -75,4 +78,12 @@ pub fn menu() -> Option<Menu> {
 /// unavailable slot. Image components are drawn by the game.
 pub fn tooltip(slot: Slot) -> Vec<TooltipLine> {
     wire::lookup(wire::INVENTORY_READ, &Query::Tooltip(slot)).unwrap_or_default()
+}
+
+/// Reads a stack's component patch as an SNBT compound during an SDK callback.
+/// The patch contains stack-specific values and removals. An occupied slot
+/// without a patch returns `Some("{}")`. A missing stack, an unsupported host,
+/// or a result larger than 256 KiB returns `None`.
+pub fn components(slot: Slot) -> Option<String> {
+    wire::lookup(wire::INVENTORY_READ, &Query::Components(slot)).flatten()
 }

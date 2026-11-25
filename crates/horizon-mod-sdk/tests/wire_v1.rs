@@ -539,6 +539,14 @@ extern "C" fn atlas(
                 }])
                 .unwrap(),
                 Query::Tooltip(_) => postcard::to_allocvec(&Vec::<TooltipLine>::new()).unwrap(),
+                Query::Components(slot) => {
+                    let patch = match slot {
+                        Slot::Carried => Some(r#"{"minecraft:custom_data":{quest:7}}"#),
+                        Slot::Inventory(0) => Some("{}"),
+                        _ => None,
+                    };
+                    postcard::to_allocvec(&patch).unwrap()
+                }
             }
         }
         wire::EFFECTS_READ => postcard::to_allocvec(&vec![game::StatusEffect {
@@ -1790,4 +1798,23 @@ fn a_mod_can_read_player_and_container_slots() {
     };
     let frame = request(Call::Frame(0.1), Input::default());
     assert!(!call_with(&SLOTS, &frame, wire::VERSION).panicked);
+}
+
+#[test]
+fn a_mod_can_read_stack_local_components() {
+    use horizon_mod_sdk::inventory::{self, Slot};
+
+    const COMPONENTS: __host::Exports = __host::Exports {
+        frame: |_| {
+            assert_eq!(
+                inventory::components(Slot::Carried).as_deref(),
+                Some(r#"{"minecraft:custom_data":{quest:7}}"#)
+            );
+            assert_eq!(inventory::components(Slot::Inventory(0)).as_deref(), Some("{}"));
+            assert_eq!(inventory::components(Slot::Offhand), None);
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    assert!(!call_with(&COMPONENTS, &frame, wire::VERSION).panicked);
 }
