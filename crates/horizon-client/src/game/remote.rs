@@ -11246,6 +11246,22 @@ impl Remote {
     pub(super) fn native_epoch(&self) -> Option<horizon_client::mod_api::NativeWorldEpoch> {
         self.native_epoch
     }
+    /// The tab list's `PlayerInfo` entries in tab order, whether each is the
+    /// local player, read for the SDK `net::players` surface. No skin work.
+    pub(super) fn tab_player_list(&self) -> Vec<(horizon_client::tab_list::TabPlayer, bool)> {
+        let mut players: Vec<_> = self
+            .listed
+            .iter()
+            .filter_map(|u| self.tab_players.get(u))
+            .map(|p| (p.clone(), p.uuid == self.profile))
+            .collect();
+        players.sort_by(|a, b| {
+            a.0.list_order
+                .cmp(&b.0.list_order)
+                .then_with(|| a.0.name.cmp(&b.0.name))
+        });
+        players
+    }
     /// An entity the server added to this client level: its type
     /// (`minecraft:text_display`) and its position as last sent.
     pub(super) fn tracked_entity(&self, id: i32) -> Option<(&str, [f64; 3])> {

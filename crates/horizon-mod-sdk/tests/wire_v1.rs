@@ -180,6 +180,19 @@ const CHAT_EXPORTS: __host::Exports = __host::Exports {
     },
 };
 
+const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let players = net::players();
+        let me = players.iter().find(|p| p.me).map(|p| p.name.clone());
+        chat::show(&format!("{}:{}", players.len(), me.unwrap_or_default()));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -264,6 +277,23 @@ extern "C" fn atlas(
             show_particles: true,
             show_icon: true,
         }])
+        .unwrap(),
+        wire::PLAYERS_READ => postcard::to_allocvec(&vec![
+            net::Player {
+                uuid: 1,
+                name: "Alice".into(),
+                game_mode: 1,
+                latency: 42,
+                me: true,
+            },
+            net::Player {
+                uuid: 2,
+                name: "Bob".into(),
+                game_mode: 0,
+                latency: -1,
+                me: false,
+            },
+        ])
         .unwrap(),
         wire::HAND_STATE_READ => {
             use horizon_mod_sdk::input::{HandState, HandSwing, HandUse};
@@ -671,6 +701,19 @@ fn an_outgoing_chat_call_carries_the_mods_answer() {
             action: chat::Action::Replace("a good idea".into())
         }]
     );
+}
+
+#[test]
+fn a_frame_reads_the_player_list() {
+    let reply = call_with(
+        &PLAYERS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "2:Alice"
+    )));
 }
 
 #[test]

@@ -86,6 +86,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Новый запрос хоста сохраняет ABI 5 / wire v2. Обновлены RU/EN и rustdocs.
   Проверены workspace, SDK, Android arm64 API 26, сборка демо и готовые библиотеки ABI 4 / wire v1.
 
+- 25.11.2026: слиты master и lane-net с чтением списка игроков.
+  Список игроков и снимок руки используют разные запросы; сохранён порядок HandVisible и ChatAct из lane-codex.
+  В RU/EN описаны оба вызова. Проверены SDK/ABI, workspace, Android arm64 и демо .hnmod.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
@@ -119,6 +123,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 2026-11-25 net: network ABI surfaces. SDK 0.3 (wire 1 in the C call, ABI 4 unchanged, wire-1 mods still load): `game::latency` (server-sampled ping, the tab/F3 number), `chat::tell` (line as the player; `/` runs a command, target = `/tell`), `chat::client`, `net::available`/`net::send` (Horizon mod messages to the server mods) and `net::send_raw` (plain plugin channel packet to any server). Server halves answer `tell` through broadcast/tell, keeping the `broadcast_message` hook; `net` lands on the `native_net_send_to_server`/`native_send_packet` paths. Lua/Rust docs updated in docs/android-mods.md (ru+en).
 - 2026-11-25 net: tests: horizon-mod-sdk `wire_tests` (host-side: no server refuses, mod_net gating, raw channel rules, latency snapshot, empty target); horizon-client-lib `chat_as_tests` 2/2 (disguised `chat_as` line reaches the guest as `<Bob> text`; an offline target gets nothing). Client check, clippy for the SDK, public tree green.
 - 2026-11-25 net: `clipboard` on the SDK (`clipboard::get` reads what the game last copied, the Ctrl+V text; `clipboard::set` queues a copy through `SystemClipboard`), snapshot field and output added; SDK `wire_tests` 8/8 (new clipboard case) once the master outputs were put back after `Carry`.
+- 2026-11-25 net: `net::players()` читает таб-лист сервера (имя, UUID, режим, пинг, локальный) в порядке вкладок; новая выборка `PLAYERS_READ` и `Remote::tab_player_list` (без работы со скинами). Тест wire v1 читает двух игроков и локального.
 - 2026-11-25 net: исходящий чат можно перехватить из SDK (opt-in). `Mod::wants_player_chat` -> истина экспортирует необязательный символ `horizon_sdk_wants_player_chat`; игра тогда шлёт `Call::PlayerChat` в `Mod::player_chat`, ответ - `chat::intercept(ChatAct)` в конец `Output`: `Send`/`Cancel`/`Replace`. Старые моды символ не экспортируют и вызов не получают; маршрут в `sdk_player_chat` из `handle_chat_input`. Тесты SDK 20 (перехват, roundtrip) и клиент зелёные.
 
 ## Обновление снимка SDK для horizon-mods-port

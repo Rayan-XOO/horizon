@@ -4,13 +4,10 @@
 //! snapshot the game gave before the call, or keeps state, or queues an `Output`. The game's glue drives it through
 //! `__host`. The WebAssembly sandbox's per-call caps are left out; value clamps stay.
 //!
-//! SDK 0.4 uses wire v2 for the player state and held input. Its host also loads wire v1 mods.
-//! SDK 0.3 adds the network surfaces a HUD or a chat mod uses (ABI 4 stays: the `.hnmod`
-//! loads the same and `wire::VERSION` did not grow): `game::latency`, `chat::tell` and
-//! `chat::client`, the `net` payload packets (`net::send`, `net::send_raw`) and `clipboard`.
-//! New `Output` ends go after `Carry`, so the wire-1 variant numbers hold; raise
-//! [`wire::VERSION`] only when existing `Request` or `Reply` fields change.
-//! See [`wire::VERSION`] for the transport version and [`game::player_state`] for the snapshot.
+//! SDK 0.4 uses wire v2 for player state and held input. The host also loads wire v1 mods.
+//! See [`game::player_state`] and [`input::hand_state`] for the player and hand snapshots.
+//! Append new `Output` variants to preserve existing postcard tags. Version the transport
+//! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
 
 
@@ -505,6 +502,27 @@ pub mod net {
             s.out.push(super::__host::Output::RawNet { channel, data });
             true
         })
+    }
+
+    /// One player on the server, from the tab list (`PlayerInfo` in the
+    /// tab, the list `/list` counts): the client's own entry included.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Player {
+        pub uuid: u128,
+        /// `GameProfile.name`.
+        pub name: String,
+        /// Game mode id: 0 survival, 1 creative, 2 adventure, 3 spectator.
+        pub game_mode: i32,
+        /// Milliseconds, negative when unknown.
+        pub latency: i32,
+        /// Whether this is the local player.
+        pub me: bool,
+    }
+
+    /// The players the server lists (the tab list's `PlayerInfo` entries), in
+    /// tab order. Empty with no server behind the player. Read in any callback.
+    pub fn players() -> Vec<Player> {
+        super::wire::lookup(super::wire::PLAYERS_READ, &()).unwrap_or_default()
     }
 }
 
@@ -1350,12 +1368,14 @@ pub mod wire {
     #[doc(hidden)]
     pub const EFFECTS_READ: u32 = 6;
     #[doc(hidden)]
+    pub const PLAYERS_READ: u32 = 7;
+    #[doc(hidden)]
     pub const HAND_STATE_READ: u32 = 8;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
-    /// read and list resources. Kinds 4, 5, 6 and 8 read camera, inventory,
-    /// effects and hand animation state.
+    /// read and list resources. Kinds 4 through 8 read camera, inventory,
+    /// effects, the server player list and hand animation state.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
