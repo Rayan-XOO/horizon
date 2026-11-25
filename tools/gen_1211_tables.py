@@ -2338,6 +2338,15 @@ def crop_pick_shape(kind, properties):
     return column_box(16, 0, 2 + age * 2)
 
 
+SCULK_SHRIEKER_KINDS = {"minecraft:sculk_shrieker"}
+
+
+def sculk_shrieker_pick_shape(properties):
+    """`SculkShriekerBlock` leaves `getShape` at the default unit cube; its
+    bottom-half column is only the collision and occlusion shape."""
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
 PISTON_KINDS = {"minecraft:piston_base", "minecraft:piston_head"}
 
 
@@ -2418,6 +2427,8 @@ def special_pick_shape(kind, name, properties):
         return crop_pick_shape(kind, properties)
     if kind in PISTON_KINDS:
         return piston_pick_shape(kind, properties)
+    if kind in SCULK_SHRIEKER_KINDS:
+        return sculk_shrieker_pick_shape(properties)
     return class_pick_shape(name, properties)
 
 
@@ -2458,6 +2469,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in MULTIFACE_KINDS
         or kind in CROP_KINDS
         or kind in PISTON_KINDS
+        or kind in SCULK_SHRIEKER_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:

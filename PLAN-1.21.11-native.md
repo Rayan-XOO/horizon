@@ -5812,3 +5812,9 @@ esources loaded in 2.2s; 29671
 - `gen_1211_tables.py`: `skull_get_shape` различает `piglin_head` и `piglin_wall_head` и строит настенную колонку шириной 10/16; регенерация меняет 8 состояний `piglin_wall_head`, остальные головы не тронуты.
 - Собственный grid-зонд: 185 расхождений (было 193, −8); счёт основного зонда из плана: 213 → 205.
 - Тесты `tests.test_gen_1211_tables` 138/138 (новый тест в `UnitShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 107 (25.11.2026, 7.2/7.3 — контур скалк-крикуна)
+- Java-зонд 1.21.11: `SculkShriekerBlock` не переопределяет `getShape`, поэтому все 8 состояний дают unit cube; колонка 16×8×16 у него только для коллизии и окклюзии.
+- `gen_1211_tables.py`: `sculk_shrieker_pick_shape` для типа `minecraft:sculk_shrieker`, подключён в `special_pick_shape` и `outline_for_state`; регенерация меняет 8 состояний, `block-physics.json` не тронут.
+- Собственный grid-зонд: 177 расхождений (было 185, −8); счёт основного зонда из плана: 205 → 197.
+- Тесты `tests.test_gen_1211_tables` 139/139 (новый `SculkShriekerPickShapeTests`) после регенерации; 26.3 не задет.

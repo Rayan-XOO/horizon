@@ -2114,6 +2114,30 @@ class HugeMushroomPickShapeTests(unittest.TestCase):
                 )
 
 
+class SculkShriekerPickShapeTests(unittest.TestCase):
+    def test_a_shrieker_picks_as_the_unit_cube_in_every_state(self):
+        cube = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        for can_summon in ("true", "false"):
+            for shrieking in ("true", "false"):
+                for waterlogged in ("true", "false"):
+                    properties = {
+                        "can_summon": can_summon,
+                        "shrieking": shrieking,
+                        "waterlogged": waterlogged,
+                    }
+                    with self.subTest(**properties):
+                        self.assertEqual(
+                            tables.outline_for_state(
+                                "minecraft:sculk_shrieker",
+                                properties,
+                                False,
+                                [[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]],
+                                "minecraft:sculk_shrieker",
+                            ),
+                            cube,
+                        )
+
+
 class PistonPickShapeTests(unittest.TestCase):
     def test_an_extended_piston_is_a_plate_on_its_facing_side(self):
         self.assertEqual(
