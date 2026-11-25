@@ -125,6 +125,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: демо `first-person-demo` публикует `render::arm_pose` вместе с hand/item позами; pose/sdk_load тесты проверяют отдельную позу пустой руки. Проверено: `cargo test --offline -p horizon-native-abi --features host`, `cargo test --offline -p horizon-mod-sdk --features host`, `cargo test --offline --manifest-path mods/first-person-demo/Cargo.toml`, `python3 tools/mod_api_smoke.py`.
 - 25.11.2026: демо запускает swing по хуку `input::hand_state()`, а не только по своей клавише: новый взмах определяется по спаду `progress`. Хостовой тест демо и тест загруженной библиотеки `sdk_load` проверяют позы руки, пустой руки и предмета без клавиш и команд. 5 тестов демо и 3 теста загруженной библиотеки зелёные.
 - 25.11.2026: после слияния master, lane-net и lane-codex проверены `cargo check --workspace --offline`, тесты SDK (32), ABI и демо, smoke ABI 4 / wire v1 и упаковка `.hnmod`. Старые моды по-прежнему грузятся.
+- 25.11.2026: хостовые тесты FOV и колеса проверяют приоритет FOV из SDK, откат неверных значений и передачу колеса в SDK до отмены экраном. Три набора тестов зелёные.
+- 25.11.2026: тест состояния игрока проверяет все флаги позы и движения, греблю и предмет второй руки. Клиент проверен с CFLAGS на локальный sysroot: в системе нет libudev.h и alsa headers. Тесты SDK, ABI, демо и smoke зелёные.
 
 ## Прогресс lane-net (net)
 

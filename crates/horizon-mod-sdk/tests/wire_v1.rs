@@ -1,7 +1,7 @@
 //! Host-side SDK smoke: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
-    __host, Registration, Server, camera, chat, clipboard, game, hud, net, render,
+    __host, Registration, Server, camera, chat, clipboard, game, hud, input, net, render,
     wire::{self, Call, Input, Request, SdkCall},
 };
 use std::{cell::RefCell, ffi::c_void};
@@ -1290,7 +1290,14 @@ fn tick_state_and_held_input_are_visible_until_the_next_snapshot() {
     const PLAYER: __host::Exports = __host::Exports {
         tick: |_| {
             let p = game::player_state().unwrap();
-            assert!(p.swimming && p.in_water);
+            assert!(p.swimming && p.sleeping && p.in_water);
+            assert!(p.falling && p.fall_flying && p.sneaking && p.sprinting);
+            assert!(p.crawling && p.riding);
+            assert_eq!(p.rowing, [true, false]);
+            let offhand = p.offhand.unwrap();
+            assert_eq!(offhand.id, "minecraft:shield");
+            assert_eq!(offhand.count, 1);
+            assert_eq!(offhand.slot, 45);
             assert_eq!(p.attack_strength, 0.5);
             assert_eq!(p.time_since_rest, Some(29));
             assert!(horizon_mod_sdk::input::key_held("key.mouse.left"));
@@ -1309,10 +1316,24 @@ fn tick_state_and_held_input_are_visible_until_the_next_snapshot() {
             snapshot: Some(__host::Snapshot::default()),
             player_state: Some(game::PlayerState {
                 swimming: true,
+                sleeping: true,
                 in_water: true,
+                falling: true,
+                fall_flying: true,
+                sneaking: true,
+                sprinting: true,
+                crawling: true,
+                riding: true,
+                rowing: [true, false],
+                offhand: Some(input::HeldItem {
+                    id: "minecraft:shield".into(),
+                    count: 1,
+                    slot: 45,
+                    custom_name: None,
+                    custom_data: None,
+                }),
                 attack_strength: 0.5,
                 time_since_rest: Some(29),
-                ..game::PlayerState::default()
             }),
             held_keys: vec!["key.mouse.left".into()],
             ..Input::default()
