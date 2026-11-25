@@ -15,14 +15,10 @@ use horizon_core::{
     position::BlockPos,
     random::{LegacyRandom, RandomSource},
 };
-use horizon_world::{
-    collision_context::{CollisionContext, CollisionEntity, CollisionItem},
-    entity_obstruction::EntityIdentity,
-    java_hash_map::{JavaHashMap, JavaKey},
-};
+use horizon_world::java_hash_map::{JavaHashMap, JavaKey};
 use std::{cmp::Ordering, io, sync::LazyLock};
 mod rays;
-use rays::{ColliderRays, exposure_volume_is_clear};
+use rays::ColliderRays;
 
 /// The causing entity of an explicit explosion damage source. Minecart ignition
 /// keeps this in memory only, just like `MinecartTNT.ignitionSource`.
@@ -339,64 +335,12 @@ impl Game<'_> {
     }
     /// `ServerExplosion.getSeenPercent` for an entity box.
     pub(super) fn seen_percent(&self, center: [f64; 3], min: [f64; 3], max: [f64; 3]) -> f32 {
-        let xs = 1.0 / ((max[0] - min[0]) * 2.0 + 1.0);
-        let ys = 1.0 / ((max[1] - min[1]) * 2.0 + 1.0);
-        let zs = 1.0 / ((max[2] - min[2]) * 2.0 + 1.0);
-        let x_offset = (1.0 - (1.0 / xs).floor() * xs) / 2.0;
-        let z_offset = (1.0 - (1.0 / zs).floor() * zs) / 2.0;
-        if xs < 0.0 || ys < 0.0 || zs < 0.0 {
-            return 0.0;
-        }
-        let scene = SceneCollisions {
+        ColliderRays::new(SceneCollisions {
             world: &self.world,
             binding: self.collision,
             subject: None,
-        };
-        if exposure_volume_is_clear(
-            &scene,
-            center,
-            [min[0] + x_offset, min[1], min[2] + z_offset],
-            [max[0] + x_offset, max[1], max[2] + z_offset],
-        ) {
-            return 1.0;
-        }
-        let to = Vec3::new(center[0], center[1], center[2]);
-        // ClipContext(..., entity): the entity standing at the box's bottom.
-        let mut rays = ColliderRays::new(
-            scene,
-            CollisionContext::for_entity(
-                CollisionEntity {
-                    identity: EntityIdentity(0),
-                    kind: horizon_world::collision_context::EntityContextKind::None,
-                    y: min[1],
-                    descending: false,
-                    main_hand: Some(CollisionItem::EMPTY),
-                },
-                false,
-            ),
-        );
-        let (mut hits, mut count) = (0, 0);
-        let mut xx = 0.0;
-        while xx <= 1.0 {
-            let mut yy = 0.0;
-            while yy <= 1.0 {
-                let mut zz = 0.0;
-                while zz <= 1.0 {
-                    let x = min[0] + (max[0] - min[0]) * xx;
-                    let y = min[1] + (max[1] - min[1]) * yy;
-                    let z = min[2] + (max[2] - min[2]) * zz;
-                    let from = Vec3::new(x + x_offset, y, z + z_offset);
-                    if rays.is_clear(from, to) {
-                        hits += 1;
-                    }
-                    count += 1;
-                    zz += zs;
-                }
-                yy += ys;
-            }
-            xx += xs;
-        }
-        hits as f32 / count as f32
+        })
+        .seen_percent(center, min, max)
     }
     /// What a ray's step through the block at `pos` takes from its power
     /// (`ExplosionDamageCalculator.getBlockExplosionResistance`), and whether
@@ -675,12 +619,12 @@ impl Game<'_> {
     /// or is out of range (`getEntities` and `ServerExplosion.hurtEntities`).
     /// Generic over the kind, so every walked list gets its own copy.
     fn blast_hit<E: Entity>(
-        &self,
         entity: &E,
         center: [f64; 3],
         diameter: f64,
         distance_limit_squared: f64,
         blast: &Blast,
+        exposure_at: impl FnOnce([f64; 3], [f64; 3]) -> f32,
     ) -> Option<Hit> {
         if entity.ignores_explosion(blast) || !entity.pushed_by_explosion() {
             return None;
@@ -696,7 +640,7 @@ impl Game<'_> {
         }
         let b = entity.explosion_box();
         let (lo, hi) = (b.min_position(), b.max_position());
-        let exposure = self.seen_percent(center, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+        let exposure = exposure_at(lo.components(), hi.components());
         let dir = blast_direction(
             center,
             [feet.x, feet.y + entity.explosion_eye_height(), feet.z],
@@ -861,6 +805,31 @@ impl Game<'_> {
             reach.into_iter().filter(|id| !kept.contains(id)).collect()
         };
         for handle in self.entity_handles() {
+            // Primed TNT only receives a velocity change. Its contiguous run in the
+            // entity walk cannot edit the level when there are no mod callbacks.
+            if !has_mods && let EntityHandle::Tnt(index) = handle {
+                if index == 0 {
+                    let mut rays = ColliderRays::new(SceneCollisions {
+                        world: &self.world,
+                        binding: self.collision,
+                        subject: None,
+                    });
+                    for tnt in &mut self.tnts {
+                        let hit = Self::blast_hit(
+                            tnt,
+                            center,
+                            diameter,
+                            distance_limit_squared,
+                            &blast,
+                            |lo, hi| rays.seen_percent(center, lo, hi),
+                        );
+                        if let Some(hit) = hit {
+                            tnt.push_from_explosion(hit.push);
+                        }
+                    }
+                }
+                continue;
+            }
             let handle = match handle {
                 EntityHandle::Boat(i) => EntityHandle::Boat(i - boats_gone),
                 EntityHandle::Cart(i) => EntityHandle::Cart(i - carts_gone),
@@ -869,7 +838,9 @@ impl Game<'_> {
             let spare =
                 !spared.is_empty() && spared.contains(&with_entity!(self, handle, e => e.id()));
             let hit = with_entity!(self, handle, e => {
-                self.blast_hit(e, center, diameter, distance_limit_squared, &blast)
+                Self::blast_hit(e, center, diameter, distance_limit_squared, &blast, |lo, hi| {
+                    self.seen_percent(center, lo, hi)
+                })
             })
             .filter(|_| !spare);
             let mut destroyed = false;
