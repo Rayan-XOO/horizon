@@ -1690,6 +1690,24 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class TurtleEggPickShapeTests(unittest.TestCase):
+    def test_a_single_egg_has_its_own_box(self):
+        self.assertEqual(
+            tables.turtle_egg_pick_shape({"eggs": "1"}),
+            [[3 / 16, 0.0, 3 / 16, 12 / 16, 7 / 16, 12 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:turtle_egg",
+                {"eggs": "3", "hatch": "2"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:turtle_egg",
+            ),
+            [[1 / 16, 0.0, 1 / 16, 15 / 16, 7 / 16, 15 / 16]],
+        )
+
+
 class LecternPickShapeTests(unittest.TestCase):
     def test_a_lectern_desk_rises_above_the_block(self):
         boxes = tables.lectern_pick_shape({"facing": "north"})

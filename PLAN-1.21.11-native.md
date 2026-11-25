@@ -5768,3 +5768,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у всех 16 состояний `lectern` `SHAPES = rotateHorizontal(or(column(16,0,2), column(8,2,14), три boxZ с высотой 10..18/16))` — столешница выходит за верх блока, а модель давала низкий ящик без неё.
 - `gen_1211_tables.py`: `lectern_pick_shape` для типа `minecraft:lectern` по `facing`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 301 (было 317, −16), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 132/132 (новый `LecternPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 102 (25.11.2026, 7.2/7.3 — контур черепашьих яиц)
+- Java-зонд 1.21.11: у одного яйца `SHAPE_SINGLE = Block.box(3,0,3,12,7,12)`, у гнезда из 2–4 `SHAPE_MULTIPLE = Block.column(14,0,7)`; `hatch` на контур не влияет — все 12 состояний сошлись.
+- `gen_1211_tables.py`: `turtle_egg_pick_shape` для типа `minecraft:turtle_egg`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 289 (было 301, −12), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 133/133 (новый `TurtleEggPickShapeTests`) после регенерации; 26.3 не задет.

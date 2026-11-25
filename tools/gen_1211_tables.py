@@ -1943,6 +1943,18 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+TURTLE_EGG_KINDS = {"minecraft:turtle_egg"}
+
+
+def turtle_egg_pick_shape(properties):
+    """`TurtleEggBlock.getShape`: a single egg is an offset 9x7 box, a nest of
+    two or more is the 14 px column. `hatch` does not change the pick box."""
+    properties = properties or {}
+    if int(properties.get("eggs", "1")) == 1:
+        return [[3 / 16, 0.0, 3 / 16, 12 / 16, 7 / 16, 12 / 16]]
+    return column_box(14, 0, 7)
+
+
 LECTERN_KINDS = {"minecraft:lectern"}
 
 
@@ -2299,6 +2311,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in TURTLE_EGG_KINDS:
+        return turtle_egg_pick_shape(properties)
     if kind in LECTERN_KINDS:
         return lectern_pick_shape(properties)
     if kind in SEGMENT_KINDS:
@@ -2354,6 +2368,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in TURTLE_EGG_KINDS
         or kind in LECTERN_KINDS
         or kind in SEGMENT_KINDS
         or kind in SMALL_DRIPLEAF_KINDS
