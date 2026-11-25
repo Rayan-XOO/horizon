@@ -19,7 +19,7 @@ use horizon_core::{
     geometry::Direction,
     random::{InvalidBound, RandomSource},
 };
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
     FeatureExecutionError::Query(error)
@@ -34,6 +34,7 @@ fn rng<E>(error: InvalidBound) -> FeatureExecutionError<E> {
 #[derive(Clone, Debug)]
 pub struct MarineBlocks {
     pub(crate) water: BlockStateId,
+    water_states: Arc<BTreeSet<BlockStateId>>,
     pub(crate) seagrass: BlockStateId,
     pub(crate) tall_seagrass_lower: BlockStateId,
     pub(crate) tall_seagrass_upper: BlockStateId,
@@ -77,7 +78,8 @@ fn with_property<E>(
 }
 
 impl MarineBlocks {
-    pub(crate) fn from_registry<E>(registry: &BlockRegistry) -> TreeResult<Self, E> {
+    fn from_bindings<E>(bindings: &FeatureBlockBindings<'_>) -> TreeResult<Self, E> {
+        let registry = bindings.registry();
         // TALL_SEAGRASS has `half` lower/upper; decode each half directly.
         let halves = with_property::<E>(
             registry,
@@ -106,6 +108,11 @@ impl MarineBlocks {
         kelp_ages.copy_from_slice(&ages);
         Ok(Self {
             water: state::<E>(registry, "minecraft:water")?,
+            water_states: bindings
+                .blocks
+                .get("minecraft:water")
+                .cloned()
+                .ok_or(FeatureExecutionError::InvalidState)?,
             seagrass: state::<E>(registry, "minecraft:seagrass")?,
             tall_seagrass_lower: halves[0],
             tall_seagrass_upper: halves[1],
@@ -129,7 +136,7 @@ impl MarineBlocks {
     }
 
     fn is_water(&self, state: BlockStateId) -> bool {
-        state == self.water
+        self.water_states.contains(&state)
     }
 
     /// `Blocks.KELP` matches any of its AGE states, like vanilla's `.is(KELP)`.
@@ -158,7 +165,7 @@ impl SeagrassFeature {
             return Err(DecodeError::Field("seagrass probability"));
         }
         let blocks = Arc::new(
-            MarineBlocks::from_registry::<std::convert::Infallible>(bindings.registry())
+            MarineBlocks::from_bindings::<std::convert::Infallible>(bindings)
                 .map_err(|_| DecodeError::Field("seagrass blocks"))?,
         );
         Ok(Self {
@@ -219,7 +226,7 @@ impl KelpFeature {
         bindings: &FeatureBlockBindings<'_>,
     ) -> Result<Self, DecodeError> {
         let blocks = Arc::new(
-            MarineBlocks::from_registry::<std::convert::Infallible>(bindings.registry())
+            MarineBlocks::from_bindings::<std::convert::Infallible>(bindings)
                 .map_err(|_| DecodeError::Field("kelp blocks"))?,
         );
         Ok(Self { blocks })
@@ -302,7 +309,7 @@ impl SeaPickleFeature {
             return Err(DecodeError::Field("sea pickle count"));
         }
         let blocks = Arc::new(
-            MarineBlocks::from_registry::<std::convert::Infallible>(bindings.registry())
+            MarineBlocks::from_bindings::<std::convert::Infallible>(bindings)
                 .map_err(|_| DecodeError::Field("sea pickle blocks"))?,
         );
         Ok(Self { count, blocks })
@@ -352,7 +359,7 @@ impl DesertWellFeature {
         bindings: &FeatureBlockBindings<'_>,
     ) -> Result<Self, DecodeError> {
         let blocks = Arc::new(
-            MarineBlocks::from_registry::<std::convert::Infallible>(bindings.registry())
+            MarineBlocks::from_bindings::<std::convert::Infallible>(bindings)
                 .map_err(|_| DecodeError::Field("desert well blocks"))?,
         );
         Ok(Self {
@@ -542,7 +549,7 @@ pub struct Coral1211Feature {
     corals: Vec<BlockStateId>,
     wall_corals: Vec<BlockStateId>,
     sea_pickle: BlockStateId,
-    water: BlockStateId,
+    water_states: Arc<BTreeSet<BlockStateId>>,
     tree: Arc<TreeBlocks>,
 }
 
@@ -558,9 +565,8 @@ impl Coral1211Feature {
         if object.contains_key("feature") {
             return Err(DecodeError::Field("coral feature"));
         }
-        let infallible =
-            MarineBlocks::from_registry::<std::convert::Infallible>(bindings.registry())
-                .map_err(|_| DecodeError::Field("coral blocks"))?;
+        let blocks = MarineBlocks::from_bindings::<std::convert::Infallible>(bindings)
+            .map_err(|_| DecodeError::Field("coral blocks"))?;
         let coral_blocks =
             tag_default_states::<std::convert::Infallible>(bindings, "minecraft:coral_blocks")
                 .map_err(|_| DecodeError::Field("coral blocks tag"))?;
@@ -574,8 +580,8 @@ impl Coral1211Feature {
             coral_blocks,
             corals,
             wall_corals,
-            sea_pickle: infallible.sea_pickle[0],
-            water: infallible.water,
+            sea_pickle: blocks.sea_pickle[0],
+            water_states: blocks.water_states,
             tree: bindings.tree_blocks()?,
         })
     }
@@ -611,7 +617,9 @@ impl Coral1211Feature {
     ) -> TreeResult<bool, W::Error> {
         let here = read(world, p)?;
         let above = read(world, [p[0], p[1] + 1, p[2]])?;
-        if !(self.is_water(here) || self.is_corals(here)) || !self.is_water(above) {
+        if !(self.water_states.contains(&here) || self.is_corals(here))
+            || !self.water_states.contains(&above)
+        {
             return Ok(false);
         }
         write(world, p, state, 3)?;
@@ -628,7 +636,7 @@ impl Coral1211Feature {
         for dir in tb::HORIZONTAL {
             if random.next_float() < 0.2 {
                 let at = tb::relative(p, dir, 1);
-                if self.is_water(read(world, at)?) && !self.wall_corals.is_empty() {
+                if self.water_states.contains(&read(world, at)?) && !self.wall_corals.is_empty() {
                     let pick = random
                         .next_int_bound(self.wall_corals.len() as i32)
                         .map_err(rng)? as usize;
@@ -642,10 +650,6 @@ impl Coral1211Feature {
             }
         }
         Ok(true)
-    }
-
-    fn is_water(&self, state: BlockStateId) -> bool {
-        state == self.water
     }
 
     fn is_corals(&self, state: BlockStateId) -> bool {
@@ -784,9 +788,19 @@ mod tests {
 
     fn registry() -> BlockRegistry {
         let mut states = Vec::new();
+        for name in ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"] {
+            states.push(Tag::compound([("id", Tag::String(name.into()))]));
+        }
+        for level in ["0", "3"] {
+            states.push(Tag::compound([
+                ("id", Tag::String("minecraft:water".into())),
+                (
+                    "properties",
+                    Tag::compound([("level", Tag::String(level.into()))]),
+                ),
+            ]));
+        }
         for name in [
-            "minecraft:air",
-            "minecraft:water",
             "minecraft:seagrass",
             "minecraft:kelp_plant",
             "minecraft:sand",
@@ -829,16 +843,18 @@ mod tests {
         }
         let defaults = [
             ("minecraft:air", 0),
-            ("minecraft:water", 1),
-            ("minecraft:seagrass", 2),
-            ("minecraft:kelp_plant", 3),
-            ("minecraft:sand", 4),
-            ("minecraft:sandstone", 5),
-            ("minecraft:sandstone_slab", 6),
-            ("minecraft:suspicious_sand", 7),
-            ("minecraft:tall_seagrass", 8),
-            ("minecraft:sea_pickle", 10),
-            ("minecraft:kelp", 14),
+            ("minecraft:cave_air", 1),
+            ("minecraft:void_air", 2),
+            ("minecraft:water", 3),
+            ("minecraft:seagrass", 5),
+            ("minecraft:kelp_plant", 6),
+            ("minecraft:sand", 7),
+            ("minecraft:sandstone", 8),
+            ("minecraft:sandstone_slab", 9),
+            ("minecraft:suspicious_sand", 10),
+            ("minecraft:tall_seagrass", 11),
+            ("minecraft:sea_pickle", 13),
+            ("minecraft:kelp", 17),
         ];
         BlockRegistry::from_nbt(&Tag::compound([
             ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -856,17 +872,27 @@ mod tests {
         .unwrap()
     }
 
+    fn bindings(registry: &BlockRegistry) -> FeatureBlockBindings<'_> {
+        FeatureBlockBindings::new(
+            registry,
+            [("minecraft:water".to_owned(), "level".to_owned())].into(),
+        )
+        .unwrap()
+    }
+
     struct World {
         blocks: std::collections::BTreeMap<[i32; 3], BlockStateId>,
         floor: i32,
+        water: BlockStateId,
         writes: Vec<[i32; 3]>,
     }
 
     impl World {
-        fn all_water(floor: i32) -> Self {
+        fn all_water(floor: i32, water: BlockStateId) -> Self {
             Self {
                 blocks: std::collections::BTreeMap::new(),
                 floor,
+                water,
                 writes: Vec::new(),
             }
         }
@@ -897,12 +923,7 @@ mod tests {
     impl FeatureWorld for World {
         type Error = std::convert::Infallible;
         fn block(&mut self, position: [i32; 3]) -> Result<BlockStateId, Self::Error> {
-            // Everything at or above the floor is water (index 1) until written.
-            Ok(self
-                .blocks
-                .get(&position)
-                .copied()
-                .unwrap_or(BlockStateId(1)))
+            Ok(self.blocks.get(&position).copied().unwrap_or(self.water))
         }
         fn set_block(
             &mut self,
@@ -920,13 +941,13 @@ mod tests {
     fn sea_pickle_places_one_pickle_per_draw_at_vanilla_offsets() {
         let registry = registry();
         let blocks = std::sync::Arc::new(
-            MarineBlocks::from_registry::<std::convert::Infallible>(&registry).unwrap(),
+            MarineBlocks::from_bindings::<std::convert::Infallible>(&bindings(&registry)).unwrap(),
         );
         let feature = SeaPickleFeature {
             count: super::super::value_provider::IntProvider::Constant(3),
             blocks: blocks.clone(),
         };
-        let mut world = World::all_water(60);
+        let mut world = World::all_water(60, blocks.water);
         let mut random = LegacyRandom::new(5);
         // Vanilla's order per pickle: dx, dz, then `nextInt(4) + 1` pickles.
         let mut twin = LegacyRandom::new(5);
@@ -948,13 +969,13 @@ mod tests {
     fn seagrass_with_full_probability_places_a_tall_pair_on_a_water_column() {
         let registry = registry();
         let blocks = std::sync::Arc::new(
-            MarineBlocks::from_registry::<std::convert::Infallible>(&registry).unwrap(),
+            MarineBlocks::from_bindings::<std::convert::Infallible>(&bindings(&registry)).unwrap(),
         );
         let feature = SeagrassFeature {
             probability: 1.0,
             blocks: blocks.clone(),
         };
-        let mut world = World::all_water(60);
+        let mut world = World::all_water(60, blocks.water);
         let mut random = LegacyRandom::new(7);
         // Replicate the vanilla draw order on a twin stream to find the target
         // column, then confirm the feature wrote the tall pair there.
@@ -975,12 +996,12 @@ mod tests {
     fn kelp_grows_a_plant_column_and_tops_it_with_an_aged_kelp() {
         let registry = registry();
         let blocks = std::sync::Arc::new(
-            MarineBlocks::from_registry::<std::convert::Infallible>(&registry).unwrap(),
+            MarineBlocks::from_bindings::<std::convert::Infallible>(&bindings(&registry)).unwrap(),
         );
         let feature = KelpFeature {
             blocks: blocks.clone(),
         };
-        let mut world = World::all_water(60);
+        let mut world = World::all_water(60, blocks.water);
         let mut random = LegacyRandom::new(11);
         // Vanilla draws the column height once, then the top kelp's age.
         let mut twin = LegacyRandom::new(11);
@@ -995,5 +1016,36 @@ mod tests {
             world.blocks.get(&[0, 60 + height, 0]),
             Some(&blocks.kelp_ages[age as usize])
         );
+    }
+
+    #[test]
+    fn kelp_accepts_flowing_water_but_cannot_replace_a_waterlogged_block() {
+        let registry = registry();
+        let feature = KelpFeature::decode("{}", &bindings(&registry)).unwrap();
+        let flowing_water = registry
+            .resolve(&crate::chunk::BlockState {
+                name: "minecraft:water".to_owned(),
+                properties: [("level".to_owned(), "3".to_owned())].into(),
+            })
+            .unwrap();
+        let origin = [0, 60, 0];
+        let mut world = World::all_water(60, flowing_water);
+        let mut random = LegacyRandom::new(11);
+        assert!(feature.place(&mut world, &mut random, origin).unwrap());
+        // Java 1.21.11 places nine stems and an age-22 tip with this seed.
+        assert_eq!(
+            world.writes,
+            (60..=69).map(|y| [0, y, 0]).collect::<Vec<_>>()
+        );
+        assert!((60..69).all(|y| world.blocks[&[0, y, 0]] == feature.blocks.kelp_plant));
+        assert_eq!(world.blocks[&[0, 69, 0]], feature.blocks.kelp_ages[22]);
+        assert_eq!(random.next_long(), 7_883_164_322_401_693_319);
+
+        let mut world = World::all_water(60, flowing_water);
+        world.blocks.insert(origin, feature.blocks.sea_pickle[0]);
+        let mut random = LegacyRandom::new(11);
+        assert!(!feature.place(&mut world, &mut random, origin).unwrap());
+        assert!(world.writes.is_empty());
+        assert_eq!(random.next_long(), -4_974_335_856_783_105_384);
     }
 }

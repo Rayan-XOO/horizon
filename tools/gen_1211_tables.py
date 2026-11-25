@@ -2588,8 +2588,14 @@ def block_tag_bundle(data, blocks, kinds, full):
             tags.setdefault(f"minecraft:{name}", tag_text(["minecraft:end_stone"]))
     tags["minecraft:blocks_motion"] = tag_text(motion)
     tags["minecraft:blocks_motion_no_leaves"] = tag_text(no_leaves)
-    tags["minecraft:blocks_motion_in_heightmap"] = tag_text(motion)
-    tags["minecraft:blocks_motion_in_heightmap_no_leaves"] = tag_text(no_leaves)
+    # Ocean-floor heightmaps use blocksMotion. Motion-blocking heightmaps
+    # already account for fluid states independently.
+    tags["minecraft:blocks_motion_in_heightmap"] = tag_text(
+        [name for name in motion if kinds[name] != "minecraft:liquid"]
+    )
+    tags["minecraft:blocks_motion_in_heightmap_no_leaves"] = tag_text(
+        [name for name in no_leaves if kinds[name] != "minecraft:liquid"]
+    )
     tags["minecraft:blocks_fluid_flow"] = tag_text(
         ["#minecraft:blocks_motion", "#minecraft:all_signs"]
     )
