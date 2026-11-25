@@ -37,6 +37,9 @@ pub mod log {
 #[cfg(feature = "host")]
 mod legacy;
 
+/// Local view and camera controls (SDK 0.4).
+pub mod camera;
+
 pub mod game {
     /// Tick snapshot of the local player's movement and pose (SDK 0.4).
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
@@ -278,11 +281,24 @@ pub mod input {
         KeyUp(String),
         ScreenClick(Click),
         ScreenClosed,
+        /// Wheel movement after the game's sensitivity and discrete scrolling settings.
+        Scroll {
+            horizontal: f64,
+            vertical: f64,
+        },
     }
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub enum Typed {
         Text(String),
         Key(String),
+    }
+    /// Queues one attack click through the ordinary controls in play.
+    pub fn click_attack() {
+        super::__host::with(|s| s.out.push(super::__host::Output::Click { attack: true }));
+    }
+    /// Queues one use click through the ordinary controls in play.
+    pub fn click_use() {
+        super::__host::with(|s| s.out.push(super::__host::Output::Click { attack: false }));
     }
     pub fn claim_items(ids: &[String]) {
         let ids = ids.iter().take(64).cloned().collect();
@@ -1067,6 +1083,12 @@ pub mod __host {
         Particle { name: String, at: [f64; 3], velocity: [f64; 3] },
         /// `render.entity_scale`: one entity's render-only model scale this frame.
         RenderScale { entity_id: u32, scale: Option<f32> },
+        /// A local camera adjustment.
+        Camera(super::camera::Change),
+        /// A click of the normal attack or use mapping.
+        Click {
+            attack: bool,
+        },
     }
 
     #[derive(Default)]
@@ -1132,10 +1154,12 @@ pub mod wire {
     pub const RESOURCE_READ: u32 = 2;
     #[doc(hidden)]
     pub const RESOURCE_LIST: u32 = 3;
+    #[doc(hidden)]
+    pub const CAMERA_READ: u32 = 4;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
-    /// Host asset lookups. Kinds 0 and 1 query atlas sprites. Wire v2 also
-    /// supports reading and listing assets with kinds 2 and 3. Both directions use postcard.
+    /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
+    /// read and list resources, and 4 reads the camera.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

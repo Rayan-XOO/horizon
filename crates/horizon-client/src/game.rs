@@ -9483,8 +9483,8 @@ impl Game<'_> {
         let distance = (terrain_distance * 16) as f32;
         let depth_far =
             horizon_client::camera::depth_far(terrain_distance, self.settings.cloud_range);
-        // Only native mods read it: no matrices or allocation per frame without one.
-        let mods_read_camera = !horizon_client::mod_api::mods().is_empty();
+        // Keep the last rendered camera when a mod can read it.
+        let mods_read_camera = self.mods_read_camera();
         self.screen_blur_requested.set(false);
         self.native_camera_frame = (mods_read_camera && !title).then(|| {
             let partial = camera_alpha as f32;
@@ -10417,14 +10417,15 @@ impl Game<'_> {
                     // MouseHandler.onScroll: discrete scrolling and the wheel sensitivity.
                     let discrete = self.settings.discrete_scroll;
                     let wheel_sensitivity = f64::from(self.settings.mouse_wheel_sensitivity);
-                    let scaled = |v: f64| {
+                    let scroll = [raw_x, raw_y].map(|v| {
                         (if discrete {
                             horizon_client::mouse::java_signum(v)
                         } else {
                             v
                         }) * wheel_sensitivity
-                    };
-                    let d = scaled(raw_y) as f32;
+                    });
+                    self.sdk_scroll(scroll);
+                    let d = scroll[1] as f32;
                     // ScreenEvent.MouseScrolled.Pre: the open screen hears of
                     // the wheel before anything scrolls, and a cancelled turn
                     // scrolls nothing — no bundle, no list, slider or
@@ -10435,10 +10436,7 @@ impl Game<'_> {
                     if !self.pad_synthetic_input()
                         && let Some((id, mouse)) = self.screen_view_now().map(|s| (s.id, s.mouse))
                     {
-                        let (scroll, modifiers) = (
-                            [scaled(raw_x), scaled(raw_y)],
-                            glfw_modifiers(self.modifiers),
-                        );
+                        let modifiers = glfw_modifiers(self.modifiers);
                         let mut canceled = false;
                         // v2 lends the game mutably, then v1 hears the
                         // screen as v2 left it (gone, if v2 closed it).
@@ -10504,10 +10502,8 @@ impl Game<'_> {
                             .on_scroll(raw_x, raw_y, discrete, wheel_sensitivity)
                     {
                         if !self.pad_synthetic_input()
-                            && self.hotbar_scroll_canceled(
-                                [scaled(raw_x), scaled(raw_y)],
-                                [horizontal_steps, vertical_steps],
-                            )
+                            && self
+                                .hotbar_scroll_canceled(scroll, [horizontal_steps, vertical_steps])
                         {
                             return Ok(());
                         }
@@ -10528,7 +10524,7 @@ impl Game<'_> {
                     // A bundle under the cursor, or the pinned fuel list, takes the wheel first.
                     let bundle = bundles::takes_bundle_wheel(self.screen)
                         && d != 0.0
-                        && self.bundle_scroll(scaled(raw_x), scaled(raw_y))
+                        && self.bundle_scroll(scroll[0], scroll[1])
                         || self.recipe_fuel_scroll(d);
                     if self.screen == Screen::Creative && d != 0.0 && !bundle {
                         self.creative_screen.wheel(f64::from(d), &self.pack.names);
@@ -10556,7 +10552,7 @@ impl Game<'_> {
                         self.hud_editor_scroll(f64::from(d));
                     }
                     if self.screen == Screen::Advancements {
-                        self.advancements_scroll(scaled(raw_x) as f32, d);
+                        self.advancements_scroll(scroll[0] as f32, d);
                     }
                 }
                 WindowEvent::MouseInput { state, button, .. } if self.command_prompt.is_some() => {

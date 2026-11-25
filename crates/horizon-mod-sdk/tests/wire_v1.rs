@@ -578,3 +578,42 @@ fn a_mod_reads_and_lists_assets_during_its_callback() {
     assert!(!call_with(&ASSETS, &frame, wire::VERSION).panicked);
     assert!(resources::read(ID).is_none());
 }
+
+#[test]
+fn a_wheel_event_delivers_both_axes_and_actions_use_the_click_queue() {
+    use horizon_mod_sdk::input;
+
+    const WHEEL: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert_eq!(
+                input::poll(),
+                [input::Event::Scroll {
+                    horizontal: 0.25,
+                    vertical: -1.5
+                }]
+            );
+            input::click_attack();
+            input::click_use();
+        },
+        ..EXPORTS
+    };
+    let req = request(
+        Call::Tick(2),
+        Input {
+            events: vec![input::Event::Scroll {
+                horizontal: 0.25,
+                vertical: -1.5,
+            }],
+            ..Input::default()
+        },
+    );
+    let reply = call_with(&WHEEL, &req, wire::VERSION);
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        [
+            __host::Output::Click { attack: true },
+            __host::Output::Click { attack: false }
+        ]
+    );
+}

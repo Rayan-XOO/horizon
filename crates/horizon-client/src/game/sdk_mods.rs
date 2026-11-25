@@ -9,6 +9,8 @@
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O), native/mixins/orbital/glue.rs: the
 //! Stink-O/horizon fork's game/mods.rs host, made generic over any number of mods behind the C boundary.
+#[path = "sdk_camera.rs"]
+mod camera;
 #[path = "sdk_resources.rs"]
 mod resources;
 #[path = "sdk_snapshot.rs"]
@@ -89,6 +91,7 @@ pub(super) struct SdkMod {
     render_scales: BTreeMap<u32, f32>,
     // input waiting for its next call
     pending: Input,
+    camera: camera::Overrides,
 }
 
 /// A mod's light numbers at one block, drawn with the debug billboards this frame.
@@ -178,6 +181,7 @@ pub(super) fn open(
             particles: Vec::new(),
             render_scales: BTreeMap::new(),
             pending: Input::default(),
+            camera: camera::Overrides::default(),
         })
     });
     Ok(true)
@@ -412,6 +416,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
     let context = game.pack.context.clone();
     let root = &game.options.resources;
     let lookup = |kind: u32, query: &[u8]| -> Vec<u8> {
+        if kind == wire::CAMERA_READ {
+            return postcard::to_allocvec(&game.sdk_camera_state()).unwrap_or_default();
+        }
         if matches!(kind, wire::RESOURCE_READ | wire::RESOURCE_LIST) {
             return resources::lookup(root, kind, query);
         }
@@ -577,6 +584,8 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 use horizon_client::clipboard::Clipboard;
                 game.clipboard.set(&text);
             }
+            host::Output::Camera(change) => game.sdk_camera_change(id, change),
+            host::Output::Click { attack } => game.sdk_click(attack),
             host::Output::Keys => {}
             host::Output::Edit { edit } => send_edit(id, &edit),
             host::Output::Surface {
@@ -1612,6 +1621,52 @@ impl Game<'_> {
         running(self, id)
     }
 
+    /// Report real wheel movement to the next tick callback without consuming it.
+    pub(super) fn sdk_scroll(&self, [horizontal, vertical]: [f64; 2]) {
+        if self.pad_synthetic_input()
+            || (horizontal == 0.0 && vertical == 0.0)
+            || !horizontal.is_finite()
+            || !vertical.is_finite()
+        {
+            return;
+        }
+        MODS.with_borrow_mut(|mods| {
+            for m in mods.iter_mut().filter(|m| {
+                m.started == Some(true)
+                    && m.lib.version() >= 2
+                    && self.native_on(&m.id)
+                    && m.pending.events.len() < 256
+            }) {
+                m.pending.events.push(input::Event::Scroll {
+                    horizontal,
+                    vertical,
+                });
+            }
+        });
+    }
+
+    fn sdk_click(&mut self, attack: bool) {
+        if self.player.is_none()
+            || self.sleeping.is_some()
+            || !self.native_playing()
+            || self.screen_over_playing()
+            || self.studio.flying()
+            || self.replay.playing()
+        {
+            return;
+        }
+        if let Some(remote) = self.remote.as_mut() {
+            use horizon_client::interaction_input::Button;
+            remote
+                .input
+                .press(if attack { Button::Attack } else { Button::Use });
+        } else if attack {
+            self.attack_clicks = self.attack_clicks.saturating_add(1);
+        } else {
+            self.use_clicks = self.use_clicks.saturating_add(1);
+        }
+    }
+
     /// `native_key`: a key for the SDK mods' keys bound to it, while playing.
     pub(super) fn sdk_key(&mut self, key: &str, pressed: bool) {
         if self.screen != super::Screen::Playing || self.title.is_some() {
@@ -1767,6 +1822,7 @@ impl Game<'_> {
                 m.outlines.clear();
                 m.highlights.clear();
                 m.light_markers.clear();
+                m.camera = camera::Overrides::default();
                 m.name_tags.clear();
                 m.particles.clear();
                 m.render_scales.clear();
