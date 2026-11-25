@@ -1073,6 +1073,18 @@ pub trait Mod: Sized + 'static {
     /// `/`), called only when [`Mod::wants_player_chat`] is true. Answer with
     /// [`chat::intercept`]; a call that does not leaves the line untouched.
     fn player_chat(&mut self, _text: &str) {}
+    /// Opt in to seeing the plugin channel messages the server sends the
+    /// window (vanilla's `CustomPayloadPacket`, Bukkit's inbound
+    /// `PluginMessageListener`), on any server, a vanilla one included. Kept
+    /// opt-in so a mod that only sends costs the game nothing.
+    fn wants_plugin_messages() -> bool {
+        false
+    }
+    /// A plugin channel message from the server on `channel` (`namespace:path`),
+    /// `data` the server's own bytes, called only when
+    /// [`Mod::wants_plugin_messages`] is true. Horizon's own channels do not
+    /// reach it: this is a server's to its client, not a native mod's halves.
+    fn plugin_message(&mut self, _channel: &str, _data: &[u8]) {}
 }
 
 impl Registration {
@@ -1134,6 +1146,9 @@ macro_rules! export_mod {
             },
             chat: |text| __mod_with(|m| $crate::Mod::chat(m, text)),
             player_chat: |text| __mod_with(|m| $crate::Mod::player_chat(m, text)),
+            plugin_message: |channel, data| {
+                __mod_with(|m| $crate::Mod::plugin_message(m, channel, data))
+            },
         };
         /// The transport version requested by this prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1145,6 +1160,12 @@ macro_rules! export_mod {
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_wants_player_chat() -> u32 {
             <$t as $crate::Mod>::wants_player_chat() as u32
+        }
+        /// Whether this mod wants the server's plugin channel messages.
+        /// Optional export: an old mod lacks it and the game never sends one.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_plugin_messages() -> u32 {
+            <$t as $crate::Mod>::wants_plugin_messages() as u32
         }
         /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1176,6 +1197,7 @@ pub mod __host {
         pub command: fn(&str, &str) -> Result<Option<String>, String>,
         pub chat: fn(&str),
         pub player_chat: fn(&str),
+        pub plugin_message: fn(&str, &[u8]),
     }
 
     /// The game's answers to `atlas`, given by the glue (and again when the resources load anew): lookups over the
@@ -1355,6 +1377,9 @@ pub mod wire {
     /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
     /// [`Call::PlayerChat`]. Absent on mods that don't.
     pub const PLAYER_CHAT_ENTRY: &str = "horizon_sdk_wants_player_chat";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::PluginMessage`]. Absent on mods that don't.
+    pub const PLUGIN_MESSAGES_ENTRY: &str = "horizon_sdk_wants_plugin_messages";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
@@ -1405,6 +1430,9 @@ pub mod wire {
         /// The player's outgoing line, for a mod that exports the opt-in
         /// symbol. Answer with [`super::chat::intercept`].
         PlayerChat(String),
+        /// A server plugin channel message, for a mod that exports the
+        /// opt-in symbol: the channel and the server's bytes.
+        PluginMessage { channel: String, data: Vec<u8> },
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -1554,6 +1582,7 @@ pub mod wire {
             Call::Command { name, args } => reply.command = Some((exports.command)(&name, &args)),
             Call::Chat(t) => (exports.chat)(&t),
             Call::PlayerChat(t) => (exports.player_chat)(&t),
+            Call::PluginMessage { channel, data } => (exports.plugin_message)(&channel, &data),
             Call::Sync => {}
         }
         ATLAS.with(|a| a.set(None));
@@ -1613,6 +1642,7 @@ pub mod host {
         version: u32,
         legacy: Option<super::legacy::Layout>,
         wants_player_chat: bool,
+        wants_plugin_messages: bool,
     }
 
     /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
@@ -1662,12 +1692,19 @@ pub mod host {
             }
             .map(|f| f() != 0)
             .unwrap_or(false);
+            // SAFETY: the optional symbol has this type by the ABI.
+            let wants_plugin_messages = unsafe {
+                lib.get::<extern "C" fn() -> u32>(wire::PLUGIN_MESSAGES_ENTRY.as_bytes())
+            }
+            .map(|f| f() != 0)
+            .unwrap_or(false);
             let mut sdk = Self {
                 _lib: lib,
                 entry,
                 version,
                 legacy: None,
                 wants_player_chat,
+                wants_plugin_messages,
             };
             if version == 1 {
                 sdk.legacy = super::legacy::detect(|bytes| {
@@ -1692,6 +1729,11 @@ pub mod host {
         /// Whether this mod exported the opt-in to see outgoing chat.
         pub fn wants_player_chat(&self) -> bool {
             self.wants_player_chat
+        }
+
+        /// Whether this mod exported the opt-in to see server plugin messages.
+        pub fn wants_plugin_messages(&self) -> bool {
+            self.wants_plugin_messages
         }
 
         /// One call; none when the mod's answer can't be read.
@@ -2020,5 +2062,43 @@ mod tests {
             &out[..],
             [__host::Output::ChatAct { action: chat::Action::Cancel }]
         ));
+    }
+
+    /// A mod hears a server plugin message only when it opts in: the trait
+    /// default leaves a mod that never overrides it costing the game nothing.
+    #[test]
+    fn plugin_messages_are_opt_in() {
+        struct Quiet;
+        impl super::Mod for Quiet {
+            fn init() -> Result<(Self, super::Registration), String> {
+                Ok((Quiet, super::Registration::new()))
+            }
+        }
+        assert!(!<Quiet as super::Mod>::wants_plugin_messages());
+        let boxed: Box<Quiet> = Box::new(Quiet);
+        let _ = boxed;
+    }
+
+    /// `PluginMessage` carries the channel and the server's bytes through the
+    /// wire, appended after `PlayerChat` so the earlier variants' numbers hold.
+    #[test]
+    fn plugin_message_is_an_appended_call() {
+        let call = super::wire::Call::PluginMessage {
+            channel: "bungee:main".into(),
+            data: vec![1, 2, 3],
+        };
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&bytes).unwrap(),
+            super::wire::Call::PluginMessage { channel, data }
+                if channel == "bungee:main" && data == vec![1, 2, 3]
+        ));
+        // `Sync` keeps tag 5 and `PlayerChat` 6: the appended `PluginMessage`
+        // takes 7, so the earlier variants' numbers hold.
+        let sync = postcard::to_allocvec(&super::wire::Call::Sync).unwrap();
+        assert_eq!(sync[0], 5);
+        let chat = postcard::to_allocvec(&super::wire::Call::PlayerChat("x".into())).unwrap();
+        assert_eq!(chat[0], 6);
+        assert_eq!(bytes[0], 7);
     }
 }

@@ -49,6 +49,7 @@ const EXPORTS: __host::Exports = __host::Exports {
     },
     chat: |text| note(format!("chat:{text}")),
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 const AFTER_HAND_SOURCE: &str = "fn tint() {}";
@@ -69,6 +70,7 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -81,6 +83,7 @@ const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 const TINT_EXPORTS: __host::Exports = __host::Exports {
@@ -93,6 +96,7 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
@@ -102,6 +106,7 @@ const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
@@ -114,6 +119,7 @@ const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 const ENTITY_EXPORTS: __host::Exports = __host::Exports {
@@ -131,6 +137,7 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 const VIEW_EXPORTS: __host::Exports = __host::Exports {
@@ -149,6 +156,7 @@ const VIEW_EXPORTS: __host::Exports = __host::Exports {
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 const NET_EXPORTS: __host::Exports = __host::Exports {
@@ -163,6 +171,7 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 const CHAT_EXPORTS: __host::Exports = __host::Exports {
@@ -178,6 +187,7 @@ const CHAT_EXPORTS: __host::Exports = __host::Exports {
             chat::intercept(chat::Action::Replace(text.replace("bad", "good")));
         }
     },
+    plugin_message: |_, _| {},
 };
 
 const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -191,6 +201,7 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
+    plugin_message: |_, _| {},
 };
 
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
@@ -700,6 +711,37 @@ fn an_outgoing_chat_call_carries_the_mods_answer() {
         [__host::Output::ChatAct {
             action: chat::Action::Replace("a good idea".into())
         }]
+    );
+}
+
+const PLUGIN_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {},
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |channel, data| {
+        note(format!("{channel}:{}", data.len()));
+    },
+};
+
+#[test]
+fn a_plugin_message_reaches_an_opted_in_mod() {
+    let _ = call_with(
+        &PLUGIN_EXPORTS,
+        &request(
+            Call::PluginMessage {
+                channel: "bungee:main".into(),
+                data: vec![9, 8, 7],
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert_eq!(
+        CALLS.with(|c| c.borrow().last().cloned()),
+        Some("bungee:main:3".into())
     );
 }
 

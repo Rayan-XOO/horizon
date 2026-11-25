@@ -1040,6 +1040,33 @@ fn flush_work(game: &mut Game<'_>, id: &str) {
     }
 }
 
+/// A server plugin channel message: every running SDK mod that opted in
+/// through `wants_plugin_messages` gets it as `plugin_message`, on any server
+/// (a vanilla one's `minecraft:brand` and the like reach it too). Horizon's
+/// own channels never come here; `handle_packet` routes those first.
+pub(super) fn plugin_message(game: &mut Game<'_>, channel: &str, data: &[u8]) {
+    if !game.native_window() {
+        return;
+    }
+    let channel = channel.to_owned();
+    let data = data.to_vec();
+    for id in ids() {
+        let wants = with_mod(&id, |m| m.started == Some(true) && m.lib.wants_plugin_messages())
+            .unwrap_or(false);
+        if !wants {
+            continue;
+        }
+        let _ = call(
+            game,
+            &id,
+            Call::PluginMessage {
+                channel: channel.clone(),
+                data: data.clone(),
+            },
+        );
+    }
+}
+
 /// The `net_from_server` hook: answers from the server half.
 pub(super) fn from_server(game: &mut Game<'_>, channel: &str, data: &[u8]) {
     let Some((id, ANSWER)) = channel.split_once(':') else {

@@ -3290,6 +3290,12 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_client::lan::recipes::CONTENT_CHANNEL => {
                 self.remote_recipe_content(&p.data);
             }
+            // Any other plugin channel message: a server's to the window, on a
+            // vanilla server too (`ClientPacketListener.handleCustomPayload`).
+            // Opted-in SDK mods hear it; the game's own channels above do not.
+            C::CustomPayload(p) => {
+                super::sdk_mods::plugin_message(self, &p.channel, &p.data);
+            }
             // PingDebugMonitor.onPongReceived.
             C::PongResponse(p) => {
                 let delay = self.debug_millis() - p.time;
