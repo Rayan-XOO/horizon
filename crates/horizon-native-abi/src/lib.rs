@@ -20,6 +20,8 @@ use std::ffi::c_void;
 
 /// The ABI version. Raised only when a field is added at the end of a
 /// struct below; the game opens a mod whose `abi` is this or lower.
+/// ABI 5 appends [`State::player_flags`], [`State::time_since_rest`] and
+/// [`State::attack_strength`]. The SDK wire has its own version.
 pub const ABI: u32 = 5;
 // ABI 4 adds no field here: it is the prebuilt SDK mods' own entry, `horizon_sdk_entry` (crates/horizon-mod-sdk,
 // `wire`), which a library exports instead of [`ENTRY`].
