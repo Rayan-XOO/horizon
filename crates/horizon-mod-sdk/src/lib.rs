@@ -1719,7 +1719,6 @@ mod tests {
                 if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
         ));
     }
-
     fn state<T>(f: impl FnOnce(&mut __host::State) -> T) -> T {
         __host::with(f)
     }

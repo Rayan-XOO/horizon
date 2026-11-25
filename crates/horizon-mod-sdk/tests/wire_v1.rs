@@ -1,7 +1,7 @@
 //! Host-side SDK smoke: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
-    __host, Registration, Server, chat, clipboard, game, hud, net, render,
+    __host, Registration, Server, camera, chat, clipboard, game, hud, net, render,
     wire::{self, Call, Input, Request, SdkCall},
 };
 use std::{cell::RefCell, ffi::c_void};
@@ -76,6 +76,46 @@ const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
 };
 
+const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::block_highlight([1, 2, 3], 0xffff_0000, 2.0);
+        render::light_marker([4, 5, 6], Some(3), Some(12));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
+const ENTITY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::name_tag(7, Some(false), Some("ally".to_string()));
+        assert!(render::particle(
+            "mymod:spark",
+            [1.0, 2.0, 3.0],
+            [4.0, 5.0, 6.0]
+        ));
+        assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
+const VIEW_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::entity_scale(7, Some(1.5));
+        assert!(camera::set_fov(70.0));
+        assert!(!camera::set_fov(0.0));
+        camera::set_perspective(camera::Perspective::ThirdPersonBack);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
 const NET_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -120,16 +160,39 @@ extern "C" fn atlas(
             postcard::to_allocvec(&ids).unwrap()
         }
         wire::INVENTORY_READ => {
-            use horizon_mod_sdk::inventory::{Query, Slot, TooltipLine};
+            use horizon_mod_sdk::inventory::{Inventory, Menu, Query, Slot, Stack, TooltipLine};
             let query: Query = postcard::from_bytes(query).unwrap();
-            let lines = match query {
-                Query::Tooltip(Slot::Armor(0)) => vec![TooltipLine {
+            match query {
+                Query::Inventory => {
+                    let stack = Stack {
+                        id: "minecraft:diamond_pickaxe".into(),
+                        count: 1,
+                        damage: 5,
+                        max_damage: 1561,
+                        enchantments: vec![("minecraft:fortune".into(), 3)],
+                        stored_enchantments: Vec::new(),
+                    };
+                    postcard::to_allocvec(&Some(Inventory {
+                        slots: vec![Some(stack), None],
+                        armor: [None, None, None, None],
+                        offhand: None,
+                        selected_hotbar: 0,
+                    }))
+                    .unwrap()
+                }
+                Query::Menu => postcard::to_allocvec(&Some(Menu {
+                    kind: Some("minecraft:chest".into()),
+                    slots: vec![(0, None)],
+                    carried: None,
+                }))
+                .unwrap(),
+                Query::Tooltip(Slot::Armor(0)) => postcard::to_allocvec(&vec![TooltipLine {
                     text: "Diamond Helmet".into(),
                     argb: 0xff_ff_ff_ff,
-                }],
-                _ => Vec::new(),
-            };
-            postcard::to_allocvec(&lines).unwrap()
+                }])
+                .unwrap(),
+                Query::Tooltip(_) => postcard::to_allocvec(&Vec::<TooltipLine>::new()).unwrap(),
+            }
         }
         wire::EFFECTS_READ => postcard::to_allocvec(&vec![game::StatusEffect {
             id: "minecraft:speed".into(),
@@ -465,6 +528,52 @@ fn a_frame_publishes_network_and_clipboard_requests() {
 }
 
 #[test]
+fn a_v1_frame_publishes_block_and_light_overlays() {
+    let reply = call_with(
+        &OVERLAY_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::BlockHighlight {
+        pos: [1, 2, 3],
+        argb: 0xffff_0000,
+        width: 2.0,
+    }));
+    assert!(reply.out.contains(&__host::Output::LightMarker {
+        pos: [4, 5, 6],
+        block: Some(3),
+        sky: Some(12),
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_name_tags_and_particles() {
+    let reply = call_with(
+        &ENTITY_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::NameTag {
+        entity_id: 7,
+        visible: Some(false),
+        text: Some("ally".into()),
+    }));
+    assert_eq!(
+        reply
+            .out
+            .iter()
+            .filter(|o| matches!(o, __host::Output::Particle { .. }))
+            .count(),
+        1
+    );
+    assert!(reply.out.contains(&__host::Output::Particle {
+        name: "mymod:spark".into(),
+        at: [1.0, 2.0, 3.0],
+        velocity: [4.0, 5.0, 6.0],
+    }));
+}
+
+#[test]
 fn tick_state_and_held_input_are_visible_until_the_next_snapshot() {
     const PLAYER: __host::Exports = __host::Exports {
         tick: |_| {
@@ -571,6 +680,41 @@ fn a_wheel_event_delivers_both_axes_and_actions_use_the_click_queue() {
 }
 
 #[test]
+fn a_v1_frame_publishes_render_scale_and_camera_changes() {
+    use horizon_mod_sdk::camera::Change;
+
+    let reply = call_with(
+        &VIEW_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        reply
+            .out
+            .iter()
+            .filter(|o| matches!(o, __host::Output::Camera(_)))
+            .count(),
+        2
+    );
+    assert!(reply.out.contains(&__host::Output::RenderScale {
+        entity_id: 7,
+        scale: Some(1.5),
+    }));
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::Camera(Change::Fov(70.0)))
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::Camera(Change::Perspective(
+                camera::Perspective::ThirdPersonBack
+            )))
+    );
+}
+
+#[test]
 fn a_mod_can_read_a_slot_tooltip_and_current_effect_duration() {
     use horizon_mod_sdk::inventory::{self, Slot};
 
@@ -620,4 +764,27 @@ fn overlays_and_tooltip_lines_are_separate_from_the_mod_screen() {
             __host::Output::Tooltip { item_id, lines },
         ] if draws.len() == 1 && item_id == "minecraft:book" && lines[0].text == "Read"
     ));
+}
+
+#[test]
+fn a_mod_can_read_player_and_container_slots() {
+    use horizon_mod_sdk::inventory;
+
+    const SLOTS: __host::Exports = __host::Exports {
+        frame: |_| {
+            let inv = inventory::get().expect("player inventory");
+            assert_eq!(inv.selected_hotbar, 0);
+            assert_eq!(inv.slots.len(), 2);
+            let held = inv.slots[0].as_ref().expect("held stack");
+            assert_eq!(held.id, "minecraft:diamond_pickaxe");
+            assert_eq!(held.damage, 5);
+            assert_eq!(held.enchantments, [("minecraft:fortune".into(), 3)]);
+            let menu = inventory::menu().expect("open container");
+            assert_eq!(menu.kind.as_deref(), Some("minecraft:chest"));
+            assert_eq!(menu.slots, [(0, None)]);
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    assert!(!call_with(&SLOTS, &frame, wire::VERSION).panicked);
 }
