@@ -5829,3 +5829,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: `FlowerPotBlock.getShape` = `SHAPE = Block.column(6,0,6)` у всех 38 блоков (1 `flower_pot` + 37 `potted_*`, все с `definition.type = minecraft:flower_pot`); модель давала 5 отдельных стенок и дно, из-за чего контур был шире и выше ванильного.
 - `gen_1211_tables.py`: `is_flower_pot`/`flower_pot_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет ровно 38 состояний, `block-physics.json` не тронут.
 - Собственный grid-зонд: 139 расхождений (было 177, −38); счёт основного зонда из плана: 197 → 159. Тесты `tests.test_gen_1211_tables` 141/141 (новый `FlowerPotPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 109 (25.11.2026, 7.2/7.3 — контур лампового стержня)
+- Java-зонд 1.21.11: `RodBlock.getShape` = `rotateAllAxis(Block.cube(4,4,16))` по оси `FACING`: один 4×4×16 стержень на все 6 направлений; модель давала тонкий стержень с колпачком.
+- `gen_1211_tables.py`: `END_ROD_KINDS`/`end_rod_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 6 состояний `minecraft:end_rod`, `block-physics.json` не тронут.
+- Собственный grid-зонд: 133 расхождения (было 139, −6); счёт основного зонда из плана: 159 → 153. Тесты `tests.test_gen_1211_tables` 142/142 (новый `EndRodPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.

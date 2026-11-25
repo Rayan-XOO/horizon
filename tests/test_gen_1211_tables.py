@@ -2304,5 +2304,40 @@ class FlowerPotPickShapeTests(unittest.TestCase):
         self.assertFalse(tables.is_flower_pot("minecraft:azalea_bush"))
 
 
+class EndRodPickShapeTests(unittest.TestCase):
+    def test_an_end_rod_picks_as_one_rod_along_its_facing_axis(self):
+        thin = 6.0 / 16
+        thick = 10.0 / 16
+        z_axis = [[thin, thin, 0.0, thick, thick, 1.0]]
+        x_axis = [[0.0, thin, thin, 1.0, thick, thick]]
+        y_axis = [[thin, 0.0, thin, thick, 1.0, thick]]
+        expected = {
+            "north": z_axis,
+            "south": z_axis,
+            "east": x_axis,
+            "west": x_axis,
+            "up": y_axis,
+            "down": y_axis,
+        }
+        model = [
+            [7.0 / 16, 7.0 / 16, 0.0, 9.0 / 16, 9.0 / 16, 1.0],
+            [6.0 / 16, 6.0 / 16, 0.0, 10.0 / 16, 10.0 / 16, 2.0 / 16],
+        ]
+        for facing, shape in expected.items():
+            properties = {"facing": facing}
+            with self.subTest(facing=facing):
+                self.assertEqual(tables.end_rod_pick_shape(properties), shape)
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:end_rod",
+                        properties,
+                        False,
+                        model,
+                        "minecraft:end_rod",
+                    ),
+                    shape,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

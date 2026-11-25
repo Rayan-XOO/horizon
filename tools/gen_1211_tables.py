@@ -2358,6 +2358,17 @@ def flower_pot_pick_shape():
     return column_box(6, 0, 6)
 
 
+END_ROD_KINDS = {"minecraft:end_rod"}
+
+
+def end_rod_pick_shape(properties):
+    """`RodBlock.getShape`: `rotateAllAxis(Block.cube(4, 4, 16))` keyed by the
+    `FACING` axis, a single 4x4 rod instead of the model's cap and thin stem."""
+    facing = (properties or {}).get("facing", "up")
+    rod = [6.0 / 16, 6.0 / 16, 0.0, 10.0 / 16, 10.0 / 16, 1.0]
+    return [_rotate_all(rod, facing)]
+
+
 PISTON_KINDS = {"minecraft:piston_base", "minecraft:piston_head"}
 
 
@@ -2442,6 +2453,8 @@ def special_pick_shape(kind, name, properties):
         return sculk_shrieker_pick_shape(properties)
     if is_flower_pot(kind):
         return flower_pot_pick_shape()
+    if kind in END_ROD_KINDS:
+        return end_rod_pick_shape(properties)
     return class_pick_shape(name, properties)
 
 
@@ -2484,6 +2497,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in PISTON_KINDS
         or kind in SCULK_SHRIEKER_KINDS
         or is_flower_pot(kind)
+        or kind in END_ROD_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
