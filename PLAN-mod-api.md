@@ -121,6 +121,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 2026-11-25 net: `clipboard` on the SDK (`clipboard::get` reads what the game last copied, the Ctrl+V text; `clipboard::set` queues a copy through `SystemClipboard`), snapshot field and output added; SDK `wire_tests` 8/8 (new clipboard case) once the master outputs were put back after `Carry`.
 - 2026-11-25 net: `net::players()` читает таб-лист сервера (имя, UUID, режим, пинг, локальный) в порядке вкладок; новая выборка `PLAYERS_READ` и `Remote::tab_player_list` (без работы со скинами). Тест wire v1 читает двух игроков и локального.
 - 2026-11-25 net: исходящий чат можно перехватить из SDK (opt-in). `Mod::wants_player_chat` -> истина экспортирует необязательный символ `horizon_sdk_wants_player_chat`; игра тогда шлёт `Call::PlayerChat` в `Mod::player_chat`, ответ - `chat::intercept(ChatAct)` в конец `Output`: `Send`/`Cancel`/`Replace`. Старые моды символ не экспортируют и вызов не получают; маршрут в `sdk_player_chat` из `handle_chat_input`. Тесты SDK 20 (перехват, roundtrip) и клиент зелёные.
+- 2026-11-25 net: слиты master, lane-qa и lane-codex; конфликты Output/ChatAct vs HandVisible и HAND_STATE_READ vs PLAYERS_READ разрешены сохранением обоих вариантов (Output в порядке HEAD: ChatAct, HandVisible; PLAYERS_READ=7, HAND_STATE_READ=8). `cargo test -p horizon-mod-sdk` 23/23 и `mod_api_smoke` зелёные, `cargo check -p horizon-client --lib` проходит.
 
 ## Обновление снимка SDK для horizon-mods-port
 
