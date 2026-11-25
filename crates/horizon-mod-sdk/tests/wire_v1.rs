@@ -1712,9 +1712,8 @@ const STAT_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
     frame: |_| {
-        let read = |k: &str, key: &str| {
-            game::stat(k, key).map_or_else(|| "-".into(), |v| v.to_string())
-        };
+        let read =
+            |k: &str, key: &str| game::stat(k, key).map_or_else(|| "-".into(), |v| v.to_string());
         chat::show(&format!(
             "{}|{}",
             read("minecraft:custom", "minecraft:jump"),

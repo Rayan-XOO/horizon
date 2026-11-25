@@ -277,9 +277,10 @@ impl Game<'_> {
             return false;
         }
         match layer {
-            VanillaLayer::BossOverlay => {
-                !self.boss_overlay.bars(horizon_client::boss_overlay::now_millis()).is_empty()
-            }
+            VanillaLayer::BossOverlay => !self
+                .boss_overlay
+                .bars(horizon_client::boss_overlay::now_millis())
+                .is_empty(),
             VanillaLayer::Chat => self.chat_abilities().receive_system_messages,
             VanillaLayer::Crosshair => self.camera_type.first_person(),
             VanillaLayer::Effects => !self.potions.effects.list.is_empty(),
