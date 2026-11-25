@@ -2528,6 +2528,46 @@ mod interact_tests {
     // point as floats, then the hand) followed by INTERACT (the hand), both
     // ending with the sneaking boolean, as ServerboundInteractPacket read them.
     #[test]
+    fn a_served_interact_reaches_the_host_but_a_native_follow_up_is_dropped() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        let wire = |action: i32| {
+            let mut w = Writer::new();
+            w.varint(nids::play::serverbound::INTERACT);
+            w.varint(12); // entity
+            w.varint(action);
+            if action == 2 {
+                w.f32(1.0);
+                w.f32(2.0);
+                w.f32(3.0);
+            }
+            w.varint(1); // hand
+            w.bool(true); // sneaking
+            w.data
+        };
+        let body = server.serverbound(&wire(0)).unwrap().unwrap();
+        let mut r = Reader::new(&body);
+        let id = r.varint().unwrap();
+        assert_eq!(id, ids::play::serverbound::INTERACT);
+        let play::Serverbound::Interact(p) = play::Serverbound::decode(id, r.rest()).unwrap()
+        else {
+            panic!("expected a plain interact")
+        };
+        assert_eq!((p.id, p.hand, p.secondary), (12, 1, true));
+
+        // A native client sends INTERACT_AT and then a duplicate plain INTERACT.
+        assert!(server.serverbound(&wire(2)).unwrap().is_some());
+        assert!(server.serverbound(&wire(0)).unwrap().is_none());
+        assert!(server.serverbound(&wire(0)).unwrap().is_some());
+
+        // A packet between the two makes the plain INTERACT a genuine click again.
+        assert!(server.serverbound(&wire(2)).unwrap().is_some());
+        assert!(server.serverbound(&[12]).unwrap().is_some());
+        assert!(server.serverbound(&wire(0)).unwrap().is_some());
+    }
+
+    #[test]
     fn a_pinned_interact_becomes_a_1_21_11_interact_at_and_interact() {
         let mut w = Writer::new();
         w.varint(12); // entity

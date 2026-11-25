@@ -13,6 +13,9 @@ pub(super) struct ServerPlace {
     yaw: f32,
     pitch: f32,
     pub pending: VecDeque<play::PlayerPosition>,
+    /// The entity of an INTERACT_AT whose plain INTERACT follow-up is the same
+    /// native client's duplicate, not a vanilla guest's own interaction.
+    pub interact_at: Option<i32>,
 }
 
 impl Native774 {
@@ -31,6 +34,9 @@ impl Native774 {
         let Some(id) = VERSION.serverbound_id_up(state, wire) else {
             return Ok(None);
         };
+        if state == State::Play && id != ids::play::serverbound::INTERACT {
+            self.server_place.lock().unwrap().interact_at = None;
+        }
         match (state, id) {
             (State::Login, ids::login::serverbound::LOGIN_ACKNOWLEDGED) => {
                 self.set_reading(State::Configuration)
@@ -115,7 +121,20 @@ impl Native774 {
             (State::Play, sb::INTERACT) => {
                 let entity = r.varint()?;
                 match r.varint()? {
-                    0 => return Ok(None), // Duplicate INTERACT after INTERACT_AT.
+                    0 => {
+                        let mut place = self.server_place.lock().unwrap();
+                        if place.interact_at == Some(entity) {
+                            place.interact_at = None;
+                            return Ok(None);
+                        }
+                        drop(place);
+                        let hand = r.varint()?;
+                        let secondary = r.bool()?;
+                        w.varint(entity);
+                        w.varint(hand);
+                        LpVec3::write(&[0.0; 3], &mut w);
+                        w.bool(secondary);
+                    }
                     1 => {
                         r.bool()?;
                         return Ok(Some(
@@ -126,6 +145,7 @@ impl Native774 {
                         let location = [r.f32()?, r.f32()?, r.f32()?].map(f64::from);
                         let hand = r.varint()?;
                         let secondary = r.bool()?;
+                        self.server_place.lock().unwrap().interact_at = Some(entity);
                         w.varint(entity);
                         w.varint(hand);
                         LpVec3::write(&location, &mut w);
