@@ -195,6 +195,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - 2026-11-25 net: входящий чат с полями ванили. `Mod::chat` получает только текст; новый opt-in `Mod::wants_chat_info` (символ `horizon_sdk_wants_chat_info`) даёт `Mod::chat_info(chat::ChatLine)` с `system`, `overlay`, `sender` (UUID с дефисами) и `chat_type`. `Call::ChatInfo` в конец перечисления (тег 8), `sdk_chat_received` строит из того, что уже считает `chat_received`, `remote.rs` не вырос. Тесты SDK (roundtrip тег, opt-in, доставка полей), 39 wire_v1, 26 lib, sdk_load и демо зелёные; `cargo check -p horizon-client --lib`, clippy SDK, public tree, file-size; docs ru+en.
 - 2026-11-25 net: имя в таб-листе для `net::players`. У записи появилось поле `display_name` (`Option<String>`): заданное сервером `tabListDisplayName` (ранг, цвет) обычным текстом, `None`, когда сервер его не шлёт. Поле в конце `net::Player`, хост строит из `TabPlayer.display_name` через `comp_text(...).plain()`, `wire_v1` читает имя Bob-а в `a_frame_reads_the_player_list`; ABI 4 и wire v1 прежние, старые моды не затронуты. Тесты SDK 22+39, `cargo check -p horizon-client --lib --no-default-features`, docs ru+en.
+- 2026-11-25 net: `clipboard::get` теперь читает живой системный буфер, как Ctrl+V (`KeyboardHandler.getClipboard`), а не только последнюю копию самой игры: текст, скопированный в браузере, мод видит. Хост вынесен в `clipboard_text(&mut dyn Clipboard)`. ABI 5 / wire v2 прежние. Тест с `MemoryClipboard` зелёный, docs ru+en.
 
 ## Обновление снимка SDK для horizon-mods-port
 
