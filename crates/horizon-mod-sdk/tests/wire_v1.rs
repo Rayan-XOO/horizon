@@ -1,7 +1,7 @@
 //! Host-side smoke for a wire v1 mod: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
-    __host, Registration, chat, game, hud,
+    __host, Registration, chat, game, hud, render,
     wire::{self, Call, Input, Request, SdkCall},
 };
 use std::{cell::RefCell, ffi::c_void};
@@ -34,6 +34,14 @@ const EXPORTS: __host::Exports = __host::Exports {
     frame: |seconds| {
         note(format!("frame:{seconds:.1}"));
         chat::show("frame ran");
+        render::hand_pose(
+            render::Hand::Main,
+            [0.5, -0.25, 0.125, 12.0, -24.0, 36.0, 1.25],
+        );
+        render::item_pose(
+            render::Hand::Off,
+            [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75],
+        );
     },
     command: |name, args| {
         note(format!("command:{name}:{args}"));
@@ -127,10 +135,20 @@ fn a_v1_mod_answers_every_call_the_game_makes() {
     let frame = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
     assert_eq!(
         frame.out,
-        [__host::Output::Chat {
-            name: "Demo".into(),
-            text: "frame ran".into()
-        }]
+        [
+            __host::Output::Chat {
+                name: "Demo".into(),
+                text: "frame ran".into()
+            },
+            __host::Output::HandPose {
+                hand: render::Hand::Main,
+                pose: [0.5, -0.25, 0.125, 12.0, -24.0, 36.0, 1.25]
+            },
+            __host::Output::ItemPose {
+                hand: render::Hand::Off,
+                pose: [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75]
+            }
+        ]
     );
 
     let command = call(
@@ -161,6 +179,24 @@ fn a_v1_mod_answers_every_call_the_game_makes() {
             "chat:hi",
         ]
     );
+}
+
+#[test]
+fn a_v1_frame_publishes_a_first_person_hand_pose() {
+    let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
+    assert!(reply.out.contains(&__host::Output::HandPose {
+        hand: render::Hand::Main,
+        pose: [0.5, -0.25, 0.125, 12.0, -24.0, 36.0, 1.25]
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_a_first_person_item_pose() {
+    let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
+    assert!(reply.out.contains(&__host::Output::ItemPose {
+        hand: render::Hand::Off,
+        pose: [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75]
+    }));
 }
 
 #[test]

@@ -6,8 +6,8 @@
 Builds the MIT hello and first-person demo mods for this machine (no phone, no
 Android NDK), then runs the two loading tests with the built libraries. The old
 ABI 4 mod must keep answering log/HUD/key/command and the wire v1 mod must keep
-answering init/command/frame. It needs only cargo and the toolchain already
-used by the repository.
+answering init/command/frame and publish hand and item poses. It needs only
+cargo and the toolchain already used by the repository.
 """
 
 import os
@@ -81,7 +81,7 @@ def main():
         ],
         env={**os.environ, "HORIZON_SDK_TEST_LIB": str(demo)},
     )
-    print("mod ABI 4 and SDK wire v1 both load on the host")
+    print("mod ABI 4 and SDK wire v1 load and pose the view model on the host")
 
 
 if __name__ == "__main__":

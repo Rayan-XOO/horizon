@@ -2,8 +2,9 @@
 //! the same C entry and postcard wire the game uses. Skipped when unset.
 #![cfg(feature = "host")]
 use horizon_mod_sdk::{
-    Registration,
+    __host, Registration,
     host::SdkLib,
+    render::Hand,
     wire::{Call, Input, Request, VERSION},
 };
 
@@ -73,4 +74,14 @@ fn opens_a_wire_v1_mod_and_runs_its_frame_hook() {
     assert_eq!(words[0], "inspect");
     assert!(words[1].parse::<f32>().unwrap() < -30.0, "{:?}", lines[0]);
     assert!(words[2].parse::<f32>().unwrap() > 50.0, "{:?}", lines[0]);
+    assert!(frame.out.iter().any(|out| matches!(
+        out,
+        __host::Output::HandPose { hand: Hand::Main, pose }
+            if pose[1] > 0.0 && pose[3] < -30.0
+    )));
+    assert!(frame.out.iter().any(|out| matches!(
+        out,
+        __host::Output::ItemPose { hand: Hand::Main, pose }
+            if pose[1] > 0.0 && pose[5] > 50.0
+    )));
 }

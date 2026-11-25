@@ -33,7 +33,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: зафиксированы размеры/смещения ABI 4 в `crates/horizon-native-abi/tests/abi4_layout.rs` и вызовы wire v1, байты запроса и отказ чужой версии в `crates/horizon-mod-sdk/tests/wire_v1.rs` (4 теста).
 - 25.11.2026: добавлен MIT мод `mods/first-person-demo` с позами idle, swing, inspect и wave для руки и предмета, плюс 4 хостовых теста. Позы пока публикуются через `Call::Frame`.
 - 25.11.2026: `tools/mod_api_smoke.py` собирает оба мода на этой машине и прогоняет `hello-android` через ABI 4, а демо через SDK wire v1; оба грузятся и отвечают. Телефон и Android NDK не использовались.
-- 25.11.2026: после появления хуков в master слит их коммит. Следующий срез: узкий тест вызова хуков и подключение демо к `render::hand_pose` / `render::item_pose`, затем повтор smoke для ABI 4 / wire v1.
+- 25.11.2026: после появления хуков в master слит их коммит. Добавлены узкие хостовые тесты `render::hand_pose` и `render::item_pose` в `wire_v1.rs`, демо публикует позы руки и предмета через новые хуки, smoke проверяет их в собранной библиотеке.
+- 25.11.2026: исправлены два красных теста из слияния с main: `add_pose` складывает позы с насыщением по границам и умножает scale, а порядок `use` в `native_hooks.rs` совпадает с выводом генератора.
 
 ## Прогресс lane-net (net)
 
