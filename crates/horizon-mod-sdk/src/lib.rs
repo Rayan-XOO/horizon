@@ -191,6 +191,26 @@ pub mod chat {
             s.out.push(super::__host::Output::Chat { name, text })
         });
     }
+
+    /// What [`super::Mod::player_chat`] does with the line the player is
+    /// sending to the server (SDK 0.4).
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub enum Action {
+        /// Send the line as typed.
+        Send,
+        /// Stop the line: nothing reaches the server or the player's chat.
+        Cancel,
+        /// Send `text` instead of the typed line (trimmed; empty cancels).
+        Replace(String),
+    }
+
+    /// Answers the outgoing line from inside [`super::Mod::player_chat`].
+    /// The line is what the player typed (a command keeps its `/`). Cancel
+    /// stops it; Replace sends the words instead. A mod that never calls
+    /// this sends the line unchanged.
+    pub fn intercept(action: Action) {
+        super::__host::with(|s| s.out.push(super::__host::Output::ChatAct { action }));
+    }
 }
 
 pub mod hud {
@@ -983,6 +1003,17 @@ pub trait Mod: Sized + 'static {
         Err("This command does nothing".into())
     }
     fn chat(&mut self, _text: &str) {}
+    /// Opt in to seeing the player's outgoing chat before it is sent (SDK
+    /// 0.4). Answer with [`chat::intercept`]; the default leaves the line
+    /// alone anyway. Kept opt-in so a mod that only reads incoming chat costs
+    /// the game nothing.
+    fn wants_player_chat() -> bool {
+        false
+    }
+    /// The line the player is sending to the server (a command keeps its
+    /// `/`), called only when [`Mod::wants_player_chat`] is true. Answer with
+    /// [`chat::intercept`]; a call that does not leaves the line untouched.
+    fn player_chat(&mut self, _text: &str) {}
 }
 
 impl Registration {
@@ -1043,11 +1074,18 @@ macro_rules! export_mod {
                 out
             },
             chat: |text| __mod_with(|m| $crate::Mod::chat(m, text)),
+            player_chat: |text| __mod_with(|m| $crate::Mod::player_chat(m, text)),
         };
         /// The transport version requested by this prebuilt SDK mod.
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_wire_version() -> u32 {
             $crate::wire::VERSION
+        }
+        /// Whether this mod wants the player's outgoing chat. Optional export:
+        /// an old mod lacks it and the game never sends `player_chat`.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_player_chat() -> u32 {
+            <$t as $crate::Mod>::wants_player_chat() as u32
         }
         /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1078,6 +1116,7 @@ pub mod __host {
         pub frame: fn(f32),
         pub command: fn(&str, &str) -> Result<Option<String>, String>,
         pub chat: fn(&str),
+        pub player_chat: fn(&str),
     }
 
     /// The game's answers to `atlas`, given by the glue (and again when the resources load anew): lookups over the
@@ -1193,6 +1232,9 @@ pub mod __host {
         EntityTint { entity_id: u32, color: Option<u32> },
         /// `render.hand_visible`: whether one first-person hand and its held item are drawn this frame.
         HandVisible { hand: super::render::Hand, visible: bool },
+        /// `chat.intercept`: the answer for the line the player is sending:
+        /// send it as typed, cancel it, or send `text` instead.
+        ChatAct { action: super::chat::Action },
     }
 
     #[derive(Default)]
@@ -1251,6 +1293,9 @@ pub mod wire {
     pub const VERSION: u32 = 2;
     /// Optional export: `extern "C" fn() -> u32`. Absent on wire v1 mods.
     pub const VERSION_ENTRY: &str = "horizon_sdk_wire_version";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::PlayerChat`]. Absent on mods that don't.
+    pub const PLAYER_CHAT_ENTRY: &str = "horizon_sdk_wants_player_chat";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
@@ -1293,6 +1338,9 @@ pub mod wire {
         Chat(String),
         /// Only the input and the answer.
         Sync,
+        /// The player's outgoing line, for a mod that exports the opt-in
+        /// symbol. Answer with [`super::chat::intercept`].
+        PlayerChat(String),
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -1441,6 +1489,7 @@ pub mod wire {
             Call::Frame(f) => (exports.frame)(f),
             Call::Command { name, args } => reply.command = Some((exports.command)(&name, &args)),
             Call::Chat(t) => (exports.chat)(&t),
+            Call::PlayerChat(t) => (exports.player_chat)(&t),
             Call::Sync => {}
         }
         ATLAS.with(|a| a.set(None));
@@ -1499,6 +1548,7 @@ pub mod host {
         entry: extern "C" fn(&SdkCall),
         version: u32,
         legacy: Option<super::legacy::Layout>,
+        wants_player_chat: bool,
     }
 
     /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
@@ -1542,11 +1592,18 @@ pub mod host {
             if !matches!(version, 1 | wire::VERSION) {
                 return Err(format!("unsupported SDK wire version {version}"));
             }
+            // SAFETY: the optional symbol has this type by the ABI.
+            let wants_player_chat = unsafe {
+                lib.get::<extern "C" fn() -> u32>(wire::PLAYER_CHAT_ENTRY.as_bytes())
+            }
+            .map(|f| f() != 0)
+            .unwrap_or(false);
             let mut sdk = Self {
                 _lib: lib,
                 entry,
                 version,
                 legacy: None,
+                wants_player_chat,
             };
             if version == 1 {
                 sdk.legacy = super::legacy::detect(|bytes| {
@@ -1566,6 +1623,11 @@ pub mod host {
         /// The wire version this library uses.
         pub fn version(&self) -> u32 {
             self.version
+        }
+
+        /// Whether this mod exported the opt-in to see outgoing chat.
+        pub fn wants_player_chat(&self) -> bool {
+            self.wants_player_chat
         }
 
         /// One call; none when the mod's answer can't be read.
@@ -1858,5 +1920,41 @@ mod tests {
         state(|s| s.snapshot.server = Server::Integrated);
         assert!(!chat::tell(Some(""), "hi"));
         assert!(state(|s| s.out.is_empty()));
+    }
+
+    #[test]
+    fn intercept_queues_the_chosen_action() {
+        state(|s| s.out.clear());
+        chat::intercept(chat::Action::Cancel);
+        chat::intercept(chat::Action::Replace("/warp home".into()));
+        chat::intercept(chat::Action::Send);
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ChatAct { action: chat::Action::Cancel },
+                __host::Output::ChatAct { action: chat::Action::Replace("/warp home".into()) },
+                __host::Output::ChatAct { action: chat::Action::Send },
+            ]
+        );
+    }
+
+    /// `PlayerChat` reaches only a mod that opted in; its `ChatAct` answer
+    /// crosses as an appended `Output` without shifting the earlier tags.
+    #[test]
+    fn player_chat_is_an_appended_call_and_output() {
+        let call = super::wire::Call::PlayerChat("hello".into());
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&bytes).unwrap(),
+            super::wire::Call::PlayerChat(t) if t == "hello"
+        ));
+        state(|s| s.out.clear());
+        chat::intercept(chat::Action::Cancel);
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert!(matches!(
+            &out[..],
+            [__host::Output::ChatAct { action: chat::Action::Cancel }]
+        ));
     }
 }

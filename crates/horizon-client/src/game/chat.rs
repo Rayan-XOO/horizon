@@ -1424,6 +1424,11 @@ impl Game<'_> {
             self.profiler_chat(args);
             return;
         }
+        // SDK mods may read and change the line before it leaves (SDK 0.4): a
+        // cancel stops it, a rewrite sends other words.
+        let Some(message) = self.sdk_player_chat(&message) else {
+            return;
+        };
         // On a server (single player's own included) the server runs it,
         // unless a client mod owns the command.
         if self.remote.is_some() {

@@ -729,6 +729,8 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 with_mod(id, |m| m.client.screen_open = false);
             }
             host::Output::Screen { open: true } => {}
+            // read by `sdk_player_chat` from the call's own reply
+            host::Output::ChatAct { .. } => {}
         }
     }
     if reply.screen.is_some() {
@@ -1762,6 +1764,45 @@ impl Game<'_> {
         if let Err(e) = self.native_send_chat(&line) {
             log::debug!("[mod {id}] tell: {e}");
         }
+    }
+
+    /// Lets the SDK mods see the player's outgoing line before it is sent (SDK 0.4, the opt-in
+    /// `horizon_sdk_wants_player_chat` export). Runs in order; a mod may cancel the line or send
+    /// words in its place, and the last mod that answers decides. None when a mod cancelled or
+    /// the line became empty; otherwise the text to send (changed or not).
+    pub(super) fn sdk_player_chat(&mut self, message: &str) -> Option<String> {
+        if !self.native_window() {
+            return Some(message.to_owned());
+        }
+        let mut current = message.to_owned();
+        for id in ids() {
+            let wants = with_mod(&id, |m| {
+                m.started == Some(true) && m.lib.wants_player_chat()
+            })
+            .unwrap_or(false);
+            if !wants {
+                continue;
+            }
+            let Some(reply) = call(self, &id, Call::PlayerChat(current.clone())) else {
+                continue;
+            };
+            for out in &reply.out {
+                if let host::Output::ChatAct { action } = out {
+                    match action {
+                        horizon_mod_sdk::chat::Action::Send => {}
+                        horizon_mod_sdk::chat::Action::Cancel => return None,
+                        horizon_mod_sdk::chat::Action::Replace(text) => {
+                            let text = text.trim().to_owned();
+                            if text.is_empty() {
+                                return None;
+                            }
+                            current = text;
+                        }
+                    }
+                }
+            }
+        }
+        Some(current)
     }
 
     /// A server mod's `chat.tell`, in the level being ticked with the acting player swapped in:
