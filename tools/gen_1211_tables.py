@@ -1943,6 +1943,25 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+CANDLE_KINDS = {"minecraft:candle"}
+
+
+def candle_pick_shape(properties):
+    """`CandleBlock.SHAPES[candles - 1]`: one thin column, then three flat
+    boxes for two, three and four candles. The drawn flames do not change the
+    pick box, nor does `lit` or `waterlogged`."""
+    properties = properties or {}
+    count = int(properties.get("candles", "1"))
+    if count <= 1:
+        return column_box(2, 0, 6)
+    boxes = (
+        [5 / 16, 0.0, 6 / 16, 11 / 16, 6 / 16, 9 / 16],
+        [5 / 16, 0.0, 6 / 16, 10 / 16, 6 / 16, 11 / 16],
+        [5 / 16, 0.0, 5 / 16, 11 / 16, 6 / 16, 10 / 16],
+    )
+    return [boxes[min(count, 4) - 2]]
+
+
 RAIL_KINDS = {
     "minecraft:rail",
     "minecraft:powered_rail",
@@ -2148,6 +2167,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in CANDLE_KINDS:
+        return candle_pick_shape(properties)
     if kind in RAIL_KINDS:
         return rail_pick_shape(properties)
     if kind in LIGHTNING_ROD_KINDS:
@@ -2189,6 +2210,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in CANDLE_KINDS
         or kind in RAIL_KINDS
         or kind in LIGHTNING_ROD_KINDS
         or kind in FENCE_KINDS

@@ -5727,3 +5727,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 256 состояний 16 кроватей `BedBlock.SHAPES` — матрас 3..9/16 и два столбика 3/16 на стороне `getConnectedDirection().getOpposite()`; в генераторе второй столбик стоял по другой оси, курсор и крошка ломания смещались на 1/4 блока.
 - `gen_1211_tables.py`: во второй опоре `unit_shape_get_shape` для `minecraft:bed` исправлен поворот (`box(13,0,0,16,3,3)`), Direction берётся как раньше через `part`/`facing`; регенерация 1.21.11: 753 (было 1009, −256), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 124/124 (новый `test_a_bed_has_two_posts_on_the_connected_side`) после регенерации; 26.3 не задет.
+
+## Прогон main 94 (25.11.2026, 7.2/7.3 — контур свечей)
+- Java-зонд 1.21.11: у 272 состояний 17 свечей `CandleBlock.SHAPES[candles-1]` — колонна 2/16 для одной и три плоские коробки 6/16 для двух, трёх и четырёх; модель и пламя давали другой контур, курсор и крошка ломания промахивались.
+- `gen_1211_tables.py`: `candle_pick_shape` для типа `minecraft:candle` по числу `candles`, подключён в `special_pick_shape` и `outline_for_state`. Все 272 состояния сверены с зондом; регенерация 1.21.11: 549 (было 753, −204), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 125/125 (новый `CandlePickShapeTests`) после регенерации; 26.3 не задет.

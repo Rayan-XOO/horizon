@@ -1690,6 +1690,24 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class CandlePickShapeTests(unittest.TestCase):
+    def test_more_candles_change_the_pick_box(self):
+        self.assertEqual(
+            tables.candle_pick_shape({"candles": "1"}),
+            [[7 / 16, 0.0, 7 / 16, 9 / 16, 6 / 16, 9 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:candle",
+                {"candles": "3", "lit": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:white_candle",
+            ),
+            [[5 / 16, 0.0, 6 / 16, 10 / 16, 6 / 16, 11 / 16]],
+        )
+
+
 class RailPickShapeTests(unittest.TestCase):
     def test_an_ascending_rail_picks_the_taller_plate(self):
         self.assertEqual(
