@@ -5667,3 +5667,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 1296 состояний `redstone_wire` (`RedStoneWireBlock.makeShapes`: пластина 10/16 снизу, плоский отвод 8/16 к `side`/`up` и вертикальная полоса только для `up`) модель давала тонкие CROSS-плоскости, курсор и крошка ломания цеплялись не за ту геометрию; `power` на форму не влияет.
 - `gen_1211_tables.py`: `redstone_wire_pick_shape` на `column_box(10,0,1)` + `_box_z`/`_rotate_horizontal`, подключён в `special_pick_shape` и `outline_for_state`. Все 1296 состояний сверены с зондом без расхождений; регенерация 1.21.11: 2291 (было 3587, −1296), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 112/112 (новый `RedstoneWirePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 82 (25.11.2026, 7.2/7.3 — контур проволоки-ловушки)
+- Java-зонд 1.21.11: у 128 состояний `tripwire` `getShape` — сплошная плита 0..8/16 при `attached=false` и 1/16..2.5/16 при `attached=true`, а модель давала тонкие CROSS-плоскости, курсор и крошка ломания промахивались.
+- `gen_1211_tables.py`: `tripwire_pick_shape` по `column_box(16,0,8)`/`column_box(16,1,2.5)`, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 2163 (было 2291, −128), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 113/113 (новый `TripwirePickShapeTests`) после регенерации; 26.3 не задет.

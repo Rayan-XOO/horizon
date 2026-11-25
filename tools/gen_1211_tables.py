@@ -1943,6 +1943,19 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+TRIPWIRE_KINDS = {"minecraft:tripwire"}
+
+
+def tripwire_pick_shape(properties):
+    """`TripWireBlock`: a 1/16..2.5/16 slab when attached, a 0..8/16 one
+    otherwise. The model's thin line planes made the pick and break crumbs
+    miss a string the player can see."""
+    properties = properties or {}
+    if str(properties.get("attached", "false")).lower() == "true":
+        return column_box(16, 1, 2.5)
+    return column_box(16, 0, 8)
+
+
 MOSSY_CARPET_KINDS = {"minecraft:mossy_carpet"}
 
 
@@ -1976,6 +1989,8 @@ def special_pick_shape(kind, name, properties):
         return fire_pick_shape(properties)
     if kind in REDSTONE_WIRE_KINDS:
         return redstone_wire_pick_shape(properties)
+    if kind in TRIPWIRE_KINDS:
+        return tripwire_pick_shape(properties)
     if kind in MOSSY_CARPET_KINDS:
         return mossy_carpet_pick_shape(properties)
     if kind in MULTIFACE_KINDS:
@@ -1996,6 +2011,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in BAR_KINDS
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
+        or kind in TRIPWIRE_KINDS
         or kind in MOSSY_CARPET_KINDS
         or kind in MULTIFACE_KINDS
     ):

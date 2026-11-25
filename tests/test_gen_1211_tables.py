@@ -1641,6 +1641,28 @@ class RedstoneWirePickShapeTests(unittest.TestCase):
         )
 
 
+class TripwirePickShapeTests(unittest.TestCase):
+    def test_an_attached_string_sits_above_the_floor(self):
+        self.assertEqual(
+            tables.tripwire_pick_shape({"attached": "true"}),
+            [[0.0, 1 / 16, 0.0, 1.0, 2.5 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.tripwire_pick_shape({"attached": "false"}),
+            [[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:tripwire",
+                {"attached": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:tripwire",
+            ),
+            [[0.0, 1 / 16, 0.0, 1.0, 2.5 / 16, 1.0]],
+        )
+
+
 class MossyCarpetPickShapeTests(unittest.TestCase):
     def test_a_mossy_carpet_outline_is_its_base_and_wall_strips(self):
         sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
