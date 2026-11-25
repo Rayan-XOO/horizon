@@ -1663,6 +1663,26 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class FencePickShapeTests(unittest.TestCase):
+    def test_a_fence_picks_its_post_and_full_height_arms(self):
+        post = [[6 / 16, 0.0, 6 / 16, 10 / 16, 1.0, 10 / 16]]
+        self.assertEqual(tables.fence_pick_shape({}), post)
+        self.assertEqual(
+            tables.fence_pick_shape({"north": "true"}),
+            post + [[6 / 16, 0.0, 0.0, 10 / 16, 1.0, 8 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:fence",
+                {"east": "true", "waterlogged": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:oak_fence",
+            ),
+            post + [[0.5, 0.0, 6 / 16, 1.0, 1.0, 10 / 16]],
+        )
+
+
 class BellPickShapeTests(unittest.TestCase):
     def test_a_floor_bell_is_a_facing_plate_and_a_ceiling_bell_has_a_hanger(self):
         self.assertEqual(

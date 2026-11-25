@@ -5707,3 +5707,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 32 состояний `bell` `getShape` — тело из двух колонн 6/16 и 8/16 плюс кронштейн по `attachment` (потолок, пол, одна/две стены) с поворотом по `facing`; модель давала тонкие дуги, курсор и крошка ломания мазали.
 - `gen_1211_tables.py`: `bell_pick_shape` для типа `minecraft:bell` по `column_box`/`_rotate_horizontal`, подключён в `special_pick_shape` и `outline_for_state`. Все 32 состояния сверены с зондом; регенерация 1.21.11: 1683 (было 1715, −32), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 120/120 (новый `BellPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 90 (25.11.2026, 7.2/7.3 — контур всех заборов)
+- Java-зонд 1.21.11: у 416 состояний 13 типов `minecraft:fence` `CrossCollisionBlock.makeShapes(4,16,4,0,16)` — столбик 4/16 на полную высоту и руки 4/16 к каждому подключённому боку; модель давала тонкие перила, курсор и крошка ломания цеплялись за них.
+- `gen_1211_tables.py`: `fence_pick_shape` по `column_box(4,0,16)` + `_box_z(4,0,16,0,8)`/`_rotate_horizontal`, подключён в `special_pick_shape` и `outline_for_state`. Все 416 состояний сверены с зондом; регенерация 1.21.11: 1293 (было 1683, −390), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 121/121 (новый `FencePickShapeTests`) после регенерации; 26.3 не задет.

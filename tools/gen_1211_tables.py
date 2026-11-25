@@ -1943,6 +1943,22 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+FENCE_KINDS = {"minecraft:fence"}
+
+
+def fence_pick_shape(properties):
+    """`CrossCollisionBlock.makeShapes(4, 16, 4, 0, 16)`: a 4 px post and a
+    4 px arm to every connected side, full height. The drawn rails and the
+    `occlusionShapes` use other dimensions; neither is the pick box."""
+    properties = properties or {}
+    boxes = list(column_box(4, 0, 16))
+    arm = _box_z(4.0, 0.0, 16.0, 0.0, 8.0)
+    for side in ("north", "east", "south", "west"):
+        if str(properties.get(side, "false")).lower() == "true":
+            boxes.append(_rotate_horizontal(arm, side))
+    return boxes
+
+
 BELL_KINDS = {"minecraft:bell"}
 
 
@@ -2098,6 +2114,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in FENCE_KINDS:
+        return fence_pick_shape(properties)
     if kind in BELL_KINDS:
         return bell_pick_shape(properties)
     if kind in CAMPFIRE_KINDS:
@@ -2133,6 +2151,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in FENCE_KINDS
         or kind in BELL_KINDS
         or kind in CAMPFIRE_KINDS
         or kind in SCAFFOLDING_KINDS
