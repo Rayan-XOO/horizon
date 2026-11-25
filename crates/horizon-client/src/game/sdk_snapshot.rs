@@ -102,4 +102,22 @@ impl Game<'_> {
         keys.dedup();
         keys
     }
+
+    /// `net::players`: the server's tab list as the client holds it.
+    pub(in crate::game) fn sdk_players(&self) -> Vec<horizon_mod_sdk::net::Player> {
+        let Some(remote) = self.remote.as_ref() else {
+            return Vec::new();
+        };
+        remote
+            .tab_player_list()
+            .into_iter()
+            .map(|(p, me)| horizon_mod_sdk::net::Player {
+                uuid: p.uuid,
+                name: p.name,
+                game_mode: p.game_mode,
+                latency: p.latency,
+                me,
+            })
+            .collect()
+    }
 }

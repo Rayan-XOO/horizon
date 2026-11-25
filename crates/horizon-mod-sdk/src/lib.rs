@@ -466,6 +466,27 @@ pub mod net {
             true
         })
     }
+
+    /// One player on the server, from the tab list (`PlayerInfo` in the
+    /// tab, the list `/list` counts): the client's own entry included.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Player {
+        pub uuid: u128,
+        /// `GameProfile.name`.
+        pub name: String,
+        /// Game mode id: 0 survival, 1 creative, 2 adventure, 3 spectator.
+        pub game_mode: i32,
+        /// Milliseconds, negative when unknown.
+        pub latency: i32,
+        /// Whether this is the local player.
+        pub me: bool,
+    }
+
+    /// The players the server lists (the tab list's `PlayerInfo` entries), in
+    /// tab order. Empty with no server behind the player. Read in any callback.
+    pub fn players() -> Vec<Player> {
+        super::wire::lookup(super::wire::PLAYERS_READ, &()).unwrap_or_default()
+    }
 }
 
 pub mod ui {
@@ -1297,6 +1318,8 @@ pub mod wire {
     pub const INVENTORY_READ: u32 = 5;
     #[doc(hidden)]
     pub const EFFECTS_READ: u32 = 6;
+    #[doc(hidden)]
+    pub const PLAYERS_READ: u32 = 7;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
