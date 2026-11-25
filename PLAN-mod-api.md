@@ -1,40 +1,60 @@
-# Android mod ABI / SDK expansion
+# План расширения Android mod ABI / SDK
 
-The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the start of every run. The 1.21.11 parity stages are paused unless a merge or a workspace build is broken.
+Задание из `/home/rayan/terminals/task-mod-api.md`. Парность 7.2, 8.2, 9.x и TNT приостановлена: сначала этот план.
 
-One line per finished slice in your own lane section only. Do not edit another lane's section.
+The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the start of every run. One line per finished slice in your own lane section only.
 
-## Status
+## Карта зон
 
-- 2026-11-25: work started. ABI 4, SDK wire v1. No first-person hooks in any lane yet.
+- main: движок и ABI отрисовки. Хуки руки и предмета от первого лица, порядок render pass, слои сущностей и оверлей мира.
+- codex: снимок состояния игрока, ресурсы и камера, версии ABI/SDK, документация.
+- qa: тесты и пример мода MIT, починка сборок и конфликтов.
+- net: сетевые хуки (ping, чат, буфер обмена, пакеты, список игроков).
 
-## Progress main
+## Совместимость
 
-- No entries yet.
+- ABI 4 / wire v1 обязаны грузиться на новой игре.
+- Новые поля только в конец `#[repr(C)]` структур, сигнатуры не меняются.
+- Новые возможности SDK идут через добавление вариантов в конец `Output` и функций в `render`, без изменения `wire::VERSION`.
+- Публичные документы и коммиты без длинного тире.
 
-## Progress codex
+## Прогресс master (main)
 
-- No entries yet.
+- 25.11.2026: слиты lane-net, lane-qa, lane-codex. Создан план, добавлена ссылка в PLAN-1.21.11-native.md.
+- 25.11.2026: SDK 0.3 получил `render::hand_pose` и `render::item_pose` (Main/Off, семь значений). Игра применяет позы в `native_render_hand_pose` и к модели предмета,сумма по модам ограничена теми же пределами. Позы сбрасываются каждый кадр. Варианты добавлены в конец `Output`, wire v1 не тронут. Тесты SDK и хоста зелёные, `cargo check -p horizon-client --lib` проходит. Документация обновлена.
 
-## Progress net
+## Прогресс lane-codex (codex)
 
-- No entries yet.
+- Пока без записей.
 
-## Progress qa
+## Прогресс lane-qa (qa)
 
-- 2026-11-25: merged master, lane-net and lane-codex into lane-qa. The plan conflict at the end of `PLAN-1.21.11-native.md` was resolved by keeping both lane-qa run 61 and main runs 108-114. Added `PLAN-mod-api.md` and its pointer in the native plan.
-- 2026-11-25: pinned ABI 4 sizes/offsets in `crates/horizon-native-abi/tests/abi4_layout.rs` and the wire v1 calls, request bytes and version refusal in `crates/horizon-mod-sdk/tests/wire_v1.rs` (4 tests).
-- 2026-11-25: added the MIT `mods/first-person-demo` with idle, swing, inspect and wave poses for the arm and held item, plus 4 host tests; the poses are published per `Call::Frame` today. Wiring them to the new hand/item hook is pending main's hook.
-- 2026-11-25: `tools/mod_api_smoke.py` builds both mods for this machine and drives `hello-android` through ABI 4 and the demo through SDK wire v1; both load and answer. No phone or Android NDK used.
-- 2026-11-25: no first-person hooks exist in master or lane-codex yet, so the demo cannot move the rendered arm and item until the hook lands. Next qa slice: add a narrow hook invocation test as soon as main lands it, then re-run the old ABI/wire smoke.
+- 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
+- 25.11.2026: зафиксированы размеры/смещения ABI 4 в `crates/horizon-native-abi/tests/abi4_layout.rs` и вызовы wire v1, байты запроса и отказ чужой версии в `crates/horizon-mod-sdk/tests/wire_v1.rs` (4 теста).
+- 25.11.2026: добавлен MIT мод `mods/first-person-demo` с позами idle, swing, inspect и wave для руки и предмета, плюс 4 хостовых теста. Позы пока публикуются через `Call::Frame`.
+- 25.11.2026: `tools/mod_api_smoke.py` собирает оба мода на этой машине и прогоняет `hello-android` через ABI 4, а демо через SDK wire v1; оба грузятся и отвечают. Телефон и Android NDK не использовались.
+- 25.11.2026: после появления хуков в master слит их коммит. Следующий срез: узкий тест вызова хуков и подключение демо к `render::hand_pose` / `render::item_pose`, затем повтор smoke для ABI 4 / wire v1.
 
-## Progress mods
+## Прогресс lane-net (net)
 
-- Do not refresh `.sdk/horizon` until main and codex mark the new hooks and the snapshot refresh here.
+- Пока без записей.
 
-## SDK snapshot refresh steps
+## Обновление снимка SDK для horizon-mods-port
 
-Written after the new hooks land on master and tests pass. The mods lane copies the new SDK crates into `horizon-mods-port/.sdk/horizon` only after that.
+Выполнить после того, как набор хуков слит в master и тесты зелёные:
+
+1. Скопировать `crates/horizon-native-abi` и `crates/horizon-mod-sdk` в `horizon-mods-port/.sdk/horizon`.
+2. Пересобрать пример мода и прогнать `tools/mod-smoke`.
+3. Только после этого перепортировать `java-ports/punchy` с настоящими анимациями руки и предмета.
+
+## Статус P0
+
+- Хуки руки и предмета: сделаны в SDK и хосте, ожидают проверки в окне (зона qa/main).
+- Порядок render pass: не начато.
+- Снимок состояния: зона codex.
+- Чтение resource pack: зона codex.
+- ABI 4 / wire v1: совместимость сохранена.
+- Документация: в работе.
 
 ## Done when (P0)
 

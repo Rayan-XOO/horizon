@@ -1689,7 +1689,7 @@ impl GameLevel<'_> {
 #[path = "native_camera_pose.rs"]
 mod camera_pose;
 pub use camera_pose::NativeShake;
-pub(super) use camera_pose::hand_pose_matrix;
+pub(super) use camera_pose::{clamp_pose, hand_pose_matrix};
 use camera_pose::{bounded_shake, posed_camera, shake_pose};
 
 /// The mod screen open on this client: the block it is for, the key its
@@ -2823,6 +2823,11 @@ impl Game<'_> {
             yaw,
             roll,
             scale,
+        );
+        let mut values = [*x, *y, *z, *pitch, *yaw, *roll, *scale];
+        self.sdk_render_hand_pose(hand, &mut values);
+        (*x, *y, *z, *pitch, *yaw, *roll, *scale) = (
+            values[0], values[1], values[2], values[3], values[4], values[5], values[6],
         );
     }
 

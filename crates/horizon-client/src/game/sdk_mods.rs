@@ -62,6 +62,9 @@ pub(super) struct SdkMod {
     post: Option<(Arc<str>, u64)>,
     params: Option<[f32; host::POST_PARAMS]>,
     data: Option<(Arc<[u32]>, u64)>,
+    // first-person poses asked for this frame, main hand then off hand
+    hand_pose: [Option<[f32; 7]>; 2],
+    item_pose: [Option<[f32; 7]>; 2],
     // input waiting for its next call
     pending: Input,
 }
@@ -115,6 +118,8 @@ pub(super) fn open(id: &str, name: &str, title: &str, lib: &std::path::Path) -> 
             post: None,
             params: None,
             data: None,
+            hand_pose: [None, None],
+            item_pose: [None, None],
             pending: Input::default(),
         })
     });
@@ -126,6 +131,21 @@ fn ids() -> Vec<String> {
 }
 fn with_mod<T>(id: &str, f: impl FnOnce(&mut SdkMod) -> T) -> Option<T> {
     MODS.with(|m| m.borrow_mut().iter_mut().find(|m| m.id == id).map(f))
+}
+
+fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
+    match hand {
+        horizon_mod_sdk::render::Hand::Main => 0,
+        horizon_mod_sdk::render::Hand::Off => 1,
+    }
+}
+
+/// Add one mod's pose to what other mods already asked for, keeping the hand's bounds.
+fn add_pose(to: &mut [f32; 7], from: [f32; 7]) {
+    for (value, added) in to.iter_mut().zip(from) {
+        *value += added;
+    }
+    *to = super::native_hooks::clamp_pose(*to);
 }
 
 // ---- block textures (`atlas`) -----------------------------------------------------------------------------------
@@ -373,6 +393,14 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 }
             }
             host::Output::Carry { delta, turn } => horizon_client::sdk_carry::ask(delta, turn),
+            host::Output::HandPose { hand, pose } => {
+                let i = hand_index(hand);
+                with_mod(id, |m| m.hand_pose[i] = Some(pose));
+            }
+            host::Output::ItemPose { hand, pose } => {
+                let i = hand_index(hand);
+                with_mod(id, |m| m.item_pose[i] = Some(pose));
+            }
             host::Output::Screen { open: false } => {
                 game.native_mod_screen_close(id);
                 with_mod(id, |m| m.client.screen_open = false);
@@ -997,6 +1025,56 @@ impl Game<'_> {
         }
     }
 
+    /// `native_render_hand_pose`: SDK mods' added pose for one first-person hand.
+    pub(super) fn sdk_render_hand_pose(
+        &self,
+        hand: horizon_client::first_person::Hand,
+        values: &mut [f32; 7],
+    ) {
+        if !self.native_window() {
+            return;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        for id in ids() {
+            let Some(pose) = with_mod(&id, |m| {
+                (m.started == Some(true)).then_some(m.hand_pose[i]).flatten()
+            })
+            .flatten()
+            else {
+                continue;
+            };
+            add_pose(values, pose);
+        }
+    }
+
+    /// SDK mods' added pose for the item in one hand, on top of the hand's pose.
+    pub(super) fn sdk_render_item_pose(
+        &self,
+        hand: horizon_client::first_person::Hand,
+        values: &mut [f32; 7],
+    ) {
+        if !self.native_window() {
+            return;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        for id in ids() {
+            let Some(pose) = with_mod(&id, |m| {
+                (m.started == Some(true)).then_some(m.item_pose[i]).flatten()
+            })
+            .flatten()
+            else {
+                continue;
+            };
+            add_pose(values, pose);
+        }
+    }
+
     /// `native_mods`: each SDK mod's row on Options > Mods, with its keys.
     pub(super) fn sdk_mods(&mut self, mods: &mut Vec<crate::mod_api::NativeMod>) {
         for id in ids() {
@@ -1069,6 +1147,13 @@ impl Game<'_> {
         let turn = horizon_client::sdk_carry::turn();
         if turn != 0.0 && self.screen == super::Screen::Playing && self.player.is_some() {
             self.yaw += turn * elapsed.as_secs_f32().min(0.1) * 20.0;
+        }
+        // A pose is for one frame: a mod that stops asking gets vanilla's pose back.
+        for id in ids() {
+            with_mod(&id, |m| {
+                m.hand_pose = [None, None];
+                m.item_pose = [None, None];
+            });
         }
         for id in ids() {
             let on = with_mod(&id, |m| m.started == Some(true) && m.registration.frame).unwrap_or(false);
@@ -1259,5 +1344,20 @@ impl Game<'_> {
             horizon_client::sdk_carry::reset();
             self.audio.stop_all();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::add_pose;
+
+    #[test]
+    fn poses_from_mods_add_up_and_stay_bounded() {
+        let mut pose = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        add_pose(&mut pose, [1.0, -2.0, 0.0, 30.0, 0.0, 0.0, 1.0]);
+        add_pose(&mut pose, [2.0, 0.0, 0.0, -10.0, 0.0, 0.0, 2.0]);
+        assert_eq!(pose, [3.0, -2.0, 0.0, 20.0, 0.0, 0.0, 2.0]);
+        add_pose(&mut pose, [100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(pose, [16.0, -2.0, 0.0, 20.0, 0.0, 0.0, 2.0]);
     }
 }
