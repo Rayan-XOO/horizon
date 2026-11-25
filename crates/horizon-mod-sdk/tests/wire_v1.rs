@@ -348,7 +348,10 @@ fn a_v1_frame_publishes_the_after_hand_pass_and_outline() {
         wire::VERSION,
     );
     let __host::Output::HandPost {
-        source, data, clear, ..
+        source,
+        data,
+        clear,
+        ..
     } = hand_post(&again)
     else {
         panic!("a hand post");
