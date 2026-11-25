@@ -74,6 +74,11 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Для обновления SDK в портах нужен merge итоговых коммитов в master.
 
 
+- 25.11.2026: `resources::read/list` учитывают подготовленный `horizon-data.bin` и обычные файлы активного дерева.
+  Пять клиентских тестов проверяют чтение, перечисление, ограничения и приоритет выбранного пака.
+  Проверены workspace, Android arm64 (API 26), загрузка ABI 4 / wire v1 и упаковка демо.
+  Чтение ресурсов и версия SDK описаны в RU/EN и rustdocs, шаги обновления снимка приведены ниже.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
@@ -98,6 +103,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: слиты дополнительные legacy-форматы wire и совместимость ответов SDK 0.4; автослияние продублировало тест HUD, дубль убран. 18 тестов wire v1 зелёные.
 - 25.11.2026: слит `render::entity_tint` из master, конфликт в `Output` решён сохранением HUD-вариантов и tint. Хостовой тест wire v1 проверяет цвет и возврат к ванильному. 19 тестов SDK, smoke ABI 4 и .hnmod зелёные, `cargo check -p horizon-client --lib` проходит.
 - 25.11.2026: загруженная хостом библиотека демо проверяет весь цикл анимации: событие `fp_action` переключает swing и inspect, каждый кадр заново публикует позы руки и предмета, после окончания анимации демо возвращается в idle. Два теста одной библиотеки защищены общим локом. Smoke ABI 4 и упаковка .hnmod зелёные.
+- 25.11.2026: слияние master, lane-net и lane-codex в lane-qa, конфликты в PLAN-mod-api.md, crates/horizon-mod-sdk/src/lib.rs и docs/android-mods.md разрешены. Проверено: cargo check -p horizon-native-abi -p horizon-mod-sdk, cargo check --manifest-path mods/first-person-demo/Cargo.toml, 4 теста demo/pose, 14 тестов SDK lib, 20 тестов wire_v1, 1 тест abi4_layout, 2 теста sdk_load, smoke tools/mod_api_smoke.py — все зелёные. ABI 4 / wire v1 моды по-прежнему грузятся. Демо мод first-person-demo перемещает руку и предмет через render::hand_pose и render::item_pose.
 
 ## Прогресс lane-net (net)
 
@@ -111,11 +117,11 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 ## Обновление снимка SDK для horizon-mods-port
 
-Выполнить после того, как набор хуков слит в master и тесты зелёные:
+Снимок для портов: ABI 5, SDK 0.4.0, wire v2. Выбирать один проверенный коммит `master` со всеми хуками P0.
 
-1. Скопировать `crates/horizon-native-abi` и `crates/horizon-mod-sdk` в `horizon-mods-port/.sdk/horizon`.
-2. Пересобрать пример мода и прогнать `tools/mod-smoke`.
-3. Только после этого перепортировать `java-ports/punchy` с настоящими анимациями руки и предмета.
+1. В исходном дереве Horizon на выбранном коммите запустить `cargo test -p horizon-native-abi -p horizon-mod-sdk --features horizon-native-abi/host,horizon-mod-sdk/host` и `python3 tools/mod_api_smoke.py`. Сохранить хеш коммита рядом со снимком.
+2. Из этого же коммита перенести `crates/horizon-native-abi` и `crates/horizon-mod-sdk` в соответствующие каталоги под `.sdk/horizon` в `horizon-mods-port`. Синхронизировать `src/` и зависимости манифестов. Для `horizon-native-abi` сохранить настройки локального Cargo workspace, откуда берутся edition, license и lints.
+3. Пересобрать пример и запустить `tools/mod-smoke` в репозитории портов на хосте. После проверки приступить к локальному порту `java-ports/punchy` с анимациями руки и предмета.
 
 ## Статус P0
 
@@ -125,8 +131,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - Имя сущности и частицы: хуки в SDK и хосте, частицы идут через клиентские ограничения.
 - Размер модели: render-only множитель через `sdk_visuals`, размеры и столкновения не меняются.
 - Цвет модели: render-only `0xAARRGGBB` для тела и слоёв через `sdk_visuals`, размеры и столкновения не меняются.
-- Снимок состояния: зона codex.
-- Чтение resource pack: зона codex.
+- Снимок состояния и удерживаемый ввод: ABI 5 / SDK 0.4 wire v2, проверены на хосте.
+- Чтение и перечисление ресурсов: проверены на активном паке и подготовленном индексе.
 - ABI 4 / wire v1: совместимость сохранена; сетевые варианты `Output` добавлены в конец, после `Carry`.
 - Документация: `docs/android-mods.md` (ru+en) описывает сетевые поверхности.
 

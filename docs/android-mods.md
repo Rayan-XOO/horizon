@@ -9,7 +9,7 @@
 Обычный `.hnmod` с ПК - это **исходники**: патчи horizon-mixins, которые лаунчер вшивает в исходный код игры и
 компилирует. На телефоне компилятора нет, поэтому **такой мод на Android не запустится**. На Android работают
 только моды с **готовой библиотекой** (`.so`) под `aarch64-linux-android`, написанные на небольшом C ABI
-`horizon-native-abi`. Один `.hnmod` может содержать и исходники для ПК, и библиотеку для Android.
+`horizon-native-abi` или на Rust SDK `horizon-mod-sdk`. Один `.hnmod` может содержать и исходники для ПК, и библиотеку для Android.
 
 ### Шаг 1. Инструменты (один раз)
 
@@ -47,6 +47,9 @@ horizon-native-abi = { git = "https://github.com/Rayan-XOO/horizon", branch = "a
 strip = true
 panic = "unwind"
 ```
+
+Для мода на SDK используйте `horizon-mod-sdk` версии 0.4 из `crates/horizon-mod-sdk` в том же исходном дереве.
+Пример показывает анимацию руки и предмета. [mods/first-person-demo](../mods/first-person-demo)
 
 ### Шаг 3. `horizon-native.json`
 
@@ -147,13 +150,13 @@ Android-библиотеки, там будет написано почему о
 - В `Mod::frame` вызов `hud::overlay` помещает до 512 примитивов поверх хотбара, здоровья с бронёй или эффектов. Координаты считаются от центра GUI. `hud::append_tooltip(item_id, lines)` добавляет до 16 строк к подсказке указанного предмета в том же кадре.
 - `input::poll()` получает `Event::Scroll { horizontal, vertical }` с учётом чувствительности колеса и дискретной прокрутки. Обычная обработка колеса продолжается. `input::click_attack()` и `input::click_use()` ставят один клик в обычную очередь игровых действий.
 - `camera::get()` возвращает координаты, yaw/pitch и FOV последнего кадра, режим обзора и данные текущей анимации урона. `camera::set_angles(yaw, pitch)` поворачивает камеру, а `camera::look(yaw, pitch)` направляет самого игрока с обычными ограничениями транспорта. `camera::set_perspective` меняет режим как F5. В `Mod::frame` можно задать `set_fov` (1..=179 градусов), `set_third_person_distance` (0..=1024 блока до проверки препятствий) и `set_hurt_scale` (0..=4 от настройки наклона при уроне).
-- `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
+- `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. SDK читает ресурсы из `horizon-data.bin` подготовленного набора и из обычных файлов активного дерева. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
 
 
 ### Ограничения
 
 - ПК-моды из одних исходников (`.hnmod` с mixins) на Android **не работают** - нужна собранная `.so`.
-- Нет хуков мира, блоков, предметов, сервера - только HUD, клавиши, чат и позиция игрока.
+- Набор колбэков и доступ к данным зависят от выбранного интерфейса. Простой C ABI предоставляет `ModTable`, `Host` и `State`. Для действий с миром и отрисовкой используйте описанные выше функции SDK.
 - Только arm64 (`aarch64-linux-android`).
 - Моды - нативный код без песочницы с правами игры. Ставьте только то, чему доверяете.
 
@@ -163,8 +166,8 @@ Android-библиотеки, там будет написано почему о
 
 A desktop `.hnmod` is **source**: horizon-mixins patches the launcher compiles into the game. A phone has no
 compiler, so **such a mod can't run on Android**. Android runs only mods that carry a **prebuilt library**
-(`.so`) for `aarch64-linux-android`, written against the small C ABI `horizon-native-abi`. One `.hnmod` can
-hold both the desktop sources and the Android library.
+(`.so`) for `aarch64-linux-android`, built with the `horizon-native-abi` C interface or the Rust SDK
+`horizon-mod-sdk`. One `.hnmod` can hold both the desktop sources and the Android library.
 
 ### Step 1. Toolchain (once)
 
@@ -203,7 +206,12 @@ Open or share the `.hnmod` with Horizon, or **Profile → Install a mod**, or co
 `Android/data/dev.horizonlab.horizon/files/mods/`. Restart; **Options → Mods** lists and toggles mods. In a
 world you should see "Hello Android" top left; type `/hello` in chat.
 
-### Available API and limitations
+### Available API (ABI 5 and SDK 0.4)
+
+The C ABI provides `tick`, `hud`, `key` and `command` callbacks, host functions and player state.
+ABI 4 introduced SDK mods, whose `.hnmod` can include shaders, sounds, items, models, textures, screens
+and HUD. Use `crates/horizon-mod-sdk` version 0.4 from the same source tree as the game. The first-person
+demo shows how to animate the hand and held item. [mods/first-person-demo](../mods/first-person-demo)
 
 Same as listed above: `tick`/`hud`/`key`/`command` callbacks; `log`, `chat`, `hud_line`, `data_dir`;
 player state. ABI 4: SDK mods (`crates/horizon-mod-sdk`), whose `.hnmod` carries their own shaders, sounds, items,
@@ -248,7 +256,8 @@ button, including touch attack. Keyboard names use the same form as `key.keyboar
 `resources::read("mymod:animations/player.animation.json")` reads up to 16 MiB from the active pack stack.
 The stack includes enabled mods' `assets/` and resolves replacements from selected and server packs.
 `resources::list("mymod", "animations")` returns up to 4096 sorted IDs recursively. An empty directory lists
-the whole namespace. Read resources from a mod callback and refresh cached assets when `resources::version()` changes.
+the whole namespace. The SDK reads both the prepared `horizon-data.bin` and loose files in the active tree.
+Read resources from a mod callback and refresh cached assets when `resources::version()` changes.
 
 `camera::get()` reads the position, yaw, pitch and FOV of the last world frame, the perspective and current
 hurt animation. `camera::set_angles(yaw, pitch)` turns the rendered camera. `camera::look(yaw, pitch)`
@@ -268,8 +277,8 @@ infinite duration), and particle and icon flags. In `Mod::frame`, `hud::overlay`
 from the GUI center after the hotbar, health and armor, or effects layer. `hud::append_tooltip(item_id, lines)`
 adds up to 16 lines to that item's tooltip for the frame.
 Older ABI 4 / wire v1 mods keep working.
-No world/block/item/server hooks for plain ABI mods, arm64 only, source-only desktop `.hnmod` files don't run,
-and mods are unsandboxed native code - install only mods you trust.
+Android builds target arm64. The plain C ABI exposes the `ModTable`, `Host` and `State` described below.
+Use the SDK calls above for world and rendering access. Native mods run with the game's permissions.
 
 ---
 
@@ -310,14 +319,14 @@ The library exports `horizon_mod_entry(&mut Host) -> *const ModTable`. Every typ
 - `State`: in a world, playing, the player's position, yaw and pitch, the tick count.
 - ABI 2: `Host::set_option(key, value)` - game options a mod drives while it is on: `entity_culling` (`off`, `sync`, `async`; applies while the player's own setting is off) and `hide_occluded_name_tags` (`true`/`false`). See `mods/entity-culling`.
 - ABI 3: `Host::run_command(cmd)` - a command as the player (sent like a typed one on a server), and in `State`: `aim_hit`/`aim_block`/`aim_point` (the block in view within 200 blocks), `min_y`, `dimension`. See `mods/orbital-laser`.
+- ABI 5 appends `State::player_flags`, `State::time_since_rest` and `State::attack_strength`.
+  `horizon_native_abi::player_flags` defines the bits. Rest time is in game ticks, with `u32::MAX`
+  for an unknown value. Attack strength ranges from 0 to 1.
 
 In Rust, implement `horizon_native_abi::NativeMod` and call `export_mod!(MyMod)`; panics stay in the mod. The
 Native ABI structs grow by appending fields. The game accepts mods built for its ABI version or an older one.
 SDK mods use their own wire version. The SDK 0.4 `export_mod!` macro exports `horizon_sdk_wire_version`
 alongside `horizon_sdk_entry`. The host drives libraries without the version export through wire v1.
-
-This is far less than the hook points of [native-mods.md](native-mods.md): no world, item, block or server
-hooks. Mods that need them stay PC-only until the ABI grows.
 
 ## Build a mod for Android
 

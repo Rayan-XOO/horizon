@@ -4,13 +4,13 @@
 //! snapshot the game gave before the call, or keeps state, or queues an `Output`. The game's glue drives it through
 //! `__host`. The WebAssembly sandbox's per-call caps are left out; value clamps stay.
 //!
+//! SDK 0.4 uses wire v2 for the player state and held input. Its host also loads wire v1 mods.
 //! SDK 0.3 adds the network surfaces a HUD or a chat mod uses (ABI 4 stays: the `.hnmod`
 //! loads the same): `game::latency`, `chat::tell` and `chat::client`, the `net` payload
-//! packets (`net::send`, `net::send_raw`) and `clipboard`.
-//! SDK 0.4 moves the player state and held input to wire v2; its host also loads wire v1 mods.
-//! See [`wire::VERSION`] for the transport version and [`game::player_state`] for the snapshot.
+//! packets (`net::send`, `net::send_raw`), `clipboard` and `net::players`.
 //! New `Output` ends go after `Carry`, so the wire-1 variant numbers hold; raise
 //! [`wire::VERSION`] only when existing `Request` or `Reply` fields change.
+//! See [`wire::VERSION`] for the transport version and [`game::player_state`] for the snapshot.
 #![allow(dead_code, clippy::all)]
 
 
@@ -984,7 +984,8 @@ pub mod atlas {
 /// Read assets from the current resource-pack stack (SDK 0.4, wire v2).
 pub mod resources {
     /// Reads `assets/<namespace>/<path>` under the winning pack, including
-    /// assets shipped by content mods. Call from a mod callback. Returns None
+    /// assets shipped by content mods and files in a prepared resource index.
+    /// Call from a mod callback. Returns None
     /// for an invalid or missing ID, a read error or a file larger than 16 MiB.
     pub fn read(id: &str) -> Option<Vec<u8>> {
         super::wire::lookup(super::wire::RESOURCE_READ, id).flatten()
@@ -1836,7 +1837,6 @@ mod tests {
             __host::Output::ItemPose { hand: render::Hand::Off, pose }
                 if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
         ));
-    }
     }
 
     fn state<T>(f: impl FnOnce(&mut __host::State) -> T) -> T {
