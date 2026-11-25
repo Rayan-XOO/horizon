@@ -5758,3 +5758,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у всех 16 состояний `small_dripleaf` `SHAPE = Block.column(12,0,13)`, независимо от `facing`, `half` и `waterlogged`; модель давала тонкую пластинку.
 - `gen_1211_tables.py`: `small_dripleaf_pick_shape` для типа `minecraft:small_dripleaf` через `column_box(12,0,13)`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 365 (было 381, −16), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 130/130 (новый `SmallDripleafPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 100 (25.11.2026, 7.2/7.3 — контур клумб и опавших листьев)
+- Java-зонд 1.21.11: у 32 состояний `flower_amount` и 16 состояний `segment_amount` `SegmentableBlock.getShapeCalculator` — 1..4 квадрантов 8/16 от `facing` против часовой, с `singleEncompassing()`: три сегмента дают полный квадрат. Высота 3/16 у клумб и 1/16 у листьев.
+- `gen_1211_tables.py`: `segment_pick_shape` для типов `minecraft:flower_bed` и `minecraft:leaf_litter`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 317 (было 365, −48), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 131/131 (новый `SegmentPickShapeTests`) после регенерации; 26.3 не задет.

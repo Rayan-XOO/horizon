@@ -1943,6 +1943,38 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+SEGMENT_KINDS = {"minecraft:flower_bed", "minecraft:leaf_litter"}
+
+
+def segment_pick_shape(kind, properties):
+    """`SegmentableBlock.getShapeCalculator`: `amount` quadrants of an 8 px
+    square, starting at `facing` and turning counter-clockwise. The returned
+    box is `singleEncompassing()`, so three segments fill the fourth quadrant.
+    Flower beds are 3 px tall, leaf litter 1 px."""
+    properties = properties or {}
+    flower_bed = kind == "minecraft:flower_bed"
+    amount_key = "flower_amount" if flower_bed else "segment_amount"
+    amount = max(1, min(4, int(properties.get(amount_key, "1"))))
+    height = 3 / 16 if flower_bed else 1 / 16
+    order = ("north", "west", "south", "east")
+    quadrants = {
+        "north": (0.0, 0.0, 0.5, 0.5),
+        "west": (0.0, 0.5, 0.5, 1.0),
+        "south": (0.5, 0.5, 1.0, 1.0),
+        "east": (0.5, 0.0, 1.0, 0.5),
+    }
+    start = order.index(properties.get("facing", "north"))
+    picked = [quadrants[order[(start + i) % 4]] for i in range(amount)]
+    return [[
+        min(q[0] for q in picked),
+        0.0,
+        min(q[1] for q in picked),
+        max(q[2] for q in picked),
+        height,
+        max(q[3] for q in picked),
+    ]]
+
+
 SMALL_DRIPLEAF_KINDS = {"minecraft:small_dripleaf"}
 
 
@@ -2248,6 +2280,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in SEGMENT_KINDS:
+        return segment_pick_shape(kind, properties)
     if kind in SMALL_DRIPLEAF_KINDS:
         return small_dripleaf_pick_shape(properties)
     if kind in LEVER_KINDS:
@@ -2299,6 +2333,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in SEGMENT_KINDS
         or kind in SMALL_DRIPLEAF_KINDS
         or kind in LEVER_KINDS
         or kind in TRIPWIRE_HOOK_KINDS

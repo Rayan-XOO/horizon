@@ -1690,6 +1690,26 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class SegmentPickShapeTests(unittest.TestCase):
+    def test_three_segments_span_the_whole_block(self):
+        self.assertEqual(
+            tables.segment_pick_shape(
+                "minecraft:flower_bed", {"facing": "north", "flower_amount": "2"}
+            ),
+            [[0.0, 0.0, 0.0, 0.5, 3 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:leaf_litter",
+                {"facing": "west", "segment_amount": "3"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:leaf_litter",
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 1 / 16, 1.0]],
+        )
+
+
 class SmallDripleafPickShapeTests(unittest.TestCase):
     def test_a_small_dripleaf_picks_its_twelve_pixel_column(self):
         plate = [[2 / 16, 0.0, 2 / 16, 14 / 16, 13 / 16, 14 / 16]]
