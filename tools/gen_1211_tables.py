@@ -1943,6 +1943,35 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+BUTTON_KINDS = {"minecraft:button"}
+
+
+def button_pick_shape(properties):
+    """`ButtonBlock.makeShapes`: `boxZ(6, 4, 8, 16)` turned to the attach face
+    and clipped by `cube(12)` (or `cube(14)` when powered). The pick box is a
+    6 px stick reaching 2 px out of its face, 1 px when pressed."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    face = str(properties.get("face", "wall")).upper()
+    depth = 1 / 16 if str(properties.get("powered", "false")).lower() == "true" else 2 / 16
+    wide, narrow = (5 / 16, 11 / 16), (6 / 16, 10 / 16)
+    if facing in ("north", "south"):
+        wx, nz = wide, narrow
+    else:
+        wx, nz = narrow, wide
+    if face == "FLOOR":
+        return [[wx[0], 0.0, nz[0], wx[1], depth, nz[1]]]
+    if face == "CEILING":
+        return [[wx[0], 1.0 - depth, nz[0], wx[1], 1.0, nz[1]]]
+    if facing == "north":
+        return [[wx[0], narrow[0], 1.0 - depth, wx[1], narrow[1], 1.0]]
+    if facing == "south":
+        return [[wx[0], narrow[0], 0.0, wx[1], narrow[1], depth]]
+    if facing == "west":
+        return [[1.0 - depth, narrow[0], nz[0], 1.0, narrow[1], nz[1]]]
+    return [[0.0, narrow[0], nz[0], depth, narrow[1], nz[1]]]
+
+
 CANDLE_KINDS = {"minecraft:candle"}
 
 
@@ -2167,6 +2196,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in BUTTON_KINDS:
+        return button_pick_shape(properties)
     if kind in CANDLE_KINDS:
         return candle_pick_shape(properties)
     if kind in RAIL_KINDS:
@@ -2210,6 +2241,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in BUTTON_KINDS
         or kind in CANDLE_KINDS
         or kind in RAIL_KINDS
         or kind in LIGHTNING_ROD_KINDS

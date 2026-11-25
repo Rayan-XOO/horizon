@@ -5732,3 +5732,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 272 состояний 17 свечей `CandleBlock.SHAPES[candles-1]` — колонна 2/16 для одной и три плоские коробки 6/16 для двух, трёх и четырёх; модель и пламя давали другой контур, курсор и крошка ломания промахивались.
 - `gen_1211_tables.py`: `candle_pick_shape` для типа `minecraft:candle` по числу `candles`, подключён в `special_pick_shape` и `outline_for_state`. Все 272 состояния сверены с зондом; регенерация 1.21.11: 549 (было 753, −204), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 125/125 (новый `CandlePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 95 (25.11.2026, 7.2/7.3 — контур кнопок)
+- Java-зонд 1.21.11: у 336 состояний 14 кнопок `ButtonBlock.makeShapes` — `boxZ(6,4,8,16)` по `face`/`facing`, пересечённый с `cube(12)` (`cube(14)` при `powered=true`): стержень 6/16, выступающий на 2/16 или 1/16, а модель давала другую глубину по части состояний.
+- `gen_1211_tables.py`: `button_pick_shape` для типа `minecraft:button` по `face`, `facing` и `powered`, подключён в `special_pick_shape` и `outline_for_state`. Все 336 состояний сверены с зондом; регенерация 1.21.11: 437 (было 549, −112), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 126/126 (новый `ButtonPickShapeTests`) после регенерации; 26.3 не задет.

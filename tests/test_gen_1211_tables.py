@@ -1690,6 +1690,30 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class ButtonPickShapeTests(unittest.TestCase):
+    def test_a_button_reaches_two_pixels_out_of_its_face(self):
+        self.assertEqual(
+            tables.button_pick_shape({"face": "floor", "facing": "north"}),
+            [[5 / 16, 0.0, 6 / 16, 11 / 16, 2 / 16, 10 / 16]],
+        )
+        self.assertEqual(
+            tables.button_pick_shape(
+                {"face": "wall", "facing": "north", "powered": "true"}
+            ),
+            [[5 / 16, 6 / 16, 15 / 16, 11 / 16, 10 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:button",
+                {"face": "wall", "facing": "east"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:stone_button",
+            ),
+            [[0.0, 6 / 16, 5 / 16, 2 / 16, 10 / 16, 11 / 16]],
+        )
+
+
 class CandlePickShapeTests(unittest.TestCase):
     def test_more_candles_change_the_pick_box(self):
         self.assertEqual(
