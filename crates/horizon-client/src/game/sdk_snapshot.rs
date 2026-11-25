@@ -84,6 +84,17 @@ impl Game<'_> {
         })
     }
 
+    pub(super) fn sdk_motion(&self) -> Option<horizon_mod_sdk::game::Motion> {
+        let player = self.player.as_ref()?;
+        Some(horizon_mod_sdk::game::Motion {
+            velocity: [player.velocity.x, player.velocity.y, player.velocity.z],
+            fall_distance: player.fall_distance,
+            on_ground: player.ground.on_ground,
+            in_water: player.fluids.was_touching_water,
+            eyes_in_water: player.is_under_water(),
+        })
+    }
+
     pub(super) fn sdk_hand_state(&self) -> Option<HandState> {
         self.player.as_ref()?;
         let sdk_hand = |hand| match hand {

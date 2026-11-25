@@ -120,6 +120,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Хост wire v2 принимает оба порядка команд HUD и слоя модели, прежние номера wire v1 сохранены.
   Тесты ABI и SDK проходят, включая ответы с обоими порядками команд.
 
+- 25.11.2026: `game::motion()` читает скорость, дистанцию падения, контакт с землёй и погружение тела и глаз в воду.
+  Запрос `MOTION_READ = 16` добавлен без изменений ABI 5 и wire v2. RU/EN и rustdocs обновлены.
+  Прошли workspace, Android arm64 API 26, тесты ABI/SDK, загрузка ABI 4 / wire v1 и smoke демо .hnmod.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.

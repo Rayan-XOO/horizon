@@ -461,6 +461,11 @@ extern "C" fn atlas(
             hurt_yaw: 120.0,
         }))
         .unwrap(),
+        wire::MOTION_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&Some(([0.125_f64, -0.75, 0.25], 3.5_f64, false, true, false)))
+                .unwrap()
+        }
         wire::INVENTORY_READ => {
             use horizon_mod_sdk::inventory::{Inventory, Menu, Query, Slot, Stack, TooltipLine};
             let query: Query = postcard::from_bytes(query).unwrap();
@@ -1584,6 +1589,28 @@ fn a_frame_can_read_gameplay_actions_without_a_physical_key_snapshot() {
         wire::VERSION,
     );
     assert!(!reply.panicked);
+}
+
+#[test]
+fn a_frame_reads_a_descending_player_at_the_water_surface() {
+    let exports = __host::Exports {
+        frame: |_| {
+            let motion = game::motion().expect("the local player is present");
+            assert_eq!(motion.velocity, [0.125, -0.75, 0.25]);
+            assert_eq!(motion.fall_distance, 3.5);
+            assert!(!motion.on_ground);
+            assert!(motion.in_water);
+            assert!(!motion.eyes_in_water);
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &exports,
+        &request(Call::Frame(0.05), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(game::motion(), None);
 }
 
 #[test]

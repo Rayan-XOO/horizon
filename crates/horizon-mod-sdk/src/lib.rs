@@ -69,6 +69,26 @@ pub mod game {
         super::wire::lookup(super::wire::EFFECTS_READ, &()).unwrap_or_default()
     }
 
+    /// Local movement data for fall, landing and water-entry animations.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+    pub struct Motion {
+        /// World-space X, Y and Z velocity in blocks per game tick.
+        pub velocity: [f64; 3],
+        /// Accumulated fall distance in blocks. Landing or water contact can reset it.
+        pub fall_distance: f64,
+        pub on_ground: bool,
+        /// The player's body touches water.
+        pub in_water: bool,
+        /// The most recent local-player tick sampled the player's eyes in water.
+        pub eyes_in_water: bool,
+    }
+
+    /// Reads local movement straight from the game during a mod callback.
+    /// Returns None when the player or the host lookup is unavailable.
+    pub fn motion() -> Option<Motion> {
+        super::wire::lookup(super::wire::MOTION_READ, &()).flatten()
+    }
+
     /// Tick snapshot of the local player's movement and pose (SDK 0.4).
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
     pub struct PlayerState {
@@ -1861,6 +1881,8 @@ pub mod wire {
     pub const SERVER_INFO_READ: u32 = 14;
     #[doc(hidden)]
     pub const ACTION_HELD_READ: u32 = 15;
+    #[doc(hidden)]
+    pub const MOTION_READ: u32 = 16;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
@@ -1869,7 +1891,8 @@ pub mod wire {
     /// scoreboard, kind 10 the server address, kind 11 the boss bars shown,
     /// kind 12 the title, subtitle and action bar, kind 13 one block of the
     /// loaded world, kind 14 the server settings (permission, difficulty and
-    /// world border), and kind 15 whether a gameplay action is down.
+    /// world border), kind 15 whether a gameplay action is down, and kind 16
+    /// the local player's movement and water contact.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
