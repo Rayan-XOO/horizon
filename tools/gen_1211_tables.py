@@ -1943,6 +1943,16 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+DIODE_KINDS = {"minecraft:repeater"}
+
+
+def diode_pick_shape(properties):
+    """`DiodeBlock.SHAPE = Block.column(16, 0, 2)` for every delay/facing/
+    power variant; the repeater model's tiny torch and slider boxes are not
+    what the pick ray or the destruction particles use."""
+    return column_box(16, 0, 2)
+
+
 HUGE_MUSHROOM_KINDS = {"minecraft:huge_mushroom"}
 
 
@@ -2001,6 +2011,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in DIODE_KINDS:
+        return diode_pick_shape(properties)
     if kind in HUGE_MUSHROOM_KINDS:
         return huge_mushroom_pick_shape(properties)
     if kind in MOSSY_CARPET_KINDS:
@@ -2024,6 +2036,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in DIODE_KINDS
         or kind in HUGE_MUSHROOM_KINDS
         or kind in MOSSY_CARPET_KINDS
         or kind in MULTIFACE_KINDS

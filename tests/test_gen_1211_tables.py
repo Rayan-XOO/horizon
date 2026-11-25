@@ -1663,6 +1663,27 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class DiodePickShapeTests(unittest.TestCase):
+    def test_every_repeater_variant_picks_the_two_pixel_plate(self):
+        plate = [[0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0]]
+        for properties in (
+            {"delay": "1", "facing": "north", "locked": "false", "powered": "false"},
+            {"delay": "4", "facing": "east", "locked": "true", "powered": "true"},
+        ):
+            with self.subTest(properties=properties):
+                self.assertEqual(tables.diode_pick_shape(properties), plate)
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:repeater",
+                        properties,
+                        False,
+                        [[0.375, 0.0625, 0.375, 0.625, 0.125, 0.625]],
+                        "minecraft:repeater",
+                    ),
+                    plate,
+                )
+
+
 class HugeMushroomPickShapeTests(unittest.TestCase):
     def test_every_cap_shape_is_still_a_full_cube_to_pick(self):
         cube = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]

@@ -5677,3 +5677,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у всех 192 состояний типа `minecraft:huge_mushroom` (`brown_mushroom_block`, `red_mushroom_block`, `mushroom_stem`) `HugeMushroomBlock` наследует `getShape` = unit cube, а модель рисует six тонких пластин, из-за чего курсор и крошка ломания проходили сквозь гриб.
 - `gen_1211_tables.py`: `huge_mushroom_pick_shape` по типу `minecraft:huge_mushroom` возвращает полный куб, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1971 (было 2163, −192), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 114/114 (новый `HugeMushroomPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 84 (25.11.2026, 7.2/7.3 — контур репитера)
+- Java-зонд 1.21.11: у всех 64 состояний `minecraft:repeater` `DiodeBlock.SHAPE = Block.column(16,0,2)` независимо от `delay`, `facing`, `powered` и `locked`, а модель давала мелкие коробки резистора и ползунка, курсор цеплялся не за ту геометрию.
+- `gen_1211_tables.py`: `diode_pick_shape` по `column_box(16,0,2)` для типа `minecraft:repeater`, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1907 (было 1971, −64), `block-physics.json` не тронут, `comparator` не тронут.
+- Тесты `tests.test_gen_1211_tables` 115/115 (новый `DiodePickShapeTests`) после регенерации; 26.3 не задет.
