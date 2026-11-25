@@ -63,6 +63,7 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
         render::set_hand_post_params(&params);
         render::set_hand_post_data(&[7, 9]);
         render::entity_outline(12, Some(0x22_33_44));
+        render::entity_tint(12, Some(0x80FF_8040));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -375,6 +376,10 @@ fn a_frame_publishes_the_after_hand_pass_and_outline() {
     assert!(first.out.contains(&__host::Output::EntityOutline {
         entity_id: 12,
         color: Some(0x22_33_44),
+    }));
+    assert!(first.out.contains(&__host::Output::EntityTint {
+        entity_id: 12,
+        color: Some(0x80FF_8040),
     }));
 
     let again = call_with(

@@ -586,6 +586,9 @@ pub fn body(m: &Mob) -> (Cow<'static, str>, Cow<'_, str>) {
 }
 /// LivingEntityRenderer.getModelTint (tropical fish base colour).
 pub fn body_color(m: &Mob, alpha: f32) -> u32 {
+    if let Some(argb) = crate::sdk_visuals::tint(m.id) {
+        return crate::sdk_visuals::tint_color(argb);
+    }
     match m.species() {
         Species::Wolf => super::tame::tint(m, alpha),
         Species::TropicalFish => abgr(dye(m.extra.variant2 as usize)),
@@ -988,6 +991,12 @@ pub fn layers(m: &Mob, age: f32) -> Vec<Layer> {
         _ => {}
     }
     humanoid_armor(m, &mut v);
+    if let Some(argb) = crate::sdk_visuals::tint(m.id) {
+        let color = crate::sdk_visuals::tint_color(argb);
+        for layer in &mut v {
+            layer.color = color;
+        }
+    }
     v
 }
 /// `HumanoidArmorLayer.renderArmorPiece`: a baby wears the `humanoid_baby`
@@ -4158,5 +4167,35 @@ mod sdk_tests {
             assert!((got - want).abs() < 1.0e-5, "{axis:?}: {got} != {want}");
         }
         assert_eq!(crate::sdk_visuals::scale(42), 1.0);
+    }
+
+    #[test]
+    fn an_sdk_entity_tint_changes_model_colors_only() {
+        let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        kind.species = Species::Sheep;
+        let mut m = Mob::new(43, std::sync::Arc::new(kind), Vec3::ZERO, 0.0);
+        m.extra.color = 1;
+        m.extra.sheared = false;
+        crate::sdk_visuals::clear();
+        let plain_body = body_color(&m, 1.0);
+        let plain_layers: Vec<u32> = layers(&m, 0.0).into_iter().map(|l| l.color).collect();
+        let plain_transform = base_transform_at(&m, 0.5, glam::Mat4::IDENTITY);
+        assert!(!plain_layers.is_empty());
+
+        crate::sdk_visuals::set_tint(43, 0x80FF_8040);
+        let want = 0x8040_80FF;
+        assert_eq!(body_color(&m, 1.0), want);
+        for color in layers(&m, 0.0).into_iter().map(|l| l.color) {
+            assert_eq!(color, want);
+        }
+        assert_eq!(
+            base_transform_at(&m, 0.5, glam::Mat4::IDENTITY).to_cols_array(),
+            plain_transform.to_cols_array()
+        );
+
+        crate::sdk_visuals::clear();
+        assert_eq!(body_color(&m, 1.0), plain_body);
+        let restored: Vec<u32> = layers(&m, 0.0).into_iter().map(|l| l.color).collect();
+        assert_eq!(restored, plain_layers);
     }
 }

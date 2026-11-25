@@ -85,10 +85,11 @@ pub(super) struct SdkMod {
     /// Block outlines and light numbers asked for this frame.
     highlights: Vec<NativeBlockRim>,
     light_markers: Vec<SdkLightMarker>,
-    /// Name tags, particles and render scales asked for this frame.
+    /// Name tags, particles and render changes asked for this frame.
     name_tags: BTreeMap<u32, SdkNameTag>,
     particles: Vec<SdkParticle>,
     render_scales: BTreeMap<u32, f32>,
+    entity_tints: BTreeMap<u32, u32>,
     // input waiting for its next call
     pending: Input,
     camera: camera::Overrides,
@@ -180,6 +181,7 @@ pub(super) fn open(
             name_tags: BTreeMap::new(),
             particles: Vec::new(),
             render_scales: BTreeMap::new(),
+            entity_tints: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
         })
@@ -653,6 +655,18 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                         }
                         None => {
                             m.render_scales.remove(&entity_id);
+                        }
+                    }
+                });
+            }
+            host::Output::EntityTint { entity_id, color } => {
+                with_mod(id, |m| {
+                    match color {
+                        Some(argb) => {
+                            m.entity_tints.insert(entity_id, argb);
+                        }
+                        None => {
+                            m.entity_tints.remove(&entity_id);
                         }
                     }
                 });
@@ -1826,6 +1840,7 @@ impl Game<'_> {
                 m.name_tags.clear();
                 m.particles.clear();
                 m.render_scales.clear();
+                m.entity_tints.clear();
             });
         }
         for id in ids() {
@@ -1841,6 +1856,9 @@ impl Game<'_> {
                 if m.started == Some(true) {
                     for (&entity_id, &scale) in &m.render_scales {
                         horizon_client::sdk_visuals::set(entity_id, scale);
+                    }
+                    for (&entity_id, &argb) in &m.entity_tints {
+                        horizon_client::sdk_visuals::set_tint(entity_id, argb);
                     }
                 }
             });

@@ -649,6 +649,13 @@ pub mod render {
             s.out.push(super::__host::Output::RenderScale { entity_id, scale: Some(scale) })
         });
     }
+
+    /// Replace one entity's model colour this frame without changing its size,
+    /// hitbox or state. `color` is `0xAARRGGBB`; the alpha is the model's alpha.
+    /// Call this every frame from `Mod::frame`; `None` restores vanilla colours.
+    pub fn entity_tint(entity_id: u32, color: Option<u32>) {
+        super::__host::with(|s| s.out.push(super::__host::Output::EntityTint { entity_id, color }));
+    }
 }
 
 pub mod world {
@@ -1089,6 +1096,8 @@ pub mod __host {
         Click {
             attack: bool,
         },
+        /// `render.entity_tint`: one entity's render-only model colour this frame.
+        EntityTint { entity_id: u32, color: Option<u32> },
     }
 
     #[derive(Default)]
@@ -1582,6 +1591,8 @@ mod tests {
         render::entity_scale(9, Some(200.0));
         render::entity_scale(10, Some(f32::NAN));
         render::entity_scale(11, Some(1.5));
+        render::entity_tint(7, None);
+        render::entity_tint(12, Some(0x80FF_8040));
         let out = __host::with(|s| s.out.clone());
         assert_eq!(
             out,
@@ -1599,6 +1610,8 @@ mod tests {
                 __host::Output::RenderScale { entity_id: 7, scale: None },
                 __host::Output::RenderScale { entity_id: 9, scale: Some(100.0) },
                 __host::Output::RenderScale { entity_id: 11, scale: Some(1.5) },
+                __host::Output::EntityTint { entity_id: 7, color: None },
+                __host::Output::EntityTint { entity_id: 12, color: Some(0x80FF_8040) },
             ]
         );
         for want in &out {
