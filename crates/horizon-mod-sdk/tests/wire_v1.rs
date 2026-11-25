@@ -755,3 +755,36 @@ fn a_mod_can_read_player_and_container_slots_through_wire_v1() {
     let frame = request(Call::Frame(0.1), Input::default());
     assert!(!call_with(&SLOTS, &frame, wire::VERSION).panicked);
 }
+
+#[test]
+fn overlays_and_tooltip_lines_are_separate_from_the_mod_screen() {
+    use horizon_mod_sdk::ui;
+
+    const PAINT: __host::Exports = __host::Exports {
+        frame: |_| {
+            hud::overlay(
+                hud::Layer::Effects,
+                &[ui::Draw::Fill((ui::Rect::default(), 0xff000000))],
+            );
+            hud::append_tooltip(
+                "minecraft:book",
+                &[hud::Line {
+                    text: "Read".into(),
+                    color: 0xff00ff,
+                }],
+            );
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    let reply = call_with(&PAINT, &frame, wire::VERSION);
+    assert!(!reply.panicked);
+    assert!(reply.screen.is_none());
+    assert!(matches!(
+        &reply.out[..],
+        [
+            __host::Output::HudOverlay { layer: hud::Layer::Effects, draws },
+            __host::Output::Tooltip { item_id, lines },
+        ] if draws.len() == 1 && item_id == "minecraft:book" && lines[0].text == "Read"
+    ));
+}
