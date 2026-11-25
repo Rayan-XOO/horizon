@@ -7,7 +7,8 @@
 //! SDK 0.4 uses wire v2 for player state and held input. The host also loads wire v1 mods.
 //! See [`game::player_state`] and [`input::hand_state`] for the player and hand snapshots.
 //! [`net::players`] reads the server tab list, [`net::tab_header`] and [`net::tab_footer`]
-//! read its header and footer text, and [`game::latency`] gives the local latency.
+//! read its header and footer text, [`net::server_brand`] gives the server's brand,
+//! and [`game::latency`] gives the local latency.
 //! Append new `Output` variants to preserve existing postcard tags. Version the transport
 //! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
@@ -539,6 +540,14 @@ pub mod net {
     /// Empty when the server set none or there is no server behind the player.
     pub fn tab_footer() -> String {
         super::__host::with(|s| s.snapshot.tab_footer.clone())
+    }
+
+    /// The server's brand string (the client's brand channel packet, the
+    /// name server software reports: "vanilla", "Paper", a proxy's name),
+    /// as the server sent it. Empty with no server behind the player or
+    /// before its brand arrives. Read in any callback.
+    pub fn server_brand() -> String {
+        super::__host::with(|s| s.snapshot.server_brand.clone())
     }
 }
 
@@ -1252,6 +1261,9 @@ pub mod __host {
         /// The server's tab list footer (`net::tab_footer`) as plain text,
         /// empty when the server set none.
         pub tab_footer: String,
+        /// The server's brand string (`net::server_brand`), e.g. "vanilla"
+        /// or "Paper", empty with no server behind the player.
+        pub server_brand: String,
     }
 
     /// A keybind the mod registered.
@@ -2034,6 +2046,14 @@ mod tests {
         });
         assert_eq!(net::tab_header(), "Welcome to the server");
         assert_eq!(net::tab_footer(), "24 players online");
+    }
+
+    /// The server brand reads the snapshot, empty until the server sends it.
+    #[test]
+    fn server_brand_reads_the_snapshot() {
+        assert_eq!(net::server_brand(), "");
+        state(|s| s.snapshot.server_brand = "Paper".into());
+        assert_eq!(net::server_brand(), "Paper");
     }
 
     /// The clipboard queues a copy, and an empty copy is skipped; `get`

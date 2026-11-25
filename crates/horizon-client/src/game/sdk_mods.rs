@@ -369,6 +369,11 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             .as_ref()
             .map(Text::plain)
             .unwrap_or_default(),
+        server_brand: game
+            .remote
+            .as_ref()
+            .map(|r| r.brand.clone())
+            .unwrap_or_default(),
     }
 }
 
