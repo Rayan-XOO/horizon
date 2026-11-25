@@ -397,3 +397,48 @@ fn a_grindstone_strips_an_enchantment_and_a_take_clears_the_inputs() {
         );
     });
 }
+
+/// `BrewingStandMenu`: a shift-click from the inventory routes bottles into
+/// the three potion slots (0..3), a reagent into the ingredient slot (3) and a
+/// fuel into the fuel slot (4), then plain items between inventory ranges. A
+/// potion taken from a potion slot reaches `PotionSlot.onTake`, which records
+/// it in `brewed`.
+#[test]
+fn a_brewing_stand_routes_shift_clicks_and_records_a_taken_potion() {
+    with_menu(Kind::Brewing, |env, menu| {
+        menu.creative = false;
+        assert_eq!(menu.slot_count(), 5 + 36);
+        let hotbar = 5 + 27;
+        // A potion from the hotbar goes to the first free potion slot.
+        menu.set_slot(env, hotbar, stack("potion", 1));
+        menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+        assert_eq!(
+            menu.slot(0).map(|s| &*s.item),
+            Some("minecraft:potion")
+        );
+        assert!(menu.slot(hotbar).is_none());
+        // A reagent (nether wart) goes to the ingredient slot.
+        menu.set_slot(env, hotbar, stack("nether_wart", 2));
+        menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+        assert_eq!(
+            menu.slot(3).map(|s| &*s.item),
+            Some("minecraft:nether_wart")
+        );
+        // A fuel (blaze powder) goes to the fuel slot.
+        menu.set_slot(env, hotbar, stack("blaze_powder", 1));
+        menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+        assert_eq!(menu.slot(4).map(|s| &*s.item), Some("minecraft:blaze_powder"));
+        // Taking the potion out of a potion slot records it as brewed.
+        menu.click(env, 0, 0, Input::Pickup).unwrap();
+        assert_eq!(
+            menu.carried.as_ref().map(|s| &*s.item),
+            Some("minecraft:potion")
+        );
+        assert!(menu.slot(0).is_none(), "the potion slot emptied");
+        assert_eq!(
+            menu.brewed.iter().map(|s| &*s.item).collect::<Vec<_>>(),
+            vec!["minecraft:potion"],
+            "the take records the potion"
+        );
+    });
+}

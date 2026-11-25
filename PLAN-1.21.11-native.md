@@ -5566,3 +5566,8 @@ esources loaded in 2.2s; 29671
 - 4096 TNT, release X11, 1.21.11: `blast_entities` 4,16 → 3,38 мс/тик, худший серверный тик 180 → 152 мс; 82,98 FPS, p95 35,29 мс. У 26.3 — 77,57 FPS, p95 38,06 мс.
 - Оба профиля прошли оконный запуск. Снимки и захваты в `.local/codex-2511-bamboo/tnt-comparison.jsonl`. В захвате горячий остаток — `seen_percent`; 7.9 открыт.
 - Java 1.21.11 открыла копию сохранения бамбуковой сцены и нашла бамбук и подзол. DataVersion 4671 в `level.dat` и 49 чанках региона.
+
+## Прогресс lane-qa — прогон 56 (25.11.2026, полный workspace на Linux + варочная стойка 9.4)
+- Слиты `master`/`lane-net`/`lane-codex` (конфликт только в разделе прогресса плана — оставлены обе записи).
+- Полный `cargo test --workspace --offline -j 4`: 252 цели, 10504 passed, 0 failed, 848 ignored, все doctests (`.local/qa-r56-workspace.log`).
+- 9.4 варочная стойка: `Kind::Brewing` покрывал только слот-правила. Новый тест `a_brewing_stand_routes_shift_clicks_and_records_a_taken_potion`: шифт-клик бутыли → слот зелья (0..3), реагент → ингредиент (3), топливо blaze powder → топливо (4); взятие зелья из слоя зелья пишется в `brewed` (`PotionSlot.onTake`). `menu::tests` 78/78.
