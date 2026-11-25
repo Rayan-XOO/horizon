@@ -181,6 +181,18 @@ fn a_v1_mod_answers_every_call_the_game_makes() {
     );
 }
 
+#[derive(serde::Deserialize)]
+struct V1Input {
+    snapshot: Option<serde::de::IgnoredAny>,
+    events: Vec<serde::de::IgnoredAny>,
+    typed: Vec<serde::de::IgnoredAny>,
+    cursor: Option<Option<serde::de::IgnoredAny>>,
+    surface: Vec<serde::de::IgnoredAny>,
+    columns: Vec<serde::de::IgnoredAny>,
+    screen_closed: bool,
+    post_have: (u64, u64),
+}
+
 #[test]
 fn a_v1_frame_publishes_a_first_person_hand_pose() {
     let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
@@ -205,6 +217,14 @@ fn a_v1_request_still_decodes_from_its_original_bytes() {
     let req: Request = postcard::from_bytes(SYNC_V1).unwrap();
     assert!(matches!(req.call, Call::Sync));
     assert_eq!(postcard::to_allocvec(&req).unwrap(), SYNC_V1);
+}
+
+#[test]
+fn a_v1_mod_decodes_an_input_with_the_appended_field() {
+    let bytes = postcard::to_allocvec(&Input::default()).unwrap();
+    let old: V1Input = postcard::from_bytes(&bytes).unwrap();
+    assert!(!old.screen_closed);
+    assert_eq!(old.post_have, (0, 0));
 }
 
 #[test]

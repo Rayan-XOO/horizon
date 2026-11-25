@@ -15,7 +15,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - ABI 4 / wire v1 обязаны грузиться на новой игре.
 - Новые поля только в конец `#[repr(C)]` структур, сигнатуры не меняются.
-- Новые возможности SDK идут через добавление вариантов в конец `Output` и функций в `render`, без изменения `wire::VERSION`.
+- Новые возможности SDK идут через добавление вариантов в конец `Output`, полей в конец структур и функций в `render`. wire 1 не меняется, старые сообщения декодируются как раньше.
 - Публичные документы и коммиты без длинного тире.
 
 ## Прогресс master (main)
@@ -23,7 +23,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: слиты lane-net, lane-qa, lane-codex. Создан план, добавлена ссылка в PLAN-1.21.11-native.md.
 - 25.11.2026: SDK 0.3 получил `render::hand_pose` и `render::item_pose` (Main/Off, семь значений). Игра применяет позы в `native_render_hand_pose` и к модели предмета, сумма по модам ограничена теми же пределами. Позы сбрасываются каждый кадр. Варианты добавлены в конец `Output`, wire v1 не тронут. Тесты SDK и хоста зелёные, `cargo check -p horizon-client --lib` проходит. Документация обновлена.
 - 25.11.2026: добавлен `render::entity_outline` для SDK-модов, игровое значение проходит через `native_entity_outline`. Запросы сбрасываются каждый кадр. Документация обновлена.
+- 25.11.2026: проверки после правок: `cargo check --workspace` зелёный, clippy затронутых crate и file-size проходят. Общерепозиторные rustfmt/clippy падают на существующих файлах, launcher-тесты требуют fontconfig в окружении.
 - 25.11.2026: добавлен второй проход SDK `render::set_hand_post` (с параметрами, данными и очисткой). Он рисуется после руки в `native_hand_drawn`, до контуров и пост-эффектов; первый проход остался после мира. В `Input` добавлено поле в конец, старые моды v1 декодируют запрос без ошибок (проверено тестом). Тесты SDK и `cargo check -p horizon-client --lib` зелёные.
+- 25.11.2026: слияние lane-net: сохранены обе части плана, оба набора тестов SDK в одном модуле и оба описания API в документации. Новые `Output` сетевых хуков перенесены в конец перечисления, старые номера вариантов снова проходят тест совместимости. Проверено: 11 тестов SDK и `cargo check -p horizon-client --lib`.
+- 25.11.2026: после слияний lane-qa и lane-codex тест старых байт запроса заменён на проверку нужного направления: мод wire 1 читает `Input` с добавленным полем. Прогнаны тесты SDK (11 + 3 + ABI 4), `tools/mod_api_smoke.py` грузит оба мода.
 
 ## Прогресс lane-codex (codex)
 
@@ -40,7 +43,11 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 ## Прогресс lane-net (net)
 
-- Пока без записей.
+Фокус: сетевые хуки (ping/latency, перехват исходящего чата, буфер обмена, свои пакеты, список игроков), без повтора работы main/codex.
+
+- 25.11.2026: создан файл плана в этой ветке и ссылка в PLAN-1.21.11-native.md.
+- 25.11.2026: SDK 0.3 (wire 1, ABI 4 прежний): `game::latency`, `chat::tell`, `chat::client`, `net::available`, `net::send`, `net::send_raw`. Серверная половина отвечает на `tell` через broadcast/tell, пакеты идут через `native_net_send_to_server`/`native_send_packet`. Тесты SDK 6/6, `chat_as_tests` 2/2.
+- 25.11.2026: `clipboard::get` и `clipboard::set` через системный буфер, поле снимка и Output добавлены в конец. Тесты SDK 7/7.
 
 ## Обновление снимка SDK для horizon-mods-port
 
@@ -57,7 +64,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - Снимок состояния: зона codex.
 - Чтение resource pack: зона codex.
 - ABI 4 / wire v1: совместимость сохранена.
-- Документация: в работе.
+- Документация: обновлена в `docs/android-mods.md`.
 
 ## Done when (P0)
 

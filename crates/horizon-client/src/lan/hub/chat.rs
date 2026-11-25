@@ -676,3 +676,106 @@ mod decorate_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod chat_as_tests {
+    use super::*;
+
+    fn hub_with_bob() -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
+        let sync = std::sync::Arc::new(super::super::SyncData::empty());
+        let config = crate::lan::NetConfig {
+            announce: false,
+            ..crate::lan::NetConfig::loopback(0, "ChatAsTest".into(), 2)
+        };
+        let lan = super::super::Lan::start_with(sync.clone(), config).unwrap();
+        let encoder = super::super::ChunkEncoder::new(
+            [] as [(std::sync::Arc<str>, bool); 0],
+            &horizon_protocol::registry::Builtin::default(),
+            &[],
+            &[],
+        );
+        let hub_config = super::super::HubConfig {
+            default_game_mode: 0,
+            guest_commands: false,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 10,
+            simulation_distance: 10,
+            dimension: "minecraft:overworld".into(),
+            allow_flight: false,
+            seed: 0,
+            max_players: 20,
+            integrated: false,
+            levels: Default::default(),
+        };
+        let mut hub = Hub::new(lan, sync, encoder, hub_config);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut guest = super::super::Guest::new(
+            crate::lan::Joined {
+                conn: 1,
+                uuid: 7,
+                name: "Bob".into(),
+                properties: Vec::new(),
+                info: horizon_protocol::packets::configuration::ClientInformation::new(8),
+                brand: "vanilla".into(),
+                sender: crate::lan::PlayerSender::new(tx, std::sync::Arc::default()),
+                latency: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            1,
+            [0.5, 64.0, 0.5],
+            8,
+        );
+        guest.placed = true;
+        guest.dimension = "minecraft:overworld".into();
+        hub.guests.push(guest);
+        (hub, rx)
+    }
+
+    /// The decoded chat packets' content, in order.
+    fn contents(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> Vec<Tag> {
+        let mut out = Vec::new();
+        while let Ok(crate::lan::Out::Packet(body)) = rx.try_recv() {
+            let mut r = horizon_protocol::buf::Reader::new(&body);
+            let id = r.varint().unwrap();
+            match C::decode(id, r.rest()).unwrap() {
+                C::DisguisedChat(p) => out.push(p.message),
+                C::SystemChat(p) => out.push(p.content),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// A disguised line says `<Bob> hi all`: the sender's display name, then the words.
+    #[test]
+    fn a_disguised_line_names_its_sender_and_carries_the_words() {
+        let (hub, rx) = hub_with_bob();
+        let line = Text::translate(
+            "chat.type.text",
+            &[Text::literal("Bob"), Text::literal("hi_all")],
+        );
+        assert!(hub.chat_as(7, crate::lan::data::component_nbt(&line.component())));
+        let sent = contents(&rx);
+        assert_eq!(sent.len(), 1);
+        let mut lang = horizon_protocol::text::Language::new();
+        lang.insert("chat.type.text".into(), "<%s> %s".into());
+        assert_eq!(
+            horizon_protocol::text::plain(&sent[0], &lang),
+            "<Bob> hi_all"
+        );
+    }
+
+    /// A disguised line for a player who isn't on reaches nobody.
+    #[test]
+    fn a_disguised_line_for_an_offline_player_shows_nothing() {
+        let (hub, rx) = hub_with_bob();
+        assert!(!hub.chat_as(
+            1234,
+            crate::lan::data::component_nbt(&Text::literal("nobody hears this").component(),)
+        ));
+        assert!(contents(&rx).is_empty());
+    }
+}
