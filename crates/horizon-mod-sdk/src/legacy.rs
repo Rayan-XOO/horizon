@@ -3,6 +3,9 @@
 use crate::{__host, game, input, ui, wire, world};
 use serde::Serialize;
 
+const HUD_LAYER_VISIBLE: u8 = 33;
+const ENTITY_LAYER: u8 = 34;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Layout {
     Original,
@@ -155,6 +158,13 @@ impl Layout {
     }
 
     pub(crate) fn decode(self, bytes: &mut [u8]) -> postcard::Result<wire::Reply> {
+        let render_layers = matches!(
+            self,
+            Self::V2 {
+                snapshot: V2Snapshot::Current,
+                ..
+            }
+        );
         if matches!(
             self,
             Self::Original
@@ -164,40 +174,65 @@ impl Layout {
                     network_before_hand: false,
                     ..
                 }
-        ) {
+        ) && !render_layers
+        {
             return postcard::from_bytes(bytes);
         }
-        // Translate one-byte output tags in builds that ordered the network outputs differently.
+        // Translate one-byte output tags in builds that ordered the outputs differently.
         let (count, rest) = reply_outputs(bytes)?;
         let mut offset = bytes.len() - rest.len();
         for _ in 0..count {
-            let tag = bytes
-                .get_mut(offset)
+            let tag = *bytes
+                .get(offset)
                 .ok_or(postcard::Error::DeserializeUnexpectedEnd)?;
-            *tag = match self {
-                Self::NetworkBeforeHand | Self::V2 { .. } => match *tag {
-                    11..=14 => *tag + 4,
-                    15..=18 => *tag - 4,
+            bytes[offset] = match self {
+                _ if render_layers && matches!(tag, HUD_LAYER_VISIBLE | ENTITY_LAYER) => {
+                    render_layer_tag(&bytes[offset + 1..])
+                }
+                Self::NetworkBeforeHand
+                | Self::V2 {
+                    network_before_hand: true,
+                    ..
+                } => match tag {
+                    11..=14 => tag + 4,
+                    15..=18 => tag - 4,
                     i => i,
                 },
-                _ => {
+                Self::Network | Self::NetworkClipboard => {
                     let inserted = if matches!(self, Self::NetworkClipboard) {
                         4
                     } else {
                         3
                     };
-                    match *tag {
+                    match tag {
                         0 => 0,
                         i if (1..=inserted).contains(&i) => i + 14,
                         i if i <= 10 + inserted => i - inserted,
                         _ => return Err(postcard::Error::DeserializeBadEnum),
                     }
                 }
+                _ => tag,
             };
             let (_, remaining) = postcard::take_from_bytes::<__host::Output>(&bytes[offset..])?;
             offset = bytes.len() - remaining.len();
         }
         postcard::from_bytes(bytes)
+    }
+}
+
+fn render_layer_tag(payload: &[u8]) -> u8 {
+    // The two lane builds assigned these tags in opposite order. A HUD layer
+    // starts with a minecraft id and a bool. Read as an entity layer, that bool
+    // would be a control character inside the model name.
+    let is_hud = postcard::take_from_bytes::<(&str, bool)>(payload).is_ok_and(|((id, _), _)| {
+        id.strip_prefix("minecraft:").is_some_and(|path| {
+            !path.is_empty() && path.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+    });
+    if is_hud {
+        HUD_LAYER_VISIBLE
+    } else {
+        ENTITY_LAYER
     }
 }
 
@@ -335,6 +370,39 @@ mod tests {
         bytes.extend_from_slice(output);
         bytes.extend(std::iter::repeat_n(0, 8));
         bytes
+    }
+
+    #[test]
+    fn both_render_layer_orders_decode_to_the_same_commands() {
+        use __host::Output;
+
+        let layout = Layout::V2 {
+            snapshot: V2Snapshot::Current,
+            network_before_hand: false,
+        };
+        let expected = [
+            Output::EntityLayer {
+                entity_id: 18,
+                model: "humanoid".into(),
+                texture: "entity/cape".into(),
+                color: None,
+                full_bright: true,
+            },
+            Output::HudLayerVisible {
+                layer: "minecraft:hotbar".into(),
+                visible: false,
+            },
+        ];
+        let mut entity = postcard::to_allocvec(&expected[0]).unwrap();
+        let mut hud = postcard::to_allocvec(&expected[1]).unwrap();
+        assert_eq!((entity[0], hud[0]), (34, 33));
+        for (entity_tag, hud_tag) in [(34, 33), (33, 34)] {
+            entity[0] = entity_tag;
+            hud[0] = hud_tag;
+            let mut bytes = reply_with(&[entity.as_slice(), hud.as_slice()].concat());
+            bytes[2] = 2;
+            assert_eq!(layout.decode(&mut bytes).unwrap().out, expected);
+        }
     }
 
     #[test]
