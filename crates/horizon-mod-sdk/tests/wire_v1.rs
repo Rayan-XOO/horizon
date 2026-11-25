@@ -76,6 +76,29 @@ const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
 };
 
+const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::block_highlight([1, 2, 3], 0xffff_0000, 2.0);
+        render::light_marker([4, 5, 6], Some(3), Some(12));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
+const ENTITY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::name_tag(7, Some(false), Some("ally".to_string()));
+        assert!(render::particle("mymod:spark", [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]));
+        assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
 const NET_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -440,6 +463,52 @@ fn a_frame_publishes_network_and_clipboard_requests() {
     }));
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_block_and_light_overlays() {
+    let reply = call_with(
+        &OVERLAY_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::BlockHighlight {
+        pos: [1, 2, 3],
+        argb: 0xffff_0000,
+        width: 2.0,
+    }));
+    assert!(reply.out.contains(&__host::Output::LightMarker {
+        pos: [4, 5, 6],
+        block: Some(3),
+        sky: Some(12),
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_name_tags_and_particles() {
+    let reply = call_with(
+        &ENTITY_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::NameTag {
+        entity_id: 7,
+        visible: Some(false),
+        text: Some("ally".into()),
+    }));
+    assert_eq!(
+        reply
+            .out
+            .iter()
+            .filter(|o| matches!(o, __host::Output::Particle { .. }))
+            .count(),
+        1
+    );
+    assert!(reply.out.contains(&__host::Output::Particle {
+        name: "mymod:spark".into(),
+        at: [1.0, 2.0, 3.0],
+        velocity: [4.0, 5.0, 6.0],
     }));
 }
 
