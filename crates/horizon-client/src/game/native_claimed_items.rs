@@ -97,7 +97,7 @@ impl ModInput {
     }
     /// Whether the player's use (`Game.using`) is the mod use under way. A
     /// use the game reset and another item's begun since are not.
-    fn owns(&self, using: Option<(usize, u32)>) -> bool {
+    pub(super) fn owns(&self, using: Option<(usize, u32)>) -> bool {
         self.using
             .as_ref()
             .is_some_and(|u| using == Some((u.slot, u.ticks)))
