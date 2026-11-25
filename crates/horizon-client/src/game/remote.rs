@@ -10693,8 +10693,38 @@ impl Game<'_> {
             "food": r.health.1,
             "decode_errors": r.decode_errors,
             "chat": r.chat.iter().rev().take(10).rev().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
+            // The network read surfaces a mod sees (`net::server_brand`,
+            // `net::channels`, `net::players`, `game::latency`) as this
+            // client holds them, so a headless run can check them live.
+            "net": {
+                "brand": r.brand,
+                "mod_net": r.mod_net,
+                "channels": r.channels,
+                "latency": self.own_latency(),
+                "players": net_players_json(&r.tab_player_list()),
+            },
         }))
     }
+}
+
+/// The tab-list entries a mod's `net::players()` sees, as the scripting
+/// socket's `status` reports them: name, UUID, game mode, the server's
+/// latency and whether the entry is this window's own player.
+fn net_players_json(
+    players: &[(horizon_client::tab_list::TabPlayer, bool)],
+) -> Vec<serde_json::Value> {
+    players
+        .iter()
+        .map(|(p, local)| {
+            serde_json::json!({
+                "name": p.name,
+                "uuid": format!("{:032x}", p.uuid),
+                "game_mode": p.game_mode,
+                "latency": p.latency,
+                "local": local,
+            })
+        })
+        .collect()
 }
 
 /// `Entity.lookAt`'s rotation from `from` towards `to`, as (yaw, pitch).
@@ -11541,6 +11571,33 @@ mod item_use;
 mod removal;
 #[cfg(test)]
 mod tests {
+    /// The scripting socket's `status.net.players` reports the same tab-list
+    /// facts a mod's `net::players()` reads: each listed entry's name, UUID,
+    /// game mode, the server's latency and whether it is this window's player.
+    #[test]
+    fn net_players_json_mirrors_the_tab_list_a_mod_reads() {
+        use horizon_client::tab_list::TabPlayer;
+
+        let mut me = TabPlayer::new(0x1234, "Rayan");
+        me.game_mode = 1;
+        me.latency = 37;
+        let mut other = TabPlayer::new(0xabcd, "Alex");
+        other.game_mode = 3;
+        other.latency = 0;
+
+        let listed = [(me, true), (other, false)];
+        let json = super::net_players_json(&listed);
+        assert_eq!(json.len(), 2);
+        assert_eq!(json[0]["name"], "Rayan");
+        assert_eq!(json[0]["uuid"], "00000000000000000000000000001234");
+        assert_eq!(json[0]["game_mode"], 1);
+        assert_eq!(json[0]["latency"], 37);
+        assert_eq!(json[0]["local"], true);
+        assert_eq!(json[1]["name"], "Alex");
+        assert_eq!(json[1]["game_mode"], 3);
+        assert_eq!(json[1]["local"], false);
+    }
+
     #[test]
     fn component_names_use_the_pinned_ids_a_native_client_decodes() {
         use super::component_name_registry;
