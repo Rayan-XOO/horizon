@@ -583,6 +583,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 game.clipboard.set(&text);
             }
             host::Output::Camera(change) => game.sdk_camera_change(id, change),
+            host::Output::Click { attack } => game.sdk_click(attack),
             host::Output::Keys => {}
             host::Output::Edit { edit } => send_edit(id, &edit),
             host::Output::Surface {
@@ -1604,6 +1605,52 @@ impl Game<'_> {
 
     fn sdk_running(&mut self, id: &str) -> bool {
         running(self, id)
+    }
+
+    /// Report real wheel movement to the next tick callback without consuming it.
+    pub(super) fn sdk_scroll(&self, [horizontal, vertical]: [f64; 2]) {
+        if self.pad_synthetic_input()
+            || (horizontal == 0.0 && vertical == 0.0)
+            || !horizontal.is_finite()
+            || !vertical.is_finite()
+        {
+            return;
+        }
+        MODS.with_borrow_mut(|mods| {
+            for m in mods.iter_mut().filter(|m| {
+                m.started == Some(true)
+                    && m.lib.version() >= 2
+                    && self.native_on(&m.id)
+                    && m.pending.events.len() < 256
+            }) {
+                m.pending.events.push(input::Event::Scroll {
+                    horizontal,
+                    vertical,
+                });
+            }
+        });
+    }
+
+    fn sdk_click(&mut self, attack: bool) {
+        if self.player.is_none()
+            || self.sleeping.is_some()
+            || !self.native_playing()
+            || self.screen_over_playing()
+            || self.studio.flying()
+            || self.replay.playing()
+        {
+            return;
+        }
+        if let Some(remote) = self.remote.as_mut() {
+            use horizon_client::interaction_input::Button;
+            remote
+                .input
+                .press(if attack { Button::Attack } else { Button::Use });
+        } else if attack {
+            self.attack_clicks = self.attack_clicks.saturating_add(1);
+        } else {
+            self.use_clicks = self.use_clicks.saturating_add(1);
+        }
     }
 
     /// `native_key`: a key for the SDK mods' keys bound to it, while playing.

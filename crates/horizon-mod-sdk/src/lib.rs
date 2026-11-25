@@ -281,11 +281,24 @@ pub mod input {
         KeyUp(String),
         ScreenClick(Click),
         ScreenClosed,
+        /// Wheel movement after the game's sensitivity and discrete scrolling settings.
+        Scroll {
+            horizontal: f64,
+            vertical: f64,
+        },
     }
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub enum Typed {
         Text(String),
         Key(String),
+    }
+    /// Queues one attack click through the ordinary controls in play.
+    pub fn click_attack() {
+        super::__host::with(|s| s.out.push(super::__host::Output::Click { attack: true }));
+    }
+    /// Queues one use click through the ordinary controls in play.
+    pub fn click_use() {
+        super::__host::with(|s| s.out.push(super::__host::Output::Click { attack: false }));
     }
     pub fn claim_items(ids: &[String]) {
         let ids = ids.iter().take(64).cloned().collect();
@@ -1051,6 +1064,10 @@ pub mod __host {
         Particle { name: String, at: [f64; 3], velocity: [f64; 3] },
         /// A local camera adjustment.
         Camera(super::camera::Change),
+        /// A click of the normal attack or use mapping.
+        Click {
+            attack: bool,
+        },
     }
 
     #[derive(Default)]

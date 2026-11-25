@@ -140,6 +140,7 @@ Android-библиотеки, там будет написано почему о
 - SDK 0.3 добавляет второй проход: `render::set_hand_post` вместе с `set_hand_post_params`, `set_hand_post_data` и `clear_hand_post`. Он рисуется после руки и предмета, до контуров сущностей, пост-эффектов и HUD. Обычный `render::set_post` рисуется после мира, до руки. Порядок проходов фиксирован: мир, первый проход, рука, второй проход, контуры, пост-эффекты, HUD.
 - ABI 5 добавляет в конец `State` поля `player_flags`, `time_since_rest` и `attack_strength`. Биты определены в `horizon_native_abi::player_flags`. Для неизвестного времени используется `u32::MAX`.
 - SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться.
+- `input::poll()` получает `Event::Scroll { horizontal, vertical }` с учётом чувствительности колеса и дискретной прокрутки. Обычная обработка колеса продолжается. `input::click_attack()` и `input::click_use()` ставят один клик в обычную очередь игровых действий.
 - `camera::get()` возвращает координаты, yaw/pitch и FOV последнего кадра, режим обзора и данные текущей анимации урона. `camera::set_angles(yaw, pitch)` поворачивает камеру, а `camera::look(yaw, pitch)` направляет самого игрока с обычными ограничениями транспорта. `camera::set_perspective` меняет режим как F5. В `Mod::frame` можно задать `set_fov` (1..=179 градусов), `set_third_person_distance` (0..=1024 блока до проверки препятствий) и `set_hurt_scale` (0..=4 от настройки наклона при уроне).
 - `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
 
@@ -239,6 +240,10 @@ hurt animation. `camera::set_angles(yaw, pitch)` turns the rendered camera. `cam
 turns the player through ordinary input, with vehicle turn limits. `camera::set_perspective` acts like F5.
 In `Mod::frame`, a mod can call `set_fov` (1..=179 degrees), `set_third_person_distance`
 (0..=1024 blocks before collision clipping) and `set_hurt_scale` (0..=4 times the damage tilt setting).
+
+`input::poll()` yields `Event::Scroll { horizontal, vertical }` with the game's wheel sensitivity and
+discrete-scroll setting applied. Normal wheel handling continues. `input::click_attack()` and
+`input::click_use()` queue one click through the ordinary play controls.
 
 Older ABI 4 / wire v1 mods keep working.
 No world/block/item/server hooks for plain ABI mods, arm64 only, source-only desktop `.hnmod` files don't run,
