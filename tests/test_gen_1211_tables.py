@@ -2412,5 +2412,32 @@ class GrindstonePickShapeTests(unittest.TestCase):
         )
 
 
+class CauldronPickShapeTests(unittest.TestCase):
+    def test_the_liquid_is_not_part_of_a_cauldrons_pick_shape(self):
+        shells = [
+            [0.0, 0.1875, 0.25, 1.0, 0.25, 0.75],
+            [0.875, 0.25, 0.25, 1.0, 1.0, 0.75],
+        ]
+        liquid = [0.125, 0.25, 0.125, 0.875, 0.5625, 0.875]
+        for kind, name, properties in (
+            ("minecraft:cauldron", "minecraft:cauldron", {}),
+            ("minecraft:layered_cauldron", "minecraft:water_cauldron", {"level": "1"}),
+            ("minecraft:layered_cauldron", "minecraft:powder_snow_cauldron", {"level": "2"}),
+            ("minecraft:lava_cauldron", "minecraft:lava_cauldron", {}),
+        ):
+            with self.subTest(name=name):
+                outline = tables.outline_for_state(
+                    kind,
+                    properties,
+                    False,
+                    shells + [liquid],
+                    name,
+                )
+                self.assertEqual(len(outline), 15)
+                for box in shells:
+                    self.assertIn(box, outline)
+                self.assertNotIn(liquid, outline)
+
+
 if __name__ == "__main__":
     unittest.main()

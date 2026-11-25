@@ -2358,6 +2358,37 @@ def flower_pot_pick_shape():
     return column_box(6, 0, 6)
 
 
+CAULDRON_KINDS = {
+    "minecraft:cauldron",
+    "minecraft:layered_cauldron",
+    "minecraft:lava_cauldron",
+}
+
+_CAULDRON_SHAPE = [
+    [0.0, 0.0, 0.0, 0.125, 1.0, 0.25],
+    [0.0, 0.0, 0.75, 0.125, 1.0, 1.0],
+    [0.125, 0.0, 0.0, 0.25, 1.0, 0.125],
+    [0.125, 0.0, 0.875, 0.25, 1.0, 1.0],
+    [0.75, 0.0, 0.0, 1.0, 1.0, 0.125],
+    [0.75, 0.0, 0.875, 1.0, 1.0, 1.0],
+    [0.875, 0.0, 0.125, 1.0, 1.0, 0.25],
+    [0.875, 0.0, 0.75, 1.0, 1.0, 0.875],
+    [0.0, 0.1875, 0.25, 1.0, 0.25, 0.75],
+    [0.125, 0.1875, 0.125, 0.875, 0.25, 0.25],
+    [0.125, 0.1875, 0.75, 0.875, 0.25, 0.875],
+    [0.25, 0.1875, 0.0, 0.75, 1.0, 0.125],
+    [0.25, 0.1875, 0.875, 0.75, 1.0, 1.0],
+    [0.0, 0.25, 0.25, 0.125, 1.0, 0.75],
+    [0.875, 0.25, 0.25, 1.0, 1.0, 0.75],
+]
+
+
+def cauldron_pick_shape():
+    """`AbstractCauldronBlock.getShape` is the same `SHAPE` for all levels;
+    the contents only appear in the model and in the entity-inside shape."""
+    return [list(box) for box in _CAULDRON_SHAPE]
+
+
 GRINDSTONE_KINDS = {"minecraft:grindstone"}
 
 
@@ -2481,6 +2512,8 @@ def special_pick_shape(kind, name, properties):
         return end_rod_pick_shape(properties)
     if kind in CHORUS_FLOWER_KINDS:
         return chorus_flower_pick_shape()
+    if kind in CAULDRON_KINDS:
+        return cauldron_pick_shape()
     return class_pick_shape(name, properties)
 
 
@@ -2527,6 +2560,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or is_flower_pot(kind)
         or kind in END_ROD_KINDS
         or kind in CHORUS_FLOWER_KINDS
+        or kind in CAULDRON_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
