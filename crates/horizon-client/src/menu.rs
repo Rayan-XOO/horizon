@@ -888,14 +888,18 @@ impl Menu {
             return self.enchant_click(id);
         }
         if self.kind == Kind::Stonecutter {
-            // StonecutterMenu.clickMenuButton: an invalid index is taken too.
+            // StonecutterMenu.clickMenuButton: an invalid index is taken too,
+            // clearing the selection and the result (setupResultSlot leaves
+            // them empty), so a stale result is never left behind.
             if self.data[0] == id {
                 return false;
             }
             if id >= 0 && (id as usize) < self.stone.recipes.len() {
                 self.data[0] = id;
-                self.stone_setup_result(env, id);
+            } else {
+                self.data[0] = -1;
             }
+            self.stone_setup_result(env, id);
             return true;
         }
         if self.kind != Kind::Loom || id < 0 || id as usize >= self.loom_patterns.len() {
@@ -3644,6 +3648,35 @@ pub(crate) mod tests {
         });
     }
 
+    /// `LoomMenu`'s onTake: taking the result uses one banner and one dye,
+    /// plays the take sound, and once either input runs out the pattern is
+    /// cleared (`LoomMenu.onTake`), so no stale result stays selected.
+    #[test]
+    fn taking_a_loom_result_uses_a_banner_and_a_dye() {
+        with_menu(Kind::Loom, |env, menu| {
+            menu.set_slot(env, 0, stack("white_banner", 2));
+            menu.set_slot(env, 1, stack("red_dye", 2));
+            menu.set_slot(env, 2, stack("flower_banner_pattern", 1));
+            assert_eq!(menu.data[0], 0, "the pattern item auto-selects it");
+            menu.sounds.clear();
+            // Taking the result plays the take sound and uses one banner and
+            // one dye; the selection refreshes through the slot change.
+            assert!(menu.slot(3).is_some(), "a result is shown");
+            menu.click(env, 3, 0, Input::Pickup).unwrap();
+            assert_eq!(menu.slot(0).map(|s| s.count), Some(1));
+            assert_eq!(menu.slot(1).map(|s| s.count), Some(1));
+            assert_eq!(menu.data[0], 0, "the pattern is still selectable");
+            assert_eq!(menu.sounds, ["minecraft:ui.loom.take_result"]);
+            // The second take uses the last banner and dye, clearing the
+            // selection (`LoomMenu.onTake` leaves no inputs).
+            menu.click(env, 3, 0, Input::Pickup).unwrap();
+            assert_eq!(menu.slot(0), None);
+            assert_eq!(menu.slot(1), None);
+            assert_eq!(menu.data[0], -1);
+            assert_eq!(menu.slot(3), None);
+        });
+    }
+
     /// A menu over the game's data (`.local/horizon-client`); skipped without it.
     pub(crate) fn with_menu(kind: Kind, test: impl FnOnce(&Env, &mut Menu)) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3984,6 +4017,50 @@ pub(crate) mod tests {
 
     /// `StonecutterMenu`'s `lastSoundTime`: a shift-click crafting a whole
     /// stack plays the take sound once, not once per item.
+    /// `StonecutterMenu`: an input lists its recipes and clears the result;
+    /// picking one shows that recipe's result; taking it uses up one input
+    /// and keeps the selected recipe so the next copy is ready. Picking the
+    /// same index again is refused, an out-of-range one is taken but leaves
+    /// the result empty.
+    #[test]
+    fn a_stonecutter_picks_a_recipe_and_takes_one_input_per_result() {
+        with_menu(Kind::Stonecutter, |env, menu| {
+            menu.creative = false;
+            menu.set_slot(env, 0, stack("granite", 5));
+            assert!(!menu.stone.recipes.is_empty(), "granite lists cuts");
+            let polished = menu
+                .stone
+                .recipes
+                .iter()
+                .position(|&r| {
+                    &*env.station_recipes.stonecutting[r].result.item
+                        == "minecraft:polished_granite"
+                })
+                .expect("granite cuts into polished granite");
+            let cut = env.station_recipes.stonecutting[menu.stone.recipes[polished]]
+                .result
+                .clone();
+            assert!(menu.button(env, polished as i32));
+            assert_eq!(menu.data[0], polished as i32);
+            assert_eq!(menu.slot(1), Some(&cut));
+            // Picking the same recipe again changes nothing.
+            assert!(!menu.button(env, polished as i32));
+            // An index past the list is taken, clearing the result.
+            assert!(menu.button(env, menu.stone.recipes.len() as i32));
+            assert_eq!(menu.slot(1), None);
+            assert!(menu.button(env, polished as i32));
+            // Taking the result spends one granite and leaves four.
+            menu.click(env, 1, 0, Input::Pickup).unwrap();
+            assert_eq!(menu.carried.as_ref().map(|s| s.count), Some(cut.count));
+            assert_eq!(menu.slot(0).map(|s| s.count), Some(4));
+            assert_eq!(menu.data[0], polished as i32, "selection is kept");
+            // Changing the input re-lists the recipes and clears the result.
+            menu.set_slot(env, 0, stack("cobblestone", 1));
+            assert_eq!(menu.data[0], -1);
+            assert_eq!(menu.slot(1), None);
+        });
+    }
+
     #[test]
     fn a_stonecutter_shift_click_plays_the_take_sound_once() {
         with_menu(Kind::Stonecutter, |env, menu| {
@@ -4197,6 +4274,40 @@ pub(crate) mod tests {
     /// A cancelled `AnvilCraftEvent.Pre` refuses the take: the result sits in
     /// its slot, both inputs and the cost are as they were, and neither the
     /// cursor nor the inventory holds the item (no dupe).
+    /// `AnvilMenu.setItemName` (`ServerboundRenameItemPacket`): the name is
+    /// filtered, capped at 50 UTF-16 units, and refused when unchanged or
+    /// with no anvil; a rename retitles the result and leaves a blank name
+    /// without a custom name.
+    #[test]
+    fn an_anvil_rename_filters_the_name_and_rebuilds_the_result() {
+        with_menu(Kind::Anvil, |env, menu| {
+            menu.creative = false;
+            menu.set_slot(env, 0, stack("diamond_sword", 1));
+            // Vanilla makes a result for a rename only when the hover name
+            // differs; check the filter on a name that is taken, so a stale
+            // result is not required. `set_slot` on a sword fills data[0] with
+            // its cost (0 without a rename), so the result may be absent.
+            // A section sign and a control character are dropped.
+            assert!(menu.rename(env, "Hi\u{a7}ther\u{7f}e"));
+            assert_eq!(menu.anvil.name.as_deref(), Some("Hithere"));
+            assert_eq!(
+                menu.slot(2).and_then(|s| s.data()).and_then(|d| d.custom_name_plain()),
+                Some("Hithere".to_owned())
+            );
+            // The same name again is refused.
+            assert!(!menu.rename(env, "Hithere"));
+            // 51 UTF-16 units are refused; exactly 50 are taken.
+            assert!(!menu.rename(env, &"a".repeat(51)));
+            assert!(menu.rename(env, &"b".repeat(50)));
+            // A blank name drops the custom name again.
+            assert!(menu.rename(env, "  "));
+            assert_eq!(menu.slot(2).and_then(|s| s.data()).and_then(|d| d.custom_name_plain()), None);
+            // Renames belong to the anvil only.
+            let mut chest = Menu::new(Kind::Chest(3));
+            assert!(!chest.rename(env, "nope"));
+        });
+    }
+
     #[test]
     fn a_cancelled_anvil_craft_leaves_the_menu_as_it_was() {
         let root =

@@ -5543,7 +5543,19 @@ esources loaded in 2.2s; 29671
 - 7.3: в 1.21.11 `oak_sign`/`oak_hanging_sign` (`bed.json`) — заглушка `{particle}`: видимая доска знака приходит от block-entity-рендерера (`entity/signs/<wood>`), а кровать — от `BedRenderer` (`entity/bed/<цвет>.png`), как задумано. Но модельный аудит 1.21.11 показывал 187 «block without texture» — все знаки (66 блоков) и кровати (15) ничем не рисовались: `render_one` для `Kind::Sign` сразу выходил (рисовал только текст), а `Kind::Bed` звал `draw_part`, которому нужны полигоны в пикселях, а `bed_part` давал их в долях блока.
 - `render_sign_board` (`block_entity_render.rs`) теперь рисует доску-планшет (24×12×2 texels) и столб (2×9×2) из `entity/signs/<wood>`, столб на тон темнее (`WoodType`); работает при `sign_board_in_mesh == false` (1.21.11), а у 26.3 доска уже в меше и остаётся только текст. `bed_part`/`bed_cube` приведены к пикселям, чтобы кровать рисовалась из `entity-models.json`-части.
 - Тесты: `a_standing_sign_board_is_drawn_from_its_wood_texture`; `cargo test -p horizon-client-render --lib` 2300/0; `-p horizon-client --lib` 1437/0; ignored decode на ресурсах 1.21.11 1/1; `model_audit` 1.21.11 — 0 no-model/0 missing-sprite.
+- Окно-проверка — без вывода: в этой сессии `DISPLAY=:1`, но окно `horizon-client` (не `--offscreen`/`--headless`) остаётся 1 кадр (`frames 1`, `fps 0`, `ticks 0`, `pause_menu true`) даже после клика по `pause on lost focus` — композитор не шлёт redraw. Значит, парный кадр по табличкам здесь не снять; `horizon-ctl` без `--offscreen` недоступен. Следующий прогон: запуск с `--offscreen` (или через `horizon-ctl launch --offscreen`) и `HORIZON_NO_AUDIO`; тестовая серверная сторона 1.21.11 (`setblock oak_sign` возвращает «Changed», чанк не грузится у клиента — отдельное, чужое состояние).
 
+## Прогресс lane-qa — прогон 53 (25.11.2026, 9.4 камнерез: невалидный выбор оставлял результат)
+- Слиты `master`/`lane-net`/`lane-codex`; конфликт только в разделе прогресса плана, обе записи сохранены.
+- 9.4 камнерез: `StonecutterMenu.clickMenuButton` при индексе вне списка тоже возвращает true, но ванильный `setupResultSlot` тогда не срабатывает — результат-слот очищается. Rust-версия оставляла старый результат от предыдущего выбора. Теперь `data[0]=-1` и `stone_setup_result` вызывается всегда (иначе — `None`).
+- Новый тест `a_stonecutter_picks_a_recipe_and_takes_one_input_per_result` (выбор рецепта → результат, повтор отклонён, невалидный индекс чистит слот, взятие тратит 1 вход и сохраняет выбор; смена входа ре-листит). `menu::tests` 75/75.
+- Регрессия 26.3: `cargo test --workspace --offline -j 6` — 252 цели, 10501 passed, 0 failed (до правки); `python3 -m unittest discover -s tests` — Ran 1066, OK.
+
+## Прогресс lane-qa — прогон 54 (25.11.2026, 9.4 ткацкий станок: взятие результата)
+- 9.4 ткацкий станок: покрыт был только автовыбор/сужение списка паттернов, не взятие результата. Новый тест `taking_a_loom_result_uses_a_banner_and_a_dye`: каждое взятие тратит 1 баннер и 1 краситель, играет `ui.loom.take_result`; после второй (последних) — входы пустеют, `data[0]` уходит в -1, результата нет (`LoomMenu.onTake` + `slotsChanged`). `menu::tests` 76/76.
+
+## Прогресс lane-qa — прогон 55 (25.11.2026, 9.4 наковальня: переименование)
+- 9.4 наковальня: `Menu::rename` (`AnvilMenu.setItemName`) не был покрыт. Новый тест `an_anvil_rename_filters_the_name_and_rebuilds_the_result`: `§` и управляющие символы вырезаются, >50 UTF-16 отклоняется, ровно 50 принимается, неизменённое имя отклоняется, пустое имя снимает `custom_name`, переименование только у наковальни. Сверено с `AnvilMenu.setItemName`/`validateName`. `menu::tests` 77/77.
 ## Прогресс lane-codex
 
 - 8.2 (25.11): исправлены `bamboo_no_podzol` и `bamboo_some_podzol`. Подготовка 1.21.11 связывает опору бамбука и замену грунта с ванильными тегами `bamboo_plantable_on` и `dirt`.
