@@ -6,8 +6,10 @@
 Builds the MIT hello and first-person demo mods for this machine (no phone, no
 Android NDK), then runs the two loading tests with the built libraries. The old
 ABI 4 mod must keep answering log/HUD/key/command and the wire v1 mod must keep
-answering init/command/frame. It needs only cargo and the toolchain already
-used by the repository.
+answering init/command/frame and publish hand and item poses. The demo's host
+library is also packed into a .hnmod to check the bundle layout; it is not an
+Android build and must not be installed on a phone. It needs only cargo and the
+toolchain already used by the repository.
 """
 
 import os
@@ -81,7 +83,16 @@ def main():
         ],
         env={**os.environ, "HORIZON_SDK_TEST_LIB": str(demo)},
     )
-    print("mod ABI 4 and SDK wire v1 both load on the host")
+    packer = ROOT / "target" / "debug" / "cargo-horizon-mod"
+    if not packer.is_file():
+        run(["cargo", "build", "--offline", "-p", "cargo-horizon-mod"])
+    demo_dir = ROOT / "mods" / "first-person-demo"
+    bundle = demo_dir / "target" / "horizon-mod" / "first_person_demo.hnmod"
+    subprocess.run(
+        [str(packer), "android", "--lib", str(demo)], cwd=demo_dir, check=True
+    )
+    subprocess.run([str(packer), "check", str(bundle)], cwd=demo_dir, check=True)
+    print("mod ABI 4 and SDK wire v1 load and pose the view model on the host")
 
 
 if __name__ == "__main__":

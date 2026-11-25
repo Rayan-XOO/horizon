@@ -1,5 +1,9 @@
 use first_person_demo::{Action, current_pose, pose_for};
-use horizon_mod_sdk::wire::{self, Call, Input, Request, SdkCall};
+use horizon_mod_sdk::{
+    __host,
+    render::Hand,
+    wire::{self, Call, Input, Request, SdkCall},
+};
 
 extern "C" fn take(ctx: *mut std::ffi::c_void, bytes: *const u8, len: usize) {
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -88,6 +92,31 @@ fn a_frame_call_publishes_a_pose_for_the_view_model() {
         args: "swing".into(),
     });
     assert_eq!(command.command, Some(Ok(Some("view model: swing".into()))));
-    call(Call::Frame(0.18));
-    assert_eq!(Some(pose_for(Action::Swing, 0.18)), current_pose());
+    let frame = call(Call::Frame(0.18));
+    let pose = pose_for(Action::Swing, 0.18);
+    assert_eq!(Some(pose), current_pose());
+    assert!(frame.out.contains(&__host::Output::HandPose {
+        hand: Hand::Main,
+        pose: [
+            pose.arm.translation[0],
+            pose.arm.translation[1],
+            pose.arm.translation[2],
+            pose.arm.rotation[0],
+            pose.arm.rotation[1],
+            pose.arm.rotation[2],
+            1.0,
+        ],
+    }));
+    assert!(frame.out.contains(&__host::Output::ItemPose {
+        hand: Hand::Main,
+        pose: [
+            pose.item.translation[0],
+            pose.item.translation[1],
+            pose.item.translation[2],
+            pose.item.rotation[0],
+            pose.item.rotation[1],
+            pose.item.rotation[2],
+            1.0,
+        ],
+    }));
 }

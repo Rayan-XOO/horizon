@@ -172,9 +172,26 @@ fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
 
 /// Add one mod's pose to what other mods already asked for, keeping the hand's bounds.
 fn add_pose(to: &mut [f32; 7], from: [f32; 7]) {
-    for (value, added) in to.iter_mut().zip(from) {
-        *value += added;
-    }
+    let add = |value: f32, added: f32, min: f32, max: f32| {
+        let value = if value.is_finite() { value } else { 0.0 };
+        let added = if added.is_finite() { added } else { 0.0 };
+        (value + added).clamp(min, max)
+    };
+    let scale = |value: f32, factor: f32| {
+        let value = if value.is_finite() && value > 0.0 { value } else { 1.0 };
+        let factor = if factor.is_finite() && factor > 0.0 { factor } else { 1.0 };
+        (value * factor).clamp(0.01, 100.0)
+    };
+    let [x, y, z, pitch, yaw, roll, value_scale] = *to;
+    *to = [
+        add(x, from[0], -16.0, 16.0),
+        add(y, from[1], -16.0, 16.0),
+        add(z, from[2], -16.0, 16.0),
+        add(pitch, from[3], -3600.0, 3600.0),
+        add(yaw, from[4], -3600.0, 3600.0),
+        add(roll, from[5], -3600.0, 3600.0),
+        scale(value_scale, from[6]),
+    ];
     *to = super::native_hooks::clamp_pose(*to);
 }
 

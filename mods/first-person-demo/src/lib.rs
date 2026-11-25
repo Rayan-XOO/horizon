@@ -1,4 +1,4 @@
-use horizon_mod_sdk::{Mod, Registration, export_mod, hud, input, log};
+use horizon_mod_sdk::{Mod, Registration, export_mod, hud, input, log, render};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -131,6 +131,18 @@ pub fn current_pose() -> Option<ViewPose> {
     POSE.with(|p| *p.borrow())
 }
 
+fn pose_array(bone: BonePose) -> render::Pose {
+    [
+        bone.translation[0],
+        bone.translation[1],
+        bone.translation[2],
+        bone.rotation[0],
+        bone.rotation[1],
+        bone.rotation[2],
+        1.0,
+    ]
+}
+
 struct FirstPersonDemo {
     action: Action,
     action_time: f32,
@@ -187,6 +199,8 @@ impl Mod for FirstPersonDemo {
         }
         let pose = pose_for(self.action, self.action_time);
         POSE.with(|p| *p.borrow_mut() = Some(pose));
+        render::hand_pose(render::Hand::Main, pose_array(pose.arm));
+        render::item_pose(render::Hand::Main, pose_array(pose.item));
         hud::set_panel(
             hud::Corner::TopLeft,
             &[hud::Line {
