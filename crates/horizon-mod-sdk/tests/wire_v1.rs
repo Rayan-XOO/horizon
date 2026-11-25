@@ -1,8 +1,9 @@
 //! Host-side SDK smoke: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
-    __host, Registration, Server, camera, chat, clipboard, game, hud, input, net, render,
+    __host, camera, chat, clipboard, game, hud, input, net, render,
     wire::{self, Call, Input, Request, SdkCall},
+    Registration, Server,
 };
 use std::{cell::RefCell, ffi::c_void};
 
@@ -54,8 +55,8 @@ const EXPORTS: __host::Exports = __host::Exports {
     chat: |text| note(format!("chat:{text}")),
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const AFTER_HAND_SOURCE: &str = "fn tint() {}";
@@ -77,8 +78,8 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -92,8 +93,8 @@ const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const TINT_EXPORTS: __host::Exports = __host::Exports {
@@ -107,8 +108,8 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -122,8 +123,8 @@ const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const LAYER_EXPORTS: __host::Exports = __host::Exports {
@@ -137,8 +138,8 @@ const LAYER_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
@@ -149,8 +150,8 @@ const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const HUD_PRE_SOURCE: &str = "fn hud_pre() {}";
@@ -169,8 +170,8 @@ const HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
@@ -181,8 +182,8 @@ const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
@@ -196,8 +197,8 @@ const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const ENTITY_EXPORTS: __host::Exports = __host::Exports {
@@ -216,8 +217,8 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const VIEW_EXPORTS: __host::Exports = __host::Exports {
@@ -237,8 +238,8 @@ const VIEW_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const CAMERA_CONTROLS_EXPORTS: __host::Exports = __host::Exports {
@@ -275,8 +276,8 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const CHAT_EXPORTS: __host::Exports = __host::Exports {
@@ -293,8 +294,8 @@ const CHAT_EXPORTS: __host::Exports = __host::Exports {
         }
     },
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
@@ -318,8 +319,8 @@ const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const TEAMS_EXPORTS: __host::Exports = __host::Exports {
@@ -388,14 +389,19 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
             .find(|p| !p.me)
             .and_then(|p| p.display_name.clone())
             .unwrap_or_default();
-        chat::show(&format!("{}:{}:{}", players.len(), me.unwrap_or_default(), named));
+        chat::show(&format!(
+            "{}:{}:{}",
+            players.len(),
+            me.unwrap_or_default(),
+            named
+        ));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
@@ -420,8 +426,8 @@ const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
@@ -439,8 +445,8 @@ const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
@@ -453,8 +459,8 @@ const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const TITLES_EXPORTS: __host::Exports = __host::Exports {
@@ -474,8 +480,8 @@ const TITLES_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
@@ -493,8 +499,8 @@ const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const BLOCK_EXPORTS: __host::Exports = __host::Exports {
@@ -511,8 +517,8 @@ const BLOCK_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-chat_info: |_| {},
-disconnect: |_| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
@@ -601,11 +607,19 @@ extern "C" fn atlas(
         .unwrap(),
         wire::MOTION_READ => {
             assert!(query.is_empty());
-            postcard::to_allocvec(&Some(([0.125_f64, -0.75, 0.25], 3.5_f64, false, true, false)))
-                .unwrap()
+            postcard::to_allocvec(&Some((
+                [0.125_f64, -0.75, 0.25],
+                3.5_f64,
+                false,
+                true,
+                false,
+            )))
+            .unwrap()
         }
         wire::INVENTORY_READ => {
-            use horizon_mod_sdk::inventory::{Inventory, Menu, Query, Slot, Stack, TooltipLine};
+            use horizon_mod_sdk::inventory::{
+                Inventory, Menu, Query, Slot, Stack, TooltipLine, TooltipSpan,
+            };
             let query: Query = postcard::from_bytes(query).unwrap();
             match query {
                 Query::Inventory => {
@@ -637,7 +651,23 @@ extern "C" fn atlas(
                 }])
                 .unwrap(),
                 Query::Tooltip(_) => postcard::to_allocvec(&Vec::<TooltipLine>::new()).unwrap(),
-                Query::StyledTooltip(_) => Vec::new(),
+                Query::StyledTooltip(Slot::Inventory(0)) => {
+                    postcard::to_allocvec(&vec![vec![TooltipSpan {
+                        text: "Sharp".into(),
+                        argb: 0xff33_00ff,
+                        shadow_argb: Some(0xff00_0000),
+                        font: Some("minecraft:default".into()),
+                        bold: true,
+                        italic: false,
+                        underlined: true,
+                        strikethrough: false,
+                        obfuscated: true,
+                    }]])
+                    .unwrap()
+                }
+                Query::StyledTooltip(_) => {
+                    postcard::to_allocvec(&Vec::<Vec<TooltipSpan>>::new()).unwrap()
+                }
                 Query::Components(slot) => {
                     let patch = match slot {
                         Slot::Carried => Some(r#"{"minecraft:custom_data":{quest:7}}"#),
@@ -935,8 +965,8 @@ fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
         chat: |text| CHAT.with(|c| c.borrow_mut().push(text.to_owned())),
         player_chat: |_| {},
         plugin_message: |_, _| {},
-    chat_info: |_| {},
-    disconnect: |_| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
     };
     let init = call_with(
         &exports,
@@ -1825,18 +1855,14 @@ fn a_v1_frame_publishes_render_scale_and_camera_changes() {
         entity_id: 7,
         scale: Some(1.5),
     }));
-    assert!(
-        reply
-            .out
-            .contains(&__host::Output::Camera(Change::Fov(70.0)))
-    );
-    assert!(
-        reply
-            .out
-            .contains(&__host::Output::Camera(Change::Perspective(
-                camera::Perspective::ThirdPersonBack
-            )))
-    );
+    assert!(reply
+        .out
+        .contains(&__host::Output::Camera(Change::Fov(70.0))));
+    assert!(reply
+        .out
+        .contains(&__host::Output::Camera(Change::Perspective(
+            camera::Perspective::ThirdPersonBack
+        ))));
 }
 
 #[test]
@@ -2017,7 +2043,10 @@ fn a_mod_can_read_stack_local_components() {
                 inventory::components(Slot::Carried).as_deref(),
                 Some(r#"{"minecraft:custom_data":{quest:7}}"#)
             );
-            assert_eq!(inventory::components(Slot::Inventory(0)).as_deref(), Some("{}"));
+            assert_eq!(
+                inventory::components(Slot::Inventory(0)).as_deref(),
+                Some("{}")
+            );
             assert_eq!(inventory::components(Slot::Offhand), None);
             assert!(inventory::styled_tooltip(Slot::Offhand).is_empty());
         },
@@ -2025,4 +2054,133 @@ fn a_mod_can_read_stack_local_components() {
     };
     let frame = request(Call::Frame(0.1), Input::default());
     assert!(!call_with(&COMPONENTS, &frame, wire::VERSION).panicked);
+}
+
+#[test]
+fn a_mod_reads_tooltip_spans_with_their_formatting() {
+    use horizon_mod_sdk::inventory::{self, Slot};
+
+    const STYLED: __host::Exports = __host::Exports {
+        frame: |_| {
+            let lines = inventory::styled_tooltip(Slot::Inventory(0));
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].len(), 1);
+            let span = &lines[0][0];
+            chat::show(&format!(
+                "{}|{:08x}|{:08x}|{}|{}{}{}{}{}",
+                span.text,
+                span.argb,
+                span.shadow_argb.unwrap_or(0),
+                span.font.as_deref().unwrap_or("none"),
+                span.bold as u8,
+                span.italic as u8,
+                span.underlined as u8,
+                span.strikethrough as u8,
+                span.obfuscated as u8
+            ));
+            assert!(inventory::styled_tooltip(Slot::Armor(1)).is_empty());
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    let reply = call_with(&STYLED, &frame, wire::VERSION);
+    assert!(!reply.panicked);
+    assert!(reply
+        .out
+        .iter()
+        .any(|o| matches!(o, __host::Output::Chat { text, .. }
+            if text == "Sharp|ff3300ff|ff000000|minecraft:default|10101")));
+}
+
+#[test]
+fn a_disconnect_reason_reaches_the_handler() {
+    const DISCONNECT: __host::Exports = __host::Exports {
+        disconnect: |reason| note(format!("disconnect:{reason}")),
+        ..EXPORTS
+    };
+    CALLS.with(|c| c.borrow_mut().clear());
+    let reply = call_with(
+        &DISCONNECT,
+        &request(
+            Call::Disconnect("Server is restarting".into()),
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        CALLS.with(|c| c.borrow().clone()),
+        ["disconnect:Server is restarting"]
+    );
+    let blank = call_with(
+        &DISCONNECT,
+        &request(Call::Disconnect(String::new()), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!blank.panicked);
+    assert_eq!(
+        CALLS.with(|c| c.borrow().last().cloned()),
+        Some("disconnect:".into())
+    );
+}
+
+#[test]
+fn a_snapshot_keeps_the_main_hand_components() {
+    const HELD: __host::Exports = __host::Exports {
+        tick: |_| {
+            let item = input::held().expect("main-hand stack");
+            chat::show(&format!(
+                "{}|{}|{}|{}|{}",
+                item.id,
+                item.count,
+                item.slot,
+                item.custom_name.as_deref().unwrap_or("none"),
+                item.custom_data.as_deref().unwrap_or("none")
+            ));
+        },
+        ..EXPORTS
+    };
+    let tick = request(
+        Call::Tick(3),
+        Input {
+            snapshot: Some(__host::Snapshot {
+                held: Some(input::HeldItem {
+                    id: "minecraft:diamond_sword".into(),
+                    count: 1,
+                    slot: 4,
+                    custom_name: Some(r#"{"text":"Carved"}"#.into()),
+                    custom_data: Some("{animation:inspect}".into()),
+                }),
+                ..__host::Snapshot::default()
+            }),
+            ..Input::default()
+        },
+    );
+    let reply = call_with(&HELD, &tick, wire::VERSION);
+    assert!(!reply.panicked);
+    assert!(reply
+        .out
+        .iter()
+        .any(|o| matches!(o, __host::Output::Chat { text, .. }
+        if text == "minecraft:diamond_sword|1|4|{\"text\":\"Carved\"}|{animation:inspect}")));
+}
+
+#[test]
+fn a_system_chat_line_keeps_its_overlay_and_empty_sender() {
+    let line = chat::ChatLine {
+        text: "<server> restart".into(),
+        system: true,
+        overlay: true,
+        sender: String::new(),
+        chat_type: "minecraft:system".into(),
+    };
+    call_with(
+        &CHAT_INFO_EXPORTS,
+        &request(Call::ChatInfo(line), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        CALLS.with(|c| c.borrow().last().cloned()),
+        Some("true/true//minecraft:system <server> restart".into())
+    );
 }
