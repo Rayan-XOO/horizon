@@ -3,6 +3,11 @@
 //! the fork's runtime (`horizon-mods/src/runtime.rs`) did on the host side of the WebAssembly boundary: it reads the
 //! snapshot the game gave before the call, or keeps state, or queues an `Output`. The game's glue drives it through
 //! `__host`. The WebAssembly sandbox's per-call caps are left out; value clamps stay.
+//!
+//! Wire version 2 (SDK 0.3) adds the network surfaces a HUD or a chat mod uses (ABI 4 stays:
+//! the `.hnmod` loads the same): `game::latency`, `chat::tell` and `chat::client`, and `net` for
+//! custom payload packets (`net::send`, `net::send_raw`). Older wire-1 mods load and run as before;
+//! raise [`wire::VERSION`] and list what changed when `Request` or `Reply` grow.
 #![allow(dead_code, clippy::all)]
 
 
@@ -58,10 +63,70 @@ pub mod game {
     pub fn player_flying() -> bool {
         super::__host::with(|s| s.snapshot.flying)
     }
+    /// The player's round trip to the server, milliseconds, from the
+    /// server's own keep-alive sampling (vanilla's `PlayerInfo` ping): the
+    /// same number the F3 screen's ping line shows and the tab list draws.
+    /// None until the server has sampled it (its first sample is a while
+    /// after joining) and with no server behind the player.
+    pub fn latency() -> Option<u32> {
+        super::__host::with(|s| s.snapshot.latency)
+    }
+}
+
+/// Which server has this player (as `game.get_player` finds them): the
+/// window's own is a client of it, and a server mod sees `Dedicated` or
+/// `Integrated`. None in a world with no server behind it.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Server {
+    #[default]
+    None,
+    /// The world's own server on the game's server thread (single player
+    /// and a LAN host, whose guests share it).
+    Integrated,
+    /// The separate `horizon-server` process.
+    Dedicated,
 }
 
 pub mod chat {
     pub fn show(text: &str) {
+        let text = text.to_owned();
+        super::__host::with(|s| {
+            let name = s.name.clone();
+            s.out.push(super::__host::Output::Chat { name, text })
+        });
+    }
+    /// A message to the server's players, aimed at the whole line's
+    /// display (`/tellraw` and `/msg <target>`; Bukkit's broadcastMessage
+    /// and PMs), as the local player has the right to send them: a line
+    /// starting with `/` runs as a command, any other is said as the player
+    /// says it (the server's mods and filter hear it). `target`: a player's
+    /// name sends the same words to that player only. False when the empty
+    /// text, an empty target, or no server behind the player: use
+    /// `chat.client` for lines only they see. True when accepted.
+    pub fn tell(target: Option<&str>, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() {
+            return false;
+        }
+        if let Some(target) = target
+            && target.is_empty()
+        {
+            return false;
+        }
+        let target = target.map(str::to_owned);
+        let text = text.to_owned();
+        super::__host::with(|s| {
+            if s.snapshot.server != super::Server::None {
+                s.out.push(super::__host::Output::Tell { target, text });
+                true
+            } else {
+                false
+            }
+        })
+    }
+    /// A line in the window's own chat, worded `[<name>] <text>` (the
+    /// client-side add of a HUD or a note), never sent to anyone.
+    pub fn client(text: &str) {
         let text = text.to_owned();
         super::__host::with(|s| {
             let name = s.name.clone();
@@ -188,6 +253,51 @@ pub mod input {
     }
     pub fn poll_typed() -> Vec<Typed> {
         super::__host::with(|s| std::mem::take(&mut s.typed))
+    }
+}
+
+/// Plugin channel packets (vanilla's `CustomPayloadPacket`, Bukkit's
+/// `sendPluginMessage`): `net::send` on a `mod_id:name` channel the server
+/// carries mod messages on (`horizon:mod_net`), and `net::send_raw` on any
+/// `namespace:path` channel any server takes, a vanilla one included. Both
+/// reach the server's mods: `net::send` a Horizon server's mod-message
+/// halves, `net::send_raw` their plugin channel hook. A window sends; a
+/// server half receives them in its `net_from_client` hook.
+pub mod net {
+    /// Whether the server takes Horizon mod messages, so `net::send` works.
+    pub fn available() -> bool {
+        super::__host::with(|s| s.snapshot.mod_net)
+    }
+    /// Sends `data` on `channel` (`mod_id:name`, at most 30 000 bytes) to the
+    /// server's mods, through `horizon:mod_net` (32 messages a tick). False
+    /// when the server carries no mod messages (a vanilla server, or one still
+    /// connecting), for a bad channel or size, or with no server behind the
+    /// player: then `send_raw` on a channel of your own is the way.
+    pub fn send(channel: &str, data: &[u8]) -> bool {
+        let (channel, data) = (channel.to_owned(), data.to_vec());
+        super::__host::with(|s| {
+            if !s.snapshot.mod_net || s.snapshot.server == super::Server::None {
+                return false;
+            }
+            s.out.push(super::__host::Output::ModNet { channel, data });
+            true
+        })
+    }
+    /// Sends `data` on `channel` (`namespace:path`, at most 1 MiB) as a plain
+    /// serverbound plugin channel message, on any server (vanilla's
+    /// `ServerboundCustomPayloadPacket`, Bukkit's `sendPluginMessage`): no
+    /// count and no answer, the bytes are yours to get right, and `channel`
+    /// is the server's to have registered. False for a bad channel or size,
+    /// or with no server behind the player.
+    pub fn send_raw(channel: &str, data: &[u8]) -> bool {
+        let (channel, data) = (channel.to_owned(), data.to_vec());
+        super::__host::with(|s| {
+            if s.snapshot.server == super::Server::None {
+                return false;
+            }
+            s.out.push(super::__host::Output::RawNet { channel, data });
+            true
+        })
     }
 }
 
@@ -620,6 +730,14 @@ pub mod __host {
         pub carried: bool,
         /// Whether the local player flies (creative flight, or a spectator).
         pub flying: bool,
+        /// Which server the player is on (`chat.tell`): none, the world's own
+        /// on the server thread, or a dedicated one.
+        pub server: super::Server,
+        /// The player's round trip to the server, milliseconds
+        /// (`game.latency`); none until the server samples it.
+        pub latency: Option<u32>,
+        /// The server carries Horizon mod messages (`net::available`).
+        pub mod_net: bool,
     }
 
     /// A keybind the mod registered.
@@ -634,6 +752,13 @@ pub mod __host {
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub enum Output {
         Chat { name: String, text: String },
+        /// `chat.tell`: every player, or `target`'s only, send `text`: a
+        /// command when it starts with `/`.
+        Tell { target: Option<String>, text: String },
+        /// `net.send`: `data` on `channel` to the server's mod messages.
+        ModNet { channel: String, data: Vec<u8> },
+        /// `net.send_raw`: `data` on `channel` as a plain plugin channel message.
+        RawNet { channel: String, data: Vec<u8> },
         Screen { open: bool },
         Commands { commands: Vec<String> },
         Edit { edit: world::BlockEdit },
@@ -945,5 +1070,98 @@ pub mod host {
             (self.entry)(&call);
             postcard::from_bytes(&out).ok()
         }
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    fn state<T>(f: impl FnOnce(&mut __host::State) -> T) -> T {
+        __host::with(f)
+    }
+
+    /// Without a server behind the player, the network asks are refused and
+    /// queue nothing: there is nowhere to send.
+    #[test]
+    fn no_server_means_no_tell_no_net() {
+        state(|s| s.snapshot.server = Server::None);
+        assert!(!chat::tell(None, "hello"));
+        assert!(!chat::tell(Some("Bob"), "hi"));
+        assert!(!net::send("cells:state", b"x"));
+        assert!(!net::send_raw("my:channel", b"x"));
+        assert!(state(|s| s.out.is_empty()));
+    }
+
+    /// A server that carries mod messages takes `net::send`; the bytes reach
+    /// the server half unchanged.
+    #[test]
+    fn a_server_with_mod_messages_takes_a_message() {
+        state(|s| {
+            s.snapshot.server = Server::Integrated;
+            s.snapshot.mod_net = true;
+        });
+        assert!(net::send("cells:state", b"\x01\x02"));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![__host::Output::ModNet {
+                channel: "cells:state".into(),
+                data: vec![1, 2]
+            }]
+        );
+    }
+
+    /// Without mod messages a vanilla server still takes a raw plugin channel
+    /// packet on the mod's own channel, and refuses Horizon's namespace.
+    #[test]
+    fn a_vanilla_server_takes_raw_packets_only() {
+        state(|s| {
+            s.snapshot.server = Server::Integrated;
+            s.snapshot.mod_net = false;
+        });
+        assert!(!net::send("cells:state", b"x"));
+        assert!(net::send_raw("cells:state", b"\x07"));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![__host::Output::RawNet {
+                channel: "cells:state".into(),
+                data: vec![7]
+            }]
+        );
+    }
+
+    /// `chat::tell` says a line, and a line only once, as the player.
+    #[test]
+    fn tell_queues_the_players_own_line() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(chat::tell(None, "  hi  "));
+        assert!(!chat::tell(None, "   "));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![__host::Output::Tell {
+                target: None,
+                text: "hi".into()
+            }]
+        );
+    }
+
+    /// The ping is the snapshot's, and none before the server samples it.
+    #[test]
+    fn latency_reads_the_snapshot() {
+        state(|s| s.snapshot.latency = None);
+        assert_eq!(game::latency(), None);
+        state(|s| s.snapshot.latency = Some(42));
+        assert_eq!(game::latency(), Some(42));
+    }
+
+    /// An empty target is not a name anyone has.
+    #[test]
+    fn an_empty_target_is_refused() {
+        state(|s| s.snapshot.server = Server::Integrated);
+        assert!(!chat::tell(Some(""), "hi"));
+        assert!(state(|s| s.out.is_empty()));
     }
 }
