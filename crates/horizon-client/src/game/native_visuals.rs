@@ -187,6 +187,8 @@ impl Game<'_> {
         let mut rims = Vec::new();
         let mut lights = Vec::new();
         self.native_visuals(&mut rims, &mut lights);
+        // SDK mods ask for one-frame block outlines through the same rim path.
+        self.sdk_world_visuals(&mut rims);
         let cube = horizon_client::blocks::cube_edges();
         for rim in &rims {
             let Some(shape) = self.rim_shape(rim, player, &cube) else {

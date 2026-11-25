@@ -520,6 +520,28 @@ pub mod render {
             s.out.push(super::__host::Output::EntityOutline { entity_id, color })
         });
     }
+
+    /// Draw a depth-tested outline around one block this frame, in its selection shape.
+    /// `width` is in pixels, kept between 0.5 and 4. Blocks far from the player are skipped.
+    pub fn block_highlight(pos: [i32; 3], argb: u32, width: f32) {
+        let width = if width.is_finite() { width.clamp(0.5, 4.0) } else { 1.0 };
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::BlockHighlight { pos, argb, width })
+        });
+    }
+
+    /// Draw a block light number, a sky light number, or both at one block this frame.
+    /// Values are clamped to 0..15; no marker is queued when neither is given.
+    pub fn light_marker(pos: [i32; 3], block: Option<u8>, sky: Option<u8>) {
+        let block = block.map(|v| v.min(15));
+        let sky = sky.map(|v| v.min(15));
+        if block.is_none() && sky.is_none() {
+            return;
+        }
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::LightMarker { pos, block, sky })
+        });
+    }
 }
 
 pub mod world {
@@ -914,6 +936,10 @@ pub mod __host {
         RawNet { channel: String, data: Vec<u8> },
         /// `clipboard.set`: copy `text` to the system clipboard.
         Clipboard { text: String },
+        /// `render.block_highlight`: a depth-tested selection outline for one block this frame.
+        BlockHighlight { pos: [i32; 3], argb: u32, width: f32 },
+        /// `render.light_marker`: block and sky light numbers at one block this frame.
+        LightMarker { pos: [i32; 3], block: Option<u8>, sky: Option<u8> },
     }
 
     #[derive(Default)]
@@ -1305,6 +1331,26 @@ mod tests {
                 __host::Output::EntityOutline { entity_id: 43, color: None },
             ]
         );
+    }
+
+    #[test]
+    fn world_overlay_requests_are_bounded_and_appended() {
+        __host::with(|s| s.out.clear());
+        render::block_highlight([1, 2, 3], 0xffff_0000, 99.0);
+        render::block_highlight([4, 5, 6], 0xff00_ff00, f32::NAN);
+        render::light_marker([7, 8, 9], Some(200), Some(3));
+        render::light_marker([10, 11, 12], None, None);
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::BlockHighlight { pos: [1, 2, 3], argb: 0xffff_0000, width: 4.0 },
+                __host::Output::BlockHighlight { pos: [4, 5, 6], argb: 0xff00_ff00, width: 1.0 },
+                __host::Output::LightMarker { pos: [7, 8, 9], block: Some(15), sky: Some(3) },
+            ]
+        );
+        let bytes = postcard::to_allocvec(&out[0]).unwrap();
+        assert_eq!(postcard::from_bytes::<__host::Output>(&bytes).unwrap(), out[0]);
     }
 
     #[test]

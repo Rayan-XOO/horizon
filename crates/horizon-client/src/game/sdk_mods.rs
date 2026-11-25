@@ -14,7 +14,7 @@ use super::native_claimed_items::{NativeHeldItem, NativeHit, NativeModEvent};
 use super::native_hooks::NativeShake;
 use super::native_world_columns::NativeColumnBlocks;
 use super::native_world_edit::{NativeBlockEdit, NativeBlockRun, NativeHeightmap};
-use crate::mod_api::NativeScreenView;
+use crate::mod_api::{NativeBlockRim, NativeScreenView};
 use horizon_client::block_sprites::{BlockSprites, FaceSprite, Lookup, SpriteRef};
 use horizon_client::mesher::TintSource;
 use horizon_client::text::{self, Text};
@@ -34,6 +34,8 @@ const ANSWER: &str = "sdk_answer";
 const MESSAGE: usize = 28_000;
 /// Columns a read or a height query asks in one message (8 bytes each).
 const READ_COLUMNS: usize = 3000;
+const HIGHLIGHTS_PER_MOD: usize = 64;
+const LIGHT_MARKERS_PER_MOD: usize = 64;
 
 /// The SDK mods' commands (`Registration::commands`), by mod: for the server's command tree.
 static COMMANDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -71,8 +73,19 @@ pub(super) struct SdkMod {
     item_pose: [Option<[f32; 7]>; 2],
     /// Glow overrides asked for this frame, by entity id.
     outlines: BTreeMap<u32, Option<u32>>,
+    /// Block outlines and light numbers asked for this frame.
+    highlights: Vec<NativeBlockRim>,
+    light_markers: Vec<SdkLightMarker>,
     // input waiting for its next call
     pending: Input,
+}
+
+/// A mod's light numbers at one block, drawn with the debug billboards this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SdkLightMarker {
+    pub pos: [i32; 3],
+    pub block: Option<u8>,
+    pub sky: Option<u8>,
 }
 
 #[derive(Default)]
@@ -135,6 +148,8 @@ pub(super) fn open(
             hand_pose: [None, None],
             item_pose: [None, None],
             outlines: BTreeMap::new(),
+            highlights: Vec::new(),
+            light_markers: Vec::new(),
             pending: Input::default(),
         })
     });
@@ -275,10 +290,7 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
         },
         latency: game.own_latency().and_then(|ms| u32::try_from(ms).ok()),
         mod_net: game.remote.as_ref().is_some_and(|r| r.mod_net),
-        clipboard: {
-            use horizon_client::clipboard::Clipboard;
-            game.clipboard.copied().unwrap_or_default().to_owned()
-        },
+        clipboard: game.clipboard.copied().unwrap_or_default().to_owned(),
     }
 }
 
@@ -543,6 +555,16 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::EntityOutline { entity_id, color } => {
                 with_mod(id, |m| {
                     m.outlines.insert(entity_id, color);
+                });
+            }
+            host::Output::BlockHighlight { pos, argb, width } => {
+                with_mod(id, |m| {
+                    m.highlights.push(NativeBlockRim { pos, argb, width });
+                });
+            }
+            host::Output::LightMarker { pos, block, sky } => {
+                with_mod(id, |m| {
+                    m.light_markers.push(SdkLightMarker { pos, block, sky });
                 });
             }
             host::Output::HandPost { hash, source, params, data_version, data, no_data, clear } => {
@@ -1403,6 +1425,36 @@ impl Game<'_> {
         }
     }
 
+    /// This frame's block outlines from SDK mods, within their own budget.
+    pub(super) fn sdk_world_visuals(&self, rims: &mut Vec<NativeBlockRim>) {
+        if !self.native_window() {
+            return;
+        }
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started == Some(true) {
+                    rims.extend(m.highlights.drain(..).take(HIGHLIGHTS_PER_MOD));
+                }
+            });
+        }
+    }
+
+    /// This frame's light numbers from SDK mods, within their own budget.
+    pub(super) fn sdk_light_markers(&self) -> Vec<SdkLightMarker> {
+        if !self.native_window() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started == Some(true) {
+                    out.extend(m.light_markers.drain(..).take(LIGHT_MARKERS_PER_MOD));
+                }
+            });
+        }
+        out
+    }
+
     /// `native_mods`: each SDK mod's row on Options > Mods, with its keys.
     pub(super) fn sdk_mods(&mut self, mods: &mut Vec<crate::mod_api::NativeMod>) {
         for id in ids() {
@@ -1574,12 +1626,14 @@ impl Game<'_> {
         if turn != 0.0 && self.screen == super::Screen::Playing && self.player.is_some() {
             self.yaw += turn * elapsed.as_secs_f32().min(0.1) * 20.0;
         }
-        // A pose is for one frame: a mod that stops asking gets vanilla's pose back.
+        // A pose or an overlay is for one frame: a mod that stops asking gets vanilla's back.
         for id in ids() {
             with_mod(&id, |m| {
                 m.hand_pose = [None, None];
                 m.item_pose = [None, None];
                 m.outlines.clear();
+                m.highlights.clear();
+                m.light_markers.clear();
             });
         }
         for id in ids() {

@@ -135,6 +135,7 @@ Android-библиотеки, там будет написано почему о
 - SDK 0.3 добавляет позы от первого лица: `render::hand_pose(Hand::Main` или `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) двигает руку, пустую кисть и предмет в этой руке, а `render::item_pose(...)` двигает только предмет поверх позы руки. Координаты в блоках, углы в градусах, масштаб множителем. Позу нужно задавать каждый кадр из `Mod::frame`; кадр без вызова возвращает ванильную позу. Значения вне допустимого диапазона заменяются исходными. Старые моды ABI 4 / wire v1 работают без изменений.
 
 - `render::entity_outline(id, Some(color))` задаёт свечение одной сущности на кадр, `None` снимает его.
+- SDK 0.3 добавляет метки на мире на кадр: `render::block_highlight(pos, argb, width)` рисует контур одного блока по форме его выделения, ширина ограничена 0.5..4 пикселя; `render::light_marker(pos, block, sky)` показывает числа block light и sky light у блока рядом с теми, что рисует F3. Значения света больше 15 уменьшаются до 15, вызов без обоих чисел ничего не рисует. Метки нужно задавать каждый кадр из `Mod::frame`; на один мод действует предел 64 контура и 64 числа света за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.3 добавляет второй проход: `render::set_hand_post` вместе с `set_hand_post_params`, `set_hand_post_data` и `clear_hand_post`. Он рисуется после руки и предмета, до контуров сущностей, пост-эффектов и HUD. Обычный `render::set_post` рисуется после мира, до руки. Порядок проходов фиксирован: мир, первый проход, рука, второй проход, контуры, пост-эффекты, HUD.
 
 ### Ограничения
@@ -200,7 +201,11 @@ SDK 0.3 adds first-person poses: `render::hand_pose(Hand::Main` or `Hand::Off`, 
 arm and the item it holds, while `render::item_pose(...)` moves only the item on top of the hand pose. Coordinates are
 in blocks, angles in degrees, scale is a factor. Set the pose every frame from `Mod::frame`; a frame without a call goes
 back to vanilla. Values outside the game's bounds become the identity. `render::entity_outline(id, Some(color))` sets one entity's glow
-for the frame, `None` takes it away. SDK 0.3 also adds a second pass:
+for the frame, `None` takes it away. It also adds one-frame world overlays: `render::block_highlight(pos, argb, width)`
+draws a depth-tested outline in the block's selection shape, with width clamped to 0.5..4 pixels, and
+`render::light_marker(pos, block, sky)` shows block or sky light numbers next to the ones F3 draws. Light values above
+15 are clamped, and a call with neither value draws nothing. Call them every frame; each mod is capped at 64 outlines
+and 64 markers per frame. SDK 0.3 also adds a second pass:
 `render::set_hand_post` with `set_hand_post_params`, `set_hand_post_data` and `clear_hand_post`. It draws after the hand
 and held item, before entity outlines, post effects and the HUD. The usual `render::set_post` draws after the world and
 before the hand. The order is fixed: world, first pass, hand, second pass, outlines, post effects, HUD.
