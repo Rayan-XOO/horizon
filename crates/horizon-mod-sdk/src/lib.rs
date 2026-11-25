@@ -601,6 +601,26 @@ pub mod input {
         super::wire::lookup(super::wire::HAND_STATE_READ, &()).flatten()
     }
 
+    /// Interpolated first-person animation inputs in main/off hand order.
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    pub struct HandFrame {
+        /// Interpolated equip heights from 0 (lowered) to 1 (raised).
+        pub equip_height: [f32; 2],
+        /// Interpolated swing progress passed to the renderer for each hand.
+        pub swing_progress: [f32; 2],
+        /// Stacks retained by the hand renderer, before visibility checks.
+        /// During a swap these can still refer to the old stack and slot.
+        /// The offhand uses inventory slot 40.
+        pub items: [Option<HeldItem>; 2],
+    }
+
+    /// Reads the same interpolation and displayed stacks used to pose the
+    /// first-person arm and item. Call from `Mod::frame` for the upcoming frame.
+    /// Returns `None` without a local player or on an older host.
+    pub fn hand_frame() -> Option<HandFrame> {
+        super::wire::lookup(super::wire::HAND_FRAME_READ, &()).flatten()
+    }
+
     /// Whether a key or mouse button is held in the latest snapshot, including
     /// touch controls that the game maps to keys, attack or use.
     /// Uses vanilla input names, for example `key.keyboard.space` or `key.mouse.left`.
@@ -2256,6 +2276,8 @@ pub mod wire {
     pub const BOAT_ROWING_READ: u32 = 30;
     #[doc(hidden)]
     pub const SLEEP_STATE_READ: u32 = 31;
+    #[doc(hidden)]
+    pub const HAND_FRAME_READ: u32 = 32;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
@@ -2281,7 +2303,8 @@ pub mod wire {
     /// the local player's movement and water contact, kind 17 the
     /// server player list including custom tab names, kind 28 the plugin
     /// channels the server registered, kind 29 the entities the server
-    /// tracks in this client level, and kind 30 the ridden boat's paddle phases.
+    /// tracks in this client level, kind 30 the ridden boat's paddle phases,
+    /// kind 31 the bed transition and kind 32 the rendered hand inputs.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

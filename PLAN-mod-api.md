@@ -154,6 +154,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Прошли клиентский тест 26.3, проверка workspace и SDK/ABI для Android arm64, тесты хоста,
   загрузка готовых ABI 4 и wire v1, проверка rustdocs и сборка демо `.hnmod`.
 
+- 26.11.2026: `input::hand_frame()` читает высоту и взмах с кадровой интерполяцией и стопки, используемые отрисовкой обеих рук.
+  Тест на ресурсах 26.3 проверяет, что при опускании руки запрос возвращает прежний предмет и его слот. Запрос 32 добавлен к ABI 5 / SDK 0.4.0 / wire v2.
+  Обновлены RU/EN и rustdocs. Прошли проверка workspace и Android arm64 API 26, тесты ABI/SDK, загрузка готовых ABI 4 и wire v1, проверка демо `.hnmod`.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.

@@ -945,6 +945,25 @@ extern "C" fn atlas(
             }))
             .unwrap()
         }
+        wire::HAND_FRAME_READ => {
+            use horizon_mod_sdk::input::{HandFrame, HeldItem};
+
+            postcard::to_allocvec(&Some(HandFrame {
+                equip_height: [0.875, 1.0],
+                swing_progress: [0.375, 0.0],
+                items: [
+                    None,
+                    Some(HeldItem {
+                        id: "minecraft:apple".into(),
+                        count: 1,
+                        slot: 40,
+                        custom_name: None,
+                        custom_data: None,
+                    }),
+                ],
+            }))
+            .unwrap()
+        }
         wire::ACTION_HELD_READ => {
             let action: &str = postcard::from_bytes(query).unwrap();
             postcard::to_allocvec(&(action == "key.attack")).unwrap()
@@ -2155,7 +2174,7 @@ fn a_frame_reads_a_descending_player_at_the_water_surface() {
 }
 
 #[test]
-fn a_frame_can_read_an_offhand_use_and_the_current_swing() {
+fn a_frame_can_read_an_offhand_use_and_rendered_hand_inputs() {
     const HAND_STATE: __host::Exports = __host::Exports {
         frame: |_| {
             let state = horizon_mod_sdk::input::hand_state().unwrap();
@@ -2168,6 +2187,14 @@ fn a_frame_can_read_an_offhand_use_and_the_current_swing() {
             assert_eq!(using.hand, render::Hand::Off);
             assert_eq!(using.item_id, "minecraft:apple");
             assert_eq!((using.elapsed_ticks, using.remaining_ticks), (8, Some(24)));
+
+            let frame = horizon_mod_sdk::input::hand_frame().unwrap();
+            assert_eq!(frame.equip_height, [0.875, 1.0]);
+            assert_eq!(frame.swing_progress, [0.375, 0.0]);
+            let [main, off] = frame.items;
+            assert!(main.is_none());
+            let off = off.unwrap();
+            assert_eq!((off.id.as_str(), off.slot), ("minecraft:apple", 40));
         },
         ..EXPORTS
     };

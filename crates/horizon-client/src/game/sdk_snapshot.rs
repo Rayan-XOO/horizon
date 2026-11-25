@@ -1,9 +1,9 @@
 //! Player and input state shared by the prebuilt mod entry points.
-use crate::game::{Game, shield::OFFHAND_SLOT};
+use crate::game::{Game, native_claimed_items::NativeHeldItem, shield::OFFHAND_SLOT};
 use horizon_client::{first_person::Hand, keybinds, pose::Pose};
 use horizon_mod_sdk::{
     game::{BoatRowing, PlayerState, SleepState},
-    input::{HandState, HandSwing, HandUse},
+    input::{HandFrame, HandState, HandSwing, HandUse},
     render::Hand as SdkHand,
 };
 use horizon_native_abi::player_flags as flag;
@@ -165,6 +165,24 @@ impl Game<'_> {
                 duration_ticks: swing.duration_ticks.max(0) as u32,
             }),
             using,
+        })
+    }
+
+    pub(super) fn sdk_hand_frame(&self) -> Option<HandFrame> {
+        self.player.as_ref()?;
+        let (equip_height, swing_progress) =
+            self.first_person_hand_animation(self.clock.camera_fraction() as f32);
+        let items = std::array::from_fn(|hand| {
+            let (slot, stack) = &self.visible_hands[hand];
+            let slot = if hand == 0 { *slot } else { OFFHAND_SLOT };
+            stack
+                .as_ref()
+                .map(|stack| super::held(NativeHeldItem::from_stack(slot, stack)))
+        });
+        Some(HandFrame {
+            equip_height,
+            swing_progress,
+            items,
         })
     }
 
