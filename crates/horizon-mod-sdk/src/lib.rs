@@ -2236,8 +2236,9 @@ pub mod wire {
     /// loaded world, kind 14 the server settings (permission, difficulty and
     /// world border), kind 15 whether a gameplay action is down, kind 16
     /// the local player's movement and water contact, kind 17 the
-    /// server player list including custom tab names, and kind 28 the plugin
-    /// channels the server registered.
+    /// server player list including custom tab names, kind 28 the plugin
+    /// channels the server registered, and kind 29 the entities the server
+    /// tracks in this client level.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
