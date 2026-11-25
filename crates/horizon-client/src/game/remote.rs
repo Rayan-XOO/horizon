@@ -532,6 +532,10 @@ pub(super) struct Remote {
     /// seat. None on a server.
     pub(super) save_folder: Option<String>,
     pub brand: String,
+    /// The plugin channels the server registered on the play connection
+    /// (`minecraft:register` / `minecraft:unregister`, the ones a `send_raw`
+    /// caller may use), in registration order.
+    pub channels: Vec<String>,
     pub(super) recipe_transfer: bool,
     /// This connection's configured feature flags, carried through reconfiguration.
     pub(super) features: Vec<String>,
@@ -1157,6 +1161,7 @@ impl Game<'_> {
             session,
             save_folder: None,
             brand: "unknown".into(),
+            channels: Vec::new(),
             recipe_transfer: false,
             features: vec!["minecraft:vanilla".into()],
             quiet_commands: false,
@@ -1391,6 +1396,7 @@ impl Game<'_> {
             session,
             save_folder: None,
             brand: "horizon-studio".into(),
+            channels: Vec::new(),
             recipe_transfer: false,
             features: vec!["minecraft:vanilla".into()],
             quiet_commands: false,
@@ -3305,6 +3311,15 @@ impl Game<'_> {
             // vanilla server too (`ClientPacketListener.handleCustomPayload`).
             // Opted-in SDK mods hear it; the game's own channels above do not.
             C::CustomPayload(p) => {
+                // Bukkit, Fabric and proxies advertise and withdraw the
+                // channels they take through `minecraft:register` /
+                // `minecraft:unregister` (NUL-separated names); keep the open
+                // set so a `send_raw` caller can tell what the server accepts.
+                if let Some(register) = horizon_client::lan::channel_registration(&p.channel) {
+                    if let Some(r) = self.remote.as_mut() {
+                        horizon_client::lan::apply_channels(&mut r.channels, &p.data, register);
+                    }
+                }
                 super::sdk_mods::plugin_message(self, &p.channel, &p.data);
             }
             // PingDebugMonitor.onPongReceived.

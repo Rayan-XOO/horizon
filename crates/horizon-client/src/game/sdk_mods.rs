@@ -579,6 +579,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
                 return postcard::to_allocvec(&live.borrow().sdk_time_since_rest())
                     .unwrap_or_default();
             }
+            wire::CHANNELS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_channels()).unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();

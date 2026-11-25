@@ -256,6 +256,17 @@ impl Game<'_> {
             .unwrap_or_default()
     }
 
+    /// `net::channels`: the plugin channels the server registered on this
+    /// connection (`minecraft:register`/`minecraft:unregister`), in
+    /// registration order. Empty on the single-player world and with no server
+    /// behind the player.
+    pub(in crate::game) fn sdk_channels(&self) -> Vec<String> {
+        self.remote
+            .as_ref()
+            .map(|r| r.channels.clone())
+            .unwrap_or_default()
+    }
+
     /// `net::hud_layers`: which vanilla HUD layers this frame draws, read from
     /// the same switches the HUD itself tests each frame (F1, the chat
     /// visibility option, the GUI scale's health bar) plus the per-frame hides

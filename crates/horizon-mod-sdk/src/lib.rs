@@ -700,6 +700,18 @@ pub mod net {
         })
     }
 
+    /// The plugin channels the server registered on this connection
+    /// (`minecraft:register`, the set Bukkit's `registerOutgoingPluginChannel`,
+    /// Fabric and proxies announce; `minecraft:unregister` withdraws them), in
+    /// registration order, namespaced like `namespace:path`. A channel here is
+    /// one the server told the client it takes, so [`send_raw`] on it has a
+    /// registered receiver; an empty list means the server announced nothing
+    /// (vanilla sends none) and is no promise either way. Empty with no server
+    /// behind the player. Read in any callback.
+    pub fn channels() -> Vec<String> {
+        super::wire::lookup(super::wire::CHANNELS_READ, &()).unwrap_or_default()
+    }
+
     /// One player on the server, from the tab list (`PlayerInfo` in the
     /// tab, the list `/list` counts): the client's own entry included.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -2170,6 +2182,8 @@ pub mod wire {
     pub const WEATHER_READ: u32 = 26;
     #[doc(hidden)]
     pub const TIME_SINCE_REST_READ: u32 = 27;
+    #[doc(hidden)]
+    pub const CHANNELS_READ: u32 = 28;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
@@ -2192,8 +2206,9 @@ pub mod wire {
     /// kind 12 the title, subtitle and action bar, kind 13 one block of the
     /// loaded world, kind 14 the server settings (permission, difficulty and
     /// world border), kind 15 whether a gameplay action is down, kind 16
-    /// the local player's movement and water contact, and kind 17 the
-    /// server player list including custom tab names.
+    /// the local player's movement and water contact, kind 17 the
+    /// server player list including custom tab names, and kind 28 the plugin
+    /// channels the server registered.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
@@ -3069,5 +3084,93 @@ mod tests {
             }
         }
         assert!(!<Quiet as super::Mod>::wants_disconnect());
+    }
+
+    /// `net::channels()` reads the host lookup (kind 28): a mod's `frame`
+    /// sees exactly the channels the game answers with, and an empty answer
+    /// (no server registered any) reads as an empty list.
+    #[test]
+    fn net_channels_reach_the_mod_through_the_host_lookup() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            static ANSWER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+
+        extern "C" fn lookup(
+            _ctx: *mut std::ffi::c_void,
+            kind: u32,
+            _req: *const u8,
+            _len: usize,
+            reply: super::wire::ReplyFn,
+            reply_ctx: *mut std::ffi::c_void,
+        ) {
+            let out = if kind == super::wire::CHANNELS_READ {
+                postcard::to_allocvec(&ANSWER.with(|a| a.borrow().clone())).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            reply(reply_ctx, out.as_ptr(), out.len());
+        }
+        fn init() -> Result<super::Registration, String> {
+            Ok(super::Registration::new())
+        }
+        fn noop_u64(_: u64) {}
+        fn noop_f32(_: f32) {}
+        fn noop_command(_: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn noop_str(_: &str) {}
+        fn noop_plugin(_: &str, _: &[u8]) {}
+        fn noop_chat_info(_: super::chat::ChatLine) {}
+        fn frame(_: f32) {
+            SEEN.with(|s| *s.borrow_mut() = super::net::channels());
+        }
+        let exports = super::__host::Exports {
+            init,
+            tick: noop_u64,
+            frame,
+            command: noop_command,
+            chat: noop_str,
+            player_chat: noop_str,
+            plugin_message: noop_plugin,
+            chat_info: noop_chat_info,
+            disconnect: noop_str,
+        };
+
+        let run_once = || {
+            let req = postcard::to_allocvec(&super::wire::Request {
+                call: super::wire::Call::Frame(0.0),
+                input: super::wire::Input::default(),
+            })
+            .unwrap();
+            let mut out: Vec<u8> = Vec::new();
+            extern "C" fn take(ctx: *mut std::ffi::c_void, bytes: *const u8, len: usize) {
+                // SAFETY: `ctx` is the caller's Vec, `bytes` live for the call.
+                unsafe {
+                    (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len));
+                }
+            }
+            let call = super::wire::SdkCall {
+                version: super::wire::VERSION,
+                req: req.as_ptr(),
+                len: req.len(),
+                reply: take,
+                reply_ctx: (&raw mut out).cast(),
+                atlas: lookup,
+                atlas_ctx: std::ptr::null_mut(),
+                atlas_version: 0,
+            };
+            super::wire::serve(&exports, &call);
+        };
+
+        ANSWER.with(|a| *a.borrow_mut() = vec!["fabric:registry/sync".into(), "voxy:info".into()]);
+        run_once();
+        SEEN.with(|s| assert_eq!(*s.borrow(), ["fabric:registry/sync", "voxy:info"]));
+
+        ANSWER.with(|a| a.borrow_mut().clear());
+        run_once();
+        SEEN.with(|s| assert!(s.borrow().is_empty()));
     }
 }
