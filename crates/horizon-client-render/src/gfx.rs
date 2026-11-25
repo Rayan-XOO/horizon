@@ -12133,7 +12133,6 @@ impl Renderer {
                 }
             }
         }
-        // A native mod's turn after the hand, on the real frame only.
         if overlay.real && !frame.title {
             native_render::native_hand_drawn(&mut native_render::HandDrawn {
                 device: &self.device,

@@ -228,7 +228,7 @@ fn run_passes(
                 input: None,
             };
         }
-        draw_one(surface, &id, &pass, &frame, drawer);
+        draw_one(surface, id, pass, frame, drawer);
     }
 }
 

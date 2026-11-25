@@ -1082,7 +1082,7 @@ impl Game<'_> {
     pub(super) fn sdk_render_hand_pose(
         &self,
         hand: horizon_client::first_person::Hand,
-        values: &mut [f32; 7],
+        values: (&mut f32, &mut f32, &mut f32, &mut f32, &mut f32, &mut f32, &mut f32),
     ) {
         if !self.native_window() {
             return;
@@ -1091,6 +1091,8 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
+        let mut pose_values =
+            [*values.0, *values.1, *values.2, *values.3, *values.4, *values.5, *values.6];
         for id in ids() {
             let Some(pose) = with_mod(&id, |m| {
                 (m.started == Some(true)).then_some(m.hand_pose[i]).flatten()
@@ -1099,8 +1101,15 @@ impl Game<'_> {
             else {
                 continue;
             };
-            add_pose(values, pose);
+            add_pose(&mut pose_values, pose);
         }
+        *values.0 = pose_values[0];
+        *values.1 = pose_values[1];
+        *values.2 = pose_values[2];
+        *values.3 = pose_values[3];
+        *values.4 = pose_values[4];
+        *values.5 = pose_values[5];
+        *values.6 = pose_values[6];
     }
 
     /// SDK mods' added pose for the item in one hand, on top of the hand's pose.
