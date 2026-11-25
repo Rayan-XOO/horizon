@@ -3523,6 +3523,46 @@ pub(crate) mod tests {
         });
     }
 
+    /// `BeaconBlockEntity.getRequiredLevelsFor` and `BeaconMenu.updateEffects`:
+    /// each power needs the pyramid level of its tier (`BeaconScreen`'s
+    /// `active = tier < levelCount`), and confirming spends one payment and
+    /// writes both powers as `id + 1` into data 1 and 2. A level too low for a
+    /// power is not refused here — vanilla applies what it can and the screen
+    /// keeps the button from being picked.
+    #[test]
+    fn a_beacon_power_needs_its_tier_and_confirming_spends_one_payment() {
+        assert_eq!(beacon_required_levels(None), 0);
+        assert_eq!(beacon_required_levels(Some("minecraft:speed")), 1);
+        assert_eq!(beacon_required_levels(Some("minecraft:jump_boost")), 2);
+        assert_eq!(beacon_required_levels(Some("minecraft:strength")), 3);
+        assert_eq!(beacon_required_levels(Some("minecraft:regeneration")), 4);
+        assert_eq!(
+            beacon_required_levels(Some("minecraft:invisibility")),
+            i32::MAX
+        );
+
+        with_menu(Kind::Beacon, |env, menu| {
+            // No payment: nothing changes and the beacon keeps its data.
+            menu.data[0] = 4;
+            assert!(!menu.beacon_update(env, Some((0, "minecraft:speed")), None));
+            assert_eq!(menu.data[1], 0);
+            assert_eq!(menu.slot(0), None);
+
+            // A beacon payment slot holds one item and the confirm spends it.
+            menu.set_slot(env, 0, stack("diamond", 1));
+            assert_eq!(menu.slot(0).map(|s| s.count), Some(1));
+            assert!(menu.beacon_update(
+                env,
+                Some((0, "minecraft:speed")),
+                Some((2, "minecraft:strength")),
+            ));
+            // `encodeEffect`: the effect id + 1, so 0 means "no power".
+            assert_eq!(menu.data[1], 1);
+            assert_eq!(menu.data[2], 3);
+            assert_eq!(menu.slot(0), None);
+        });
+    }
+
     /// The brewing stand's three bottle slots, its reagent slot and its fuel
     /// slot each take only a bottle, a reagent, and a fuel (`BrewingStandMenu`).
     #[test]

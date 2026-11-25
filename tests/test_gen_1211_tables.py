@@ -1,6 +1,35 @@
+import json
+from pathlib import Path
+import tempfile
 import unittest
 
 from tools import gen_1211_tables as tables
+
+
+class BlockTagBundleTests(unittest.TestCase):
+    def test_bamboo_uses_the_legacy_planting_and_podzol_tags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+            tags = data / "minecraft/tags/block"
+            tags.mkdir(parents=True)
+            native_tags = {
+                "bamboo_plantable_on": ["#minecraft:dirt", "minecraft:gravel"],
+                "dirt": ["minecraft:grass_block", "minecraft:mud"],
+            }
+            for name, values in native_tags.items():
+                (tags / f"{name}.json").write_text(json.dumps({"values": values}), encoding="utf-8")
+            bundle = tables.block_tag_bundle(data, [], {}, {})
+
+        for name, target in (
+            ("supports_bamboo", "bamboo_plantable_on"),
+            ("beneath_bamboo_podzol_replaceable", "dirt"),
+        ):
+            self.assertEqual(
+                json.loads(bundle[f"minecraft:{name}"])["values"],
+                [f"#minecraft:{target}"],
+            )
+        for name, values in native_tags.items():
+            self.assertEqual(json.loads(bundle[f"minecraft:{name}"])["values"], values)
 
 
 class FeatureBundleTests(unittest.TestCase):
@@ -151,9 +180,14 @@ class FeatureBundleTests(unittest.TestCase):
     def test_powered_block_keeps_all_six_vanilla_signal_levels(self):
         # PoweredBlock in the real 1.21.11 jar emits 15 in all six directions.
         physics = {"signal_source": True, "weak": 0xFFFFFF, "strong": 0}
-        self.assertEqual(tables.behaviour_state(True, True, physics),
+        self.assertEqual(tables.behaviour_state(True, True, physics, air=False),
                          [63, 9, 0, 0, False, 0xFFFFFF, 0])
-        self.assertEqual(tables.behaviour_state(False, False, {}), [0, 0])
+        self.assertEqual(tables.behaviour_state(False, False, {}, air=False), [0, 0])
+
+    def test_air_is_distinct_from_other_non_solid_blocks_in_behaviour_rows(self):
+        # StateFacts reads the AIR bit from the behaviour row for world-surface heights.
+        self.assertEqual(tables.behaviour_state(False, False, {}, air=True), [0, 2])
+        self.assertEqual(tables.behaviour_state(False, False, {}, air=False), [0, 0])
 
     def test_interactive_block_types_use_level_dispatch_classes(self):
         expected_classes = {

@@ -5528,9 +5528,31 @@ esources loaded in 2.2s; 29671
 - 9.4 точило: меню было покрыто только `may_place`, не результатом/взятием. Новый тест `a_grindstone_strips_an_enchantment_and_a_take_clears_the_inputs` проверяет `grindstone_result` (одиночное зачарованное — снимает чары; два зачарованное+простое — тоже) и результат-слот `onTake` (опыт в `ground`, оба входа пустеют). `menu::tests` 72/72.
 - Парный кадр (порт-эксклюзивные scratch-папки, `target/fast`): бассейн с патчем `sea_pickle[waterlogged=true,pickles=4]` и контрольный кадр с водой на том же месте — верхняя кромка воды на одних и тех же строках, ступени над патчем нет; `block` подтверждает `water[level=0]` и `sea_pickle[...waterlogged=true]`.
 
+## Прогресс lane-qa — прогон 51 (25.11.2026, полный workspace на Linux + картография 9.4)
+- Слиты `master`/`lane-net`/`lane-codex` (конфликт только в плане — оставлены обе записи); дерево чистое.
+- Полный `cargo test --workspace --offline -j 6`: 252 цели, 10497 passed, 0 failed, все doctests (`.local/qa-r51-workspace.log`). Регрессия 26.3: `python3 -m unittest discover -s tests` — Ran 1066, OK (skipped=8). Модель 1.21.11: `model_audit` — 0 no-model, 0 missing-sprite, 0 hole-side (7.2/7.3 чисто на слое моделей).
+- 9.4 картография: был покрыт только копия-стеклом. Новый тест `a_cartography_table_scales_with_paper_and_copies_with_a_map` берёт бумагу (масштаб `<4`, оставляет директиву `map_post_processing=1`), вторую карту (`count=2`, без директивы), отказ бумаги на `scale 4` и запертую карту (`locked` — ни бумага, ни стекло, но копия картой проходит). `menu::tests::station_result_tests` 10/10.
+
+## Прогресс lane-qa — прогон 52 (25.11.2026, 9.4 маяк)
+- Слияния `master`/`lane-net`/`lane-codex` — уже предки; дерево было чистым.
+- 9.4 маяк: `beacon_required_levels`/`beacon_update` не были покрыты. Новый тест `a_beacon_power_needs_its_tier_and_confirming_spends_one_payment` проверяет тиры (`speed`=1, `jump_boost`=2, `strength`=3, `regeneration`=4, посторонний эффект=`i32::MAX`, «нет силы»=0) и подтверждение: без оплаты — отказ, с оплатой — `encodeEffect` в data 1/2 (`id+1`) и расход одного предмета. Сверено с `BeaconMenu.updateEffects`/`BeaconBlockEntity.BEACON_EFFECTS`. `menu::tests` 74/74.
+- Полный `cargo test --workspace --offline -j 6`: 252 цели, 10500 passed, 0 failed, все doctests (`.local/qa-r52-workspace.log`). Регрессия 26.3: `python3 -m unittest discover -s tests` — Ran 1066, OK (skipped=8).
+
 ## Прогон main 74 (25.11.2026, 7.3 — таблички без доски, кровати без модели)
 - Слиты `lane-codex`/`lane-net`/`lane-qa`; конфликт только в плане (пустая строка lane-net), разрешён.
 - 7.3: в 1.21.11 `oak_sign`/`oak_hanging_sign` (`bed.json`) — заглушка `{particle}`: видимая доска знака приходит от block-entity-рендерера (`entity/signs/<wood>`), а кровать — от `BedRenderer` (`entity/bed/<цвет>.png`), как задумано. Но модельный аудит 1.21.11 показывал 187 «block without texture» — все знаки (66 блоков) и кровати (15) ничем не рисовались: `render_one` для `Kind::Sign` сразу выходил (рисовал только текст), а `Kind::Bed` звал `draw_part`, которому нужны полигоны в пикселях, а `bed_part` давал их в долях блока.
 - `render_sign_board` (`block_entity_render.rs`) теперь рисует доску-планшет (24×12×2 texels) и столб (2×9×2) из `entity/signs/<wood>`, столб на тон темнее (`WoodType`); работает при `sign_board_in_mesh == false` (1.21.11), а у 26.3 доска уже в меше и остаётся только текст. `bed_part`/`bed_cube` приведены к пикселям, чтобы кровать рисовалась из `entity-models.json`-части.
 - Тесты: `a_standing_sign_board_is_drawn_from_its_wood_texture`; `cargo test -p horizon-client-render --lib` 2300/0; `-p horizon-client --lib` 1437/0; ignored decode на ресурсах 1.21.11 1/1; `model_audit` 1.21.11 — 0 no-model/0 missing-sprite.
 - Окно-проверка — без вывода: в этой сессии `DISPLAY=:1`, но окно `horizon-client` (не `--offscreen`/`--headless`) остаётся 1 кадр (`frames 1`, `fps 0`, `ticks 0`, `pause_menu true`) даже после клика по `pause on lost focus` — композитор не шлёт redraw. Значит, парный кадр по табличкам здесь не снять; `horizon-ctl` без `--offscreen` недоступен. Следующий прогон: запуск с `--offscreen` (или через `horizon-ctl launch --offscreen`) и `HORIZON_NO_AUDIO`; тестовая серверная сторона 1.21.11 (`setblock oak_sign` возвращает «Changed», чанк не грузится у клиента — отдельное, чужое состояние).
+
+## Прогресс lane-codex
+
+- 8.2 (25.11): исправлены `bamboo_no_podzol` и `bamboo_some_podzol`. Подготовка 1.21.11 связывает опору бамбука и замену грунта с ванильными тегами `bamboo_plantable_on` и `dirt`.
+- Восстановлен флаг AIR у air, cave_air и void_air: без него высота поверхности для живого размещения указывала на воздух выше грунта.
+- Четыре сценария совпали с сервером Java 1.21.11 по исходу, числу блоков и следующему значению RNG. Python-тесты таблиц 98/98.
+- В окне на 25569 бамбук вырос на траве и гравии, камень не принял стебель; появилось 49 блоков подзола. Сохранение DataVersion 4671, кадр `.local/native-window-1.21.11-4ktcu5dd/bamboo-grown.png`.
+
+- 7.9 (25.11): за дальностью взрыва больше не считаются корень и деление. Без нативных модов пропускается пустой вызов обработчика отбрасывания. Добавлен тест предметов на границе взрыва.
+- 4096 TNT, release X11, 1.21.11: `blast_entities` 4,16 → 3,38 мс/тик, худший серверный тик 180 → 152 мс; 82,98 FPS, p95 35,29 мс. У 26.3 — 77,57 FPS, p95 38,06 мс.
+- Оба профиля прошли оконный запуск. Снимки и захваты в `.local/codex-2511-bamboo/tnt-comparison.jsonl`. В захвате горячий остаток — `seen_percent`; 7.9 открыт.
+- Java 1.21.11 открыла копию сохранения бамбуковой сцены и нашла бамбук и подзол. DataVersion 4671 в `level.dat` и 49 чанках региона.
