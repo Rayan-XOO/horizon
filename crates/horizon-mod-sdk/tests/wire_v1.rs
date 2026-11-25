@@ -107,6 +107,10 @@ const VIEW_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
     frame: |_| {
+        let view = camera::get().expect("rendered camera");
+        assert_eq!(view.fov, 62.5);
+        assert_eq!(view.third_person_distance, Some(3.25));
+        assert_eq!(view.hurt_ticks, 4);
         render::entity_scale(7, Some(1.5));
         assert!(camera::set_fov(70.0));
         assert!(!camera::set_fov(0.0));
@@ -159,6 +163,17 @@ extern "C" fn atlas(
             };
             postcard::to_allocvec(&ids).unwrap()
         }
+        wire::CAMERA_READ => postcard::to_allocvec(&Some(camera::State {
+            position: [1.0, 2.0, 3.0],
+            yaw: 60.0,
+            pitch: -10.0,
+            fov: 62.5,
+            perspective: camera::Perspective::ThirdPersonBack,
+            third_person_distance: Some(3.25),
+            hurt_ticks: 4,
+            hurt_yaw: 120.0,
+        }))
+        .unwrap(),
         wire::INVENTORY_READ => {
             use horizon_mod_sdk::inventory::{Inventory, Menu, Query, Slot, Stack, TooltipLine};
             let query: Query = postcard::from_bytes(query).unwrap();

@@ -66,6 +66,11 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Флаг сна также берётся из позиции кровати, которую клиент получает от сервера.
 
 
+- 25.11.2026: `cargo check --workspace` и локальная проверка target Android arm64 (API 26) зелёные.
+  Smoke на Linux собрал и проверил .hnmod; тест камеры читает FOV, дистанцию и время анимации урона.
+  Для обновления SDK в портах нужен merge итоговых коммитов в master.
+
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
