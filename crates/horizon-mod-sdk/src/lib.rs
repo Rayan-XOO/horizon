@@ -89,6 +89,23 @@ pub mod game {
         super::wire::lookup(super::wire::MOTION_READ, &()).flatten()
     }
 
+    /// The paddles of the boat or raft the local player is riding.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+    pub struct BoatRowing {
+        /// Entity ID of the ridden boat or raft.
+        pub boat_id: u32,
+        /// Paddle animation phases in radians, left then right. An idle paddle has no phase.
+        pub phase: [Option<f32>; 2],
+    }
+
+    /// Reads the ridden boat's paddle phases during a mod callback.
+    ///
+    /// Uses the same partial tick as the boat renderer. Returns `None` outside a
+    /// boat or raft, or when the host lacks this lookup.
+    pub fn boat_rowing() -> Option<BoatRowing> {
+        super::wire::lookup(super::wire::BOAT_ROWING_READ, &()).flatten()
+    }
+
     /// Tick snapshot of the local player's movement and pose (SDK 0.4).
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
     pub struct PlayerState {
@@ -2213,6 +2230,8 @@ pub mod wire {
     pub const CHANNELS_READ: u32 = 28;
     #[doc(hidden)]
     pub const ENTITIES_READ: u32 = 29;
+    #[doc(hidden)]
+    pub const BOAT_ROWING_READ: u32 = 30;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
@@ -2237,8 +2256,8 @@ pub mod wire {
     /// world border), kind 15 whether a gameplay action is down, kind 16
     /// the local player's movement and water contact, kind 17 the
     /// server player list including custom tab names, kind 28 the plugin
-    /// channels the server registered, and kind 29 the entities the server
-    /// tracks in this client level.
+    /// channels the server registered, kind 29 the entities the server
+    /// tracks in this client level, and kind 30 the ridden boat's paddle phases.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

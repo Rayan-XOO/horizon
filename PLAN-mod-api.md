@@ -143,6 +143,12 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   `status.net.entities` использует перенесённый в отдельный файл форматтер.
   `cargo check --workspace --offline` проходит.
 
+- 26.11.2026: `game::boat_rowing()` отдаёт ID лодки или плота и фазы вёсел из отрисовки.
+  Новый запрос сохраняет ABI 5 / SDK 0.4.0 / wire v2. Семантика описана в RU/EN и rustdocs.
+  Клиентский тест фазы, проверка workspace и Android arm64 API 26 прошли.
+  Снимок P0 можно обновить с коммита `4b8518222d4077bba11bf5990bf94be7e21dc1b0` из `master` по шагам ниже.
+  На нём прошли тесты ABI/SDK, загрузка готовых ABI 4 и wire v1 и упаковка демо `.hnmod`.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.

@@ -496,6 +496,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::MOTION_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_motion()).unwrap_or_default();
             }
+            wire::BOAT_ROWING_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_boat_rowing()).unwrap_or_default();
+            }
             wire::ACTION_HELD_READ => {
                 let held = postcard::from_bytes::<&str>(query)
                     .is_ok_and(|action| live.borrow().sdk_action_held(action));
@@ -2682,6 +2685,30 @@ mod tests {
         game.ui.hide_gui = false;
         game.mode = horizon_client::command::args::GameMode::Spectator;
         assert_eq!(shown(&game), Vec::new());
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn ridden_boat_rowing_reads_the_interpolated_paddle_phases() {
+        use crate::game::boats::Boat;
+        use horizon_core::geometry::Vec3;
+        use std::{f32::consts::PI, time::Duration};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.player = Some(crate::game::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        let mut boat = Boat::new(42, "bamboo".into(), Vec3::ZERO, 0.0);
+        boat.paddle_controller = true;
+        boat.paddling = [true, false];
+        boat.paddles = [PI / 2.0, 0.0];
+        game.boats.push(boat);
+
+        assert_eq!(game.sdk_boat_rowing(), None);
+        game.riding = Some(42);
+        game.clock.advance(Duration::from_millis(25));
+        let rowing = game.sdk_boat_rowing().unwrap();
+        assert_eq!(rowing.boat_id, 42);
+        assert!((rowing.phase[0].unwrap() - 7.0 * PI / 16.0).abs() < 1e-6);
+        assert_eq!(rowing.phase[1], None);
     }
 
     #[test]

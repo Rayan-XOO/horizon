@@ -2,7 +2,7 @@
 use crate::game::{Game, shield::OFFHAND_SLOT};
 use horizon_client::{first_person::Hand, keybinds, pose::Pose};
 use horizon_mod_sdk::{
-    game::PlayerState,
+    game::{BoatRowing, PlayerState},
     input::{HandState, HandSwing, HandUse},
     render::Hand as SdkHand,
 };
@@ -11,9 +11,7 @@ use horizon_native_abi::player_flags as flag;
 impl Game<'_> {
     pub(in crate::game) fn mod_player_flags(&self) -> Option<u32> {
         let player = self.player.as_ref()?;
-        let rowing = self
-            .riding
-            .and_then(|id| self.boats.iter().find(|b| b.id == id));
+        let rowing = self.sdk_ridden_boat();
         let flags = [
             (flag::SWIMMING, player.swimming),
             (flag::SLEEPING, self.sleeping.is_some() || player.sleeping),
@@ -99,6 +97,24 @@ impl Game<'_> {
             on_ground: player.ground.on_ground,
             in_water: player.fluids.was_touching_water,
             eyes_in_water: player.is_under_water(),
+        })
+    }
+
+    fn sdk_ridden_boat(&self) -> Option<&crate::game::boats::Boat> {
+        let id = self.riding?;
+        self.boats.iter().find(|boat| boat.id == id)
+    }
+
+    pub(super) fn sdk_boat_rowing(&self) -> Option<BoatRowing> {
+        self.player.as_ref()?;
+        let boat = self.sdk_ridden_boat()?;
+        let partial_tick = self.clock.fraction() as f32;
+        Some(BoatRowing {
+            boat_id: boat.id,
+            phase: [0, 1].map(|side| {
+                boat.paddle_state(side)
+                    .then(|| boat.rowing_time(side, partial_tick))
+            }),
         })
     }
 
