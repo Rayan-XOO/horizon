@@ -5722,3 +5722,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 92 состояний четырёх рельсов (`rail`, `powered_rail`, `detector_rail`, `activator_rail`) `getShape` — плита 2/16, для `ascending_*` 8/16, а модель давала тонкие шпалы, курсор и крошка ломания цеплялись за них.
 - `gen_1211_tables.py`: `rail_pick_shape` для типов `minecraft:rail`/`powered_rail`/`detector_rail` по `column_box(16,0,2|8)`, подключён в `special_pick_shape` и `outline_for_state`. Все 92 состояния сверены с зондом; регенерация 1.21.11: 1009 (было 1101, −92), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 123/123 (новый `RailPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 93 (25.11.2026, 7.2/7.3 — контур кроватей)
+- Java-зонд 1.21.11: у 256 состояний 16 кроватей `BedBlock.SHAPES` — матрас 3..9/16 и два столбика 3/16 на стороне `getConnectedDirection().getOpposite()`; в генераторе второй столбик стоял по другой оси, курсор и крошка ломания смещались на 1/4 блока.
+- `gen_1211_tables.py`: во второй опоре `unit_shape_get_shape` для `minecraft:bed` исправлен поворот (`box(13,0,0,16,3,3)`), Direction берётся как раньше через `part`/`facing`; регенерация 1.21.11: 753 (было 1009, −256), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 124/124 (новый `test_a_bed_has_two_posts_on_the_connected_side`) после регенерации; 26.3 не задет.

@@ -2357,7 +2357,7 @@ def unit_shape_get_shape(kind, properties, name=None):
         base = [
             [0.0, 3.0 / 16, 0.0, 1.0, 9.0 / 16, 1.0],
             [0.0, 0.0, 0.0, 3.0 / 16, 3.0 / 16, 3.0 / 16],
-            [0.0, 0.0, 13.0 / 16, 3.0 / 16, 3.0 / 16, 1.0],
+            [13.0 / 16, 0.0, 0.0, 1.0, 3.0 / 16, 3.0 / 16],
         ]
         direction = facing
         if properties.get("part", "foot") == "head":

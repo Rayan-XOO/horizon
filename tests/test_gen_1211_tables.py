@@ -608,6 +608,33 @@ class UnitShapeOutlineTests(unittest.TestCase):
     `Block.box`/`Block.column`/`Block.boxZ`, turned to the facing. The values
     below are those boxes computed from the 1.21.11 sources, not this code."""
 
+    def test_a_bed_has_two_posts_on_the_connected_side(self):
+        # `BedBlock.SHAPES` is the mattress, a 3 px post at (0, 0) and its
+        # 90-degree rotation at (13, 0), rotated to the connected direction.
+        # For a north-facing head the posts sit at x=0 and x=13 on z=0.
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:bed",
+                {"facing": "north", "part": "head", "occupied": "false"},
+            ),
+            [
+                [0.0, 3 / 16, 0.0, 1.0, 9 / 16, 1.0],
+                [0.0, 0.0, 0.0, 3 / 16, 3 / 16, 3 / 16],
+                [13 / 16, 0.0, 0.0, 1.0, 3 / 16, 3 / 16],
+            ],
+        )
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:bed",
+                {"facing": "north", "part": "foot", "occupied": "true"},
+            ),
+            [
+                [0.0, 3 / 16, 0.0, 1.0, 9 / 16, 1.0],
+                [13 / 16, 0.0, 13 / 16, 1.0, 3 / 16, 1.0],
+                [0.0, 0.0, 13 / 16, 3 / 16, 3 / 16, 1.0],
+            ],
+        )
+
     def test_a_single_chest_is_the_14_wide_14_tall_box(self):
         # `ChestBlock.SHAPE = Block.column(14, 0, 14)`.
         self.assertEqual(
