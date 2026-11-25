@@ -190,6 +190,29 @@ const CHAT_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = match net::scoreboard() {
+            Some(b) => {
+                let rows: Vec<String> = b
+                    .rows
+                    .iter()
+                    .map(|r| format!("{}={}", r.name, r.score))
+                    .collect();
+                format!("{}:{}:{}", b.objective, b.title, rows.join(","))
+            }
+            None => "none".into(),
+        };
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -305,6 +328,21 @@ extern "C" fn atlas(
                 me: false,
             },
         ])
+        .unwrap(),
+        wire::SCOREBOARD_READ => postcard::to_allocvec(&Some(net::Scoreboard {
+            objective: "obj".into(),
+            title: "Server".into(),
+            rows: vec![
+                net::SidebarRow {
+                    name: "Alice".into(),
+                    score: "10".into(),
+                },
+                net::SidebarRow {
+                    name: "Bob".into(),
+                    score: "3".into(),
+                },
+            ],
+        }))
         .unwrap(),
         wire::HAND_STATE_READ => {
             use horizon_mod_sdk::input::{HandState, HandSwing, HandUse};
@@ -755,6 +793,19 @@ fn a_frame_reads_the_player_list() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "2:Alice"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_sidebar_scoreboard() {
+    let reply = call_with(
+        &SCOREBOARD_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "obj:Server:Alice=10,Bob=3"
     )));
 }
 

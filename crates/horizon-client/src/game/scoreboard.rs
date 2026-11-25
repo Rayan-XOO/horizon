@@ -812,6 +812,48 @@ impl Game<'_> {
         serde_json::json!({ "objective": objective.name, "title": objective.display_text().plain(), "scores": scores })
     }
 
+    /// `net::scoreboard`: the sidebar the HUD shows, as plain text rows for
+    /// an SDK mod. Same objective choice, order, hidden-holder skip and
+    /// 15-row cap as [`Self::draw_scoreboard`].
+    pub(in crate::game) fn sdk_scoreboard(
+        &self,
+    ) -> Option<horizon_mod_sdk::net::Scoreboard> {
+        let board = &self.score.board;
+        let objective = self.sidebar_objective()?;
+        use horizon_client::scoreboard::NumberFormat;
+        let format = objective.format_or_default(NumberFormat::sidebar_default());
+        let mut entries: Vec<_> = board
+            .list_scores(&objective.name)
+            .into_iter()
+            .filter(|e| !e.is_hidden())
+            .collect();
+        entries.sort_by(|a, b| {
+            b.value
+                .cmp(&a.value)
+                .then_with(|| hud_overlays::compare_ignore_case(&a.owner, &b.owner))
+        });
+        entries.truncate(15);
+        let rows = entries
+            .into_iter()
+            .map(|e| {
+                let name = match board.players_team(&e.owner) {
+                    Some(team) => team.formatted_name(e.owner_name()),
+                    None => e.owner_name(),
+                }
+                .plain();
+                horizon_mod_sdk::net::SidebarRow {
+                    name,
+                    score: e.format_value(&format).plain(),
+                }
+            })
+            .collect();
+        Some(horizon_mod_sdk::net::Scoreboard {
+            objective: objective.name.clone(),
+            title: objective.display_text().plain(),
+            rows,
+        })
+    }
+
     /// `Hud.extractScoreboardSidebar` / `displayScoreboardSidebar`.
     pub(super) fn draw_scoreboard(&self, batch: &mut HudBatch) {
         let board = &self.score.board;

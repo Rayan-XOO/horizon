@@ -8,7 +8,8 @@
 //! See [`game::player_state`] and [`input::hand_state`] for the player and hand snapshots.
 //! [`net::players`] reads the server tab list, [`net::tab_header`] and [`net::tab_footer`]
 //! read its header and footer text, [`net::server_brand`] gives the server's brand,
-//! and [`game::latency`] gives the local latency.
+//! [`net::scoreboard`] reads the sidebar scoreboard, and [`game::latency`] gives the
+//! local latency.
 //! Append new `Output` variants to preserve existing postcard tags. Version the transport
 //! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
@@ -548,6 +549,33 @@ pub mod net {
     /// before its brand arrives. Read in any callback.
     pub fn server_brand() -> String {
         super::__host::with(|s| s.snapshot.server_brand.clone())
+    }
+
+    /// One row of the sidebar: the holder's name and its score, as the
+    /// sidebar draws them (team colours and formatting stripped to plain
+    /// text, the number formatted the way vanilla shows it).
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct SidebarRow {
+        pub name: String,
+        pub score: String,
+    }
+
+    /// The scoreboard sidebar the HUD shows on the right: the objective's
+    /// title and its rows in display order (highest score first), capped at
+    /// the 15 rows vanilla draws and skipping hidden holders. `None` when no
+    /// objective is shown in the sidebar (or the player's team's sidebar)
+    /// slot. Read in any callback.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Scoreboard {
+        pub objective: String,
+        pub title: String,
+        pub rows: Vec<SidebarRow>,
+    }
+
+    /// The sidebar scoreboard, or `None` when none is displayed. Takes the
+    /// player's team's sidebar into account like the HUD does.
+    pub fn scoreboard() -> Option<Scoreboard> {
+        super::wire::lookup(super::wire::SCOREBOARD_READ, &()).flatten()
     }
 }
 
@@ -1430,11 +1458,14 @@ pub mod wire {
     pub const PLAYERS_READ: u32 = 7;
     #[doc(hidden)]
     pub const HAND_STATE_READ: u32 = 8;
+    #[doc(hidden)]
+    pub const SCOREBOARD_READ: u32 = 9;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
-    /// read and list resources. Kinds 4 through 8 read camera, inventory,
-    /// effects, the server player list and hand animation state.
+    /// read and list resources. Kinds 4 through 9 read camera, inventory,
+    /// effects, the server player list, hand animation state and the sidebar
+    /// scoreboard.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
