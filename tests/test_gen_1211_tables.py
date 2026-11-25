@@ -731,6 +731,24 @@ class UnitShapeOutlineTests(unittest.TestCase):
             [[4 / 16, 4 / 16, 8 / 16, 12 / 16, 12 / 16, 1.0]],
         )
 
+    def test_a_piglin_wall_head_is_10_wide_on_its_face(self):
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:piglinwallskull",
+                {"facing": "north"},
+                "minecraft:piglin_wall_head",
+            ),
+            [[3 / 16, 4 / 16, 8 / 16, 13 / 16, 12 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:piglinwallskull",
+                {"facing": "east"},
+                "minecraft:piglin_wall_head",
+            ),
+            [[0.0, 4 / 16, 3 / 16, 0.5, 12 / 16, 13 / 16]],
+        )
+
     def test_a_copper_chest_picks_as_the_14_wide_chest_column(self):
         # `CopperChestBlock` inherits `ChestBlock.SHAPE = column(14, 0, 14)`.
         self.assertEqual(

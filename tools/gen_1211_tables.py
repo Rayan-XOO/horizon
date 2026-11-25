@@ -2511,16 +2511,17 @@ def skull_get_shape(name, properties):
     `WitherSkullBlock`) and `WallSkullBlock.getShape` (inherited by
     `PlayerWallHeadBlock`, `PiglinWallSkullBlock`, `WitherWallSkullBlock`).
     Standing heads are `column(8, 0, 8)` — `SHAPE_PIGLIN = column(10, 0, 8)`
-    for the piglin head alone; wall heads are `rotateHorizontal(boxZ(8, 8, 16))`.
+    for the piglin head alone; wall heads are `rotateHorizontal(boxZ(8, 8,
+    16))`, or `boxZ(10, 8, 8, 16)` for `PiglinWallSkullBlock`.
     `powered`/`rotation` do not change the box."""
     name = name or ""
     wall = name.endswith("_wall_head") or name.endswith("_wall_skull")
-    if wall:
-        base = [4.0 / 16, 4.0 / 16, 8.0 / 16, 12.0 / 16, 12.0 / 16, 1.0]
-        return [_rotate_horizontal(base, (properties or {}).get("facing", "north"))]
-    piglin = name == "minecraft:piglin_head"
+    piglin = name in ("minecraft:piglin_head", "minecraft:piglin_wall_head")
     width = 10.0 / 16 if piglin else 8.0 / 16
     low = 8.0 / 16 - width / 2
+    if wall:
+        base = [low, 4.0 / 16, 8.0 / 16, low + width, 12.0 / 16, 1.0]
+        return [_rotate_horizontal(base, (properties or {}).get("facing", "north"))]
     return [[low, 0.0, low, low + width, 8.0 / 16, low + width]]
 
 
