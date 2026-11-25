@@ -712,6 +712,33 @@ pub mod net {
         super::wire::lookup(super::wire::CHANNELS_READ, &()).unwrap_or_default()
     }
 
+    /// One entity the server has told this client about and still tracks:
+    /// the entity a mob, item or another player is in the level, not the
+    /// drawing (no skin, no model). The local player is not in the list.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Entity {
+        /// The entity's network id in this level (`Entity.getId`), the id
+        /// rendering and events use.
+        pub id: i32,
+        /// The entity's type in the registry, like `minecraft:zombie` or
+        /// `minecraft:item`. It stays the id the server added the entity
+        /// with, so a mod names the kind without reading the model.
+        pub kind: String,
+        /// The position the server last sent for the entity (x, y, z, block
+        /// feet), still being interpolated by the client toward newer steps.
+        /// Not the drawing position: that is smoothed each render frame.
+        pub position: [f64; 3],
+    }
+
+    /// The entities the server has added to this client level and still
+    /// tracks, sorted by id so a read is stable across frames: a minimap
+    /// radar, a per-mob health bar or a party list reads what the server
+    /// sent without guessing from the drawing. Empty with no server behind
+    /// the player. Read in any callback.
+    pub fn entities() -> Vec<Entity> {
+        super::wire::lookup(super::wire::ENTITIES_READ, &()).unwrap_or_default()
+    }
+
     /// One player on the server, from the tab list (`PlayerInfo` in the
     /// tab, the list `/list` counts): the client's own entry included.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -2184,6 +2211,8 @@ pub mod wire {
     pub const TIME_SINCE_REST_READ: u32 = 27;
     #[doc(hidden)]
     pub const CHANNELS_READ: u32 = 28;
+    #[doc(hidden)]
+    pub const ENTITIES_READ: u32 = 29;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
@@ -3168,6 +3197,114 @@ mod tests {
         ANSWER.with(|a| *a.borrow_mut() = vec!["fabric:registry/sync".into(), "voxy:info".into()]);
         run_once();
         SEEN.with(|s| assert_eq!(*s.borrow(), ["fabric:registry/sync", "voxy:info"]));
+
+        ANSWER.with(|a| a.borrow_mut().clear());
+        run_once();
+        SEEN.with(|s| assert!(s.borrow().is_empty()));
+    }
+
+    /// `net::entities()` reads the host lookup (kind 29): a mod's `frame`
+    /// sees exactly the entities the game answers with (id, type, position),
+    /// and an empty answer (no server, no tracked entities) reads as empty.
+    #[test]
+    fn net_entities_reach_the_mod_through_the_host_lookup() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static SEEN: RefCell<Vec<super::net::Entity>> = const { RefCell::new(Vec::new()) };
+            static ANSWER: RefCell<Vec<super::net::Entity>> = const { RefCell::new(Vec::new()) };
+        }
+
+        extern "C" fn lookup(
+            _ctx: *mut std::ffi::c_void,
+            kind: u32,
+            _req: *const u8,
+            _len: usize,
+            reply: super::wire::ReplyFn,
+            reply_ctx: *mut std::ffi::c_void,
+        ) {
+            let out = if kind == super::wire::ENTITIES_READ {
+                postcard::to_allocvec(&ANSWER.with(|a| a.borrow().clone())).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            reply(reply_ctx, out.as_ptr(), out.len());
+        }
+        fn init() -> Result<super::Registration, String> {
+            Ok(super::Registration::new())
+        }
+        fn noop_u64(_: u64) {}
+        fn noop_f32(_: f32) {}
+        fn noop_command(_: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn noop_str(_: &str) {}
+        fn noop_plugin(_: &str, _: &[u8]) {}
+        fn noop_chat_info(_: super::chat::ChatLine) {}
+        fn frame(_: f32) {
+            SEEN.with(|s| *s.borrow_mut() = super::net::entities());
+        }
+        let exports = super::__host::Exports {
+            init,
+            tick: noop_u64,
+            frame,
+            command: noop_command,
+            chat: noop_str,
+            player_chat: noop_str,
+            plugin_message: noop_plugin,
+            chat_info: noop_chat_info,
+            disconnect: noop_str,
+        };
+
+        let run_once = || {
+            let req = postcard::to_allocvec(&super::wire::Request {
+                call: super::wire::Call::Frame(0.0),
+                input: super::wire::Input::default(),
+            })
+            .unwrap();
+            let mut out: Vec<u8> = Vec::new();
+            extern "C" fn take(ctx: *mut std::ffi::c_void, bytes: *const u8, len: usize) {
+                // SAFETY: `ctx` is the caller's Vec, `bytes` live for the call.
+                unsafe {
+                    (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len));
+                }
+            }
+            let call = super::wire::SdkCall {
+                version: super::wire::VERSION,
+                req: req.as_ptr(),
+                len: req.len(),
+                reply: take,
+                reply_ctx: (&raw mut out).cast(),
+                atlas: lookup,
+                atlas_ctx: std::ptr::null_mut(),
+                atlas_version: 0,
+            };
+            super::wire::serve(&exports, &call);
+        };
+
+        ANSWER.with(|a| {
+            *a.borrow_mut() = vec![
+                super::net::Entity {
+                    id: 12,
+                    kind: "minecraft:zombie".into(),
+                    position: [10.5, 64.0, -3.25],
+                },
+                super::net::Entity {
+                    id: 44,
+                    kind: "minecraft:item".into(),
+                    position: [0.0, 70.0, 0.0],
+                },
+            ]
+        });
+        run_once();
+        SEEN.with(|s| {
+            let got = s.borrow();
+            assert_eq!(got.len(), 2);
+            assert_eq!(got[0].id, 12);
+            assert_eq!(got[0].kind, "minecraft:zombie");
+            assert_eq!(got[0].position, [10.5, 64.0, -3.25]);
+            assert_eq!(got[1].id, 44);
+        });
 
         ANSWER.with(|a| a.borrow_mut().clear());
         run_once();

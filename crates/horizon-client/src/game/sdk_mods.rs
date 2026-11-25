@@ -582,6 +582,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::CHANNELS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_channels()).unwrap_or_default();
             }
+            wire::ENTITIES_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_entities()).unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();

@@ -267,6 +267,25 @@ impl Game<'_> {
             .unwrap_or_default()
     }
 
+    /// `net::entities`: the entities the server has added to this client level
+    /// and still tracks, by id, with the type and position the server last
+    /// sent. Empty on the single-player world (no remote) and with no server
+    /// behind the player.
+    pub(in crate::game) fn sdk_entities(&self) -> Vec<horizon_mod_sdk::net::Entity> {
+        let Some(remote) = self.remote.as_ref() else {
+            return Vec::new();
+        };
+        remote
+            .tracked_entities()
+            .into_iter()
+            .map(|(id, kind, position)| horizon_mod_sdk::net::Entity {
+                id,
+                kind: kind.to_owned(),
+                position,
+            })
+            .collect()
+    }
+
     /// `net::hud_layers`: which vanilla HUD layers this frame draws, read from
     /// the same switches the HUD itself tests each frame (F1, the chat
     /// visibility option, the GUI scale's health bar) plus the per-frame hides

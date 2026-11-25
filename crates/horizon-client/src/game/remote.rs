@@ -296,6 +296,18 @@ struct Tracked {
     vehicle: Option<u32>,
 }
 
+/// The tracked entities as `net::entities` reads them: id, type and the
+/// position the server last sent, sorted by id so a mod's read is stable
+/// across frames (the map itself is unordered).
+fn tracked_entities_from(entities: &HashMap<i32, Tracked>) -> Vec<(i32, &str, [f64; 3])> {
+    let mut list: Vec<_> = entities
+        .iter()
+        .map(|(id, t)| (*id, t.kind.as_str(), t.position))
+        .collect();
+    list.sort_unstable_by_key(|(id, _, _)| *id);
+    list
+}
+
 /// `Entity.startRiding` / `removePassenger` for a `SetPassengers` packet: the
 /// listed entities ride `vehicle`, the ones that rode it and are no longer
 /// listed got off. Every tracked entity counts, whatever its type, so a
@@ -11331,6 +11343,14 @@ impl Remote {
             .get(&id)
             .map(|t| (t.kind.as_str(), t.position))
     }
+    /// Every entity the server has added to this client level that is still
+    /// tracked, by its network id: its type (`minecraft:zombie`) and position
+    /// as last sent. Sorted by id so a read is stable across frames. This is
+    /// what the SDK `net::entities` surface hands a mod (a radar, a health
+    /// bar or a party list reads it without guessing from the drawing).
+    pub(super) fn tracked_entities(&self) -> Vec<(i32, &str, [f64; 3])> {
+        tracked_entities_from(&self.entities)
+    }
     /// The profile of the player entity `id`: this window's own player, or
     /// another one by the UUID it was added with and its profile name.
     pub(super) fn level_player(&self, id: i32) -> Option<(u128, Option<&str>)> {
@@ -11596,6 +11616,32 @@ mod tests {
         assert_eq!(json[1]["name"], "Alex");
         assert_eq!(json[1]["game_mode"], 3);
         assert_eq!(json[1]["local"], false);
+    }
+
+    /// `net::entities` reads the same tracked set the client holds, sorted by
+    /// id so a mod's per-frame read is stable even though the map is not.
+    #[test]
+    fn tracked_entities_are_projected_by_id_with_the_type_and_position() {
+        use std::collections::HashMap;
+        let track = |kind: &str, position: [f64; 3]| super::Tracked {
+            kind: kind.into(),
+            position,
+            codec_base: position,
+            silent: false,
+            vehicle: None,
+        };
+        let mut entities = HashMap::new();
+        entities.insert(44, track("minecraft:item", [0.0, 70.0, 0.0]));
+        entities.insert(12, track("minecraft:zombie", [10.5, 64.0, -3.25]));
+        let list = super::tracked_entities_from(&entities);
+        assert_eq!(
+            list,
+            vec![
+                (12, "minecraft:zombie", [10.5, 64.0, -3.25]),
+                (44, "minecraft:item", [0.0, 70.0, 0.0]),
+            ]
+        );
+        assert!(super::tracked_entities_from(&HashMap::new()).is_empty());
     }
 
     #[test]
