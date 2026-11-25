@@ -69,6 +69,8 @@ pub(super) struct SdkMod {
     // first-person poses asked for this frame, main hand then off hand
     hand_pose: [Option<[f32; 7]>; 2],
     item_pose: [Option<[f32; 7]>; 2],
+    /// Glow overrides asked for this frame, by entity id.
+    outlines: BTreeMap<u32, Option<u32>>,
     // input waiting for its next call
     pending: Input,
 }
@@ -127,6 +129,7 @@ pub(super) fn open(id: &str, name: &str, title: &str, lib: &std::path::Path) -> 
             hand_post_data: None,
             hand_pose: [None, None],
             item_pose: [None, None],
+            outlines: BTreeMap::new(),
             pending: Input::default(),
         })
     });
@@ -412,6 +415,11 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::ItemPose { hand, pose } => {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.item_pose[i] = Some(pose));
+            }
+            host::Output::EntityOutline { entity_id, color } => {
+                with_mod(id, |m| {
+                    m.outlines.insert(entity_id, color);
+                });
             }
             host::Output::HandPost { hash, source, params, data_version, data, no_data, clear } => {
                 with_mod(id, |m| {
@@ -1120,6 +1128,22 @@ impl Game<'_> {
         }
     }
 
+    /// `native_entity_outline`: SDK mods' glow override for one entity.
+    pub(super) fn sdk_entity_outline(&self, entity_id: u32, outline: &mut Option<u32>) {
+        if !self.native_window() {
+            return;
+        }
+        for id in ids() {
+            let asked = with_mod(&id, |m| {
+                (m.started == Some(true)).then(|| m.outlines.get(&entity_id).copied()).flatten()
+            })
+            .flatten();
+            if let Some(color) = asked {
+                *outline = color;
+            }
+        }
+    }
+
     /// `native_mods`: each SDK mod's row on Options > Mods, with its keys.
     pub(super) fn sdk_mods(&mut self, mods: &mut Vec<crate::mod_api::NativeMod>) {
         for id in ids() {
@@ -1198,6 +1222,7 @@ impl Game<'_> {
             with_mod(&id, |m| {
                 m.hand_pose = [None, None];
                 m.item_pose = [None, None];
+                m.outlines.clear();
             });
         }
         for id in ids() {

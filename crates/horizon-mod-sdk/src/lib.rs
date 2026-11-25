@@ -381,6 +381,14 @@ pub mod render {
             s.hand_post_data = None;
         });
     }
+
+    /// Set or take away the glowing outline of one entity for this frame. The game gives the
+    /// entity its own colour first; `None` here takes that outline away.
+    pub fn entity_outline(entity_id: u32, color: Option<u32>) {
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::EntityOutline { entity_id, color })
+        });
+    }
 }
 
 pub mod world {
@@ -754,6 +762,8 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
+        /// `render.entity_outline`: glow override for one entity this frame, None to remove it.
+        EntityOutline { entity_id: u32, color: Option<u32> },
     }
 
     #[derive(Default)]
@@ -1130,6 +1140,21 @@ mod tests {
         columns: Vec<super::world::ColumnBlocks>,
         screen_closed: bool,
         post_have: (u64, u64),
+    }
+
+    #[test]
+    fn entity_outline_is_an_appended_output() {
+        __host::with(|s| s.out.clear());
+        render::entity_outline(42, Some(0xff0000));
+        render::entity_outline(43, None);
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::EntityOutline { entity_id: 42, color: Some(0xff0000) },
+                __host::Output::EntityOutline { entity_id: 43, color: None },
+            ]
+        );
     }
 
     #[test]
