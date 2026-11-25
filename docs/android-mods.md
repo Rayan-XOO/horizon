@@ -134,6 +134,7 @@ Android-библиотеки, там будет написано почему о
 
 - SDK 0.3 добавляет позы от первого лица: `render::hand_pose(Hand::Main` или `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) двигает руку, пустую кисть и предмет в этой руке, а `render::item_pose(...)` двигает только предмет поверх позы руки. Координаты в блоках, углы в градусах, масштаб множителем. Позу нужно задавать каждый кадр из `Mod::frame`; кадр без вызова возвращает ванильную позу. Значения вне допустимого диапазона заменяются исходными. Старые моды ABI 4 / wire v1 работают без изменений.
 
+- SDK 0.4 добавляет `render::hand_visible(Hand::Main` или `Hand::Off`, `false`) на кадр: игра не рисует руку, пустую кисть, предмет и карту в этой руке, чтобы мод нарисовал свою модель. Вызов с `true` возвращает ванильную руку. Вызов нужно повторять каждый кадр из `Mod::frame`; кадр без вызова показывает руку. Скрытие действует вместе с позами, старые моды ABI 4 / wire v1 работают без изменений.
 - `render::entity_outline(id, Some(color))` задаёт свечение одной сущности на кадр, `None` снимает его.
 - SDK 0.3 добавляет метки на мире на кадр: `render::block_highlight(pos, argb, width)` рисует контур одного блока по форме его выделения, ширина ограничена 0.5..4 пикселя; `render::light_marker(pos, block, sky)` показывает числа block light и sky light у блока рядом с теми, что рисует F3. Значения света больше 15 уменьшаются до 15, вызов без обоих чисел ничего не рисует. Метки нужно задавать каждый кадр из `Mod::frame`; на один мод действует предел 64 контура и 64 числа света за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.3 добавляет имя сущности и частицы на кадр: `render::name_tag(id, Some(visible), Some(text))` показывает или скрывает табличку и меняет её текст, вызов с обоими `None` ничего не меняет, текст обрезается до 256 символов. `render::particle("mymod:spark", at, velocity)` создаёт одну частицу из `assets/mymod/particles/spark.json` внутри `.hnmod`; имя имеет вид `namespace:path` и не длиннее 128 байт, координаты и скорость должны быть конечными. На мод не более 32 частиц за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
@@ -206,11 +207,16 @@ world you should see "Hello Android" top left; type `/hello` in chat.
 
 Same as listed above: `tick`/`hud`/`key`/`command` callbacks; `log`, `chat`, `hud_line`, `data_dir`;
 player state. ABI 4: SDK mods (`crates/horizon-mod-sdk`), whose `.hnmod` carries their own shaders, sounds, items,
-models, textures, screens, HUD, camera shake and direct world edits; see `mods/orbital-laser`. SDK 0.3 adds first-person
-poses: `render::hand_pose(Hand::Main` or `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) moves that hand, its empty
+models, textures, screens, HUD, camera shake and direct world edits; see `mods/orbital-laser`.
+SDK 0.3 (wire 1, ABI 4 unchanged: older mods still load and run) adds the network surfaces a HUD or chat mod uses: `game::latency()` (the player's ping in ms, the tab list's and F3's number, none until the server samples it), `chat::tell(target, text)` (a line as the player: a `/` command runs, a target sends it to that player alone), `chat::client(text)` (a line only in their own chat), `net::available()` and `net::send(channel, data)` (Horizon mod messages to the server mods), `net::send_raw(channel, data)` (a plain plugin channel packet on any server), and `clipboard::get()`/`clipboard::set(text)` (the system clipboard, as the player's Ctrl+V sees it).
+SDK 0.3 adds first-person poses: `render::hand_pose(Hand::Main` or `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) moves that hand, its empty
 arm and the item it holds, while `render::item_pose(...)` moves only the item on top of the hand pose. Coordinates are
 in blocks, angles in degrees, scale is a factor. Set the pose every frame from `Mod::frame`; a frame without a call goes
-back to vanilla. Values outside the game's bounds become the identity. `render::entity_outline(id, Some(color))` sets one entity's glow
+back to vanilla. Values outside the game's bounds become the identity. SDK 0.4 adds
+`render::hand_visible(Hand::Main` or `Hand::Off`, `false`): for one frame the game skips that hand's arm, empty
+hand, held item and map, so a mod can draw its own model. Passing `true` brings the vanilla hand back. Call it every
+frame from `Mod::frame`; a frame without a call shows the hand. Hiding works together with the pose hooks, and older
+ABI 4 / wire v1 mods keep working. `render::entity_outline(id, Some(color))` sets one entity's glow
 for the frame, `None` takes it away. It also adds one-frame world overlays: `render::block_highlight(pos, argb, width)`
 draws a depth-tested outline in the block's selection shape, with width clamped to 0.5..4 pixels, and
 `render::light_marker(pos, block, sky)` shows block or sky light numbers next to the ones F3 draws. Light values above
@@ -227,7 +233,7 @@ Size, hitboxes and server state stay unchanged. SDK 0.3 also adds a second pass:
 `render::set_hand_post` with `set_hand_post_params`, `set_hand_post_data` and `clear_hand_post`. It draws after the hand
 and held item, before entity outlines, post effects and the HUD. The usual `render::set_post` draws after the world and
 before the hand. The order is fixed: world, first pass, hand, second pass, outlines, post effects, HUD.
-SDK 0.3 (wire 1 in the C call, ABI 4 unchanged: older mods still load and run) adds the network surfaces a HUD or chat mod uses: `game::latency()` (the player's ping in ms, the tab list's and F3's number, none until the server samples it), `chat::tell(target, text)` (a line as the player: a `/` command runs, a target sends it to that player alone), `chat::client(text)` (a line only in their own chat), `net::available()` and `net::send(channel, data)` (Horizon mod messages to the server mods), `net::send_raw(channel, data)` (a plain plugin channel packet on any server), and `clipboard::get()`/`clipboard::set(text)` (the system clipboard, as the player's Ctrl+V sees it). SDK 0.4 also lets a mod read the player's outgoing chat before it is sent: override `Mod::wants_player_chat` to return `true`, then override `Mod::player_chat(text)` and answer with `chat::intercept` - `chat::Action::Send` (unchanged), `Cancel` (the line never leaves) or `Replace(text)` (other words are sent). This is opt-in through an optional export (`horizon_sdk_wants_player_chat`), so a mod that does not override it costs nothing and older mods never see the call. `net::players()` reads the server's tab list (name, UUID, game mode, ping, and whether it is the local player), in tab order.
+SDK 0.3 (wire 1 in the C call, ABI 4 unchanged: older mods still load and run) adds the network surfaces a HUD or chat mod uses: `game::latency()` (the player's ping in ms, the tab list's and F3's number, none until the server samples it), `chat::tell(target, text)` (a line as the player: a `/` command runs, a target sends it to that player alone), `chat::client(text)` (a line only in their own chat), `net::available()` and `net::send(channel, data)` (Horizon mod messages to the server mods), `net::send_raw(channel, data)` (a plain plugin channel packet on any server), and `clipboard::get()`/`clipboard::set(text)` (the system clipboard, as the player's Ctrl+V sees it). SDK 0.4 also lets a mod read the player's outgoing chat before it is sent: override `Mod::wants_player_chat` to return `true`, then override `Mod::player_chat(text)` and answer with `chat::intercept` - `chat::Action::Send` (unchanged), `Cancel` (the line never leaves) or `Replace(text)` (other words are sent). This is opt-in through an optional export (`horizon_sdk_wants_player_chat`), so a mod that does not override it costs nothing and older mods never see the call. `net::players()` reads the server's tab list (name, UUID, game mode, ping, and whether it is the local player), in tab order. `render::hand_visible(hand, visible)` hides one first-person hand and its held item for a frame.
 
 ABI 5 appends `player_flags`, `time_since_rest` and `attack_strength` to `State`. Flag bits are defined in
 `horizon_native_abi::player_flags`. An unavailable rest timer is `u32::MAX`.
@@ -261,7 +267,6 @@ open container. `inventory::tooltip(slot)` reads its localized text lines and co
 infinite duration), and particle and icon flags. In `Mod::frame`, `hud::overlay` draws up to 512 primitives
 from the GUI center after the hotbar, health and armor, or effects layer. `hud::append_tooltip(item_id, lines)`
 adds up to 16 lines to that item's tooltip for the frame.
-
 Older ABI 4 / wire v1 mods keep working.
 No world/block/item/server hooks for plain ABI mods, arm64 only, source-only desktop `.hnmod` files don't run,
 and mods are unsandboxed native code - install only mods you trust.

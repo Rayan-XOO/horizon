@@ -84,6 +84,7 @@ pub(super) struct SdkMod {
     // first-person poses asked for this frame, main hand then off hand
     hand_pose: [Option<[f32; 7]>; 2],
     item_pose: [Option<[f32; 7]>; 2],
+    hand_visible: [bool; 2],
     /// Glow overrides asked for this frame, by entity id.
     outlines: BTreeMap<u32, Option<u32>>,
     /// Block outlines and light numbers asked for this frame.
@@ -180,6 +181,7 @@ pub(super) fn open(
             hand_post_data: None,
             hand_pose: [None, None],
             item_pose: [None, None],
+            hand_visible: [true, true],
             outlines: BTreeMap::new(),
             highlights: Vec::new(),
             light_markers: Vec::new(),
@@ -207,6 +209,11 @@ fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
         horizon_mod_sdk::render::Hand::Main => 0,
         horizon_mod_sdk::render::Hand::Off => 1,
     }
+}
+
+/// A running mod that hides a hand wins; mods that are not running have no say.
+fn hand_shown(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
+    asks.into_iter().all(|ask| ask != Some(false))
 }
 
 /// Add one mod's pose to what other mods already asked for, keeping the hand's bounds.
@@ -643,6 +650,10 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::ItemPose { hand, pose } => {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.item_pose[i] = Some(pose));
+            }
+            host::Output::HandVisible { hand, visible } => {
+                let i = hand_index(hand);
+                with_mod(id, |m| m.hand_visible[i] = visible);
             }
             host::Output::EntityOutline { entity_id, color } => {
                 with_mod(id, |m| {
@@ -1539,6 +1550,21 @@ impl Game<'_> {
         }
     }
 
+    /// `render.hand_visible`: whether SDK mods let one first-person hand and its item be drawn.
+    pub(super) fn sdk_hand_visible(&self, hand: horizon_client::first_person::Hand) -> bool {
+        if !self.native_window() {
+            return true;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        hand_shown(ids().into_iter().map(|id| {
+            with_mod(&id, |m| (m.started == Some(true)).then_some(m.hand_visible[i]))
+                .flatten()
+        }))
+    }
+
     /// `native_entity_outline`: SDK mods' glow override for one entity.
     pub(super) fn sdk_entity_outline(&self, entity_id: u32, outline: &mut Option<u32>) {
         if !self.native_window() {
@@ -1898,6 +1924,7 @@ impl Game<'_> {
             with_mod(&id, |m| {
                 m.hand_pose = [None, None];
                 m.item_pose = [None, None];
+                m.hand_visible = [true, true];
                 m.outlines.clear();
                 m.highlights.clear();
                 m.light_markers.clear();
@@ -2210,7 +2237,16 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::add_pose;
+    use super::{add_pose, hand_shown};
+
+    #[test]
+    fn one_running_mod_hides_a_hand_and_an_inactive_one_does_not() {
+        assert!(hand_shown([]));
+        assert!(hand_shown([Some(true), None]));
+        assert!(!hand_shown([Some(true), Some(false)]));
+        assert!(!hand_shown([Some(true), None, Some(false), Some(true)]));
+        assert!(hand_shown([Some(true), None, Some(true)]));
+    }
 
     #[test]
     fn poses_from_mods_add_up_and_stay_bounded() {

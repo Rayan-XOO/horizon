@@ -3,7 +3,7 @@
 use crate::{__host, game, input, ui, wire, world};
 use serde::Serialize;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Layout {
     Original,
     AfterHand,
@@ -208,5 +208,67 @@ mod tests {
                 __host::Output::Screen { open: true },
             ]
         );
+    }
+
+    fn reply_with(output: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0, 0, 1];
+        bytes.extend_from_slice(output);
+        bytes.extend(std::iter::repeat_n(0, 8));
+        bytes
+    }
+
+    #[test]
+    fn old_reply_tags_keep_their_meaning_in_every_legacy_layout() {
+        let cases: &[(Layout, &[u8], __host::Output)] = &[
+            (
+                Layout::Original,
+                &[1, 1],
+                __host::Output::Screen { open: true },
+            ),
+            (
+                Layout::AfterHand,
+                &[1, 1],
+                __host::Output::Screen { open: true },
+            ),
+            (
+                Layout::Combined,
+                &[1, 1],
+                __host::Output::Screen { open: true },
+            ),
+            (
+                Layout::Network,
+                &[4, 1],
+                __host::Output::Screen { open: true },
+            ),
+            (
+                Layout::NetworkClipboard,
+                &[5, 1],
+                __host::Output::Screen { open: true },
+            ),
+            (
+                Layout::NetworkBeforeHand,
+                &[14, 1, b'x'],
+                __host::Output::Clipboard { text: "x".into() },
+            ),
+            (
+                Layout::V2NetworkBeforeHand,
+                &[14, 1, b'x'],
+                __host::Output::Clipboard { text: "x".into() },
+            ),
+        ];
+        for (layout, tag, expected) in cases {
+            let mut bytes = reply_with(tag);
+            let reply = layout
+                .decode(&mut bytes)
+                .unwrap_or_else(|error| panic!("{layout:?} rejected its own reply tag: {error:?}"));
+            assert_eq!(reply.out.len(), 1, "layout {layout:?}");
+            assert_eq!(&reply.out[0], expected, "layout {layout:?}");
+        }
+    }
+
+    #[test]
+    fn replies_from_other_legacy_layouts_are_rejected_instead_of_misread() {
+        let mut bytes = reply_with(&[18, 1, b'x']);
+        assert!(Layout::Network.decode(&mut bytes).is_err());
     }
 }

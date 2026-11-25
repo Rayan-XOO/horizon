@@ -574,6 +574,15 @@ pub mod render {
         });
     }
 
+    /// Show or hide one first-person hand for this frame. Hiding skips its arm,
+    /// empty hand, held item and map geometry, so a mod can draw its own instead.
+    /// Call every frame from `Mod::frame`; a frame without a call shows it again.
+    pub fn hand_visible(hand: Hand, visible: bool) {
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::HandVisible { hand, visible })
+        });
+    }
+
     pub fn set_post(wgsl: &str) {
         if wgsl.len() > super::__host::POST_SOURCE {
             ::log::warn!("post pass over {} KiB, ignored", super::__host::POST_SOURCE >> 10);
@@ -1244,6 +1253,8 @@ pub mod __host {
         /// `chat.intercept`: the answer for the line the player is sending:
         /// send it as typed, cancel it, or send `text` instead.
         ChatAct { action: super::chat::Action },
+        /// `render.hand_visible`: whether one first-person hand and its held item are drawn this frame.
+        HandVisible { hand: super::render::Hand, visible: bool },
     }
 
     #[derive(Default)]
@@ -1825,6 +1836,7 @@ mod tests {
             __host::Output::ItemPose { hand: render::Hand::Off, pose }
                 if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
         ));
+    }
     }
 
     fn state<T>(f: impl FnOnce(&mut __host::State) -> T) -> T {
