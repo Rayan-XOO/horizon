@@ -96,14 +96,32 @@ extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
 
 extern "C" fn atlas(
     _ctx: *mut c_void,
-    _kind: u32,
-    _req: *const u8,
-    _len: usize,
+    kind: u32,
+    req: *const u8,
+    len: usize,
     reply: wire::ReplyFn,
     reply_ctx: *mut c_void,
 ) {
-    const NONE: [u8; 1] = [0];
-    reply(reply_ctx, NONE.as_ptr(), NONE.len());
+    // SAFETY: the SDK keeps the request bytes alive for the callback.
+    let query = unsafe { std::slice::from_raw_parts(req, len) };
+    let out = match kind {
+        wire::RESOURCE_READ => {
+            let id: &str = postcard::from_bytes(query).unwrap();
+            let bytes = (id == "demo:animations/player.animation.json").then_some(b"{}".as_slice());
+            postcard::to_allocvec(&bytes).unwrap()
+        }
+        wire::RESOURCE_LIST => {
+            let (namespace, directory): (&str, &str) = postcard::from_bytes(query).unwrap();
+            let ids = if (namespace, directory) == ("demo", "animations") {
+                vec!["demo:animations/player.animation.json"]
+            } else {
+                Vec::new()
+            };
+            postcard::to_allocvec(&ids).unwrap()
+        }
+        _ => vec![0],
+    };
+    reply(reply_ctx, out.as_ptr(), out.len());
 }
 
 fn call_with(exports: &__host::Exports, req: &Request, version: u32) -> wire::Reply {
@@ -472,4 +490,22 @@ fn tick_state_and_held_input_are_visible_until_the_next_snapshot() {
     assert!(!call_with(&PLAYER, &leave, wire::VERSION).panicked);
     assert!(!call_with(&PLAYER, &frame, wire::VERSION).panicked);
     assert_eq!(game::player_state(), None);
+}
+
+#[test]
+fn a_mod_reads_and_lists_assets_during_its_callback() {
+    use horizon_mod_sdk::resources;
+
+    const ID: &str = "demo:animations/player.animation.json";
+    const ASSETS: __host::Exports = __host::Exports {
+        frame: |_| {
+            assert_eq!(resources::list("demo", "animations"), [ID]);
+            assert_eq!(resources::read(ID).as_deref(), Some(b"{}".as_slice()));
+            assert!(resources::read("demo:missing.json").is_none());
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    assert!(!call_with(&ASSETS, &frame, wire::VERSION).panicked);
+    assert!(resources::read(ID).is_none());
 }

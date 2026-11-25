@@ -9,6 +9,11 @@
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O), native/mixins/orbital/glue.rs: the
 //! Stink-O/horizon fork's game/mods.rs host, made generic over any number of mods behind the C boundary.
+#[path = "sdk_resources.rs"]
+mod resources;
+#[path = "sdk_snapshot.rs"]
+mod snapshot;
+
 use super::Game;
 use super::native_claimed_items::{NativeHeldItem, NativeHit, NativeModEvent};
 use super::native_hooks::NativeShake;
@@ -19,7 +24,7 @@ use horizon_client::block_sprites::{BlockSprites, FaceSprite, Lookup, SpriteRef}
 use horizon_client::mesher::TintSource;
 use horizon_client::text::{self, Text};
 use horizon_mod_sdk::host::SdkLib;
-use horizon_mod_sdk::wire::{Call, Input, Reply, Request};
+use horizon_mod_sdk::wire::{self, Call, Input, Reply, Request};
 use horizon_mod_sdk::{__host as host, Registration, atlas, game as g, hud, input, ui, world};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -238,7 +243,7 @@ fn block_faces(b: BlockSprites) -> atlas::BlockFaces {
 
 // ---- calling a mod ----------------------------------------------------------------------------------------------
 
-pub(super) fn held(h: NativeHeldItem) -> input::HeldItem {
+fn held(h: NativeHeldItem) -> input::HeldItem {
     input::HeldItem {
         id: h.id,
         count: h.count,
@@ -383,18 +388,24 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         .map_or(u32::MAX, |r| r.sprite_split());
     let version = game.native_block_sprites_version();
     let context = game.pack.context.clone();
-    let lookup = move |kind: u32, names: &[u8]| -> Vec<u8> {
-        let names: Vec<String> = postcard::from_bytes(names).unwrap_or_default();
+    let root = &game.options.resources;
+    let lookup = |kind: u32, query: &[u8]| -> Vec<u8> {
+        if matches!(kind, wire::RESOURCE_READ | wire::RESOURCE_LIST) {
+            return resources::lookup(root, kind, query);
+        }
+        let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();
         let names = &names[..names.len().min(4096)];
         let l = Lookup::new(&context, split);
         if kind == 0 {
             let out: Vec<Option<atlas::BlockFaces>> =
                 names.iter().map(|n| l.block(n).map(block_faces)).collect();
             postcard::to_allocvec(&out).unwrap_or_default()
-        } else {
+        } else if kind == 1 {
             let out: Vec<Option<atlas::Sprite>> =
                 names.iter().map(|n| l.texture(n).map(sprite)).collect();
             postcard::to_allocvec(&out).unwrap_or_default()
+        } else {
+            Vec::new()
         }
     };
     let Some(reply) = lib.call(&req, version, &lookup) else {

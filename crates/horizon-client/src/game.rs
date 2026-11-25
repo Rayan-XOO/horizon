@@ -306,7 +306,6 @@ mod native_level_effects;
 mod native_level_refs;
 mod prebuilt_mods;
 mod sdk_mods;
-mod sdk_snapshot;
 mod native_level_world;
 mod native_lifecycle;
 mod native_living_refs;

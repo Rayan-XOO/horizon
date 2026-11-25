@@ -35,6 +35,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Загрузчик подбирает формат для готовых модов wire v1. Поля ABI 4 сохранили смещения.
   Проверено: cargo check --workspace, тесты SDK/ABI и загрузка готовых библиотек ABI 4 / wire v1 на Linux. Версии и семантика описаны в RU/EN и rustdocs.
 
+- 25.11.2026: SDK читает и перечисляет ресурсы по `namespace:path` из активного оверлея паков, включая `assets/` модов.
+  `resources::version()` меняется при загрузке ресурсов. Хостовый тест читает файл анимации через wire v2.
+  Шаги обновления снимка SDK ниже применяются после слияния этого набора в master и проверок там.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.

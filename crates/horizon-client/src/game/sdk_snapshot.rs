@@ -1,11 +1,11 @@
 //! Player and input state shared by the prebuilt mod entry points.
-use super::{Game, shield::OFFHAND_SLOT};
+use crate::game::{Game, shield::OFFHAND_SLOT};
 use horizon_client::{keybinds, pose::Pose};
 use horizon_mod_sdk::game::PlayerState;
 use horizon_native_abi::player_flags as flag;
 
 impl Game<'_> {
-    pub(super) fn mod_player_flags(&self) -> Option<u32> {
+    pub(in crate::game) fn mod_player_flags(&self) -> Option<u32> {
         let player = self.player.as_ref()?;
         let rowing = self
             .riding
@@ -45,7 +45,7 @@ impl Game<'_> {
         )
     }
 
-    pub(super) fn mod_time_since_rest(&self) -> Option<u32> {
+    pub(in crate::game) fn mod_time_since_rest(&self) -> Option<u32> {
         self.player.as_ref()?;
         let stats = self.stats.values.get("minecraft:custom")?;
         u32::try_from(*stats.get("minecraft:time_since_rest")?).ok()
@@ -74,7 +74,7 @@ impl Game<'_> {
             crawling: is(flag::CRAWLING),
             riding: is(flag::RIDING),
             rowing: [is(flag::ROWING_LEFT), is(flag::ROWING_RIGHT)],
-            offhand: self.mod_held(OFFHAND_SLOT).map(super::sdk_mods::held),
+            offhand: self.mod_held(OFFHAND_SLOT).map(super::held),
             time_since_rest: self.mod_time_since_rest(),
             attack_strength: self.attack_strength_scale(),
         })

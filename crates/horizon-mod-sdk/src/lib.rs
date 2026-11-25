@@ -781,6 +781,29 @@ pub mod atlas {
     }
 }
 
+/// Read assets from the current resource-pack stack (SDK 0.4, wire v2).
+pub mod resources {
+    /// Reads `assets/<namespace>/<path>` under the winning pack, including
+    /// assets shipped by content mods. Call from a mod callback. Returns None
+    /// for an invalid or missing ID, a read error or a file larger than 16 MiB.
+    pub fn read(id: &str) -> Option<Vec<u8>> {
+        super::wire::lookup(super::wire::RESOURCE_READ, id).flatten()
+    }
+
+    /// Up to 4096 namespaced asset IDs in this directory, sorted and recursive.
+    /// Pass an empty directory to list the entire namespace, or e.g.
+    /// `"animations"` to list assets in that directory. Call from a mod callback.
+    pub fn list(namespace: &str, directory: &str) -> Vec<String> {
+        super::wire::lookup(super::wire::RESOURCE_LIST, &(namespace, directory)).unwrap_or_default()
+    }
+
+    /// Identifier for the current resource load. Cache bytes or decoded assets
+    /// until this changes.
+    pub fn version() -> u64 {
+        super::atlas::resources_version()
+    }
+}
+
 /// `events.registration`.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Registration {
@@ -1043,8 +1066,14 @@ pub mod wire {
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
+    #[doc(hidden)]
+    pub const RESOURCE_READ: u32 = 2;
+    #[doc(hidden)]
+    pub const RESOURCE_LIST: u32 = 3;
+
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
-    /// The game's block texture lookups (`atlas`): kind 0 blocks, 1 textures; names in, answers out, postcard.
+    /// Host asset lookups. Kinds 0 and 1 query atlas sprites. Wire v2 also
+    /// supports reading and listing assets with kinds 2 and 3. Both directions use postcard.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
@@ -1138,20 +1167,25 @@ pub mod wire {
         unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
     }
 
-    fn lookup<T: for<'a> Deserialize<'a>>(kind: u32, names: &[String]) -> Vec<Option<T>> {
-        let Some((f, ctx)) = ATLAS.with(std::cell::Cell::get) else { return Vec::new() };
-        let Ok(req) = postcard::to_allocvec(names) else { return Vec::new() };
+    pub(super) fn lookup<T: for<'a> Deserialize<'a>>(
+        kind: u32,
+        query: &(impl Serialize + ?Sized),
+    ) -> Option<T> {
+        let (f, ctx) = ATLAS.with(std::cell::Cell::get)?;
+        let req = postcard::to_allocvec(query).ok()?;
         let mut out: Vec<u8> = Vec::new();
         f(ctx as *mut c_void, kind, req.as_ptr(), req.len(), take, (&raw mut out).cast());
-        postcard::from_bytes(&out).unwrap_or_default()
+        postcard::from_bytes(&out).ok()
     }
 
     /// The mod's side of `horizon_sdk_entry` (made by `export_mod!`).
     pub fn serve(exports: &__host::Exports, call: &SdkCall) {
+        let previous = ATLAS.with(|a| a.replace(Some((call.atlas, call.atlas_ctx as usize))));
         let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(exports, call))).unwrap_or_else(|_| {
             __host::with(|s| s.out.clear());
             Reply { panicked: true, ..Reply::default() }
         });
+        ATLAS.with(|a| a.set(previous));
         if let Ok(bytes) = postcard::to_allocvec(&reply) {
             (call.reply)(call.reply_ctx, bytes.as_ptr(), bytes.len());
         }
@@ -1166,15 +1200,18 @@ pub mod wire {
         let Ok(req) = postcard::from_bytes::<Request>(bytes) else {
             return Reply { panicked: true, ..Reply::default() };
         };
-        ATLAS.with(|a| a.set(Some((call.atlas, call.atlas_ctx as usize))));
         let version = call.atlas_version;
         let have = req.input.post_have;
         let have_hand = req.input.hand_post_have;
         __host::with(|s| {
             if s.atlas.as_ref().is_none_or(|a| a.version != version) {
                 s.atlas = Some(__host::Atlas {
-                    blocks: std::sync::Arc::new(|names: &[String]| lookup(0, names)),
-                    textures: std::sync::Arc::new(|names: &[String]| lookup(1, names)),
+                    blocks: std::sync::Arc::new(|names: &[String]| {
+                        lookup(0, names).unwrap_or_default()
+                    }),
+                    textures: std::sync::Arc::new(|names: &[String]| {
+                        lookup(1, names).unwrap_or_default()
+                    }),
                     version,
                 });
             }
@@ -1270,7 +1307,7 @@ pub mod host {
         legacy: Option<super::legacy::Layout>,
     }
 
-    /// The game's atlas lookups for one call: kind (0 blocks, 1 textures), names' bytes in, answer's bytes out.
+    /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
     pub type Lookup<'a> = &'a dyn Fn(u32, &[u8]) -> Vec<u8>;
 
     extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {

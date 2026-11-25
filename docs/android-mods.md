@@ -139,6 +139,7 @@ Android-библиотеки, там будет написано почему о
 - SDK 0.3 добавляет второй проход: `render::set_hand_post` вместе с `set_hand_post_params`, `set_hand_post_data` и `clear_hand_post`. Он рисуется после руки и предмета, до контуров сущностей, пост-эффектов и HUD. Обычный `render::set_post` рисуется после мира, до руки. Порядок проходов фиксирован: мир, первый проход, рука, второй проход, контуры, пост-эффекты, HUD.
 - ABI 5 добавляет в конец `State` поля `player_flags`, `time_since_rest` и `attack_strength`. Биты определены в `horizon_native_abi::player_flags`. Для неизвестного времени используется `u32::MAX`.
 - SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться.
+- `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
 
 
 ### Ограничения
@@ -221,6 +222,11 @@ flight, sneaking, sprinting, crawling, riding, left and right boat paddles and t
 timer is in game ticks and becomes available once the client receives statistics. Attack strength is in
 0..=1. Frame callbacks read the latest tick snapshot. `input::key_held("key.mouse.left")` reports a held
 button, including touch attack. Keyboard names use the same form as `key.keyboard.space`.
+
+`resources::read("mymod:animations/player.animation.json")` reads up to 16 MiB from the active pack stack.
+The stack includes enabled mods' `assets/` and resolves replacements from selected and server packs.
+`resources::list("mymod", "animations")` returns up to 4096 sorted IDs recursively. An empty directory lists
+the whole namespace. Read resources from a mod callback and refresh cached assets when `resources::version()` changes.
 
 Older ABI 4 / wire v1 mods keep working.
 No world/block/item/server hooks for plain ABI mods, arm64 only, source-only desktop `.hnmod` files don't run,
