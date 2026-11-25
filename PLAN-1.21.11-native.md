@@ -5610,3 +5610,8 @@ esources loaded in 2.2s; 29671
 - Кодек 774: `ENTITY_POSITION_SYNC` не имел теста. Новый `a_stepped_position_sync_ends_at_the_last_step_without_motion` проверяет оба направления: step-путь становится последней точкой с нулевым движением и сохранёнными углами/флагом, а 774-тело с движением превращается в `Linear` без движения.
 - `horizon-protocol --lib` 526 passed, 0 failed; `horizon-client-lib --lib menu::tests` 79/79; регрессия 26.3 `python3 -m unittest discover -s tests` — 1070, OK (skipped=8).
 - Полный workspace не гонял: в это время шла сборка release в lane-codex; после её завершения прогон отдельно.
+
+## Прогресс lane-qa — прогон 58 (25.11.2026, ACK относительного телепорта)
+- Кодек 774: покрыт только абсолютный `ACCEPT_TELEPORTATION`. Новый `a_774_relative_teleport_ack_rebuilds_every_queued_step` подаёт два телепорта с relatives=31 и проверяет ACK: последняя точка `(11.5,-59,13.25)`, рыскание `80`, тангаж огранен до `-90`; последующий ACK с неизвестным id сохраняет место.
+- Тест `horizon-protocol --lib` зелёный; изменений в продакшн-коде не потребовалось.
+- Полный workspace по-прежнему ждёт окончания чужого `cargo test --workspace`.

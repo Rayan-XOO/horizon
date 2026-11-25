@@ -2220,6 +2220,73 @@ mod tests {
     }
 
     #[test]
+    fn a_774_relative_teleport_ack_rebuilds_every_queued_step() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        let mut pos = Writer::new();
+        pos.varint(nids::play::serverbound::MOVE_PLAYER_POS);
+        for v in [10.0, -60.0, 10.0] {
+            pos.f64(v);
+        }
+        pos.bool(true);
+        server.serverbound(&pos.data).unwrap();
+        let mut rot = Writer::new();
+        rot.varint(nids::play::serverbound::MOVE_PLAYER_ROT);
+        rot.f32(90.0);
+        rot.f32(30.0);
+        rot.bool(false);
+        server.serverbound(&rot.data).unwrap();
+        for teleport in [
+            play::PlayerPosition {
+                teleport: 2,
+                position: [1.0, 2.0, 3.0],
+                delta: [0.0; 3],
+                yaw: 10.0,
+                pitch: 5.0,
+                relatives: 31,
+            },
+            play::PlayerPosition {
+                teleport: 3,
+                position: [0.5, -1.0, 0.25],
+                delta: [0.0; 3],
+                yaw: -20.0,
+                pitch: -150.0,
+                relatives: 31,
+            },
+        ] {
+            server
+                .serving_clientbound(&play::Clientbound::PlayerPosition(teleport).encode())
+                .unwrap()
+                .unwrap();
+        }
+        let ack = |id| {
+            let mut w = Writer::new();
+            w.varint(nids::play::serverbound::ACCEPT_TELEPORTATION);
+            w.varint(id);
+            let packet = server.serverbound(&w.data).unwrap().unwrap();
+            let mut r = Reader::new(&packet);
+            let id = r.varint().unwrap();
+            let play::Serverbound::AcceptTeleportation(p) =
+                play::Serverbound::decode(id, r.rest()).unwrap()
+            else {
+                panic!("expected teleport acknowledgement")
+            };
+            p
+        };
+        let p = ack(3);
+        assert_eq!(
+            (p.id, p.x, p.y, p.z, p.yaw, p.pitch),
+            (3, 11.5, -59.0, 13.25, 80.0, -90.0)
+        );
+        let p = ack(9);
+        assert_eq!(
+            (p.id, p.x, p.y, p.z, p.yaw, p.pitch),
+            (9, 11.5, -59.0, 13.25, 80.0, -90.0)
+        );
+    }
+
+    #[test]
     fn served_advancements_use_1211_display_positions_and_count_first_icons() {
         use crate::item::{Component, Stack, component};
         use horizon_world::nbt::Tag;
