@@ -1663,6 +1663,32 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class HugeMushroomPickShapeTests(unittest.TestCase):
+    def test_every_cap_shape_is_still_a_full_cube_to_pick(self):
+        cube = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        plates = [
+            [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0, 1.0, 1.0],
+        ]
+        for name in (
+            "minecraft:brown_mushroom_block",
+            "minecraft:red_mushroom_block",
+            "minecraft:mushroom_stem",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:huge_mushroom",
+                        {"down": "false", "up": "false"},
+                        False,
+                        plates,
+                        name,
+                    ),
+                    cube,
+                )
+
+
 class MossyCarpetPickShapeTests(unittest.TestCase):
     def test_a_mossy_carpet_outline_is_its_base_and_wall_strips(self):
         sides = {"north": "none", "east": "none", "south": "none", "west": "none"}

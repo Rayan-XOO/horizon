@@ -5672,3 +5672,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 128 состояний `tripwire` `getShape` — сплошная плита 0..8/16 при `attached=false` и 1/16..2.5/16 при `attached=true`, а модель давала тонкие CROSS-плоскости, курсор и крошка ломания промахивались.
 - `gen_1211_tables.py`: `tripwire_pick_shape` по `column_box(16,0,8)`/`column_box(16,1,2.5)`, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 2163 (было 2291, −128), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 113/113 (новый `TripwirePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 83 (25.11.2026, 7.2/7.3 — контур шляпочных грибов)
+- Java-зонд 1.21.11: у всех 192 состояний типа `minecraft:huge_mushroom` (`brown_mushroom_block`, `red_mushroom_block`, `mushroom_stem`) `HugeMushroomBlock` наследует `getShape` = unit cube, а модель рисует six тонких пластин, из-за чего курсор и крошка ломания проходили сквозь гриб.
+- `gen_1211_tables.py`: `huge_mushroom_pick_shape` по типу `minecraft:huge_mushroom` возвращает полный куб, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1971 (было 2163, −192), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 114/114 (новый `HugeMushroomPickShapeTests`) после регенерации; 26.3 не задет.

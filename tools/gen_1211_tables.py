@@ -1943,6 +1943,16 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+HUGE_MUSHROOM_KINDS = {"minecraft:huge_mushroom"}
+
+
+def huge_mushroom_pick_shape(properties):
+    """`HugeMushroomBlock` leaves `getShape` at the default unit cube no
+    matter which of its six cap faces are off; the cap model's six thin plates
+    must not become the pick/break outline."""
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
 TRIPWIRE_KINDS = {"minecraft:tripwire"}
 
 
@@ -1991,6 +2001,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in HUGE_MUSHROOM_KINDS:
+        return huge_mushroom_pick_shape(properties)
     if kind in MOSSY_CARPET_KINDS:
         return mossy_carpet_pick_shape(properties)
     if kind in MULTIFACE_KINDS:
@@ -2012,6 +2024,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in HUGE_MUSHROOM_KINDS
         or kind in MOSSY_CARPET_KINDS
         or kind in MULTIFACE_KINDS
     ):
