@@ -7,6 +7,26 @@ from tools import gen_1211_tables as tables
 
 
 class BlockTagBundleTests(unittest.TestCase):
+    def test_ocean_floor_stops_at_solid_blocks_below_liquids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            kinds = {
+                "minecraft:stone": "minecraft:block",
+                "minecraft:oak_leaves": "minecraft:leaves",
+                "minecraft:water": "minecraft:liquid",
+                "minecraft:lava": "minecraft:liquid",
+            }
+            full = {name: kind != "minecraft:liquid" for name, kind in kinds.items()}
+            tags = tables.block_tag_bundle(Path(directory), kinds, kinds, full)
+
+        self.assertEqual(
+            json.loads(tags["minecraft:blocks_motion_in_heightmap"])["values"],
+            ["minecraft:oak_leaves", "minecraft:stone"],
+        )
+        self.assertEqual(
+            json.loads(tags["minecraft:blocks_motion_in_heightmap_no_leaves"])["values"],
+            ["minecraft:stone"],
+        )
+
     def test_chorus_uses_end_stone_for_its_native_support(self):
         with tempfile.TemporaryDirectory() as directory:
             blocks = {"minecraft:end_stone": {}, "minecraft:stone": {}}
