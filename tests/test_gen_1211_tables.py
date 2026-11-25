@@ -1663,6 +1663,26 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class VinePickShapeTests(unittest.TestCase):
+    def test_attached_faces_are_plates_and_an_empty_vine_is_a_cube(self):
+        cube = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        self.assertEqual(tables.vine_pick_shape({}), cube)
+        self.assertEqual(
+            tables.vine_pick_shape({"east": "true"}),
+            [[15 / 16, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:vine",
+                {"north": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:vine",
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]],
+        )
+
+
 class PipePickShapeTests(unittest.TestCase):
     def test_a_chorus_plant_picks_its_core_and_connected_arms(self):
         core = [[3 / 16, 3 / 16, 3 / 16, 13 / 16, 13 / 16, 13 / 16]]

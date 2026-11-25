@@ -1943,6 +1943,22 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+VINE_KINDS = {"minecraft:vine"}
+
+
+def vine_pick_shape(properties):
+    """`VineBlock.makeShapes`: one 1 px plate per attached face, the full
+    cube when no face is attached. The drawn thin quad is not a pick box."""
+    properties = properties or {}
+    panel = _box_z(16.0, 0.0, 16.0, 0.0, 1.0)
+    boxes = [
+        _rotate_all(panel, side)
+        for side in ("north", "east", "south", "west", "up")
+        if str(properties.get(side, "false")).lower() == "true"
+    ]
+    return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
 PIPE_KINDS = {"minecraft:chorus_plant"}
 
 
@@ -2027,6 +2043,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in VINE_KINDS:
+        return vine_pick_shape(properties)
     if kind in PIPE_KINDS:
         return pipe_pick_shape(properties)
     if kind in DIODE_KINDS:
@@ -2054,6 +2072,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in VINE_KINDS
         or kind in PIPE_KINDS
         or kind in DIODE_KINDS
         or kind in HUGE_MUSHROOM_KINDS
