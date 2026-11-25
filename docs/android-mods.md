@@ -228,7 +228,6 @@ Size, hitboxes and server state stay unchanged. SDK 0.3 also adds a second pass:
 `render::set_hand_post` with `set_hand_post_params`, `set_hand_post_data` and `clear_hand_post`. It draws after the hand
 and held item, before entity outlines, post effects and the HUD. The usual `render::set_post` draws after the world and
 before the hand. The order is fixed: world, first pass, hand, second pass, outlines, post effects, HUD.
-
 ABI 5 appends `player_flags`, `time_since_rest` and `attack_strength` to `State`. Flag bits are defined in
 `horizon_native_abi::player_flags`. An unavailable rest timer is `u32::MAX`.
 
@@ -261,7 +260,6 @@ open container. `inventory::tooltip(slot)` reads its localized text lines and co
 infinite duration), and particle and icon flags. In `Mod::frame`, `hud::overlay` draws up to 512 primitives
 from the GUI center after the hotbar, health and armor, or effects layer. `hud::append_tooltip(item_id, lines)`
 adds up to 16 lines to that item's tooltip for the frame.
-
 Older ABI 4 / wire v1 mods keep working.
 No world/block/item/server hooks for plain ABI mods, arm64 only, source-only desktop `.hnmod` files don't run,
 and mods are unsandboxed native code - install only mods you trust.

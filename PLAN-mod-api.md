@@ -100,12 +100,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 ## Прогресс lane-net (net)
 
-Фокус: сетевые хуки (ping/latency, перехват исходящего чата, буфер обмена, свои пакеты, список игроков), без повтора работы main/codex.
-
-- 25.11.2026: создан файл плана в этой ветке и ссылка в PLAN-1.21.11-native.md.
-- 2026-11-25 net: сетевые возможности SDK при ABI 4 и wire 1 (старые моды грузятся): `game::latency` (пинг с сервера, число из таб-листа и F3, `None` до замера), `chat::tell` (строка от игрока: `/` выполняет команду, адресат шлёт строку только ему), `chat::client` (только себе), `net::available`/`net::send` (сообщения серверным модам Horizon), `net::send_raw` (пакет по своему каналу на любом сервере). Серверная половина отвечает на `tell` через broadcast/tell, пакеты идут через `native_net_send_to_server`/`native_send_packet`. Документация обновлена на русском и английском.
-- 2026-11-25 net: хостовые тесты SDK `wire_tests` 6/6 (отказ без сервера, проверка mod_net, правила сырого канала, снимок пинга, пустой адресат); `chat_as_tests` 2/2 (строка `chat_as` доходит до гостя как `<Bob> text`, офлайн-адресат не получает ничего). Проверки клиента, clippy SDK и public tree зелёные.
-- 2026-11-25 net: `clipboard::get` читает последнее скопированное игрой (Ctrl+V), `clipboard::set` ставит копию через `SystemClipboard`; поле снимка и Output добавлены в конец. Тесты SDK 7/7.
+- 2026-11-25 net: network ABI surfaces. SDK 0.3 (wire 1 in the C call, ABI 4 unchanged, wire-1 mods still load): `game::latency` (server-sampled ping, the tab/F3 number), `chat::tell` (line as the player; `/` runs a command, target = `/tell`), `chat::client`, `net::available`/`net::send` (Horizon mod messages to the server mods) and `net::send_raw` (plain plugin channel packet to any server). Server halves answer `tell` through broadcast/tell, keeping the `broadcast_message` hook; `net` lands on the `native_net_send_to_server`/`native_send_packet` paths. Lua/Rust docs updated in docs/android-mods.md (ru+en).
+- 2026-11-25 net: tests: horizon-mod-sdk `wire_tests` (host-side: no server refuses, mod_net gating, raw channel rules, latency snapshot, empty target); horizon-client-lib `chat_as_tests` 2/2 (disguised `chat_as` line reaches the guest as `<Bob> text`; an offline target gets nothing). Client check, clippy for the SDK, public tree green.
+- 2026-11-25 net: `clipboard` on the SDK (`clipboard::get` reads what the game last copied, the Ctrl+V text; `clipboard::set` queues a copy through `SystemClipboard`), snapshot field and output added; SDK `wire_tests` 8/8 (new clipboard case) once the master outputs were put back after `Carry`.
 
 ## Обновление снимка SDK для horizon-mods-port
 
@@ -125,8 +122,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - Цвет модели: render-only `0xAARRGGBB` для тела и слоёв через `sdk_visuals`, размеры и столкновения не меняются.
 - Снимок состояния: зона codex.
 - Чтение resource pack: зона codex.
-- ABI 4 / wire v1: совместимость сохранена.
-- Документация: обновлена в `docs/android-mods.md`.
+- ABI 4 / wire v1: совместимость сохранена; сетевые варианты `Output` добавлены в конец, после `Carry`.
+- Документация: `docs/android-mods.md` (ru+en) описывает сетевые поверхности.
 
 ## Done when (P0)
 
