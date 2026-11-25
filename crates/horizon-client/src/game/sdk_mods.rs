@@ -1946,6 +1946,27 @@ impl Game<'_> {
         Some(current)
     }
 
+    /// Gives the SDK mods a line that just arrived in the player's chat (SDK 0.3, the `on_chat`
+    /// registration): each started mod that asked for `chat` gets the shown line's plain text
+    /// through `Mod::chat`. Read-only and passive: a mod sees the line after it is decided to show,
+    /// so it can log it, count it, or play a sound, but cannot change or cancel it (that is
+    /// `Mod::player_chat` for the line the player sends, and the native `client_chat_received`
+    /// hook for the one that arrives).
+    pub(super) fn sdk_chat_line(&mut self, text: &str) {
+        if !self.native_window() {
+            return;
+        }
+        let text = text.to_owned();
+        for id in ids() {
+            let on = with_mod(&id, |m| m.started == Some(true) && m.registration.chat)
+                .unwrap_or(false);
+            if !on {
+                continue;
+            }
+            call(self, &id, Call::Chat(text.clone()));
+        }
+    }
+
     /// A server mod's `chat.tell`, in the level being ticked with the acting player swapped in:
     /// a `/` command runs as that player (their permission level checks it), and a line goes to
     /// everyone, a system chat line, as `/tellraw @a {"text": ...}` (Bukkit's `broadcastMessage`)

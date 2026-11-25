@@ -638,6 +638,46 @@ fn the_mod_answers_every_call_the_game_makes() {
     );
 }
 
+/// A mod asks for incoming chat by registering `on_chat`; the host reads that flag back from
+/// the Init reply and only then sends `Call::Chat`, whose line reaches the mod's handler.
+#[test]
+fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
+    thread_local! {
+        static CHAT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+    let exports = __host::Exports {
+        init: || Ok(Registration::new().on_chat()),
+        tick: |_| {},
+        frame: |_| {},
+        command: |_, _| Err("none".into()),
+        chat: |text| CHAT.with(|c| c.borrow_mut().push(text.to_owned())),
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+    };
+    let init = call_with(
+        &exports,
+        &request(
+            Call::Init {
+                id: "reader".into(),
+                name: "Reader".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    let registration = init.init.expect("init ran").expect("init ok");
+    assert!(registration.chat, "on_chat sets the flag the host gates on");
+    assert!(!registration.tick && !registration.frame);
+
+    call_with(
+        &exports,
+        &request(Call::Chat("Alice: hello".into()), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(CHAT.with(|c| c.borrow().clone()), ["Alice: hello"]);
+}
+
 #[allow(dead_code)]
 #[derive(serde::Deserialize)]
 struct V1Input {

@@ -1249,6 +1249,10 @@ pub trait Mod: Sized + 'static {
     fn command(&mut self, _name: &str, _args: &str) -> Result<Option<String>, String> {
         Err("This command does nothing".into())
     }
+    /// A line about to show in the player's chat, called only when `init`
+    /// registered [`Registration::on_chat`]. The text already carries the
+    /// sender's name, after vanilla and native mods shaped the line. Read
+    /// only: it cannot change or cancel the line.
     fn chat(&mut self, _text: &str) {}
     /// Opt in to seeing the player's outgoing chat before it is sent (SDK
     /// 0.4). Answer with [`chat::intercept`]; the default leaves the line
