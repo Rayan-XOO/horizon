@@ -5794,3 +5794,9 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: `BigDripleafBlock.makeShapes` — стебель `column(6,0,13).move(0,0,0.25)` (сдвиг 4/16 по z до поворота) плюс лист-колонка от 11/16 до 15/16 (`partial` — до 13/16, `full` — пусто); все 32 состояния сошлись.
 - `gen_1211_tables.py`: `big_dripleaf_pick_shape` для типа `minecraft:big_dripleaf`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 257 (было 289, −32), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 134/134 (новый `BigDripleafPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 104 (25.11.2026, 7.2/7.3 — контур сельскохозяйственных культур)
+- Java-зонд 1.21.11: `CropBlock`/`CarrotBlock`/`PotatoBlock` дают `boxes(7, column(16,0,2+age*2|age))`, `BeetrootBlock`/`NetherWartBlock` — `boxes(3, column(16,0,2+age*2|5+age*3))`; модели давали тонкие кресты вместо колонн.
+- `gen_1211_tables.py`: `crop_pick_shape` для типов `crop`, `carrot`, `potato`, `beetroot`, `nether_wart`, подключён в `special_pick_shape` и `outline_for_state`; регенерация меняет 32 состояния пшеницы, моркови, картофеля, свёклы и недер-варта, `block-physics.json` не тронут.
+- Собственный grid-зонд: 205 расхождений (было 237, −32); счёт основного зонда из плана должен упасть на те же 32 состояния: 257 → 225.
+- Тесты `tests.test_gen_1211_tables` 135/135 (новый `CropPickShapeTests`) после регенерации; 26.3 не задет.

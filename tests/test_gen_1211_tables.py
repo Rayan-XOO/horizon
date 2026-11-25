@@ -2096,6 +2096,33 @@ class HugeMushroomPickShapeTests(unittest.TestCase):
                 )
 
 
+class CropPickShapeTests(unittest.TestCase):
+    def test_crops_pick_as_growing_full_width_columns(self):
+        families = (
+            ("minecraft:crop", "minecraft:wheat", {0: 2, 7: 16}),
+            ("minecraft:carrot", "minecraft:carrots", {0: 2, 7: 9}),
+            ("minecraft:potato", "minecraft:potatoes", {0: 2, 7: 9}),
+            ("minecraft:beetroot", "minecraft:beetroots", {0: 2, 3: 8}),
+            ("minecraft:nether_wart", "minecraft:nether_wart", {0: 5, 3: 14}),
+        )
+        for kind, name, heights in families:
+            for age, top in heights.items():
+                properties = {"age": str(age)}
+                expected = [[0.0, 0.0, 0.0, 1.0, top / 16, 1.0]]
+                with self.subTest(kind=kind, age=age):
+                    self.assertEqual(tables.crop_pick_shape(kind, properties), expected)
+                    self.assertEqual(
+                        tables.outline_for_state(
+                            kind,
+                            properties,
+                            False,
+                            [[0.25, 0.0, 0.25, 0.75, 0.9, 0.75]],
+                            name,
+                        ),
+                        expected,
+                    )
+
+
 class MossyCarpetPickShapeTests(unittest.TestCase):
     def test_a_mossy_carpet_outline_is_its_base_and_wall_strips(self):
         sides = {"north": "none", "east": "none", "south": "none", "west": "none"}

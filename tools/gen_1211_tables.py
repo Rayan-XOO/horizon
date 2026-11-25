@@ -2318,6 +2318,26 @@ def mossy_carpet_pick_shape(properties):
     return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
 
 
+CROP_KINDS = {
+    "minecraft:crop",
+    "minecraft:carrot",
+    "minecraft:potato",
+    "minecraft:beetroot",
+    "minecraft:nether_wart",
+}
+
+
+def crop_pick_shape(kind, properties):
+    """`getShape` of the 1.21.11 crop classes: a full-width column whose height
+    follows `age`, not the thin cross the model draws."""
+    age = int((properties or {}).get("age", "0"))
+    if kind in ("minecraft:carrot", "minecraft:potato"):
+        return column_box(16, 0, 2 + age)
+    if kind == "minecraft:nether_wart":
+        return column_box(16, 0, 5 + age * 3)
+    return column_box(16, 0, 2 + age * 2)
+
+
 def special_pick_shape(kind, name, properties):
     """The class outline for families whose model box is not their `getShape`."""
     if kind == "minecraft:wall":
@@ -2374,6 +2394,8 @@ def special_pick_shape(kind, name, properties):
         return mossy_carpet_pick_shape(properties)
     if kind in MULTIFACE_KINDS:
         return multiface_pick_shape(properties)
+    if kind in CROP_KINDS:
+        return crop_pick_shape(kind, properties)
     return class_pick_shape(name, properties)
 
 
@@ -2412,6 +2434,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in HUGE_MUSHROOM_KINDS
         or kind in MOSSY_CARPET_KINDS
         or kind in MULTIFACE_KINDS
+        or kind in CROP_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
