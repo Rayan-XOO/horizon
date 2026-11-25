@@ -2132,7 +2132,7 @@ impl Game<'_> {
     /// projectile: `ChargedProjectiles.addProjectileTooltip` takes its details
     /// without the name, the player and the advanced flag. `creative` is
     /// `TooltipFlag.isCreative`: a creative tab's own slot.
-    fn stack_tooltip_lines(
+    pub(super) fn stack_tooltip_lines(
         &self,
         stack: &ItemStack,
         nested: bool,
@@ -2746,7 +2746,7 @@ impl Game<'_> {
             return;
         }
         lines.splice(1..1, after_name);
-        let lines = Self::resolved(&lines);
+        let lines = Self::resolved(&self.sdk_append_tooltip(&stack.item, lines));
         // `getEmptyBundleDescriptionTextHeight`: the empty bundle's description
         // wrapped at the component's 96 pixel width, 9 pixels a line.
         let description_lines = self

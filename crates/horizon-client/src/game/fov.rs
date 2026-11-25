@@ -146,6 +146,7 @@ impl Game<'_> {
         let vanilla = self.zoomed_fov_degrees(fov);
         let mut degrees = vanilla;
         self.native_compute_fov(partial, camera, &mut degrees);
+        let degrees = self.sdk_camera_fov().unwrap_or(degrees);
         if degrees.is_finite() && (1.0..=179.0).contains(&degrees) {
             degrees
         } else {
@@ -208,7 +209,8 @@ impl Game<'_> {
                 self.avatar.interpolated_bob(partial),
             )),
         };
-        let tilt = self.settings.file.double("damageTiltStrength");
+        let tilt = self.settings.file.double("damageTiltStrength")
+            * f64::from(self.sdk_hurt_camera_scale().unwrap_or(1.0));
         glam::Mat4::from_cols_array(&bob_matrix(&state, tilt, self.settings.view_bobbing).m)
             * self.native_shake_matrix(partial)
     }

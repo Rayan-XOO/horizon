@@ -4,22 +4,54 @@
 use horizon_mod_sdk::{
     __host, Registration,
     host::SdkLib,
+    input,
     render::Hand,
-    wire::{Call, Input, Request, VERSION},
+    wire::{self, Call, Input, Request, VERSION},
 };
+use std::sync::Mutex;
+
+static LIB: Mutex<()> = Mutex::new(());
+
+fn pose(reply: &wire::Reply, item: bool) -> [f32; 7] {
+    reply
+        .out
+        .iter()
+        .find_map(|out| match (item, out) {
+            (
+                false,
+                __host::Output::HandPose {
+                    hand: Hand::Main,
+                    pose,
+                },
+            ) => Some(*pose),
+            (
+                true,
+                __host::Output::ItemPose {
+                    hand: Hand::Main,
+                    pose,
+                },
+            ) => Some(*pose),
+            _ => None,
+        })
+        .expect("a main hand or item pose")
+}
 
 fn request(call: Call, input: Input) -> Request {
     Request { call, input }
 }
 
 #[test]
-fn opens_a_wire_v1_mod_and_runs_its_frame_hook() {
+fn opens_an_sdk_mod_and_runs_its_frame_hook() {
+    let _guard = LIB.lock().unwrap();
     let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
         return;
     };
     let sdk = SdkLib::open(lib.as_ref())
         .unwrap()
         .expect("the library exports horizon_sdk_entry");
+    if let Ok(version) = std::env::var("HORIZON_SDK_TEST_VERSION") {
+        assert_eq!(sdk.version(), version.parse::<u32>().unwrap());
+    }
     let lookup = |_kind: u32, _bytes: &[u8]| Vec::new();
 
     let init = sdk
@@ -84,4 +116,55 @@ fn opens_a_wire_v1_mod_and_runs_its_frame_hook() {
         __host::Output::ItemPose { hand: Hand::Main, pose }
             if pose[1] > 0.0 && pose[5] > 50.0
     )));
+}
+
+#[test]
+fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
+    let _guard = LIB.lock().unwrap();
+    let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
+        return;
+    };
+    let sdk = SdkLib::open(lib.as_ref())
+        .unwrap()
+        .expect("the library exports horizon_sdk_entry");
+    let lookup = |_kind: u32, _bytes: &[u8]| Vec::new();
+    let send = |call, input| {
+        sdk.call(&request(call, input), VERSION.into(), &lookup)
+            .unwrap()
+    };
+    let key = || Input {
+        events: vec![input::Event::KeyDown("fp_action".into())],
+        ..Input::default()
+    };
+
+    send(
+        Call::Init {
+            id: "demo".into(),
+            name: "Demo".into(),
+            data_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+        },
+        Input::default(),
+    );
+    send(Call::Tick(1), key());
+    let swing = send(Call::Frame(0.1), Input::default());
+    let (_, lines) = swing.panel.as_ref().expect("the mod draws a HUD panel");
+    assert_eq!(lines[0].text.split(' ').next(), Some("swing"));
+    assert!(pose(&swing, false)[3] < -40.0);
+    assert!(pose(&swing, true)[5] > 5.0);
+
+    send(Call::Tick(2), key());
+    let inspect = send(Call::Frame(0.1), Input::default());
+    let (_, lines) = inspect.panel.as_ref().expect("the mod draws a HUD panel");
+    assert_eq!(lines[0].text.split(' ').next(), Some("inspect"));
+    assert!(pose(&inspect, false)[4] > 5.0);
+    assert!(pose(&inspect, true)[5] > 10.0);
+
+    let mut idle = send(Call::Frame(0.25), Input::default());
+    for _ in 0..4 {
+        idle = send(Call::Frame(0.25), Input::default());
+    }
+    let (_, lines) = idle.panel.as_ref().expect("the mod draws a HUD panel");
+    assert_eq!(lines[0].text.split(' ').next(), Some("idle"));
+    assert!((-10.0..-6.0).contains(&pose(&idle, false)[3]));
+    assert_eq!(pose(&idle, true)[5], 0.0);
 }

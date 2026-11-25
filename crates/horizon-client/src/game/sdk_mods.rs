@@ -1,4 +1,4 @@
-//! Prebuilt SDK mods (mod ABI 4, docs/android-mods.md): a mod written against `horizon-mod-sdk` and built as a library
+//! Prebuilt SDK mods (docs/android-mods.md): a mod written against `horizon-mod-sdk` and built as a library
 //! for this game's target, opened from its `.hnmod` where the game can't build mods from source (Android). The game
 //! hands it a snapshot and its input each call and does what it asks: its post passes (any WGSL the mod ships, drawn by
 //! `horizon_client_render::sdk_post`, one after the world and one after the hand) and first-person hand and item poses,
@@ -9,17 +9,29 @@
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O), native/mixins/orbital/glue.rs: the
 //! Stink-O/horizon fork's game/mods.rs host, made generic over any number of mods behind the C boundary.
+#[path = "sdk_camera.rs"]
+mod camera;
+#[path = "sdk_inventory.rs"]
+mod inventory;
+#[path = "sdk_hud.rs"]
+mod overlays;
+#[path = "sdk_resources.rs"]
+mod resources;
+#[path = "sdk_snapshot.rs"]
+mod snapshot;
+
 use super::Game;
 use super::native_claimed_items::{NativeHeldItem, NativeHit, NativeModEvent};
 use super::native_hooks::NativeShake;
 use super::native_world_columns::NativeColumnBlocks;
 use super::native_world_edit::{NativeBlockEdit, NativeBlockRun, NativeHeightmap};
-use crate::mod_api::NativeScreenView;
+use crate::mod_api::{NativeBlockRim, NativeScreenView};
 use horizon_client::block_sprites::{BlockSprites, FaceSprite, Lookup, SpriteRef};
 use horizon_client::mesher::TintSource;
+use horizon_client::particles::ParticleOptions;
 use horizon_client::text::{self, Text};
 use horizon_mod_sdk::host::SdkLib;
-use horizon_mod_sdk::wire::{Call, Input, Reply, Request};
+use horizon_mod_sdk::wire::{self, Call, Input, Reply, Request};
 use horizon_mod_sdk::{__host as host, Registration, atlas, game as g, hud, input, ui, world};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -34,6 +46,9 @@ const ANSWER: &str = "sdk_answer";
 const MESSAGE: usize = 28_000;
 /// Columns a read or a height query asks in one message (8 bytes each).
 const READ_COLUMNS: usize = 3000;
+const HIGHLIGHTS_PER_MOD: usize = 64;
+const LIGHT_MARKERS_PER_MOD: usize = 64;
+const PARTICLES_PER_MOD: usize = 32;
 
 /// The SDK mods' commands (`Registration::commands`), by mod: for the server's command tree.
 static COMMANDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -71,8 +86,39 @@ pub(super) struct SdkMod {
     item_pose: [Option<[f32; 7]>; 2],
     /// Glow overrides asked for this frame, by entity id.
     outlines: BTreeMap<u32, Option<u32>>,
+    /// Block outlines and light numbers asked for this frame.
+    highlights: Vec<NativeBlockRim>,
+    light_markers: Vec<SdkLightMarker>,
+    /// Name tags, particles and render changes asked for this frame.
+    name_tags: BTreeMap<u32, SdkNameTag>,
+    particles: Vec<SdkParticle>,
+    render_scales: BTreeMap<u32, f32>,
+    entity_tints: BTreeMap<u32, u32>,
     // input waiting for its next call
     pending: Input,
+    camera: camera::Overrides,
+    overlays: overlays::Overlays,
+}
+
+/// A mod's light numbers at one block, drawn with the debug billboards this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SdkLightMarker {
+    pub pos: [i32; 3],
+    pub block: Option<u8>,
+    pub sky: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SdkNameTag {
+    visible: Option<bool>,
+    text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SdkParticle {
+    name: String,
+    at: [f64; 3],
+    velocity: [f64; 3],
 }
 
 #[derive(Default)]
@@ -135,7 +181,15 @@ pub(super) fn open(
             hand_pose: [None, None],
             item_pose: [None, None],
             outlines: BTreeMap::new(),
+            highlights: Vec::new(),
+            light_markers: Vec::new(),
+            name_tags: BTreeMap::new(),
+            particles: Vec::new(),
+            render_scales: BTreeMap::new(),
+            entity_tints: BTreeMap::new(),
             pending: Input::default(),
+            camera: camera::Overrides::default(),
+            overlays: overlays::Overlays::default(),
         })
     });
     Ok(true)
@@ -262,8 +316,11 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             z: p.z,
             yaw: p.yaw,
             pitch: p.pitch,
-            health: 20.0,
-            food: 20,
+            health: game.player.as_ref().map_or(0.0, |p| p.health.health()),
+            food: game
+                .player
+                .as_ref()
+                .map_or(0, |p| p.health.food.food.max(0) as u32),
             dimension: p.dimension.to_owned(),
         }),
         clock: game.native_clock().map(|c| g::Clock {
@@ -292,10 +349,7 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
         },
         latency: game.own_latency().and_then(|ms| u32::try_from(ms).ok()),
         mod_net: game.remote.as_ref().is_some_and(|r| r.mod_net),
-        clipboard: {
-            use horizon_client::clipboard::Clipboard;
-            game.clipboard.copied().unwrap_or_default().to_owned()
-        },
+        clipboard: game.clipboard.copied().unwrap_or_default().to_owned(),
     }
 }
 
@@ -345,6 +399,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         let mut all = events;
         all.append(&mut input.events);
         input.events = all;
+        if !frame && m.lib.version() >= 2 {
+            input.player_state = game.sdk_player_state();
+            input.held_keys = game.sdk_held_keys();
+        }
         input.snapshot = snap;
         input.cursor = Some(cursor);
         input.post_have = (
@@ -364,18 +422,36 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         .map_or(u32::MAX, |r| r.sprite_split());
     let version = game.native_block_sprites_version();
     let context = game.pack.context.clone();
-    let lookup = move |kind: u32, names: &[u8]| -> Vec<u8> {
-        let names: Vec<String> = postcard::from_bytes(names).unwrap_or_default();
+    let live = RefCell::new(&mut *game);
+    let lookup = |kind: u32, query: &[u8]| -> Vec<u8> {
+        match kind {
+            wire::CAMERA_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_camera_state())
+                    .unwrap_or_default();
+            }
+            wire::RESOURCE_READ | wire::RESOURCE_LIST => {
+                return resources::lookup(&live.borrow().options.resources, kind, query);
+            }
+            wire::INVENTORY_READ => return live.borrow_mut().sdk_inventory(query),
+            wire::EFFECTS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_status_effects())
+                    .unwrap_or_default();
+            }
+            _ => {}
+        }
+        let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();
         let names = &names[..names.len().min(4096)];
         let l = Lookup::new(&context, split);
         if kind == 0 {
             let out: Vec<Option<atlas::BlockFaces>> =
                 names.iter().map(|n| l.block(n).map(block_faces)).collect();
             postcard::to_allocvec(&out).unwrap_or_default()
-        } else {
+        } else if kind == 1 {
             let out: Vec<Option<atlas::Sprite>> =
                 names.iter().map(|n| l.texture(n).map(sprite)).collect();
             postcard::to_allocvec(&out).unwrap_or_default()
+        } else {
+            Vec::new()
         }
     };
     let Some(reply) = lib.call(&req, version, &lookup) else {
@@ -525,6 +601,14 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 use horizon_client::clipboard::Clipboard;
                 game.clipboard.set(&text);
             }
+            host::Output::Camera(change) => game.sdk_camera_change(id, change),
+            host::Output::Click { attack } => game.sdk_click(attack),
+            host::Output::HudOverlay { layer, draws } => {
+                with_mod(id, |m| m.overlays.set(layer, draws));
+            }
+            host::Output::Tooltip { item_id, lines } => {
+                with_mod(id, |m| m.overlays.tooltip(item_id, lines));
+            }
             host::Output::Keys => {}
             host::Output::Edit { edit } => send_edit(id, &edit),
             host::Output::Surface {
@@ -560,6 +644,52 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::EntityOutline { entity_id, color } => {
                 with_mod(id, |m| {
                     m.outlines.insert(entity_id, color);
+                });
+            }
+            host::Output::BlockHighlight { pos, argb, width } => {
+                with_mod(id, |m| {
+                    m.highlights.push(NativeBlockRim { pos, argb, width });
+                });
+            }
+            host::Output::LightMarker { pos, block, sky } => {
+                with_mod(id, |m| {
+                    m.light_markers.push(SdkLightMarker { pos, block, sky });
+                });
+            }
+            host::Output::NameTag { entity_id, visible, text } => {
+                with_mod(id, |m| {
+                    m.name_tags.insert(entity_id, SdkNameTag { visible, text });
+                });
+            }
+            host::Output::Particle { name, at, velocity } => {
+                with_mod(id, |m| {
+                    if m.particles.len() < PARTICLES_PER_MOD {
+                        m.particles.push(SdkParticle { name, at, velocity });
+                    }
+                });
+            }
+            host::Output::RenderScale { entity_id, scale } => {
+                with_mod(id, |m| {
+                    match scale {
+                        Some(value) => {
+                            m.render_scales.insert(entity_id, value);
+                        }
+                        None => {
+                            m.render_scales.remove(&entity_id);
+                        }
+                    }
+                });
+            }
+            host::Output::EntityTint { entity_id, color } => {
+                with_mod(id, |m| {
+                    match color {
+                        Some(argb) => {
+                            m.entity_tints.insert(entity_id, argb);
+                        }
+                        None => {
+                            m.entity_tints.remove(&entity_id);
+                        }
+                    }
                 });
             }
             host::Output::HandPost { hash, source, params, data_version, data, no_data, clear } => {
@@ -1420,6 +1550,83 @@ impl Game<'_> {
         }
     }
 
+    /// This frame's block outlines from SDK mods, within their own budget.
+    pub(super) fn sdk_world_visuals(&self, rims: &mut Vec<NativeBlockRim>) {
+        if !self.native_window() {
+            return;
+        }
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started == Some(true) {
+                    rims.extend(m.highlights.drain(..).take(HIGHLIGHTS_PER_MOD));
+                }
+            });
+        }
+    }
+
+    /// This frame's light numbers from SDK mods, within their own budget.
+    pub(super) fn sdk_light_markers(&self) -> Vec<SdkLightMarker> {
+        if !self.native_window() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started == Some(true) {
+                    out.extend(m.light_markers.drain(..).take(LIGHT_MARKERS_PER_MOD));
+                }
+            });
+        }
+        out
+    }
+
+    /// `native_render_name_tag`: SDK mods' visibility or words for one entity.
+    pub(super) fn sdk_render_name_tag(
+        &self,
+        entity_id: u32,
+        visible: &mut bool,
+        text: &mut Option<String>,
+    ) {
+        if !self.native_window() {
+            return;
+        }
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started != Some(true) {
+                    return;
+                }
+                let Some(tag) = m.name_tags.get(&entity_id) else {
+                    return;
+                };
+                if let Some(value) = tag.visible {
+                    *visible = value;
+                }
+                if let Some(words) = &tag.text {
+                    *text = Some(words.clone());
+                }
+            });
+        }
+    }
+
+    /// Spawn this frame's particles through the client's own particle limits.
+    pub(super) fn sdk_particles(&mut self) {
+        if !self.native_window() {
+            return;
+        }
+        let mut wanted = Vec::new();
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started == Some(true) {
+                    wanted.extend(m.particles.drain(..).take(PARTICLES_PER_MOD));
+                }
+            });
+        }
+        for p in wanted {
+            let options = ParticleOptions::named(p.name);
+            self.native_add_particle(&options, p.at, p.velocity);
+        }
+    }
+
     /// `native_mods`: each SDK mod's row on Options > Mods, with its keys.
     pub(super) fn sdk_mods(&mut self, mods: &mut Vec<crate::mod_api::NativeMod>) {
         for id in ids() {
@@ -1447,6 +1654,52 @@ impl Game<'_> {
 
     fn sdk_running(&mut self, id: &str) -> bool {
         running(self, id)
+    }
+
+    /// Report real wheel movement to the next tick callback without consuming it.
+    pub(super) fn sdk_scroll(&self, [horizontal, vertical]: [f64; 2]) {
+        if self.pad_synthetic_input()
+            || (horizontal == 0.0 && vertical == 0.0)
+            || !horizontal.is_finite()
+            || !vertical.is_finite()
+        {
+            return;
+        }
+        MODS.with_borrow_mut(|mods| {
+            for m in mods.iter_mut().filter(|m| {
+                m.started == Some(true)
+                    && m.lib.version() >= 2
+                    && self.native_on(&m.id)
+                    && m.pending.events.len() < 256
+            }) {
+                m.pending.events.push(input::Event::Scroll {
+                    horizontal,
+                    vertical,
+                });
+            }
+        });
+    }
+
+    fn sdk_click(&mut self, attack: bool) {
+        if self.player.is_none()
+            || self.sleeping.is_some()
+            || !self.native_playing()
+            || self.screen_over_playing()
+            || self.studio.flying()
+            || self.replay.playing()
+        {
+            return;
+        }
+        if let Some(remote) = self.remote.as_mut() {
+            use horizon_client::interaction_input::Button;
+            remote
+                .input
+                .press(if attack { Button::Attack } else { Button::Use });
+        } else if attack {
+            self.attack_clicks = self.attack_clicks.saturating_add(1);
+        } else {
+            self.use_clicks = self.use_clicks.saturating_add(1);
+        }
     }
 
     /// `native_key`: a key for the SDK mods' keys bound to it, while playing.
@@ -1560,10 +1813,12 @@ impl Game<'_> {
         if !self.native_window() {
             return;
         }
+        let mut wants_stats = false;
         for id in ids() {
             if !running(self, &id) {
                 continue;
             }
+            wants_stats |= with_mod(&id, |m| m.lib.version() >= 2).unwrap_or(false);
             horizon_client::sdk_carry::untaken();
             let Some(ticks) = with_mod(&id, |m| {
                 if !m.registration.tick {
@@ -1580,6 +1835,9 @@ impl Game<'_> {
             call(self, &id, Call::Tick(ticks));
             flush_work(self, &id);
         }
+        if wants_stats || self.prebuilt_wants_stats() {
+            self.mod_refresh_stats();
+        }
     }
 
     /// `native_frame`: each SDK mod's frame.
@@ -1591,12 +1849,20 @@ impl Game<'_> {
         if turn != 0.0 && self.screen == super::Screen::Playing && self.player.is_some() {
             self.yaw += turn * elapsed.as_secs_f32().min(0.1) * 20.0;
         }
-        // A pose is for one frame: a mod that stops asking gets vanilla's pose back.
+        // A pose or an overlay is for one frame: a mod that stops asking gets vanilla's back.
         for id in ids() {
             with_mod(&id, |m| {
                 m.hand_pose = [None, None];
                 m.item_pose = [None, None];
                 m.outlines.clear();
+                m.highlights.clear();
+                m.light_markers.clear();
+                m.camera = camera::Overrides::default();
+                m.overlays.clear();
+                m.name_tags.clear();
+                m.particles.clear();
+                m.render_scales.clear();
+                m.entity_tints.clear();
             });
         }
         for id in ids() {
@@ -1606,6 +1872,20 @@ impl Game<'_> {
                 call(self, &id, Call::Frame(elapsed.as_secs_f32()));
             }
         }
+        horizon_client::sdk_visuals::clear();
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started == Some(true) {
+                    for (&entity_id, &scale) in &m.render_scales {
+                        horizon_client::sdk_visuals::set(entity_id, scale);
+                    }
+                    for (&entity_id, &argb) in &m.entity_tints {
+                        horizon_client::sdk_visuals::set_tint(entity_id, argb);
+                    }
+                }
+            });
+        }
+        self.sdk_particles();
     }
 
     /// `native_command`: a command one of the SDK mods registered; true when it ran it.
@@ -1698,8 +1978,12 @@ impl Game<'_> {
         let Some(Some(draws)) = with_mod(&id, |m| m.screen.clone()) else {
             return;
         };
+        self.sdk_draw(batch, &draws);
+    }
+
+    fn sdk_draw(&self, batch: &mut horizon_client::hud::HudBatch, draws: &[ui::Draw]) {
         let (cx, cy) = (batch.width / 2.0, batch.height / 2.0);
-        for d in &draws {
+        for d in draws {
             match d {
                 ui::Draw::Fill((r, c)) => {
                     self.native_fill(batch, [cx + r.x, cy + r.y, r.w, r.h], *c)

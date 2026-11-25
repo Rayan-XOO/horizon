@@ -1,0 +1,133 @@
+use crate::game::{Game, Screen};
+use horizon_client::{creative::Creative, items::ItemStack};
+use horizon_mod_sdk::{game::StatusEffect, inventory::*};
+
+impl Game<'_> {
+    pub(super) fn sdk_inventory(&mut self, query: &[u8]) -> Vec<u8> {
+        match postcard::from_bytes::<Query>(query) {
+            Ok(Query::Inventory) => postcard::to_allocvec(&self.sdk_inventory_view()),
+            Ok(Query::Menu) => postcard::to_allocvec(&self.sdk_menu_view()),
+            Ok(Query::Tooltip(slot)) => postcard::to_allocvec(&self.sdk_slot_tooltip(slot)),
+            Err(_) => return Vec::new(),
+        }
+        .unwrap_or_default()
+    }
+
+    fn sdk_item(&self, stack: &ItemStack) -> Stack {
+        let enchantments = |list: &[(std::sync::Arc<str>, u32)]| {
+            list.iter()
+                .map(|(id, level)| (id.to_string(), *level))
+                .collect()
+        };
+        Stack {
+            id: stack.item.to_string(),
+            count: stack.count,
+            damage: stack.damage,
+            max_damage: self.items().stack_max_damage(stack),
+            enchantments: enchantments(stack.enchantments()),
+            stored_enchantments: enchantments(stack.stored_enchantments()),
+        }
+    }
+
+    fn sdk_inventory_view(&self) -> Option<Inventory> {
+        self.player.as_ref()?;
+        let stack = |item: &Option<ItemStack>| item.as_ref().map(|s| self.sdk_item(s));
+        Some(Inventory {
+            slots: self.inventory.iter().take(36).map(stack).collect(),
+            armor: self.armor.each_ref().map(stack),
+            offhand: stack(&self.offhand),
+            selected_hotbar: self.selected as u8,
+        })
+    }
+
+    fn sdk_menu_slot_ids(&self) -> Option<Vec<usize>> {
+        (self.player.is_some() && matches!(self.screen, Screen::Inventory | Screen::Creative))
+            .then(|| self.slots())
+    }
+
+    fn sdk_menu_stack(&mut self, id: usize) -> Option<ItemStack> {
+        if self.creative_tab_open() && id >= Creative::DISPLAY {
+            let first = self.creative_screen.first_row(&self.pack.names);
+            return self
+                .creative_screen
+                .items(&self.pack.names)
+                .get(first * 9 + id - Creative::DISPLAY)
+                .filter(|stack| stack.count > 0)
+                .cloned();
+        }
+        self.slot_view(id)
+    }
+
+    fn sdk_menu_view(&mut self) -> Option<Menu> {
+        let ids = self.sdk_menu_slot_ids()?;
+        let slots = ids
+            .into_iter()
+            .take(1024)
+            .map(|id| {
+                let stack = self.sdk_menu_stack(id);
+                (id as u32, stack.as_ref().map(|stack| self.sdk_item(stack)))
+            })
+            .collect();
+        Some(Menu {
+            kind: self
+                .remote
+                .as_ref()
+                .and_then(|r| r.menu.as_ref())
+                .map(|(_, kind)| kind.clone()),
+            slots,
+            carried: self.carried.as_ref().map(|s| self.sdk_item(s)),
+        })
+    }
+
+    fn sdk_slot_tooltip(&mut self, slot: Slot) -> Vec<TooltipLine> {
+        if self.player.is_none() {
+            return Vec::new();
+        }
+        let stack = match slot {
+            Slot::Inventory(i) if i < 36 => self.inventory.get(i as usize).cloned().flatten(),
+            Slot::Armor(i) => self.armor.get(i as usize).cloned().flatten(),
+            Slot::Offhand => self.offhand.clone(),
+            Slot::Menu(id) => {
+                let id = id as usize;
+                self.sdk_menu_slot_ids()
+                    .filter(|ids| ids.contains(&id))
+                    .and_then(|_| self.sdk_menu_stack(id))
+            }
+            _ => None,
+        };
+        let Some(stack) = stack else {
+            return Vec::new();
+        };
+        let creative = matches!(slot, Slot::Menu(id) if id as usize >= Creative::DISPLAY && self.creative_tab_open());
+        self.stack_tooltip_lines(&stack, false, creative)
+            .into_iter()
+            .take(128)
+            .map(|(text, color)| {
+                let [r, g, b, a] = color.to_le_bytes();
+                TooltipLine {
+                    text: text.resolve_legacy().plain(),
+                    argb: u32::from_be_bytes([a, r, g, b]),
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn sdk_status_effects(&self) -> Vec<StatusEffect> {
+        if self.player.is_none() {
+            return Vec::new();
+        }
+        self.potions
+            .effects
+            .list
+            .iter()
+            .map(|effect| StatusEffect {
+                id: horizon_client::crafting::qualified(effect.id),
+                remaining_ticks: u32::try_from(effect.duration).ok(),
+                amplifier: effect.amplifier.max(0) as u32,
+                ambient: effect.ambient,
+                show_particles: effect.visible,
+                show_icon: effect.show_icon,
+            })
+            .collect()
+    }
+}

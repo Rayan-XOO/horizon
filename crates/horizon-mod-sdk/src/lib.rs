@@ -4,9 +4,11 @@
 //! snapshot the game gave before the call, or keeps state, or queues an `Output`. The game's glue drives it through
 //! `__host`. The WebAssembly sandbox's per-call caps are left out; value clamps stay.
 //!
-//! SDK 0.3 adds the network surfaces a HUD or a chat mod uses (ABI 4 and wire 1 stay: the
-//! `.hnmod` loads the same and `wire::VERSION` did not grow): `game::latency`, `chat::tell` and
-//! `chat::client`, the `net` payload packets (`net::send`, `net::send_raw`) and `clipboard`.
+//! SDK 0.3 adds the network surfaces a HUD or a chat mod uses (ABI 4 stays: the `.hnmod`
+//! loads the same): `game::latency`, `chat::tell` and `chat::client`, the `net` payload
+//! packets (`net::send`, `net::send_raw`) and `clipboard`.
+//! SDK 0.4 moves the player state and held input to wire v2; its host also loads wire v1 mods.
+//! See [`wire::VERSION`] for the transport version and [`game::player_state`] for the snapshot.
 //! New `Output` ends go after `Carry`, so the wire-1 variant numbers hold; raise
 //! [`wire::VERSION`] only when existing `Request` or `Reply` fields change.
 #![allow(dead_code, clippy::all)]
@@ -37,7 +39,62 @@ pub mod log {
     }
 }
 
+#[cfg(feature = "host")]
+mod legacy;
+
+/// Local view and camera controls (SDK 0.4).
+pub mod camera;
+/// Player inventory, equipment and open menus (SDK 0.4).
+pub mod inventory;
+
 pub mod game {
+    /// A status effect active on the local player.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+    pub struct StatusEffect {
+        pub id: String,
+        /// None for an infinite effect. Finite values are game ticks.
+        pub remaining_ticks: Option<u32>,
+        /// Zero-based effect level (0 is level I).
+        pub amplifier: u32,
+        pub ambient: bool,
+        pub show_particles: bool,
+        pub show_icon: bool,
+    }
+
+    /// Reads the local player's current effects during a mod callback.
+    pub fn status_effects() -> Vec<StatusEffect> {
+        super::wire::lookup(super::wire::EFFECTS_READ, &()).unwrap_or_default()
+    }
+
+    /// Tick snapshot of the local player's movement and pose (SDK 0.4).
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+    pub struct PlayerState {
+        pub swimming: bool,
+        pub sleeping: bool,
+        pub in_water: bool,
+        /// Airborne and descending, including a fall into water.
+        pub falling: bool,
+        /// Gliding using an elytra.
+        pub fall_flying: bool,
+        pub sneaking: bool,
+        pub sprinting: bool,
+        /// In the low swimming pose without actively swimming.
+        pub crawling: bool,
+        pub riding: bool,
+        /// Active boat paddles, left then right.
+        pub rowing: [bool; 2],
+        pub offhand: Option<super::input::HeldItem>,
+        /// Last known time since rest, in game ticks. None until available.
+        pub time_since_rest: Option<u32>,
+        /// Attack cooldown progress in 0..=1, where 1 is fully charged.
+        pub attack_strength: f32,
+    }
+
+    /// Latest tick snapshot, or None outside a world.
+    pub fn player_state() -> Option<PlayerState> {
+        super::__host::with(|s| s.player_state.clone())
+    }
+
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
     pub struct Player {
         pub x: f64,
@@ -137,7 +194,55 @@ pub mod chat {
 }
 
 pub mod hud {
-    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    /// The vanilla HUD layer after which an overlay is drawn.
+    #[derive(
+        serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+    )]
+    pub enum Layer {
+        Hotbar,
+        /// Player health, including the armor row.
+        PlayerHealth,
+        Effects,
+    }
+
+    /// Draws up to 512 primitives after the layer this frame. Coordinates
+    /// are GUI pixels relative to the screen center, as in [`super::ui::show`].
+    /// Call from `Mod::frame`. A later call replaces this mod's layer.
+    pub fn overlay(layer: Layer, draws: &[super::ui::Draw]) {
+        let draws = draws.iter().take(512).cloned().collect();
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::HudOverlay { layer, draws })
+        });
+    }
+
+    /// Appends up to 16 text lines when the game's item tooltip for `item_id`
+    /// is drawn this frame. Use from `Mod::frame` with a namespaced item ID.
+    pub fn append_tooltip(item_id: &str, lines: &[Line]) {
+        let lines = lines
+            .iter()
+            .take(super::__host::HUD_LINES)
+            .cloned()
+            .collect();
+        let item_id = item_id.to_owned();
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::Tooltip { item_id, lines })
+        });
+    }
+
+    #[derive(
+        serde::Serialize,
+        serde::Deserialize,
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+    )]
     pub enum Corner {
         TopLeft,
         TopRight,
@@ -215,6 +320,13 @@ pub mod storage {
 }
 
 pub mod input {
+    /// Whether a key or mouse button is held in the latest snapshot, including
+    /// touch controls that the game maps to keys, attack or use.
+    /// Uses vanilla input names, for example `key.keyboard.space` or `key.mouse.left`.
+    pub fn key_held(key: &str) -> bool {
+        super::__host::with(|s| s.held_keys.iter().any(|held| held == key))
+    }
+
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct HeldItem {
         pub id: String,
@@ -242,11 +354,24 @@ pub mod input {
         KeyUp(String),
         ScreenClick(Click),
         ScreenClosed,
+        /// Wheel movement after the game's sensitivity and discrete scrolling settings.
+        Scroll {
+            horizontal: f64,
+            vertical: f64,
+        },
     }
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub enum Typed {
         Text(String),
         Key(String),
+    }
+    /// Queues one attack click through the ordinary controls in play.
+    pub fn click_attack() {
+        super::__host::with(|s| s.out.push(super::__host::Output::Click { attack: true }));
+    }
+    /// Queues one use click through the ordinary controls in play.
+    pub fn click_use() {
+        super::__host::with(|s| s.out.push(super::__host::Output::Click { attack: false }));
     }
     pub fn claim_items(ids: &[String]) {
         let ids = ids.iter().take(64).cloned().collect();
@@ -521,6 +646,89 @@ pub mod render {
             s.out.push(super::__host::Output::EntityOutline { entity_id, color })
         });
     }
+
+    /// Draw a depth-tested outline around one block this frame, in its selection shape.
+    /// `width` is in pixels, kept between 0.5 and 4. Blocks far from the player are skipped.
+    pub fn block_highlight(pos: [i32; 3], argb: u32, width: f32) {
+        let width = if width.is_finite() { width.clamp(0.5, 4.0) } else { 1.0 };
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::BlockHighlight { pos, argb, width })
+        });
+    }
+
+    /// Draw a block light number, a sky light number, or both at one block this frame.
+    /// Values are clamped to 0..15; no marker is queued when neither is given.
+    pub fn light_marker(pos: [i32; 3], block: Option<u8>, sky: Option<u8>) {
+        let block = block.map(|v| v.min(15));
+        let sky = sky.map(|v| v.min(15));
+        if block.is_none() && sky.is_none() {
+            return;
+        }
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::LightMarker { pos, block, sky })
+        });
+    }
+
+    /// Override one entity's name tag this frame. `visible` shows or hides it,
+    /// `text` replaces its words. The mod's own text is cut to 256 characters.
+    /// A call with neither value does nothing.
+    pub fn name_tag(entity_id: u32, visible: Option<bool>, text: Option<String>) {
+        let text = text.map(|t| t.chars().take(super::__host::NAME_TAG_CHARS).collect::<String>());
+        if visible.is_none() && text.is_none() {
+            return;
+        }
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::NameTag { entity_id, visible, text })
+        });
+    }
+
+    /// Spawn one of the mod's own particles in the client's loaded world, like
+    /// `assets/<namespace>/particles/<path>.json` in its `.hnmod`. `name` is
+    /// `namespace:path`; `at` and `velocity` must be finite. False when the
+    /// name is malformed or too long, or a number is not finite.
+    pub fn particle(name: &str, at: [f64; 3], velocity: [f64; 3]) -> bool {
+        let mut parts = name.split(':');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(ns), Some(path), None) if !ns.is_empty() && !path.is_empty() => {}
+            _ => return false,
+        }
+        if name.len() > super::__host::PARTICLE_NAME_MAX
+            || !at.into_iter().chain(velocity).all(f64::is_finite)
+        {
+            return false;
+        }
+        let name = name.to_owned();
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::Particle { name, at, velocity })
+        });
+        true
+    }
+
+    /// Draw one entity's model bigger or smaller this frame, without changing
+    /// its size in the world. `scale` is a positive factor clamped to 0.01..100;
+    /// a non-finite number is ignored, `None` goes back to vanilla's scale.
+    pub fn entity_scale(entity_id: u32, scale: Option<f32>) {
+        let Some(scale) = scale else {
+            super::__host::with(|s| {
+                s.out.push(super::__host::Output::RenderScale { entity_id, scale: None })
+            });
+            return;
+        };
+        if !scale.is_finite() {
+            return;
+        }
+        let scale = scale.clamp(0.01, 100.0);
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::RenderScale { entity_id, scale: Some(scale) })
+        });
+    }
+
+    /// Replace one entity's model colour this frame without changing its size,
+    /// hitbox or state. `color` is `0xAARRGGBB`; the alpha is the model's alpha.
+    /// Call this every frame from `Mod::frame`; `None` restores vanilla colours.
+    pub fn entity_tint(entity_id: u32, color: Option<u32>) {
+        super::__host::with(|s| s.out.push(super::__host::Output::EntityTint { entity_id, color }));
+    }
 }
 
 pub mod world {
@@ -723,6 +931,29 @@ pub mod atlas {
     }
 }
 
+/// Read assets from the current resource-pack stack (SDK 0.4, wire v2).
+pub mod resources {
+    /// Reads `assets/<namespace>/<path>` under the winning pack, including
+    /// assets shipped by content mods. Call from a mod callback. Returns None
+    /// for an invalid or missing ID, a read error or a file larger than 16 MiB.
+    pub fn read(id: &str) -> Option<Vec<u8>> {
+        super::wire::lookup(super::wire::RESOURCE_READ, id).flatten()
+    }
+
+    /// Up to 4096 namespaced asset IDs in this directory, sorted and recursive.
+    /// Pass an empty directory to list the entire namespace, or e.g.
+    /// `"animations"` to list assets in that directory. Call from a mod callback.
+    pub fn list(namespace: &str, directory: &str) -> Vec<String> {
+        super::wire::lookup(super::wire::RESOURCE_LIST, &(namespace, directory)).unwrap_or_default()
+    }
+
+    /// Identifier for the current resource load. Cache bytes or decoded assets
+    /// until this changes.
+    pub fn version() -> u64 {
+        super::atlas::resources_version()
+    }
+}
+
 /// `events.registration`.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Registration {
@@ -803,7 +1034,12 @@ macro_rules! export_mod {
             },
             chat: |text| __mod_with(|m| $crate::Mod::chat(m, text)),
         };
-        /// Mod ABI 4: the game's one call into a prebuilt SDK mod.
+        /// The transport version requested by this prebuilt SDK mod.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wire_version() -> u32 {
+            $crate::wire::VERSION
+        }
+        /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_entry(call: &$crate::wire::SdkCall) {
             $crate::wire::serve(&__EXPORTS, call)
@@ -822,6 +1058,8 @@ pub mod __host {
     pub const POST_DATA_WORDS: usize = 1 << 18;
     pub const RAYCAST_MAX: f32 = 1024.0;
     pub const FLYING_SPEED_MAX: f32 = 50.0;
+    pub const NAME_TAG_CHARS: usize = 256;
+    pub const PARTICLE_NAME_MAX: usize = 128;
 
     /// The mod's calls.
     pub struct Exports {
@@ -889,15 +1127,6 @@ pub mod __host {
         Push { velocity: [f32; 3] },
         /// `world.carry-player`: the local player moved by `delta` this tick, their view turned by `turn` degrees.
         Carry { delta: [f32; 3], turn: f32 },
-        /// `chat.tell`: every player, or `target`'s only, send `text`: a
-        /// command when it starts with `/`.
-        Tell { target: Option<String>, text: String },
-        /// `net.send`: `data` on `channel` to the server's mod messages.
-        ModNet { channel: String, data: Vec<u8> },
-        /// `net.send_raw`: `data` on `channel` as a plain plugin channel message.
-        RawNet { channel: String, data: Vec<u8> },
-        /// `clipboard.set`: copy `text` to the system clipboard.
-        Clipboard { text: String },
         /// `render.hand_pose`: added first-person pose for one hand, its arm and held item.
         HandPose { hand: super::render::Hand, pose: [f32; 7] },
         /// `render.item_pose`: added pose for the item in one hand, on top of the hand's pose.
@@ -915,6 +1144,43 @@ pub mod __host {
         },
         /// `render.entity_outline`: glow override for one entity this frame, None to remove it.
         EntityOutline { entity_id: u32, color: Option<u32> },
+        /// `chat.tell`: every player, or `target`'s only, send `text`: a
+        /// command when it starts with `/`.
+        Tell { target: Option<String>, text: String },
+        /// `net.send`: `data` on `channel` to the server's mod messages.
+        ModNet { channel: String, data: Vec<u8> },
+        /// `net.send_raw`: `data` on `channel` as a plain plugin channel message.
+        RawNet { channel: String, data: Vec<u8> },
+        /// `clipboard.set`: copy `text` to the system clipboard.
+        Clipboard { text: String },
+        /// `render.block_highlight`: a depth-tested selection outline for one block this frame.
+        BlockHighlight { pos: [i32; 3], argb: u32, width: f32 },
+        /// `render.light_marker`: block and sky light numbers at one block this frame.
+        LightMarker { pos: [i32; 3], block: Option<u8>, sky: Option<u8> },
+        /// `render.name_tag`: one entity's name tag visibility or words this frame.
+        NameTag { entity_id: u32, visible: Option<bool>, text: Option<String> },
+        /// `render.particle`: one of the mod's particles in the client's loaded world.
+        Particle { name: String, at: [f64; 3], velocity: [f64; 3] },
+        /// `render.entity_scale`: one entity's render-only model scale this frame.
+        RenderScale { entity_id: u32, scale: Option<f32> },
+        /// A local camera adjustment.
+        Camera(super::camera::Change),
+        /// A click of the normal attack or use mapping.
+        Click {
+            attack: bool,
+        },
+        /// Non-interactive primitives for a vanilla HUD layer.
+        HudOverlay {
+            layer: hud::Layer,
+            draws: Vec<ui::Draw>,
+        },
+        /// Text to append to the tooltip for this item.
+        Tooltip {
+            item_id: String,
+            lines: Vec<hud::Line>,
+        },
+        /// `render.entity_tint`: one entity's render-only model colour this frame.
+        EntityTint { entity_id: u32, color: Option<u32> },
     }
 
     #[derive(Default)]
@@ -922,6 +1188,8 @@ pub mod __host {
         pub name: String,
         pub id: String,
         pub snapshot: Snapshot,
+        pub player_state: Option<game::PlayerState>,
+        pub held_keys: Vec<String>,
         pub out: Vec<Output>,
         pub panel: Option<(hud::Corner, Vec<hud::Line>)>,
         pub data_dir: PathBuf,
@@ -956,25 +1224,38 @@ pub mod __host {
     }
 }
 
-/// Prebuilt SDK mods (mod ABI 4, docs/android-mods.md): a mod written against this SDK, built as a library for the
+/// Prebuilt SDK mods (docs/android-mods.md): a mod written against this SDK, built as a library for the
 /// game's target, is driven by the game through one C call, `horizon_sdk_entry`, which carries a [`wire::Request`]
 /// and answers a [`wire::Reply`], both postcard-encoded. Everything a mod draws, plays or changes (its post pass and
 /// its data, its sounds, its screen, its HUD, its camera shake, its block edits) crosses as data, so a new mod needs
 /// no change to the game.
 pub mod wire {
-    use super::{__host, hud, input, ui, world, Registration};
+    use super::{__host, Registration, game, hud, input, ui, world};
     use serde::{Deserialize, Serialize};
     use std::ffi::c_void;
 
-    /// The SDK's wire version: raised when [`Request`] or [`Reply`] change.
-    /// New abilities are appended as [`__host::Output`] variants, so a v1 mod keeps
-    /// its variant numbers and works with a newer game without a new wire version.
-    pub const VERSION: u32 = 1;
+    /// The SDK's current wire version. Version 2 adds [`Input::player_state`]
+    /// and [`Input::held_keys`]. The host also drives prebuilt wire v1 mods.
+    pub const VERSION: u32 = 2;
+    /// Optional export: `extern "C" fn() -> u32`. Absent on wire v1 mods.
+    pub const VERSION_ENTRY: &str = "horizon_sdk_wire_version";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
+    #[doc(hidden)]
+    pub const RESOURCE_READ: u32 = 2;
+    #[doc(hidden)]
+    pub const RESOURCE_LIST: u32 = 3;
+    #[doc(hidden)]
+    pub const CAMERA_READ: u32 = 4;
+    #[doc(hidden)]
+    pub const INVENTORY_READ: u32 = 5;
+    #[doc(hidden)]
+    pub const EFFECTS_READ: u32 = 6;
+
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
-    /// The game's block texture lookups (`atlas`): kind 0 blocks, 1 textures; names in, answers out, postcard.
+    /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
+    /// read and list resources. Kinds 4, 5 and 6 read camera, inventory and effects.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
@@ -1017,6 +1298,10 @@ pub mod wire {
         pub post_have: (u64, u64),
         /// The pass after the hand the game holds: source hash and data version.
         pub hand_post_have: (u64, u64),
+        /// Wire v2: state for the same tick as `snapshot`.
+        pub player_state: Option<game::PlayerState>,
+        /// Wire v2: vanilla names of held inputs, supplied with `snapshot`.
+        pub held_keys: Vec<String>,
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -1064,20 +1349,25 @@ pub mod wire {
         unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
     }
 
-    fn lookup<T: for<'a> Deserialize<'a>>(kind: u32, names: &[String]) -> Vec<Option<T>> {
-        let Some((f, ctx)) = ATLAS.with(std::cell::Cell::get) else { return Vec::new() };
-        let Ok(req) = postcard::to_allocvec(names) else { return Vec::new() };
+    pub(super) fn lookup<T: for<'a> Deserialize<'a>>(
+        kind: u32,
+        query: &(impl Serialize + ?Sized),
+    ) -> Option<T> {
+        let (f, ctx) = ATLAS.with(std::cell::Cell::get)?;
+        let req = postcard::to_allocvec(query).ok()?;
         let mut out: Vec<u8> = Vec::new();
         f(ctx as *mut c_void, kind, req.as_ptr(), req.len(), take, (&raw mut out).cast());
-        postcard::from_bytes(&out).unwrap_or_default()
+        postcard::from_bytes(&out).ok()
     }
 
     /// The mod's side of `horizon_sdk_entry` (made by `export_mod!`).
     pub fn serve(exports: &__host::Exports, call: &SdkCall) {
+        let previous = ATLAS.with(|a| a.replace(Some((call.atlas, call.atlas_ctx as usize))));
         let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(exports, call))).unwrap_or_else(|_| {
             __host::with(|s| s.out.clear());
             Reply { panicked: true, ..Reply::default() }
         });
+        ATLAS.with(|a| a.set(previous));
         if let Ok(bytes) = postcard::to_allocvec(&reply) {
             (call.reply)(call.reply_ctx, bytes.as_ptr(), bytes.len());
         }
@@ -1092,21 +1382,26 @@ pub mod wire {
         let Ok(req) = postcard::from_bytes::<Request>(bytes) else {
             return Reply { panicked: true, ..Reply::default() };
         };
-        ATLAS.with(|a| a.set(Some((call.atlas, call.atlas_ctx as usize))));
         let version = call.atlas_version;
         let have = req.input.post_have;
         let have_hand = req.input.hand_post_have;
         __host::with(|s| {
             if s.atlas.as_ref().is_none_or(|a| a.version != version) {
                 s.atlas = Some(__host::Atlas {
-                    blocks: std::sync::Arc::new(|names: &[String]| lookup(0, names)),
-                    textures: std::sync::Arc::new(|names: &[String]| lookup(1, names)),
+                    blocks: std::sync::Arc::new(|names: &[String]| {
+                        lookup(0, names).unwrap_or_default()
+                    }),
+                    textures: std::sync::Arc::new(|names: &[String]| {
+                        lookup(1, names).unwrap_or_default()
+                    }),
                     version,
                 });
             }
             let i = req.input;
             if let Some(snapshot) = i.snapshot {
                 s.snapshot = snapshot;
+                s.player_state = i.player_state;
+                s.held_keys = i.held_keys;
             }
             if i.screen_closed {
                 s.screen = None;
@@ -1190,9 +1485,11 @@ pub mod host {
     pub struct SdkLib {
         _lib: libloading::Library,
         entry: extern "C" fn(&SdkCall),
+        version: u32,
+        legacy: Option<super::legacy::Layout>,
     }
 
-    /// The game's atlas lookups for one call: kind (0 blocks, 1 textures), names' bytes in, answer's bytes out.
+    /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
     pub type Lookup<'a> = &'a dyn Fn(u32, &[u8]) -> Vec<u8>;
 
     extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
@@ -1225,16 +1522,59 @@ pub mod host {
                 Ok(f) => *f,
                 Err(_) => return Ok(None),
             };
-            Ok(Some(Self { _lib: lib, entry }))
+            // SAFETY: SDK mods exporting this symbol implement the wire version function.
+            let version =
+                unsafe { lib.get::<extern "C" fn() -> u32>(wire::VERSION_ENTRY.as_bytes()) }
+                    .map(|f| f())
+                    .unwrap_or(1);
+            if !matches!(version, 1 | wire::VERSION) {
+                return Err(format!("unsupported SDK wire version {version}"));
+            }
+            let mut sdk = Self {
+                _lib: lib,
+                entry,
+                version,
+                legacy: None,
+            };
+            if version == 1 {
+                sdk.legacy = super::legacy::detect(|bytes| {
+                    sdk.call_bytes(bytes, 0, &|_, _| Vec::new())
+                });
+                if sdk.legacy.is_none() {
+                    return Err("unsupported wire v1 SDK layout".into());
+                }
+            } else {
+                sdk.legacy = super::legacy::detect_v2(|bytes| {
+                    sdk.call_bytes(bytes, 0, &|_, _| Vec::new())
+                });
+            }
+            Ok(Some(sdk))
+        }
+
+        /// The wire version this library uses.
+        pub fn version(&self) -> u32 {
+            self.version
         }
 
         /// One call; none when the mod's answer can't be read.
         pub fn call(&self, req: &Request, atlas_version: u64, lookup: Lookup<'_>) -> Option<Reply> {
-            let bytes = postcard::to_allocvec(req).ok()?;
+            let bytes = match self.legacy {
+                Some(layout) => layout.encode(req),
+                None => postcard::to_allocvec(req),
+            }
+            .ok()?;
+            let mut out = self.call_bytes(&bytes, atlas_version, lookup);
+            match self.legacy {
+                Some(layout) => layout.decode(&mut out).ok(),
+                None => postcard::from_bytes(&out).ok(),
+            }
+        }
+
+        fn call_bytes(&self, bytes: &[u8], atlas_version: u64, lookup: Lookup<'_>) -> Vec<u8> {
             let mut out: Vec<u8> = Vec::new();
             let mut l: Lookup<'_> = lookup;
             let call = SdkCall {
-                version: wire::VERSION,
+                version: self.version,
                 req: bytes.as_ptr(),
                 len: bytes.len(),
                 reply: take,
@@ -1244,7 +1584,7 @@ pub mod host {
                 atlas_version,
             };
             (self.entry)(&call);
-            postcard::from_bytes(&out).ok()
+            out
         }
     }
 }
@@ -1306,6 +1646,67 @@ mod tests {
                 __host::Output::EntityOutline { entity_id: 43, color: None },
             ]
         );
+    }
+
+    #[test]
+    fn world_overlay_requests_are_bounded_and_appended() {
+        __host::with(|s| s.out.clear());
+        render::block_highlight([1, 2, 3], 0xffff_0000, 99.0);
+        render::block_highlight([4, 5, 6], 0xff00_ff00, f32::NAN);
+        render::light_marker([7, 8, 9], Some(200), Some(3));
+        render::light_marker([10, 11, 12], None, None);
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::BlockHighlight { pos: [1, 2, 3], argb: 0xffff_0000, width: 4.0 },
+                __host::Output::BlockHighlight { pos: [4, 5, 6], argb: 0xff00_ff00, width: 1.0 },
+                __host::Output::LightMarker { pos: [7, 8, 9], block: Some(15), sky: Some(3) },
+            ]
+        );
+        let bytes = postcard::to_allocvec(&out[0]).unwrap();
+        assert_eq!(postcard::from_bytes::<__host::Output>(&bytes).unwrap(), out[0]);
+    }
+
+    #[test]
+    fn entity_visuals_are_bounded_and_appended() {
+        __host::with(|s| s.out.clear());
+        render::name_tag(7, Some(false), Some("x".repeat(300)));
+        render::name_tag(8, None, None);
+        assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
+        assert!(!render::particle("mymod:spark", [f64::NAN, 0.0, 0.0], [0.0; 3]));
+        assert!(render::particle("mymod:spark", [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]));
+        render::entity_scale(7, None);
+        render::entity_scale(9, Some(200.0));
+        render::entity_scale(10, Some(f32::NAN));
+        render::entity_scale(11, Some(1.5));
+        render::entity_tint(7, None);
+        render::entity_tint(12, Some(0x80FF_8040));
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::NameTag {
+                    entity_id: 7,
+                    visible: Some(false),
+                    text: Some("x".repeat(__host::NAME_TAG_CHARS)),
+                },
+                __host::Output::Particle {
+                    name: "mymod:spark".to_owned(),
+                    at: [1.0, 2.0, 3.0],
+                    velocity: [4.0, 5.0, 6.0],
+                },
+                __host::Output::RenderScale { entity_id: 7, scale: None },
+                __host::Output::RenderScale { entity_id: 9, scale: Some(100.0) },
+                __host::Output::RenderScale { entity_id: 11, scale: Some(1.5) },
+                __host::Output::EntityTint { entity_id: 7, color: None },
+                __host::Output::EntityTint { entity_id: 12, color: Some(0x80FF_8040) },
+            ]
+        );
+        for want in &out {
+            let bytes = postcard::to_allocvec(want).unwrap();
+            assert_eq!(postcard::from_bytes::<__host::Output>(&bytes).unwrap(), *want);
+        }
     }
 
     #[test]

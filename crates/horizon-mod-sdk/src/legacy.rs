@@ -1,0 +1,212 @@
+//! Wire v1 shipped a positional snapshot. SDK 0.3 added fields inside it,
+//! so sending that snapshot to an older mod can misalign the rest of Input.
+use crate::{__host, game, input, ui, wire, world};
+use serde::Serialize;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Layout {
+    Original,
+    AfterHand,
+    Network,
+    NetworkClipboard,
+    Combined,
+    NetworkBeforeHand,
+    V2NetworkBeforeHand,
+}
+
+#[derive(Serialize)]
+struct Snapshot<'a> {
+    player: &'a Option<game::Player>,
+    clock: Option<game::Clock>,
+    held: &'a Option<input::HeldItem>,
+    view_hit: &'a Option<(f32, world::Hit)>,
+    carried: bool,
+    flying: bool,
+}
+
+impl<'a> From<&'a __host::Snapshot> for Snapshot<'a> {
+    fn from(s: &'a __host::Snapshot) -> Self {
+        Self {
+            player: &s.player,
+            clock: s.clock,
+            held: &s.held,
+            view_hit: &s.view_hit,
+            carried: s.carried,
+            flying: s.flying,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Input<'a, S> {
+    snapshot: Option<S>,
+    events: &'a [input::Event],
+    typed: &'a [input::Typed],
+    cursor: Option<Option<ui::Point>>,
+    surface: &'a [world::SurfaceHeights],
+    columns: &'a [world::ColumnBlocks],
+    screen_closed: bool,
+    post_have: (u64, u64),
+}
+
+impl<'a> wire::Input {
+    fn legacy_input<S>(&'a self, snapshot: Option<S>) -> Input<'a, S> {
+        Input {
+            snapshot,
+            events: &self.events,
+            typed: &self.typed,
+            cursor: self.cursor,
+            surface: &self.surface,
+            columns: &self.columns,
+            screen_closed: self.screen_closed,
+            post_have: self.post_have,
+        }
+    }
+}
+
+impl Layout {
+    pub(crate) fn encode(self, req: &wire::Request) -> postcard::Result<Vec<u8>> {
+        let input = &req.input;
+        let short = || input.legacy_input(input.snapshot.as_ref().map(Snapshot::from));
+        match self {
+            Self::Original => postcard::to_allocvec(&(&req.call, short())),
+            Self::AfterHand => postcard::to_allocvec(&(&req.call, short(), input.hand_post_have)),
+            Self::Network => {
+                let snapshot = input
+                    .snapshot
+                    .as_ref()
+                    .map(|s| (Snapshot::from(s), s.server, s.latency, s.mod_net));
+                postcard::to_allocvec(&(&req.call, input.legacy_input(snapshot)))
+            }
+            Self::NetworkClipboard => {
+                postcard::to_allocvec(&(&req.call, input.legacy_input(input.snapshot.as_ref())))
+            }
+            Self::Combined | Self::NetworkBeforeHand => postcard::to_allocvec(&(
+                &req.call,
+                input.legacy_input(input.snapshot.as_ref()),
+                input.hand_post_have,
+            )),
+            Self::V2NetworkBeforeHand => postcard::to_allocvec(req),
+        }
+    }
+
+    pub(crate) fn decode(self, bytes: &mut [u8]) -> postcard::Result<wire::Reply> {
+        if matches!(self, Self::Original | Self::AfterHand | Self::Combined) {
+            return postcard::from_bytes(bytes);
+        }
+        // Translate one-byte output tags in builds that ordered the network outputs differently.
+        let (count, rest) = reply_outputs(bytes)?;
+        let mut offset = bytes.len() - rest.len();
+        for _ in 0..count {
+            let tag = bytes
+                .get_mut(offset)
+                .ok_or(postcard::Error::DeserializeUnexpectedEnd)?;
+            *tag = match self {
+                Self::NetworkBeforeHand | Self::V2NetworkBeforeHand => match *tag {
+                    11..=14 => *tag + 4,
+                    15..=18 => *tag - 4,
+                    i => i,
+                },
+                _ => {
+                    let inserted = if matches!(self, Self::NetworkClipboard) {
+                        4
+                    } else {
+                        3
+                    };
+                    match *tag {
+                        0 => 0,
+                        i if (1..=inserted).contains(&i) => i + 14,
+                        i if i <= 10 + inserted => i - inserted,
+                        _ => return Err(postcard::Error::DeserializeBadEnum),
+                    }
+                }
+            };
+            let (_, remaining) = postcard::take_from_bytes::<__host::Output>(&bytes[offset..])?;
+            offset = bytes.len() - remaining.len();
+        }
+        postcard::from_bytes(bytes)
+    }
+}
+
+fn reply_outputs(bytes: &[u8]) -> postcard::Result<(usize, &[u8])> {
+    type ReplyPrefix = (
+        Option<Result<crate::Registration, String>>,
+        Option<Result<Option<String>, String>>,
+    );
+    let (_, rest) = postcard::take_from_bytes::<ReplyPrefix>(bytes)?;
+    postcard::take_from_bytes(rest)
+}
+
+/// Shortest valid Sync wins. The snapshot is present so a decoder must
+/// consume its fields. Sync invokes no mod callback and runs before Init.
+pub(crate) fn detect(mut reply: impl FnMut(&[u8]) -> Vec<u8>) -> Option<Layout> {
+    let mut probe = wire::Request {
+        call: wire::Call::Sync,
+        input: wire::Input {
+            snapshot: Some(__host::Snapshot::default()),
+            ..wire::Input::default()
+        },
+    };
+    let layout = [
+        Layout::Original,
+        Layout::AfterHand,
+        Layout::Network,
+        Layout::NetworkClipboard,
+        Layout::Combined,
+    ]
+    .into_iter()
+    .find(|layout| {
+        layout.encode(&probe).is_ok_and(|bytes| {
+            postcard::from_bytes::<wire::Reply>(&reply(&bytes)).is_ok_and(|r| !r.panicked)
+        })
+    })?;
+    if matches!(layout, Layout::Combined) {
+        // A nonzero pass hash makes Sync clear the pass. Its tag identifies
+        // builds with the same request fields that put the network replies first.
+        probe.input.hand_post_have.0 = 1;
+        let bytes = reply(&layout.encode(&probe).ok()?);
+        if network_before_hand(&bytes) {
+            return Some(Layout::NetworkBeforeHand);
+        }
+    }
+    Some(layout)
+}
+
+fn network_before_hand(reply: &[u8]) -> bool {
+    matches!(reply_outputs(reply), Ok((1, [17, ..])))
+}
+
+pub(crate) fn detect_v2(reply: impl FnOnce(&[u8]) -> Vec<u8>) -> Option<Layout> {
+    let probe = wire::Request {
+        call: wire::Call::Sync,
+        input: wire::Input {
+            hand_post_have: (1, 0),
+            ..wire::Input::default()
+        },
+    };
+    let bytes = postcard::to_allocvec(&probe).ok()?;
+    network_before_hand(&reply(&bytes)).then_some(Layout::V2NetworkBeforeHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_and_screen_replies_from_early_network_mods_keep_their_meaning() {
+        let mut wire_v1 = [
+            0, 0, 2, // no init or command, two outputs
+            4, 1, b'x', // clipboard with "x"
+            5, 1, // open screen
+            0, 0, 0, 0, 0, 0, 0, 0, // empty remaining reply fields
+        ];
+        let reply = Layout::NetworkClipboard.decode(&mut wire_v1).unwrap();
+        assert_eq!(
+            reply.out,
+            [
+                __host::Output::Clipboard { text: "x".into() },
+                __host::Output::Screen { open: true },
+            ]
+        );
+    }
+}

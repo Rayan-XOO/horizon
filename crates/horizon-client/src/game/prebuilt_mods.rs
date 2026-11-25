@@ -34,7 +34,7 @@ pub(super) struct Prebuilt {
     /// Its name (its content's `horizon-mod.toml`, else its id) and its row's title.
     name: String,
     title: String,
-    /// An SDK mod (mod ABI 4, `sdk_mods.rs`), driven there.
+    /// An SDK mod (`sdk_mods.rs`), driven there.
     sdk: bool,
     /// The library in the app's own storage, opened when the mod is first on.
     lib: PathBuf,
@@ -243,7 +243,7 @@ impl Game<'_> {
             if m.loaded.is_some() || m.failed || m.sdk || !self.native_on(&m.id) {
                 continue;
             }
-            // A prebuilt SDK mod (mod ABI 4): driven by `sdk_mods.rs`.
+            // A prebuilt SDK mod: driven by `sdk_mods.rs`.
             match super::sdk_mods::open(&m.id, &m.name, &m.title, &m.lib) {
                 Ok(true) => {
                     log::info!("Horizon: SDK mod {} opened ({})", m.id, m.lib.display());
@@ -321,6 +321,12 @@ impl Game<'_> {
             aim_block: aim.map_or([0; 3], |a| a.0),
             aim_point: aim.map_or([0.0; 3], |a| a.1),
             min_y: self.world.shape.min_y,
+            player_flags: self.mod_player_flags().unwrap_or_default(),
+            time_since_rest: self.mod_time_since_rest().unwrap_or(u32::MAX),
+            attack_strength: self
+                .player
+                .as_ref()
+                .map_or(0.0, |_| self.attack_strength_scale()),
             dimension: match &*self.dim.id().to_string() {
                 "minecraft:overworld" => 0,
                 "minecraft:the_nether" => 1,
@@ -375,6 +381,12 @@ impl Game<'_> {
             .iter()
             .filter(|(id, _)| !disabled.contains(*id) && mods.iter().any(|m| &m.id == *id && m.loaded.is_some()))
             .fold(ModOptions::default(), |a, (_, o)| a.join(*o));
+    }
+    pub(super) fn prebuilt_wants_stats(&self) -> bool {
+        self.prebuilt.mods.iter().any(|m| {
+            !self.settings.mods.disabled.contains(&m.id)
+                && m.loaded.as_ref().is_some_and(|lib| lib.abi() >= 5)
+        })
     }
     pub(super) fn prebuilt_tick(&mut self) {
         let state = self.prebuilt_state();

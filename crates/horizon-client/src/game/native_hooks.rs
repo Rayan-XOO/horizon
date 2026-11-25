@@ -2746,6 +2746,7 @@ impl Game<'_> {
             visible,
             text,
         );
+        self.sdk_render_name_tag(entity_id, visible, text);
     }
     /// Whether an entity the client draws has the glowing outline, and in which
     /// colour (`Entity.isCurrentlyGlowing` and `getTeamColor`, what Fabric's and
@@ -10835,7 +10836,7 @@ impl Game<'_> {
         self.native_gui_layer_pre(layer, batch, &mut canceled);
         let drawn = (!canceled).then(|| draw(self, batch));
         self.native_gui_layer_post(layer, batch);
-        drawn
+        drawn.inspect(|_| self.sdk_draw_hud_layer(layer, batch))
     }
     /// Whether a box in `corner` shows: F3's debug screen takes both top
     /// corners (its left and right columns), and a bottom corner while one
@@ -12420,7 +12421,7 @@ impl Game<'_> {
     ) -> (glam::DVec3, f32, f32) {
         let (mut position, mut yaw, mut pitch) = (view.0.to_array(), view.1, view.2);
         self.native_camera_pose(partial, &mut position, &mut yaw, &mut pitch);
-        posed_camera(view, position, yaw, pitch)
+        self.sdk_camera_view(posed_camera(view, position, yaw, pitch))
     }
 
     /// What native mods hand shader packs in this frame (`native_shader_params`),

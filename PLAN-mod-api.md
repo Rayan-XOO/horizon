@@ -15,7 +15,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - ABI 4 / wire v1 обязаны грузиться на новой игре.
 - Новые поля только в конец `#[repr(C)]` структур, сигнатуры не меняются.
-- Новые возможности SDK идут через добавление вариантов в конец `Output`, полей в конец структур и функций в `render`. wire 1 не меняется, старые сообщения декодируются как раньше.
+- SDK 0.4 выбирает wire v2 через `horizon_sdk_wire_version`. Для готовых библиотек wire v1 хост сохраняет исходную схему запроса и номера вариантов ответа. Новые варианты добавляются в конец `Output`.
 - Публичные документы и коммиты без длинного тире.
 
 ## Прогресс master (main)
@@ -27,10 +27,51 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: добавлен второй проход SDK `render::set_hand_post` (с параметрами, данными и очисткой). Он рисуется после руки в `native_hand_drawn`, до контуров и пост-эффектов; первый проход остался после мира. В `Input` добавлено поле в конец, старые моды v1 декодируют запрос без ошибок (проверено тестом). Тесты SDK и `cargo check -p horizon-client --lib` зелёные.
 - 25.11.2026: слияние lane-net: сохранены обе части плана, оба набора тестов SDK в одном модуле и оба описания API в документации. Новые `Output` сетевых хуков перенесены в конец перечисления, старые номера вариантов снова проходят тест совместимости. Проверено: 11 тестов SDK и `cargo check -p horizon-client --lib`.
 - 25.11.2026: после слияний lane-qa и lane-codex тест старых байт запроса заменён на проверку нужного направления: мод wire 1 читает `Input` с добавленным полем. Прогнаны тесты SDK (11 + 3 + ABI 4), `tools/mod_api_smoke.py` грузит оба мода.
+- 25.11.2026: SDK 0.3 получил `render::block_highlight` и `render::light_marker`: контур блока идёт через тот же путь, что и `NativeBlockRim`, числа света через тексты F3. Запросы сбрасываются каждый кадр, на мод 64 контура и 64 числа, ширина и значения света ограничены. Варианты добавлены в конец `Output`, wire v1 не тронут. Тест SDK на границы значений, `cargo check -p horizon-client --lib` зелёные. Документация обновлена.
+- 25.11.2026: SDK 0.3 получил `render::name_tag` и `render::particle`: имя сущности проходит через `native_render_name_tag`, частицы через `native_add_particle` с обычными клиентскими ограничениями. Текст до 256 символов, имя частицы `namespace:path` до 128 байт, до 32 частиц на мод за кадр. Варианты добавлены в конец `Output`, wire v1 не тронут. Тест SDK на границы и roundtrip, `cargo check -p horizon-client --lib` зелёный. Документация обновлена.
+- 25.11.2026: добавлен `render::entity_scale`: размер модели сущности меняется только в `base_transform_at` через `sdk_visuals`, без правки размеров и серверного состояния. Множитель 0.01..100, `None` возвращает ванильный размер, нечисловые значения игнорируются. Вариант добавлен в конец `Output`, wire v1 не тронут. Тест на transform в `horizon-client-lib` и тест SDK зелёные. Документация обновлена.
+- 25.11.2026: слиты новые коммиты lane-codex и lane-qa, конфликт в `Output` решён сохранением всех добавленных вариантов в конце перечисления. Тесты SDK (14 + 14) и smoke зелёные.
+- 25.11.2026: добавлен `render::entity_tint`: цвет тела и слоёв модели одной сущности задаётся через `sdk_visuals` как `0xAARRGGBB`, `None` возвращает ванильные цвета. Вариант добавлен в конец `Output`, wire v1 и v2 совместимы. Тесты SDK, wire v1 и transform/color в `horizon-client-lib` зелёные. Документация обновлена.
 
 ## Прогресс lane-codex (codex)
 
-- Пока без записей.
+- 25.11.2026: ABI 5 и SDK 0.4 (wire v2) публикуют снимок движений, поз, второй руки, силы атаки и удерживаемого ввода. Время после отдыха берётся из статистики сервера.
+  Загрузчик подбирает формат для готовых модов wire v1. Поля ABI 4 сохранили смещения.
+  Проверено: cargo check --workspace, тесты SDK/ABI и загрузка готовых библиотек ABI 4 / wire v1 на Linux. Версии и семантика описаны в RU/EN и rustdocs.
+
+- 25.11.2026: SDK читает и перечисляет ресурсы по `namespace:path` из активного оверлея паков, включая `assets/` модов.
+  `resources::version()` меняется при загрузке ресурсов. Хостовый тест читает файл анимации через wire v2.
+  Шаги обновления снимка SDK ниже применяются после слияния этого набора в master и проверок там.
+
+- 25.11.2026: SDK получил чтение камеры и команды для абсолютных yaw/pitch, FOV, перспективы F5, дистанции от третьего лица и масштаба hurt tilt.
+  Однокадровые параметры сбрасываются перед следующим `Mod::frame`, дистанция проходит проверку препятствий.
+  Вызовы и диапазоны описаны в RU/EN и rustdocs.
+
+- 25.11.2026: добавлены события колеса и одиночные клики атаки/использования через штатную очередь.
+  Wheel-события получает wire v2, исходная обработка колеса сохраняется. Проверены SDK и сборка клиента.
+  Поведение описано в RU/EN и rustdocs.
+
+- 25.11.2026: добавлено чтение инвентаря, хотбара, брони, второй руки и открытого контейнера, включая creative и предмет на курсоре.
+  Читаются прочность, чары, текстовые подсказки, активные эффекты и их таймеры. Запросы выполняются из колбэка SDK.
+  ABI 5 / wire v2 сохраняют формат; API и единицы измерения описаны в RU/EN и rustdocs.
+
+- 25.11.2026: `hud::overlay` рисует примитивы после слоёв хотбара, здоровья с бронёй и эффектов. `hud::append_tooltip` добавляет строки к подсказке предмета.
+  Оба вызова действуют в пределах кадра. Обновлены RU/EN и rustdocs.
+  Снимок SDK для портов следует обновить после слияния и проверки master.
+
+- 25.11.2026: хост проверяет схемы запроса wire v1 до `Init`, включая ранние схемы с сетевыми полями и буфером обмена.
+  Для сетевых и совмещённых сборок с другим порядком вариантов преобразуются ответы. Проверено на готовых Linux-библиотеках из прежних исходников.
+  Хостовый smoke собирает текущие ABI и SDK и упаковывает демо в .hnmod.
+
+- 25.11.2026: проверена загрузка двух сборок SDK 0.4 с разным порядком прежних вариантов ответа.
+  Схема определяется без запуска пользовательских колбэков. После слияния сохранены тесты чтения слотов и HUD.
+  Флаг сна также берётся из позиции кровати, которую клиент получает от сервера.
+
+
+- 25.11.2026: `cargo check --workspace` и локальная проверка target Android arm64 (API 26) зелёные.
+  Smoke на Linux собрал и проверил .hnmod; тест камеры читает FOV, дистанцию и время анимации урона.
+  Для обновления SDK в портах нужен merge итоговых коммитов в master.
+
 
 ## Прогресс lane-qa (qa)
 
@@ -43,8 +84,23 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: слияние master/lane-net/lane-codex: конфликт в `wire_v1.rs` решён сохранением обоих наборов тестов. Тест точных байт `Sync` заменён проверкой неизменного префикса: в `Input` добавлены новые поля, старый формат теперь проверяет структуру `V1Input`. Тесты SDK (11 + 6), ABI 4 и `cargo check -p horizon-client --lib` зелёные.
 - 25.11.2026: хостовые тесты wire v1 на проход после руки, контур сущности и сетевые хуки: запрос публикует исходник, параметры и данные, повтор не шлёт неизмененное, очистка шлёт `clear`, старый мод видит новые `Output`. 9 тестов `wire_v1` и smoke ABI 4/wire v1 зелёные.
 - 25.11.2026: демо получило `horizon-native.json`; smoke теперь упаковывает его хостовую библиотеку в `.hnmod` и проверяет бандл через `cargo horizon-mod check`. Это только проверка формата на хосте, не сборка под телефон. 4 теста демо зелёные.
+- 25.11.2026: слияние lane-net: сохранены Network/Clipboard Input и Output в первом порядке, хостовые тесты обеих веток собраны в одном модуле, дубли вариантов Output убраны. 12 тестов SDK зелёные.
+- 25.11.2026: слияние lane-codex: восстановлены варианты Output для `chat.tell`, `net.send`, `net.send_raw` и `clipboard.set`, потерянные при автослиянии; хостовые тесты codex и net остались вместе. 12 тестов SDK зелёные.
+- 25.11.2026: в `wire_v1.rs` проверен проход `block_highlight` и `light_marker` через вызов wire v1: мод публикует оба оверлея, игра получает их как Output. 10 тестов wire v1 зелёные.
+- 25.11.2026: слиты новые хуки master (name tag, частицы) и codex (состояние игрока, клавиши, resource pack); конфликт в `wire_v1.rs` решён сохранением тестов оверлеев и состояния с ресурсами. 13 тестов wire v1 и 12 тестов SDK зелёные.
+- 25.11.2026: хостовой тест wire v1 на `name_tag` и `particle`: табличка и частица доходят как Output, частица без пространства имён отклоняется. Старые ABI 4 / wire v1 моды по-прежнему грузятся и отвечают (smoke). 13 тестов wire v1 зелёные.
+- 25.11.2026: слиты `render::entity_scale` и камера/FOV/колесо от codex; конфликт в `Output` решён добавлением обоих новых вариантов, 14 тестов wire v1 и 14 тестов SDK зелёные.
+- 25.11.2026: wire v1 проверяет масштаб модели сущности и команды камеры: FOV и перспектива доходят как Output, неверный FOV не публикуется. 15 тестов wire v1 зелёные.
+- 25.11.2026: слиты инвентарь/тултипы/эффекты от codex; конфликт в `wire_v1.rs` решён сохранением тестов камеры и инвентаря. 16 тестов wire v1 зелёные.
+- 25.11.2026: тест wire v1 на чтение инвентаря и открытого контейнера: hotbar, прочность, чары и слоты меню приходят через `inventory::get`/`menu`. 17 тестов wire v1 зелёные.
+- 25.11.2026: слияние master вернуло `hud::overlay`, `hud::append_tooltip` и их варианты Output, потерянные автослиянием, плюс тест main. 18 тестов wire v1, ABI 4/wire v1 smoke зелёные.
+- 25.11.2026: слиты дополнительные legacy-форматы wire и совместимость ответов SDK 0.4; автослияние продублировало тест HUD, дубль убран. 18 тестов wire v1 зелёные.
+- 25.11.2026: слит `render::entity_tint` из master, конфликт в `Output` решён сохранением HUD-вариантов и tint. Хостовой тест wire v1 проверяет цвет и возврат к ванильному. 19 тестов SDK, smoke ABI 4 и .hnmod зелёные, `cargo check -p horizon-client --lib` проходит.
+- 25.11.2026: загруженная хостом библиотека демо проверяет весь цикл анимации: событие `fp_action` переключает swing и inspect, каждый кадр заново публикует позы руки и предмета, после окончания анимации демо возвращается в idle. Два теста одной библиотеки защищены общим локом. Smoke ABI 4 и упаковка .hnmod зелёные.
 
 ## Прогресс lane-net (net)
+
+Фокус: сетевые хуки (ping/latency, перехват исходящего чата, буфер обмена, свои пакеты, список игроков), без повтора работы main/codex.
 
 - 2026-11-25 net: network ABI surfaces. SDK 0.3 (wire 1 in the C call, ABI 4 unchanged, wire-1 mods still load): `game::latency` (server-sampled ping, the tab/F3 number), `chat::tell` (line as the player; `/` runs a command, target = `/tell`), `chat::client`, `net::available`/`net::send` (Horizon mod messages to the server mods) and `net::send_raw` (plain plugin channel packet to any server). Server halves answer `tell` through broadcast/tell, keeping the `broadcast_message` hook; `net` lands on the `native_net_send_to_server`/`native_send_packet` paths. Lua/Rust docs updated in docs/android-mods.md (ru+en).
 - 2026-11-25 net: tests: horizon-mod-sdk `wire_tests` (host-side: no server refuses, mod_net gating, raw channel rules, latency snapshot, empty target); horizon-client-lib `chat_as_tests` 2/2 (disguised `chat_as` line reaches the guest as `<Bob> text`; an offline target gets nothing). Client check, clippy for the SDK, public tree green.
@@ -62,6 +118,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - Хуки руки и предмета: сделаны в SDK и хосте, ожидают проверки в окне (зона qa/main).
 - Порядок render pass: сделаны проходы после мира и после руки, порядок задокументирован.
+- Оверлей мира: контур блока и числа света работают через SDK, с лимитом на мод и сбросом каждый кадр.
+- Имя сущности и частицы: хуки в SDK и хосте, частицы идут через клиентские ограничения.
+- Размер модели: render-only множитель через `sdk_visuals`, размеры и столкновения не меняются.
+- Цвет модели: render-only `0xAARRGGBB` для тела и слоёв через `sdk_visuals`, размеры и столкновения не меняются.
 - Снимок состояния: зона codex.
 - Чтение resource pack: зона codex.
 - ABI 4 / wire v1: совместимость сохранена; сетевые варианты `Output` добавлены в конец, после `Carry`.
@@ -71,6 +131,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - A prebuilt SDK mod can pose the first-person arm and held item every frame, visible in the Linux client.
 - Render-pass order is documented, with hooks after the hand, after the world and before the HUD.
+- A mod can outline one block and show its light numbers for a frame, within a per-mod cap.
+- A mod can override one entity's name tag and spawn its own particle for a frame.
+- A mod can scale one entity's drawn model without changing its hitbox.
+- A mod can tint one entity's drawn body and layers without changing its hitbox.
 - Snapshot exposes swim, sleep, offhand, in-water, falling, sneak, sprint and attack-strength.
 - A mod can read files from the active resource pack stack.
 - ABI 4 / wire v1 mods still load.
