@@ -811,6 +811,13 @@ impl Game<'_> {
             using,
         )
     }
+    /// First-person equip heights and swing progress, in main/off hand order.
+    pub(super) fn first_person_hand_animation(&self, partial: f32) -> ([f32; 2], [f32; 2]) {
+        let mut swings = [0.0; 2];
+        swings[usize::from(self.swing.attack_hand() == Hand::Off)] = self.swing.animation(partial);
+        (self.heights.interpolated(partial), swings)
+    }
+
     /// The visible main- and off-hand items.
     pub(super) fn visible_hand_items(&self) -> [Option<ItemStack>; 2] {
         [

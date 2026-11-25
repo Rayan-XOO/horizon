@@ -185,15 +185,7 @@ impl Game<'_> {
         // FirstPersonHandsAndItemsRenderer: the swing goes to the hand that
         // swings; each hand has its inverse arm height (the swap scale is 1
         // for every item but spears).
-        let swing = self.swing.animation(a);
-        let attacks = Hand::BOTH.map(|h| {
-            if self.swing.attack_hand() == h {
-                swing
-            } else {
-                0.0
-            }
-        });
-        let heights = self.heights.interpolated(a);
+        let (heights, attacks) = self.first_person_hand_animation(a);
         // The hand sway: both hands turn by a tenth of the bobs' lag.
         let to_world = self.sway.to_world(a, &self.view);
         let eye = self.eye_position().unwrap_or_default();

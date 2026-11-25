@@ -1,9 +1,9 @@
 //! Player and input state shared by the prebuilt mod entry points.
-use crate::game::{Game, shield::OFFHAND_SLOT};
+use crate::game::{Game, native_claimed_items::NativeHeldItem, shield::OFFHAND_SLOT};
 use horizon_client::{first_person::Hand, keybinds, pose::Pose};
 use horizon_mod_sdk::{
-    game::PlayerState,
-    input::{HandState, HandSwing, HandUse},
+    game::{BoatRowing, PlayerState, SleepState},
+    input::{HandFrame, HandState, HandSwing, HandUse},
     render::Hand as SdkHand,
 };
 use horizon_native_abi::player_flags as flag;
@@ -11,9 +11,7 @@ use horizon_native_abi::player_flags as flag;
 impl Game<'_> {
     pub(in crate::game) fn mod_player_flags(&self) -> Option<u32> {
         let player = self.player.as_ref()?;
-        let rowing = self
-            .riding
-            .and_then(|id| self.boats.iter().find(|b| b.id == id));
+        let rowing = self.sdk_ridden_boat();
         let flags = [
             (flag::SWIMMING, player.swimming),
             (flag::SLEEPING, self.sleeping.is_some() || player.sleeping),
@@ -102,6 +100,39 @@ impl Game<'_> {
         })
     }
 
+    fn sdk_ridden_boat(&self) -> Option<&crate::game::boats::Boat> {
+        let id = self.riding?;
+        self.boats.iter().find(|boat| boat.id == id)
+    }
+
+    pub(super) fn sdk_boat_rowing(&self) -> Option<BoatRowing> {
+        self.player.as_ref()?;
+        let boat = self.sdk_ridden_boat()?;
+        let partial_tick = self.clock.fraction() as f32;
+        Some(BoatRowing {
+            boat_id: boat.id,
+            phase: [0, 1].map(|side| {
+                boat.paddle_state(side)
+                    .then(|| boat.rowing_time(side, partial_tick))
+            }),
+        })
+    }
+
+    pub(super) fn sdk_sleep_state(&self) -> Option<SleepState> {
+        self.player.as_ref()?;
+        let state = match (self.sleeping, self.sleep_timer) {
+            (Some(bed), ticks) => SleepState::Sleeping {
+                bed,
+                elapsed_ticks: ticks.min(100),
+            },
+            (None, ticks @ 100..=109) => SleepState::Waking {
+                elapsed_ticks: ticks - 100,
+            },
+            (None, _) => SleepState::Awake,
+        };
+        Some(state)
+    }
+
     pub(super) fn sdk_hand_state(&self) -> Option<HandState> {
         self.player.as_ref()?;
         let sdk_hand = |hand| match hand {
@@ -134,6 +165,24 @@ impl Game<'_> {
                 duration_ticks: swing.duration_ticks.max(0) as u32,
             }),
             using,
+        })
+    }
+
+    pub(super) fn sdk_hand_frame(&self) -> Option<HandFrame> {
+        self.player.as_ref()?;
+        let (equip_height, swing_progress) =
+            self.first_person_hand_animation(self.clock.camera_fraction() as f32);
+        let items = std::array::from_fn(|hand| {
+            let (slot, stack) = &self.visible_hands[hand];
+            let slot = if hand == 0 { *slot } else { OFFHAND_SLOT };
+            stack
+                .as_ref()
+                .map(|stack| super::held(NativeHeldItem::from_stack(slot, stack)))
+        });
+        Some(HandFrame {
+            equip_height,
+            swing_progress,
+            items,
         })
     }
 

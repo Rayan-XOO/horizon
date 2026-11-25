@@ -16,9 +16,19 @@
 //! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
 
-
 pub mod log {
-    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[derive(
+        serde::Serialize,
+        serde::Deserialize,
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+    )]
     pub enum Level {
         Debug,
         Info,
@@ -87,6 +97,45 @@ pub mod game {
     /// Returns None when the player or the host lookup is unavailable.
     pub fn motion() -> Option<Motion> {
         super::wire::lookup(super::wire::MOTION_READ, &()).flatten()
+    }
+
+    /// The paddles of the boat or raft the local player is riding.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+    pub struct BoatRowing {
+        /// Entity ID of the ridden boat or raft.
+        pub boat_id: u32,
+        /// Paddle animation phases in radians, left then right. An idle paddle has no phase.
+        pub phase: [Option<f32>; 2],
+    }
+
+    /// Reads the ridden boat's paddle phases during a mod callback.
+    ///
+    /// Uses the same partial tick as the boat renderer. Returns `None` outside a
+    /// boat or raft, or when the host lacks this lookup.
+    pub fn boat_rowing() -> Option<BoatRowing> {
+        super::wire::lookup(super::wire::BOAT_ROWING_READ, &()).flatten()
+    }
+
+    /// The local player's current bed transition.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SleepState {
+        Awake,
+        Sleeping {
+            /// Block coordinates of the bed's head.
+            bed: [i32; 3],
+            /// Game ticks in bed, capped at 100.
+            elapsed_ticks: u32,
+        },
+        Waking {
+            /// Game ticks since waking, from 0 through 9.
+            elapsed_ticks: u32,
+        },
+    }
+
+    /// Reads the local player's bed transition during a mod callback.
+    /// Returns `None` without a local player or when the host lacks this lookup.
+    pub fn sleep_state() -> Option<SleepState> {
+        super::wire::lookup(super::wire::SLEEP_STATE_READ, &()).flatten()
     }
 
     /// Tick snapshot of the local player's movement and pose (SDK 0.4).
@@ -446,8 +495,10 @@ pub mod hud {
     /// mod that hides a layer has the last word over one that shows it.
     pub fn hide_layer(layer: VanillaLayer) {
         super::__host::with(|s| {
-            s.out
-                .push(super::__host::Output::HudLayerVisible { layer: layer.id().to_owned(), visible: false })
+            s.out.push(super::__host::Output::HudLayerVisible {
+                layer: layer.id().to_owned(),
+                visible: false,
+            })
         });
     }
 
@@ -455,8 +506,10 @@ pub mod hud {
     /// mod turn a layer back on after hiding it, within the same frame.
     pub fn show_layer(layer: VanillaLayer) {
         super::__host::with(|s| {
-            s.out
-                .push(super::__host::Output::HudLayerVisible { layer: layer.id().to_owned(), visible: true })
+            s.out.push(super::__host::Output::HudLayerVisible {
+                layer: layer.id().to_owned(),
+                visible: true,
+            })
         });
     }
 
@@ -503,7 +556,9 @@ pub mod storage {
     }
     pub fn get(key: &str) -> Option<Vec<u8>> {
         let dir = super::__host::with(|s| s.data_dir.clone());
-        key_ok(key).then(|| std::fs::read(dir.join(key)).ok()).flatten()
+        key_ok(key)
+            .then(|| std::fs::read(dir.join(key)).ok())
+            .flatten()
     }
     pub fn set(key: &str, value: &[u8]) -> Result<(), String> {
         if !key_ok(key) {
@@ -560,6 +615,26 @@ pub mod input {
     /// Returns None before the local player is available.
     pub fn hand_state() -> Option<HandState> {
         super::wire::lookup(super::wire::HAND_STATE_READ, &()).flatten()
+    }
+
+    /// Interpolated first-person animation inputs in main/off hand order.
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    pub struct HandFrame {
+        /// Interpolated equip heights from 0 (lowered) to 1 (raised).
+        pub equip_height: [f32; 2],
+        /// Interpolated swing progress passed to the renderer for each hand.
+        pub swing_progress: [f32; 2],
+        /// Stacks retained by the hand renderer, before visibility checks.
+        /// During a swap these can still refer to the old stack and slot.
+        /// The offhand uses inventory slot 40.
+        pub items: [Option<HeldItem>; 2],
+    }
+
+    /// Reads the same interpolation and displayed stacks used to pose the
+    /// first-person arm and item. Call from `Mod::frame` for the upcoming frame.
+    /// Returns `None` without a local player or on an older host.
+    pub fn hand_frame() -> Option<HandFrame> {
+        super::wire::lookup(super::wire::HAND_FRAME_READ, &()).flatten()
     }
 
     /// Whether a key or mouse button is held in the latest snapshot, including
@@ -1200,7 +1275,10 @@ pub mod render {
     /// Call every frame from `Mod::frame`; a frame without a call uses vanilla's pose.
     pub fn hand_pose(hand: Hand, pose: Pose) {
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::HandPose { hand, pose: sanitized(pose) })
+            s.out.push(super::__host::Output::HandPose {
+                hand,
+                pose: sanitized(pose),
+            })
         });
     }
 
@@ -1208,7 +1286,10 @@ pub mod render {
     /// Call every frame from `Mod::frame`; a frame without a call uses the hand's pose alone.
     pub fn item_pose(hand: Hand, pose: Pose) {
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::ItemPose { hand, pose: sanitized(pose) })
+            s.out.push(super::__host::Output::ItemPose {
+                hand,
+                pose: sanitized(pose),
+            })
         });
     }
 
@@ -1216,7 +1297,10 @@ pub mod render {
     /// The held item keeps the hand's pose; call every frame from `Mod::frame`.
     pub fn arm_pose(hand: Hand, pose: Pose) {
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::ArmPose { hand, pose: sanitized(pose) })
+            s.out.push(super::__host::Output::ArmPose {
+                hand,
+                pose: sanitized(pose),
+            })
         });
     }
 
@@ -1225,17 +1309,24 @@ pub mod render {
     /// Call every frame from `Mod::frame`; a frame without a call shows it again.
     pub fn hand_visible(hand: Hand, visible: bool) {
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::HandVisible { hand, visible })
+            s.out
+                .push(super::__host::Output::HandVisible { hand, visible })
         });
     }
 
     pub fn set_post(wgsl: &str) {
         if wgsl.len() > super::__host::POST_SOURCE {
-            ::log::warn!("post pass over {} KiB, ignored", super::__host::POST_SOURCE >> 10);
+            ::log::warn!(
+                "post pass over {} KiB, ignored",
+                super::__host::POST_SOURCE >> 10
+            );
             return;
         }
         super::__host::with(|s| {
-            if s.post_source.as_ref().is_some_and(|(src, _)| **src == *wgsl) {
+            if s.post_source
+                .as_ref()
+                .is_some_and(|(src, _)| **src == *wgsl)
+            {
                 return;
             }
             use std::hash::{Hash, Hasher};
@@ -1261,7 +1352,10 @@ pub mod render {
     }
     pub fn set_data(words: &[u32]) {
         if words.len() > super::__host::POST_DATA_WORDS {
-            ::log::warn!("post pass data over {} KiB, ignored", (super::__host::POST_DATA_WORDS * 4) >> 10);
+            ::log::warn!(
+                "post pass data over {} KiB, ignored",
+                (super::__host::POST_DATA_WORDS * 4) >> 10
+            );
             return;
         }
         super::__host::with(|s| {
@@ -1287,11 +1381,17 @@ pub mod render {
     /// and the HUD. Same source rules as [`set_post`].
     pub fn set_hand_post(wgsl: &str) {
         if wgsl.len() > super::__host::POST_SOURCE {
-            ::log::warn!("post pass over {} KiB, ignored", super::__host::POST_SOURCE >> 10);
+            ::log::warn!(
+                "post pass over {} KiB, ignored",
+                super::__host::POST_SOURCE >> 10
+            );
             return;
         }
         super::__host::with(|s| {
-            if s.hand_post_source.as_ref().is_some_and(|(src, _)| **src == *wgsl) {
+            if s.hand_post_source
+                .as_ref()
+                .is_some_and(|(src, _)| **src == *wgsl)
+            {
                 return;
             }
             use std::hash::{Hash, Hasher};
@@ -1314,11 +1414,17 @@ pub mod render {
     /// Words the pass after the hand reads, versioned like [`set_data`].
     pub fn set_hand_post_data(words: &[u32]) {
         if words.len() > super::__host::POST_DATA_WORDS {
-            ::log::warn!("post pass data over {} KiB, ignored", (super::__host::POST_DATA_WORDS * 4) >> 10);
+            ::log::warn!(
+                "post pass data over {} KiB, ignored",
+                (super::__host::POST_DATA_WORDS * 4) >> 10
+            );
             return;
         }
         super::__host::with(|s| {
-            if s.hand_post_data.as_ref().is_some_and(|(d, _)| **d == *words) {
+            if s.hand_post_data
+                .as_ref()
+                .is_some_and(|(d, _)| **d == *words)
+            {
                 return;
             }
             let version = s.hand_post_data.as_ref().map_or(1, |(_, v)| v + 1);
@@ -1339,11 +1445,17 @@ pub mod render {
     /// Same source rules as [`set_post`]. The game publishes it on each `Mod::frame`.
     pub fn set_hud_pre(wgsl: &str) {
         if wgsl.len() > super::__host::POST_SOURCE {
-            ::log::warn!("hud pass over {} KiB, ignored", super::__host::POST_SOURCE >> 10);
+            ::log::warn!(
+                "hud pass over {} KiB, ignored",
+                super::__host::POST_SOURCE >> 10
+            );
             return;
         }
         super::__host::with(|s| {
-            if s.hud_pre_source.as_ref().is_some_and(|(src, _)| **src == *wgsl) {
+            if s.hud_pre_source
+                .as_ref()
+                .is_some_and(|(src, _)| **src == *wgsl)
+            {
                 return;
             }
             use std::hash::{Hash, Hasher};
@@ -1366,7 +1478,10 @@ pub mod render {
     /// Words the pass before the HUD reads, versioned like [`set_data`].
     pub fn set_hud_pre_data(words: &[u32]) {
         if words.len() > super::__host::POST_DATA_WORDS {
-            ::log::warn!("hud pass data over {} KiB, ignored", (super::__host::POST_DATA_WORDS * 4) >> 10);
+            ::log::warn!(
+                "hud pass data over {} KiB, ignored",
+                (super::__host::POST_DATA_WORDS * 4) >> 10
+            );
             return;
         }
         super::__host::with(|s| {
@@ -1391,16 +1506,22 @@ pub mod render {
     /// entity its own colour first; `None` here takes that outline away.
     pub fn entity_outline(entity_id: u32, color: Option<u32>) {
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::EntityOutline { entity_id, color })
+            s.out
+                .push(super::__host::Output::EntityOutline { entity_id, color })
         });
     }
 
     /// Draw a depth-tested outline around one block this frame, in its selection shape.
     /// `width` is in pixels, kept between 0.5 and 4. Blocks far from the player are skipped.
     pub fn block_highlight(pos: [i32; 3], argb: u32, width: f32) {
-        let width = if width.is_finite() { width.clamp(0.5, 4.0) } else { 1.0 };
+        let width = if width.is_finite() {
+            width.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::BlockHighlight { pos, argb, width })
+            s.out
+                .push(super::__host::Output::BlockHighlight { pos, argb, width })
         });
     }
 
@@ -1413,7 +1534,8 @@ pub mod render {
             return;
         }
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::LightMarker { pos, block, sky })
+            s.out
+                .push(super::__host::Output::LightMarker { pos, block, sky })
         });
     }
 
@@ -1421,12 +1543,20 @@ pub mod render {
     /// `text` replaces its words. The mod's own text is cut to 256 characters.
     /// A call with neither value does nothing.
     pub fn name_tag(entity_id: u32, visible: Option<bool>, text: Option<String>) {
-        let text = text.map(|t| t.chars().take(super::__host::NAME_TAG_CHARS).collect::<String>());
+        let text = text.map(|t| {
+            t.chars()
+                .take(super::__host::NAME_TAG_CHARS)
+                .collect::<String>()
+        });
         if visible.is_none() && text.is_none() {
             return;
         }
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::NameTag { entity_id, visible, text })
+            s.out.push(super::__host::Output::NameTag {
+                entity_id,
+                visible,
+                text,
+            })
         });
     }
 
@@ -1447,7 +1577,8 @@ pub mod render {
         }
         let name = name.to_owned();
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::Particle { name, at, velocity })
+            s.out
+                .push(super::__host::Output::Particle { name, at, velocity })
         });
         true
     }
@@ -1458,7 +1589,10 @@ pub mod render {
     pub fn entity_scale(entity_id: u32, scale: Option<f32>) {
         let Some(scale) = scale else {
             super::__host::with(|s| {
-                s.out.push(super::__host::Output::RenderScale { entity_id, scale: None })
+                s.out.push(super::__host::Output::RenderScale {
+                    entity_id,
+                    scale: None,
+                })
             });
             return;
         };
@@ -1467,7 +1601,10 @@ pub mod render {
         }
         let scale = scale.clamp(0.01, 100.0);
         super::__host::with(|s| {
-            s.out.push(super::__host::Output::RenderScale { entity_id, scale: Some(scale) })
+            s.out.push(super::__host::Output::RenderScale {
+                entity_id,
+                scale: Some(scale),
+            })
         });
     }
 
@@ -1475,20 +1612,32 @@ pub mod render {
     /// hitbox or state. `color` is `0xAARRGGBB`; the alpha is the model's alpha.
     /// Call this every frame from `Mod::frame`; `None` restores vanilla colours.
     pub fn entity_tint(entity_id: u32, color: Option<u32>) {
-        super::__host::with(|s| s.out.push(super::__host::Output::EntityTint { entity_id, color }));
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::EntityTint { entity_id, color })
+        });
     }
 
     /// Draw one more model layer over an entity this frame, with the entity's pose.
     /// `model` is a model name from the active packs, `texture` an overlay texture path.
     /// `color` is `0xAARRGGBB`, or `None` for white. Call this every frame from
     /// `Mod::frame`; layers stop when the mod stops asking. Up to 16 per mod and frame.
-    pub fn entity_layer(entity_id: u32, model: &str, texture: &str, color: Option<u32>, full_bright: bool) {
+    pub fn entity_layer(
+        entity_id: u32,
+        model: &str,
+        texture: &str,
+        color: Option<u32>,
+        full_bright: bool,
+    ) {
         if model.is_empty()
             || texture.is_empty()
             || model.len() > super::__host::LAYER_NAME_MAX
             || texture.len() > super::__host::LAYER_NAME_MAX
         {
-            ::log::warn!("entity layer names over {} bytes, ignored", super::__host::LAYER_NAME_MAX);
+            ::log::warn!(
+                "entity layer names over {} bytes, ignored",
+                super::__host::LAYER_NAME_MAX
+            );
             return;
         }
         super::__host::with(|s| {
@@ -1522,7 +1671,18 @@ pub mod world {
         pub z: f64,
         pub block: String,
     }
-    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[derive(
+        serde::Serialize,
+        serde::Deserialize,
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+    )]
     pub enum Heightmap {
         WorldSurface,
         MotionBlocking,
@@ -1589,8 +1749,16 @@ pub mod world {
             s.out.push(Output::Sound {
                 event,
                 at: at.map(|(x, y, z)| [x, y, z]),
-                volume: if volume.is_finite() { volume.clamp(0.0, 16.0) } else { 1.0 },
-                pitch: if pitch.is_finite() { pitch.clamp(0.0, 4.0) } else { 1.0 },
+                volume: if volume.is_finite() {
+                    volume.clamp(0.0, 16.0)
+                } else {
+                    1.0
+                },
+                pitch: if pitch.is_finite() {
+                    pitch.clamp(0.0, 4.0)
+                } else {
+                    1.0
+                },
             })
         });
     }
@@ -1610,10 +1778,15 @@ pub mod world {
             return false;
         }
         with(|s| {
-            s.out.retain(|o| !matches!(o, super::__host::Output::Carry { .. }));
+            s.out
+                .retain(|o| !matches!(o, super::__host::Output::Carry { .. }));
             s.out.push(super::__host::Output::Carry {
                 delta: [x.clamp(-4.0, 4.0), y.clamp(-4.0, 4.0), z.clamp(-4.0, 4.0)],
-                turn: if turn.is_finite() { turn.clamp(-6.0, 6.0) } else { 0.0 },
+                turn: if turn.is_finite() {
+                    turn.clamp(-6.0, 6.0)
+                } else {
+                    0.0
+                },
             });
             s.snapshot.carried
         })
@@ -1634,7 +1807,11 @@ pub mod world {
         {
             ::log::warn!(
                 "edit-blocks: a run at {} {} {} names palette entry {} or filter {:?}, past the end; left out",
-                bad.x, bad.y, bad.z, bad.block, bad.only
+                bad.x,
+                bad.y,
+                bad.z,
+                bad.block,
+                bad.only
             );
             return;
         }
@@ -1645,14 +1822,34 @@ pub mod world {
     }
     pub fn surface_height(tag: u32, columns: &[(i32, i32)], heightmap: Heightmap) {
         let columns = columns.to_vec();
-        with(|s| s.out.push(Output::Surface { tag, columns, heightmap }));
+        with(|s| {
+            s.out.push(Output::Surface {
+                tag,
+                columns,
+                heightmap,
+            })
+        });
     }
     pub fn poll_surface_heights() -> Vec<SurfaceHeights> {
         with(|s| std::mem::take(&mut s.surface))
     }
-    pub fn read_columns(tag: u32, columns: &[(i32, i32)], heightmap: Heightmap, below: u32, above: u32) {
+    pub fn read_columns(
+        tag: u32,
+        columns: &[(i32, i32)],
+        heightmap: Heightmap,
+        below: u32,
+        above: u32,
+    ) {
         let columns = columns.to_vec();
-        with(|s| s.out.push(Output::Columns { tag, columns, heightmap, below, above }));
+        with(|s| {
+            s.out.push(Output::Columns {
+                tag,
+                columns,
+                heightmap,
+                below,
+                above,
+            })
+        });
     }
     pub fn poll_columns() -> Vec<ColumnBlocks> {
         with(|s| std::mem::take(&mut s.columns))
@@ -2008,23 +2205,61 @@ pub mod __host {
     /// What the mod asked the game to do since the last `drain`.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub enum Output {
-        Chat { name: String, text: String },
-        Screen { open: bool },
-        Commands { commands: Vec<String> },
-        Edit { edit: world::BlockEdit },
-        Surface { tag: u32, columns: Vec<(i32, i32)>, heightmap: world::Heightmap },
-        Columns { tag: u32, columns: Vec<(i32, i32)>, heightmap: world::Heightmap, below: u32, above: u32 },
+        Chat {
+            name: String,
+            text: String,
+        },
+        Screen {
+            open: bool,
+        },
+        Commands {
+            commands: Vec<String>,
+        },
+        Edit {
+            edit: world::BlockEdit,
+        },
+        Surface {
+            tag: u32,
+            columns: Vec<(i32, i32)>,
+            heightmap: world::Heightmap,
+        },
+        Columns {
+            tag: u32,
+            columns: Vec<(i32, i32)>,
+            heightmap: world::Heightmap,
+            below: u32,
+            above: u32,
+        },
         Keys,
-        Sound { event: String, at: Option<[f64; 3]>, volume: f32, pitch: f32 },
-        Shake { strength: f32, seconds: f32 },
+        Sound {
+            event: String,
+            at: Option<[f64; 3]>,
+            volume: f32,
+            pitch: f32,
+        },
+        Shake {
+            strength: f32,
+            seconds: f32,
+        },
         /// `world.push-player`: added to the local player's velocity, blocks a tick.
-        Push { velocity: [f32; 3] },
+        Push {
+            velocity: [f32; 3],
+        },
         /// `world.carry-player`: the local player moved by `delta` this tick, their view turned by `turn` degrees.
-        Carry { delta: [f32; 3], turn: f32 },
+        Carry {
+            delta: [f32; 3],
+            turn: f32,
+        },
         /// `render.hand_pose`: added first-person pose for one hand, its arm and held item.
-        HandPose { hand: super::render::Hand, pose: [f32; 7] },
+        HandPose {
+            hand: super::render::Hand,
+            pose: [f32; 7],
+        },
         /// `render.item_pose`: added pose for the item in one hand, on top of the hand's pose.
-        ItemPose { hand: super::render::Hand, pose: [f32; 7] },
+        ItemPose {
+            hand: super::render::Hand,
+            pose: [f32; 7],
+        },
         /// The WGSL pass after the first-person hand. `source` is None when the game already has it,
         /// `data` None when it already has those words, `clear` when the mod took the pass away.
         HandPost {
@@ -2037,26 +2272,59 @@ pub mod __host {
             clear: bool,
         },
         /// `render.entity_outline`: glow override for one entity this frame, None to remove it.
-        EntityOutline { entity_id: u32, color: Option<u32> },
+        EntityOutline {
+            entity_id: u32,
+            color: Option<u32>,
+        },
         /// `chat.tell`: every player, or `target`'s only, send `text`: a
         /// command when it starts with `/`.
-        Tell { target: Option<String>, text: String },
+        Tell {
+            target: Option<String>,
+            text: String,
+        },
         /// `net.send`: `data` on `channel` to the server's mod messages.
-        ModNet { channel: String, data: Vec<u8> },
+        ModNet {
+            channel: String,
+            data: Vec<u8>,
+        },
         /// `net.send_raw`: `data` on `channel` as a plain plugin channel message.
-        RawNet { channel: String, data: Vec<u8> },
+        RawNet {
+            channel: String,
+            data: Vec<u8>,
+        },
         /// `clipboard.set`: copy `text` to the system clipboard.
-        Clipboard { text: String },
+        Clipboard {
+            text: String,
+        },
         /// `render.block_highlight`: a depth-tested selection outline for one block this frame.
-        BlockHighlight { pos: [i32; 3], argb: u32, width: f32 },
+        BlockHighlight {
+            pos: [i32; 3],
+            argb: u32,
+            width: f32,
+        },
         /// `render.light_marker`: block and sky light numbers at one block this frame.
-        LightMarker { pos: [i32; 3], block: Option<u8>, sky: Option<u8> },
+        LightMarker {
+            pos: [i32; 3],
+            block: Option<u8>,
+            sky: Option<u8>,
+        },
         /// `render.name_tag`: one entity's name tag visibility or words this frame.
-        NameTag { entity_id: u32, visible: Option<bool>, text: Option<String> },
+        NameTag {
+            entity_id: u32,
+            visible: Option<bool>,
+            text: Option<String>,
+        },
         /// `render.particle`: one of the mod's particles in the client's loaded world.
-        Particle { name: String, at: [f64; 3], velocity: [f64; 3] },
+        Particle {
+            name: String,
+            at: [f64; 3],
+            velocity: [f64; 3],
+        },
         /// `render.entity_scale`: one entity's render-only model scale this frame.
-        RenderScale { entity_id: u32, scale: Option<f32> },
+        RenderScale {
+            entity_id: u32,
+            scale: Option<f32>,
+        },
         /// A local camera adjustment.
         Camera(super::camera::Change),
         /// A click of the normal attack or use mapping.
@@ -2074,14 +2342,25 @@ pub mod __host {
             lines: Vec<hud::Line>,
         },
         /// `render.entity_tint`: one entity's render-only model colour this frame.
-        EntityTint { entity_id: u32, color: Option<u32> },
+        EntityTint {
+            entity_id: u32,
+            color: Option<u32>,
+        },
         /// `render.hand_visible`: whether one first-person hand and its held item are drawn this frame.
-        HandVisible { hand: super::render::Hand, visible: bool },
+        HandVisible {
+            hand: super::render::Hand,
+            visible: bool,
+        },
         /// `chat.intercept`: the answer for the line the player is sending:
         /// send it as typed, cancel it, or send `text` instead.
-        ChatAct { action: super::chat::Action },
+        ChatAct {
+            action: super::chat::Action,
+        },
         /// `render.arm_pose`: added pose for one first-person arm, on top of the hand's pose.
-        ArmPose { hand: super::render::Hand, pose: [f32; 7] },
+        ArmPose {
+            hand: super::render::Hand,
+            pose: [f32; 7],
+        },
         /// `render.set_hud_pre`: the pass just before the HUD, published every frame.
         HudPre {
             hash: u64,
@@ -2094,7 +2373,10 @@ pub mod __host {
         },
         /// `hud.hide_layer`/`hud.show_layer`: whether one vanilla HUD layer
         /// (by its `gui_layer` id) is drawn this frame.
-        HudLayerVisible { layer: String, visible: bool },
+        HudLayerVisible {
+            layer: String,
+            visible: bool,
+        },
         /// `render.entity_layer`: one more model layer over an entity this frame.
         EntityLayer {
             entity_id: u32,
@@ -2240,6 +2522,12 @@ pub mod wire {
     pub const ENTITIES_READ: u32 = 29;
     #[doc(hidden)]
     pub const TAB_PLAYERS_WITH_ORDER_READ: u32 = 30;
+    #[doc(hidden)]
+    pub const BOAT_ROWING_READ: u32 = 31;
+    #[doc(hidden)]
+    pub const SLEEP_STATE_READ: u32 = 32;
+    #[doc(hidden)]
+    pub const HAND_FRAME_READ: u32 = 33;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
@@ -2302,10 +2590,17 @@ pub mod wire {
     /// the local player's movement and water contact, kind 17 the
     /// server player list including custom tab names, kind 28 the plugin
     /// channels the server registered, kind 29 the entities the server
-    /// tracks in this client level, and kind 30 the tab list with each row's
-    /// list order.
-    pub type AtlasFn =
-        extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
+    /// tracks in this client level, kind 30 the tab list with each row's
+    /// list order, kind 31 the ridden boat's paddle phases, kind 32 the bed
+    /// transition and kind 33 the rendered hand inputs.
+    pub type AtlasFn = extern "C" fn(
+        ctx: *mut c_void,
+        kind: u32,
+        req: *const u8,
+        len: usize,
+        reply: ReplyFn,
+        reply_ctx: *mut c_void,
+    );
 
     #[repr(C)]
     pub struct SdkCall {
@@ -2322,10 +2617,17 @@ pub mod wire {
 
     #[derive(Serialize, Deserialize, Debug, Clone)]
     pub enum Call {
-        Init { id: String, name: String, data_dir: String },
+        Init {
+            id: String,
+            name: String,
+            data_dir: String,
+        },
         Tick(u64),
         Frame(f32),
-        Command { name: String, args: String },
+        Command {
+            name: String,
+            args: String,
+        },
         Chat(String),
         /// Only the input and the answer.
         Sync,
@@ -2334,7 +2636,10 @@ pub mod wire {
         PlayerChat(String),
         /// A server plugin channel message, for a mod that exports the
         /// opt-in symbol: the channel and the server's bytes.
-        PluginMessage { channel: String, data: Vec<u8> },
+        PluginMessage {
+            channel: String,
+            data: Vec<u8>,
+        },
         /// A line arriving in the player's chat, for a mod that exports the
         /// chat-info opt-in symbol: the line with what vanilla knows about it
         /// (`system`, `overlay`, the sender's UUID when a player sent it, the
@@ -2409,7 +2714,9 @@ pub mod wire {
 
     extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
         // SAFETY: `ctx` is the caller's Vec, `bytes` live for the call.
-        unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
+        unsafe {
+            (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len))
+        };
     }
 
     pub(super) fn lookup<T: for<'a> Deserialize<'a>>(
@@ -2419,17 +2726,28 @@ pub mod wire {
         let (f, ctx) = ATLAS.with(std::cell::Cell::get)?;
         let req = postcard::to_allocvec(query).ok()?;
         let mut out: Vec<u8> = Vec::new();
-        f(ctx as *mut c_void, kind, req.as_ptr(), req.len(), take, (&raw mut out).cast());
+        f(
+            ctx as *mut c_void,
+            kind,
+            req.as_ptr(),
+            req.len(),
+            take,
+            (&raw mut out).cast(),
+        );
         postcard::from_bytes(&out).ok()
     }
 
     /// The mod's side of `horizon_sdk_entry` (made by `export_mod!`).
     pub fn serve(exports: &__host::Exports, call: &SdkCall) {
         let previous = ATLAS.with(|a| a.replace(Some((call.atlas, call.atlas_ctx as usize))));
-        let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(exports, call))).unwrap_or_else(|_| {
-            __host::with(|s| s.out.clear());
-            Reply { panicked: true, ..Reply::default() }
-        });
+        let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(exports, call)))
+            .unwrap_or_else(|_| {
+                __host::with(|s| s.out.clear());
+                Reply {
+                    panicked: true,
+                    ..Reply::default()
+                }
+            });
         ATLAS.with(|a| a.set(previous));
         if let Ok(bytes) = postcard::to_allocvec(&reply) {
             (call.reply)(call.reply_ctx, bytes.as_ptr(), bytes.len());
@@ -2438,12 +2756,18 @@ pub mod wire {
 
     fn run(exports: &__host::Exports, call: &SdkCall) -> Reply {
         if call.version != VERSION || call.req.is_null() {
-            return Reply { panicked: true, ..Reply::default() };
+            return Reply {
+                panicked: true,
+                ..Reply::default()
+            };
         }
         // SAFETY: the game's bytes, alive for the call.
         let bytes = unsafe { std::slice::from_raw_parts(call.req, call.len) };
         let Ok(req) = postcard::from_bytes::<Request>(bytes) else {
-            return Reply { panicked: true, ..Reply::default() };
+            return Reply {
+                panicked: true,
+                ..Reply::default()
+            };
         };
         let version = call.atlas_version;
         let frame = matches!(req.call, Call::Frame(_));
@@ -2513,10 +2837,17 @@ pub mod wire {
                 source: (*hash != have.0).then(|| src.to_string()),
                 params: s.post_params,
                 data_version: s.post_data.as_ref().map_or(0, |(_, v)| *v),
-                data: s.post_data.as_ref().filter(|(_, v)| *v != have.1).map(|(d, _)| d.to_vec()),
+                data: s
+                    .post_data
+                    .as_ref()
+                    .filter(|(_, v)| *v != have.1)
+                    .map(|(d, _)| d.to_vec()),
                 no_data: s.post_data.is_none(),
             });
-            if s.hand_post_source.is_none() && s.hand_post_params.is_none() && s.hand_post_data.is_none() {
+            if s.hand_post_source.is_none()
+                && s.hand_post_params.is_none()
+                && s.hand_post_data.is_none()
+            {
                 if have_hand != (0, 0) {
                     reply.out.push(__host::Output::HandPost {
                         hash: 0,
@@ -2534,7 +2865,11 @@ pub mod wire {
                     source: (*hash != have_hand.0).then(|| src.to_string()),
                     params: s.hand_post_params,
                     data_version: s.hand_post_data.as_ref().map_or(0, |(_, v)| *v),
-                    data: s.hand_post_data.as_ref().filter(|(_, v)| *v != have_hand.1).map(|(d, _)| d.to_vec()),
+                    data: s
+                        .hand_post_data
+                        .as_ref()
+                        .filter(|(_, v)| *v != have_hand.1)
+                        .map(|(d, _)| d.to_vec()),
                     no_data: s.hand_post_data.is_none(),
                     clear: false,
                 });
@@ -2548,7 +2883,11 @@ pub mod wire {
                         source: (Some(*hash) != sent.map(|(h, _)| h)).then(|| src.to_string()),
                         params: s.hud_pre_params,
                         data_version,
-                        data: s.hud_pre_data.as_ref().filter(|(_, v)| Some(*v) != sent.map(|(_, v)| v)).map(|(d, _)| d.to_vec()),
+                        data: s
+                            .hud_pre_data
+                            .as_ref()
+                            .filter(|(_, v)| Some(*v) != sent.map(|(_, v)| v))
+                            .map(|(d, _)| d.to_vec()),
                         no_data: s.hud_pre_data.is_none(),
                         clear: false,
                     });
@@ -2593,7 +2932,9 @@ pub mod host {
 
     extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
         // SAFETY: `ctx` is the caller's Vec, `bytes` live for the call.
-        unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
+        unsafe {
+            (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len))
+        };
     }
     extern "C" fn atlas(
         ctx: *mut c_void,
@@ -2604,7 +2945,12 @@ pub mod host {
         reply_ctx: *mut c_void,
     ) {
         // SAFETY: `ctx` is the `Lookup` of the call in progress; `req` the mod's live bytes.
-        let (f, bytes) = unsafe { (&*ctx.cast::<Lookup<'_>>(), std::slice::from_raw_parts(req, len)) };
+        let (f, bytes) = unsafe {
+            (
+                &*ctx.cast::<Lookup<'_>>(),
+                std::slice::from_raw_parts(req, len),
+            )
+        };
         let out = f(kind, bytes);
         reply(reply_ctx, out.as_ptr(), out.len());
     }
@@ -2617,7 +2963,8 @@ pub mod host {
             // SAFETY: the caller's promise.
             let lib = unsafe { libloading::Library::new(path) }.map_err(|e| e.to_string())?;
             // SAFETY: the symbol has this type by the ABI.
-            let entry = match unsafe { lib.get::<extern "C" fn(&SdkCall)>(wire::ENTRY.as_bytes()) } {
+            let entry = match unsafe { lib.get::<extern "C" fn(&SdkCall)>(wire::ENTRY.as_bytes()) }
+            {
                 Ok(f) => *f,
                 Err(_) => return Ok(None),
             };
@@ -2630,11 +2977,10 @@ pub mod host {
                 return Err(format!("unsupported SDK wire version {version}"));
             }
             // SAFETY: the optional symbol has this type by the ABI.
-            let wants_player_chat = unsafe {
-                lib.get::<extern "C" fn() -> u32>(wire::PLAYER_CHAT_ENTRY.as_bytes())
-            }
-            .map(|f| f() != 0)
-            .unwrap_or(false);
+            let wants_player_chat =
+                unsafe { lib.get::<extern "C" fn() -> u32>(wire::PLAYER_CHAT_ENTRY.as_bytes()) }
+                    .map(|f| f() != 0)
+                    .unwrap_or(false);
             // SAFETY: the optional symbol has this type by the ABI.
             let wants_plugin_messages = unsafe {
                 lib.get::<extern "C" fn() -> u32>(wire::PLUGIN_MESSAGES_ENTRY.as_bytes())
@@ -2642,17 +2988,15 @@ pub mod host {
             .map(|f| f() != 0)
             .unwrap_or(false);
             // SAFETY: the optional symbol has this type by the ABI.
-            let wants_chat_info = unsafe {
-                lib.get::<extern "C" fn() -> u32>(wire::CHAT_INFO_ENTRY.as_bytes())
-            }
-            .map(|f| f() != 0)
-            .unwrap_or(false);
+            let wants_chat_info =
+                unsafe { lib.get::<extern "C" fn() -> u32>(wire::CHAT_INFO_ENTRY.as_bytes()) }
+                    .map(|f| f() != 0)
+                    .unwrap_or(false);
             // SAFETY: the optional symbol has this type by the ABI.
-            let wants_disconnect = unsafe {
-                lib.get::<extern "C" fn() -> u32>(wire::DISCONNECT_ENTRY.as_bytes())
-            }
-            .map(|f| f() != 0)
-            .unwrap_or(false);
+            let wants_disconnect =
+                unsafe { lib.get::<extern "C" fn() -> u32>(wire::DISCONNECT_ENTRY.as_bytes()) }
+                    .map(|f| f() != 0)
+                    .unwrap_or(false);
             let mut sdk = Self {
                 _lib: lib,
                 entry,
@@ -2664,16 +3008,14 @@ pub mod host {
                 wants_disconnect,
             };
             if version == 1 {
-                sdk.legacy = super::legacy::detect(|bytes| {
-                    sdk.call_bytes(bytes, 0, &|_, _| Vec::new())
-                });
+                sdk.legacy =
+                    super::legacy::detect(|bytes| sdk.call_bytes(bytes, 0, &|_, _| Vec::new()));
                 if sdk.legacy.is_none() {
                     return Err("unsupported wire v1 SDK layout".into());
                 }
             } else {
-                sdk.legacy = super::legacy::detect_v2(|bytes| {
-                    sdk.call_bytes(bytes, 0, &|_, _| Vec::new())
-                });
+                sdk.legacy =
+                    super::legacy::detect_v2(|bytes| sdk.call_bytes(bytes, 0, &|_, _| Vec::new()));
             }
             Ok(Some(sdk))
         }
@@ -2740,7 +3082,7 @@ pub mod host {
 
 #[cfg(test)]
 mod tests {
-    use super::{__host, chat, clipboard, game, net, render, Server};
+    use super::{__host, Server, chat, clipboard, game, net, render};
 
     #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
     enum V1Output {
@@ -2759,12 +3101,18 @@ mod tests {
 
     #[test]
     fn appended_outputs_leave_the_v1_variant_numbers_alone() {
-        let old = V1Output::Carry { delta: [1.0, 2.0, 3.0], turn: 4.0 };
+        let old = V1Output::Carry {
+            delta: [1.0, 2.0, 3.0],
+            turn: 4.0,
+        };
         let bytes = postcard::to_allocvec(&old).unwrap();
         let decoded: __host::Output = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(
             decoded,
-            __host::Output::Carry { delta: [1.0, 2.0, 3.0], turn: 4.0 }
+            __host::Output::Carry {
+                delta: [1.0, 2.0, 3.0],
+                turn: 4.0
+            }
         );
         let bytes = postcard::to_allocvec(&decoded).unwrap();
         assert_eq!(postcard::from_bytes::<V1Output>(&bytes).unwrap(), old);
@@ -2791,8 +3139,14 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                __host::Output::EntityOutline { entity_id: 42, color: Some(0xff0000) },
-                __host::Output::EntityOutline { entity_id: 43, color: None },
+                __host::Output::EntityOutline {
+                    entity_id: 42,
+                    color: Some(0xff0000)
+                },
+                __host::Output::EntityOutline {
+                    entity_id: 43,
+                    color: None
+                },
             ]
         );
     }
@@ -2808,13 +3162,28 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                __host::Output::BlockHighlight { pos: [1, 2, 3], argb: 0xffff_0000, width: 4.0 },
-                __host::Output::BlockHighlight { pos: [4, 5, 6], argb: 0xff00_ff00, width: 1.0 },
-                __host::Output::LightMarker { pos: [7, 8, 9], block: Some(15), sky: Some(3) },
+                __host::Output::BlockHighlight {
+                    pos: [1, 2, 3],
+                    argb: 0xffff_0000,
+                    width: 4.0
+                },
+                __host::Output::BlockHighlight {
+                    pos: [4, 5, 6],
+                    argb: 0xff00_ff00,
+                    width: 1.0
+                },
+                __host::Output::LightMarker {
+                    pos: [7, 8, 9],
+                    block: Some(15),
+                    sky: Some(3)
+                },
             ]
         );
         let bytes = postcard::to_allocvec(&out[0]).unwrap();
-        assert_eq!(postcard::from_bytes::<__host::Output>(&bytes).unwrap(), out[0]);
+        assert_eq!(
+            postcard::from_bytes::<__host::Output>(&bytes).unwrap(),
+            out[0]
+        );
     }
 
     #[test]
@@ -2823,8 +3192,16 @@ mod tests {
         render::name_tag(7, Some(false), Some("x".repeat(300)));
         render::name_tag(8, None, None);
         assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
-        assert!(!render::particle("mymod:spark", [f64::NAN, 0.0, 0.0], [0.0; 3]));
-        assert!(render::particle("mymod:spark", [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]));
+        assert!(!render::particle(
+            "mymod:spark",
+            [f64::NAN, 0.0, 0.0],
+            [0.0; 3]
+        ));
+        assert!(render::particle(
+            "mymod:spark",
+            [1.0, 2.0, 3.0],
+            [4.0, 5.0, 6.0]
+        ));
         render::entity_scale(7, None);
         render::entity_scale(9, Some(200.0));
         render::entity_scale(10, Some(f32::NAN));
@@ -2849,11 +3226,26 @@ mod tests {
                     at: [1.0, 2.0, 3.0],
                     velocity: [4.0, 5.0, 6.0],
                 },
-                __host::Output::RenderScale { entity_id: 7, scale: None },
-                __host::Output::RenderScale { entity_id: 9, scale: Some(100.0) },
-                __host::Output::RenderScale { entity_id: 11, scale: Some(1.5) },
-                __host::Output::EntityTint { entity_id: 7, color: None },
-                __host::Output::EntityTint { entity_id: 12, color: Some(0x80FF_8040) },
+                __host::Output::RenderScale {
+                    entity_id: 7,
+                    scale: None
+                },
+                __host::Output::RenderScale {
+                    entity_id: 9,
+                    scale: Some(100.0)
+                },
+                __host::Output::RenderScale {
+                    entity_id: 11,
+                    scale: Some(1.5)
+                },
+                __host::Output::EntityTint {
+                    entity_id: 7,
+                    color: None
+                },
+                __host::Output::EntityTint {
+                    entity_id: 12,
+                    color: Some(0x80FF_8040)
+                },
                 __host::Output::EntityLayer {
                     entity_id: 13,
                     model: "humanoid".to_owned(),
@@ -2865,7 +3257,10 @@ mod tests {
         );
         for want in &out {
             let bytes = postcard::to_allocvec(want).unwrap();
-            assert_eq!(postcard::from_bytes::<__host::Output>(&bytes).unwrap(), *want);
+            assert_eq!(
+                postcard::from_bytes::<__host::Output>(&bytes).unwrap(),
+                *want
+            );
         }
     }
 
@@ -2881,10 +3276,7 @@ mod tests {
     #[test]
     fn hand_pose_replaces_values_the_game_would_reject() {
         __host::with(|s| s.out.clear());
-        render::hand_pose(
-            render::Hand::Main,
-            [f32::NAN, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0],
-        );
+        render::hand_pose(render::Hand::Main, [f32::NAN, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0]);
         render::item_pose(
             render::Hand::Off,
             [0.0, f32::INFINITY, 0.0, 0.0, 0.0, 0.0, f32::NAN],
@@ -3040,9 +3432,15 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                __host::Output::ChatAct { action: chat::Action::Cancel },
-                __host::Output::ChatAct { action: chat::Action::Replace("/warp home".into()) },
-                __host::Output::ChatAct { action: chat::Action::Send },
+                __host::Output::ChatAct {
+                    action: chat::Action::Cancel
+                },
+                __host::Output::ChatAct {
+                    action: chat::Action::Replace("/warp home".into())
+                },
+                __host::Output::ChatAct {
+                    action: chat::Action::Send
+                },
             ]
         );
     }
@@ -3062,7 +3460,9 @@ mod tests {
         let out = state(|s| std::mem::take(&mut s.out));
         assert!(matches!(
             &out[..],
-            [__host::Output::ChatAct { action: chat::Action::Cancel }]
+            [__host::Output::ChatAct {
+                action: chat::Action::Cancel
+            }]
         ));
     }
 
@@ -3244,7 +3644,8 @@ mod tests {
             extern "C" fn take(ctx: *mut std::ffi::c_void, bytes: *const u8, len: usize) {
                 // SAFETY: `ctx` is the caller's Vec, `bytes` live for the call.
                 unsafe {
-                    (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len));
+                    (*ctx.cast::<Vec<u8>>())
+                        .extend_from_slice(std::slice::from_raw_parts(bytes, len));
                 }
             }
             let call = super::wire::SdkCall {
@@ -3332,7 +3733,8 @@ mod tests {
             extern "C" fn take(ctx: *mut std::ffi::c_void, bytes: *const u8, len: usize) {
                 // SAFETY: `ctx` is the caller's Vec, `bytes` live for the call.
                 unsafe {
-                    (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len));
+                    (*ctx.cast::<Vec<u8>>())
+                        .extend_from_slice(std::slice::from_raw_parts(bytes, len));
                 }
             }
             let call = super::wire::SdkCall {

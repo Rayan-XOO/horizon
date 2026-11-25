@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub struct NativeHeldItem {
     pub id: String,
     pub count: u32,
-    /// The inventory slot: 0 to 8, the hotbar (a mod use is the main hand's).
+    /// The inventory slot, 0 to 8 for the hotbar or 40 for the offhand.
     pub slot: u32,
     /// `minecraft:custom_name` as SNBT, when the stack has one.
     pub custom_name: Option<String>,
@@ -115,12 +115,10 @@ impl ModInput {
     }
 }
 
-impl Game<'_> {
-    /// The stack in inventory slot `slot` as a mod's events carry it.
-    pub(super) fn mod_held(&self, slot: usize) -> Option<NativeHeldItem> {
-        let stack = self.stack_in(slot)?;
+impl NativeHeldItem {
+    pub(super) fn from_stack(slot: usize, stack: &horizon_client::items::ItemStack) -> Self {
         let extra = stack.extra.as_deref();
-        Some(NativeHeldItem {
+        Self {
             id: stack.item.to_string(),
             count: stack.count,
             slot: slot as u32,
@@ -130,8 +128,16 @@ impl Game<'_> {
             custom_data: extra
                 .and_then(|e| e.other("minecraft:custom_data"))
                 .map(horizon_client::snbt::to_snbt),
-        })
+        }
     }
+}
+
+impl Game<'_> {
+    /// The stack in inventory slot `slot` as a mod's events carry it.
+    pub(super) fn mod_held(&self, slot: usize) -> Option<NativeHeldItem> {
+        Some(NativeHeldItem::from_stack(slot, self.stack_in(slot)?))
+    }
+
     /// The first block along the view within `distance` (at most 1024), past the loaded chunks over the distant terrain. API 116.
     pub(super) fn native_raycast(&self, distance: f32) -> Option<NativeHit> {
         let (d, hit) = self.native_view_hit()?;

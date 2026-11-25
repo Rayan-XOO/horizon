@@ -493,8 +493,17 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::HAND_STATE_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_hand_state()).unwrap_or_default();
             }
+            wire::HAND_FRAME_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_hand_frame()).unwrap_or_default();
+            }
             wire::MOTION_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_motion()).unwrap_or_default();
+            }
+            wire::BOAT_ROWING_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_boat_rowing()).unwrap_or_default();
+            }
+            wire::SLEEP_STATE_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_sleep_state()).unwrap_or_default();
             }
             wire::ACTION_HELD_READ => {
                 let held = postcard::from_bytes::<&str>(query)
@@ -2685,6 +2694,118 @@ mod tests {
         game.ui.hide_gui = false;
         game.mode = horizon_client::command::args::GameMode::Spectator;
         assert_eq!(shown(&game), Vec::new());
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn ridden_boat_rowing_reads_the_interpolated_paddle_phases() {
+        use crate::game::boats::Boat;
+        use horizon_core::geometry::Vec3;
+        use std::{f32::consts::PI, time::Duration};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.player = Some(crate::game::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        let mut boat = Boat::new(42, "bamboo".into(), Vec3::ZERO, 0.0);
+        boat.paddle_controller = true;
+        boat.paddling = [true, false];
+        boat.paddles = [PI / 2.0, 0.0];
+        game.boats.push(boat);
+
+        assert_eq!(game.sdk_boat_rowing(), None);
+        game.riding = Some(42);
+        game.clock.advance(Duration::from_millis(25));
+        let rowing = game.sdk_boat_rowing().unwrap();
+        assert_eq!(rowing.boat_id, 42);
+        assert!((rowing.phase[0].unwrap() - 7.0 * PI / 16.0).abs() < 1e-6);
+        assert_eq!(rowing.phase[1], None);
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn sleep_state_tracks_bed_and_wake_transition() {
+        use horizon_core::geometry::Vec3;
+        use horizon_mod_sdk::game::SleepState;
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        assert_eq!(game.sdk_sleep_state(), None);
+        game.player = Some(crate::game::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        assert_eq!(game.sdk_sleep_state(), Some(SleepState::Awake));
+
+        game.sleeping = Some([3, 64, 5]);
+        game.sleep_timer = 37;
+        assert_eq!(
+            game.sdk_sleep_state(),
+            Some(SleepState::Sleeping {
+                bed: [3, 64, 5],
+                elapsed_ticks: 37,
+            })
+        );
+
+        game.wake_up();
+        assert_eq!(
+            game.sdk_sleep_state(),
+            Some(SleepState::Waking { elapsed_ticks: 0 })
+        );
+        for _ in 0..9 {
+            game.tick_sleep();
+        }
+        assert_eq!(
+            game.sdk_sleep_state(),
+            Some(SleepState::Waking { elapsed_ticks: 9 })
+        );
+        game.tick_sleep();
+        assert_eq!(game.sdk_sleep_state(), Some(SleepState::Awake));
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn hand_frame_keeps_the_outgoing_item_and_interpolates_each_hand() {
+        use horizon_client::{
+            first_person::{Hand, SwingAnimation},
+            items::ItemStack,
+        };
+        use horizon_core::geometry::Vec3;
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        assert_eq!(game.sdk_hand_frame(), None);
+        game.player = Some(crate::game::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.inventory[0] = Some(ItemStack::new("minecraft:carrot", 1));
+        game.inventory[1] = Some(ItemStack::new("minecraft:diamond_sword", 1));
+        game.offhand = Some(ItemStack::new("minecraft:torch", 2));
+        game.reset_studio_hand_state();
+
+        game.selected = 1;
+        game.swing
+            .start_if_able(Hand::Off, SwingAnimation::DEFAULT, 4);
+        game.swing.tick();
+        game.tick_hand();
+        game.clock.advance(std::time::Duration::from_millis(25));
+
+        let tick = game.sdk_hand_state().unwrap();
+        assert_eq!(tick.equip_height, [0.6, 1.0]);
+        assert_eq!(tick.swing.unwrap().progress, 0.25);
+
+        let frame = game.sdk_hand_frame().unwrap();
+        assert_eq!(frame.equip_height, [0.8, 1.0]);
+        assert_eq!(frame.swing_progress, [0.0, 0.125]);
+        let [main, off] = frame.items.map(Option::unwrap);
+        assert_eq!((main.id.as_str(), main.slot), ("minecraft:carrot", 0));
+        assert_eq!(
+            (off.id.as_str(), off.slot, off.count),
+            ("minecraft:torch", 40, 2)
+        );
+        assert_eq!(
+            game.mod_held(game.selected).unwrap().id,
+            "minecraft:diamond_sword"
+        );
+
+        game.tick_hand();
+        game.tick_hand();
+        let main = game.sdk_hand_frame().unwrap().items[0].take().unwrap();
+        assert_eq!(
+            (main.id.as_str(), main.slot),
+            ("minecraft:diamond_sword", 1)
+        );
     }
 
     #[test]

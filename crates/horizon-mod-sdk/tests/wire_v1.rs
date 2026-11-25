@@ -1,9 +1,9 @@
 //! Host-side SDK smoke: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
-    __host, camera, chat, clipboard, game, hud, input, net, render, world,
+    __host, Registration, Server, camera, chat, clipboard, game, hud, input, net, render,
     wire::{self, Call, Input, Request, SdkCall},
-    Registration, Server,
+    world,
 };
 use std::{cell::RefCell, ffi::c_void};
 
@@ -358,7 +358,14 @@ const OBJECTIVES_EXPORTS: __host::Exports = __host::Exports {
     frame: |_| {
         let objectives: Vec<String> = net::objectives()
             .iter()
-            .map(|o| format!("{}|{}|{}", o.name, o.title, o.slot.as_deref().unwrap_or("-")))
+            .map(|o| {
+                format!(
+                    "{}|{}|{}",
+                    o.name,
+                    o.title,
+                    o.slot.as_deref().unwrap_or("-")
+                )
+            })
             .collect();
         let rows = net::objective_scores("money")
             .map(|r| {
@@ -574,7 +581,10 @@ const BLOCK_EXPORTS: __host::Exports = __host::Exports {
             world::biome(pos.0, pos.1, pos.2).unwrap_or_else(|| "none".into())
         };
         let weather = match game::weather() {
-            Some(w) => format!("{}/{}/{:.2}/{:.2}", w.raining, w.thundering, w.rain, w.thunder),
+            Some(w) => format!(
+                "{}/{}/{:.2}/{:.2}",
+                w.raining, w.thundering, w.rain, w.thunder
+            ),
             None => "none".into(),
         };
         chat::show(&format!(
@@ -955,6 +965,25 @@ extern "C" fn atlas(
                     elapsed_ticks: 8,
                     remaining_ticks: Some(24),
                 }),
+            }))
+            .unwrap()
+        }
+        wire::HAND_FRAME_READ => {
+            use horizon_mod_sdk::input::{HandFrame, HeldItem};
+
+            postcard::to_allocvec(&Some(HandFrame {
+                equip_height: [0.875, 1.0],
+                swing_progress: [0.375, 0.0],
+                items: [
+                    None,
+                    Some(HeldItem {
+                        id: "minecraft:apple".into(),
+                        count: 1,
+                        slot: 40,
+                        custom_name: None,
+                        custom_data: None,
+                    }),
+                ],
             }))
             .unwrap()
         }
@@ -2089,14 +2118,18 @@ fn a_v1_frame_publishes_render_scale_and_camera_changes() {
         entity_id: 7,
         scale: Some(1.5),
     }));
-    assert!(reply
-        .out
-        .contains(&__host::Output::Camera(Change::Fov(70.0))));
-    assert!(reply
-        .out
-        .contains(&__host::Output::Camera(Change::Perspective(
-            camera::Perspective::ThirdPersonBack
-        ))));
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::Camera(Change::Fov(70.0)))
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::Camera(Change::Perspective(
+                camera::Perspective::ThirdPersonBack
+            )))
+    );
 }
 
 #[test]
@@ -2168,7 +2201,7 @@ fn a_frame_reads_a_descending_player_at_the_water_surface() {
 }
 
 #[test]
-fn a_frame_can_read_an_offhand_use_and_the_current_swing() {
+fn a_frame_can_read_an_offhand_use_and_rendered_hand_inputs() {
     const HAND_STATE: __host::Exports = __host::Exports {
         frame: |_| {
             let state = horizon_mod_sdk::input::hand_state().unwrap();
@@ -2181,6 +2214,14 @@ fn a_frame_can_read_an_offhand_use_and_the_current_swing() {
             assert_eq!(using.hand, render::Hand::Off);
             assert_eq!(using.item_id, "minecraft:apple");
             assert_eq!((using.elapsed_ticks, using.remaining_ticks), (8, Some(24)));
+
+            let frame = horizon_mod_sdk::input::hand_frame().unwrap();
+            assert_eq!(frame.equip_height, [0.875, 1.0]);
+            assert_eq!(frame.swing_progress, [0.375, 0.0]);
+            let [main, off] = frame.items;
+            assert!(main.is_none());
+            let off = off.unwrap();
+            assert_eq!((off.id.as_str(), off.slot), ("minecraft:apple", 40));
         },
         ..EXPORTS
     };
@@ -2319,11 +2360,13 @@ fn a_mod_reads_tooltip_spans_with_their_formatting() {
     let frame = request(Call::Frame(0.1), Input::default());
     let reply = call_with(&STYLED, &frame, wire::VERSION);
     assert!(!reply.panicked);
-    assert!(reply
-        .out
-        .iter()
-        .any(|o| matches!(o, __host::Output::Chat { text, .. }
-            if text == "Sharp|ff3300ff|ff000000|minecraft:default|10101")));
+    assert!(
+        reply
+            .out
+            .iter()
+            .any(|o| matches!(o, __host::Output::Chat { text, .. }
+            if text == "Sharp|ff3300ff|ff000000|minecraft:default|10101"))
+    );
 }
 
 #[test]
@@ -2392,11 +2435,13 @@ fn a_snapshot_keeps_the_main_hand_components() {
     );
     let reply = call_with(&HELD, &tick, wire::VERSION);
     assert!(!reply.panicked);
-    assert!(reply
-        .out
-        .iter()
-        .any(|o| matches!(o, __host::Output::Chat { text, .. }
-        if text == "minecraft:diamond_sword|1|4|{\"text\":\"Carved\"}|{animation:inspect}")));
+    assert!(
+        reply
+            .out
+            .iter()
+            .any(|o| matches!(o, __host::Output::Chat { text, .. }
+        if text == "minecraft:diamond_sword|1|4|{\"text\":\"Carved\"}|{animation:inspect}"))
+    );
 }
 
 #[test]

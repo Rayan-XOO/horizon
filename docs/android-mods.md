@@ -149,9 +149,12 @@ Android-библиотеки, там будет написано почему о
 - ABI 5 добавляет в конец `State` поля `player_flags`, `time_since_rest` и `attack_strength`. Биты определены в `horizon_native_abi::player_flags`. Для неизвестного времени используется `u32::MAX`.
 - SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Если мод использует новый ABI или SDK, клиент запрашивает статистику раз в 100 тиков. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться. Хост выбирает формат снимка при загрузке, в том числе для ранних сборок wire v2.
 - `game::motion()` читает скорость игрока `[x, y, z]` в блоках за тик, накопленную дистанцию падения в блоках, контакт с землёй и погружение тела и глаз в воду. Контакт с водой или приземление могут сбросить дистанцию падения. Для анимации входа в воду можно сравнить `in_water` с предыдущим тиком. Вызов из колбэка мода возвращает `None` без локального игрока или на старом хосте.
+- `game::boat_rowing()` возвращает ID лодки или плота, на котором сидит игрок, и фазы анимации левого и правого весла в радианах. У неподвижного весла фаза `None`. Вызов из `Mod::frame` использует ту же долю тика, что и отрисовка вёсел. Вне лодки или плота и на хосте без этого запроса ответ `None`.
+- `game::sleep_state()` читает этап перехода сна из колбэка. `SleepState::Sleeping` содержит координаты изголовья кровати и время в постели до 100 игровых тиков. `SleepState::Waking` содержит от 0 до 9 тиков с момента пробуждения. Затем возвращается `SleepState::Awake`. Без локального игрока или на хосте без этого запроса ответ `None`.
 - `input::action_held("key.attack")` проверяет состояние игрового действия с учётом переназначений, режима переключения, контроллера и сенсорных кнопок. Поддерживаются `key.attack`, `key.use`, `key.forward`, `key.back`, `key.left`, `key.right`, `key.jump`, `key.sneak` и `key.sprint`. Вызов читает текущее состояние из колбэка и возвращает `false` вне игрового управления.
 - `input::held()` читает предмет в основной руке из последнего снимка тика. Поля `custom_name` и `custom_data` содержат соответствующие компоненты предмета в формате SNBT, если они заданы. Те же поля доступны у предмета во второй руке в `game::player_state()`.
 - `input::hand_state()` возвращает ведущую руку, высоту обеих рук от 0 (опущена) до 1 (поднята), руку и прогресс взмаха, а также активное использование предмета. Для использования доступны ID предмета, рука, прошедшие и оставшиеся тики. Если мод обрабатывает использование через `input::claim_items`, оставшееся время равно `None`. Например, мод может отследить еду во второй руке и применить позу в `Mod::frame`.
+- `input::hand_frame()` читает в `Mod::frame` интерполированную высоту и прогресс взмаха, которые использует отрисовка от первого лица, и сохранённые в ней стопки до проверки видимости рук. Массивы идут в порядке основная рука, вторая рука. Пока рука опускается при смене предмета, стопка и номер слота ещё могут относиться к прежнему предмету. Вторая рука использует слот 40. Без локального игрока или на хосте без этого запроса ответ `None`.
 - `inventory::get()` читает 36 слотов игрока, выбранную ячейку хотбара, броню и вторую руку. Данные предмета включают износ, максимальную прочность и обычные/сохранённые чары. `inventory::menu()` читает видимые слоты открытого контейнера и предмет на курсоре. `inventory::tooltip(slot)` возвращает локализованные текстовые строки с цветом. `game::status_effects()` возвращает активные эффекты, уровень с нуля, оставшиеся тики или `None` для бесконечного эффекта, флаги частиц и значка.
 - `inventory::components(slot)` возвращает SNBT с изменениями компонентов конкретной стопки, включая `minecraft:custom_name`, `minecraft:custom_data` и явные удаления. `Slot::Carried` читает стопку на курсоре открытого инвентаря или контейнера и доступен также для `inventory::tooltip`. Для стопки без изменений результат равен `Some("{}")`. Пустой слот, старый хост или ответ больше 256 КиБ дают `None`.
 - `inventory::styled_tooltip(slot)` возвращает до 128 строк подсказки стопки в виде списков текстовых фрагментов. Каждый фрагмент содержит свой цвет ARGB, цвет тени, шрифт и начертания. Для встроенных изображений возвращается текстовый заменитель. Вызывайте из колбэка SDK. Пустой слот, старый хост или ответ больше 256 КиБ дают пустой список.
@@ -159,7 +162,6 @@ Android-библиотеки, там будет написано почему о
 - `input::poll()` получает `Event::Scroll { horizontal, vertical }` с учётом чувствительности колеса и дискретной прокрутки. Обычная обработка колеса продолжается. `input::click_attack()` и `input::click_use()` ставят один клик в обычную очередь игровых действий.
 - `camera::get()` возвращает координаты, yaw/pitch и FOV последнего кадра, режим обзора и данные текущей анимации урона. `camera::set_angles(yaw, pitch)` поворачивает камеру, а `camera::look(yaw, pitch)` направляет самого игрока с обычными ограничениями транспорта. `camera::set_perspective` меняет режим как F5. В `Mod::frame` можно задать `set_fov` (1..=179 градусов), `set_third_person_distance` (0..=1024 блока до проверки препятствий) и `set_hurt_scale` (0..=4 от настройки наклона при уроне).
 - `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. SDK читает ресурсы из `horizon-data.bin` подготовленного набора и из обычных файлов активного дерева. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
-
 
 ### Локальная проверка на Linux
 
@@ -409,6 +411,15 @@ fall distance in blocks, ground contact, and body and eye contact with water. La
 can reset the distance. To animate water entry, compare `in_water` with its value on the previous tick.
 Call it from a mod callback. It returns `None` when the local player or the host lookup is unavailable.
 
+`game::boat_rowing()` reads the ridden boat or raft's entity ID and the left and right paddle
+animation phases in radians. Idle paddles have a `None` phase. A call from `Mod::frame` uses the same
+partial tick as the boat renderer. Returns `None` outside a boat or raft or when the host lacks this lookup.
+
+`game::sleep_state()` reads the bed transition during a mod callback. `SleepState::Sleeping` gives the
+bed's head block coordinates and time in bed capped at 100 game ticks. `SleepState::Waking`
+gives 0 to 9 ticks since waking, followed by `SleepState::Awake`. It returns `None` without a local
+player or when the host lacks this lookup.
+
 `resources::read("mymod:animations/player.animation.json")` reads up to 16 MiB from the active pack stack.
 The stack includes enabled mods' `assets/` and resolves replacements from selected and server packs.
 `resources::list("mymod", "animations")` returns up to 4096 sorted IDs recursively. An empty directory lists
@@ -438,6 +449,12 @@ The offhand stack in `game::player_state()` exposes the same fields.
 and the current swing's hand and progress. Sustained item use includes the item ID, hand and elapsed
 and remaining ticks. Uses handled through `input::claim_items` report `None` for remaining ticks.
 A mod can track offhand eating and apply a pose in `Mod::frame`.
+
+`input::hand_frame()` reads the interpolated equip heights and swing progress used by the
+first-person renderer, along with the renderer's cached stacks before visibility checks.
+Call it from `Mod::frame`. Arrays are in main/off hand order. A lowering hand can still
+report the previous stack and slot during a swap. The offhand uses slot 40.
+The call returns `None` without a local player or on a host that lacks this lookup.
 
 `inventory::get()` reads the 36 player slots, selected hotbar slot, armor and offhand, with durability
 and applied or stored enchantments. `inventory::menu()` reads the visible slots and cursor stack of the
