@@ -1943,6 +1943,126 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+BELL_KINDS = {"minecraft:bell"}
+
+
+def bell_pick_shape(properties):
+    """`BellBlock.getShape`: the bell body plus a hanger chosen by
+    `attachment`; `facing` turns the single/double wall bracket."""
+    properties = properties or {}
+    attachment = str(properties.get("attachment", "floor")).upper()
+    facing = properties.get("facing", "north")
+    body = [
+        [5 / 16, 6 / 16, 5 / 16, 11 / 16, 13 / 16, 11 / 16],
+        [4 / 16, 4 / 16, 4 / 16, 12 / 16, 6 / 16, 12 / 16],
+    ]
+    if attachment == "CEILING":
+        return body + [[7 / 16, 13 / 16, 7 / 16, 9 / 16, 1.0, 9 / 16]]
+    if attachment == "FLOOR":
+        if facing in ("north", "south"):
+            return [[0.0, 0.0, 4 / 16, 1.0, 1.0, 12 / 16]]
+        return [[4 / 16, 0.0, 0.0, 12 / 16, 1.0, 1.0]]
+    if attachment == "SINGLE_WALL":
+        arm = [7 / 16, 13 / 16, 0.0, 9 / 16, 15 / 16, 13 / 16]
+        return body + [_rotate_horizontal(arm, facing)]
+    if attachment == "DOUBLE_WALL":
+        if facing in ("north", "south"):
+            return body + [[7 / 16, 13 / 16, 0.0, 9 / 16, 15 / 16, 1.0]]
+        return body + [[0.0, 13 / 16, 7 / 16, 1.0, 15 / 16, 9 / 16]]
+    return body
+
+
+CAMPFIRE_KINDS = {"minecraft:campfire"}
+
+
+def campfire_pick_shape(properties):
+    """`CampfireBlock.SHAPE = Block.column(16, 0, 7)` for every lit/waterlogged
+    facing variant; the log model's thin sticks are not the pick box."""
+    return column_box(16, 0, 7)
+
+
+SCAFFOLDING_KINDS = {"minecraft:scaffolding"}
+
+
+def scaffolding_pick_shape(properties):
+    """`ScaffoldingBlock`: a top plate and four 2 px corner posts, plus a
+    bottom plate when `bottom=true` (the context isn't holding scaffolding).
+    The drawn lattice's thin sticks are not the pick/break outline."""
+    properties = properties or {}
+    boxes = list(column_box(16, 14, 16))
+    corner = [0.0, 0.0, 0.0, 2 / 16, 1.0, 2 / 16]
+    for side in ("north", "east", "south", "west"):
+        boxes.append(_rotate_horizontal(corner, side))
+    if str(properties.get("bottom", "false")).lower() == "true":
+        boxes.extend(column_box(16, 0, 2))
+    return boxes
+
+
+VINE_KINDS = {"minecraft:vine"}
+
+
+def vine_pick_shape(properties):
+    """`VineBlock.makeShapes`: one 1 px plate per attached face, the full
+    cube when no face is attached. The drawn thin quad is not a pick box."""
+    properties = properties or {}
+    panel = _box_z(16.0, 0.0, 16.0, 0.0, 1.0)
+    boxes = [
+        _rotate_all(panel, side)
+        for side in ("north", "east", "south", "west", "up")
+        if str(properties.get(side, "false")).lower() == "true"
+    ]
+    return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
+PIPE_KINDS = {"minecraft:chorus_plant"}
+
+
+def pipe_pick_shape(properties):
+    """`PipeBlock(10)` for chorus plants: a 10 px inner cube plus a 10 px
+    arm to every connected face. The drawn vine model does not carry the
+    pick ray or the destruction particles."""
+    properties = properties or {}
+    boxes = [column_box(10, 3, 13)[0]]
+    arm = _box_z(10.0, 3.0, 13.0, 0.0, 8.0)
+    for side in ("north", "east", "south", "west", "up", "down"):
+        if str(properties.get(side, "false")).lower() == "true":
+            boxes.append(_rotate_all(arm, side))
+    return boxes
+
+
+DIODE_KINDS = {"minecraft:repeater"}
+
+
+def diode_pick_shape(properties):
+    """`DiodeBlock.SHAPE = Block.column(16, 0, 2)` for every delay/facing/
+    power variant; the repeater model's tiny torch and slider boxes are not
+    what the pick ray or the destruction particles use."""
+    return column_box(16, 0, 2)
+
+
+HUGE_MUSHROOM_KINDS = {"minecraft:huge_mushroom"}
+
+
+def huge_mushroom_pick_shape(properties):
+    """`HugeMushroomBlock` leaves `getShape` at the default unit cube no
+    matter which of its six cap faces are off; the cap model's six thin plates
+    must not become the pick/break outline."""
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
+TRIPWIRE_KINDS = {"minecraft:tripwire"}
+
+
+def tripwire_pick_shape(properties):
+    """`TripWireBlock`: a 1/16..2.5/16 slab when attached, a 0..8/16 one
+    otherwise. The model's thin line planes made the pick and break crumbs
+    miss a string the player can see."""
+    properties = properties or {}
+    if str(properties.get("attached", "false")).lower() == "true":
+        return column_box(16, 1, 2.5)
+    return column_box(16, 0, 8)
+
+
 MOSSY_CARPET_KINDS = {"minecraft:mossy_carpet"}
 
 
@@ -1976,6 +2096,22 @@ def special_pick_shape(kind, name, properties):
         return fire_pick_shape(properties)
     if kind in REDSTONE_WIRE_KINDS:
         return redstone_wire_pick_shape(properties)
+    if kind in TRIPWIRE_KINDS:
+        return tripwire_pick_shape(properties)
+    if kind in BELL_KINDS:
+        return bell_pick_shape(properties)
+    if kind in CAMPFIRE_KINDS:
+        return campfire_pick_shape(properties)
+    if kind in SCAFFOLDING_KINDS:
+        return scaffolding_pick_shape(properties)
+    if kind in VINE_KINDS:
+        return vine_pick_shape(properties)
+    if kind in PIPE_KINDS:
+        return pipe_pick_shape(properties)
+    if kind in DIODE_KINDS:
+        return diode_pick_shape(properties)
+    if kind in HUGE_MUSHROOM_KINDS:
+        return huge_mushroom_pick_shape(properties)
     if kind in MOSSY_CARPET_KINDS:
         return mossy_carpet_pick_shape(properties)
     if kind in MULTIFACE_KINDS:
@@ -1996,6 +2132,14 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in BAR_KINDS
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
+        or kind in TRIPWIRE_KINDS
+        or kind in BELL_KINDS
+        or kind in CAMPFIRE_KINDS
+        or kind in SCAFFOLDING_KINDS
+        or kind in VINE_KINDS
+        or kind in PIPE_KINDS
+        or kind in DIODE_KINDS
+        or kind in HUGE_MUSHROOM_KINDS
         or kind in MOSSY_CARPET_KINDS
         or kind in MULTIFACE_KINDS
     ):

@@ -5678,3 +5678,43 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 1296 состояний `redstone_wire` (`RedStoneWireBlock.makeShapes`: пластина 10/16 снизу, плоский отвод 8/16 к `side`/`up` и вертикальная полоса только для `up`) модель давала тонкие CROSS-плоскости, курсор и крошка ломания цеплялись не за ту геометрию; `power` на форму не влияет.
 - `gen_1211_tables.py`: `redstone_wire_pick_shape` на `column_box(10,0,1)` + `_box_z`/`_rotate_horizontal`, подключён в `special_pick_shape` и `outline_for_state`. Все 1296 состояний сверены с зондом без расхождений; регенерация 1.21.11: 2291 (было 3587, −1296), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 112/112 (новый `RedstoneWirePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 82 (25.11.2026, 7.2/7.3 — контур проволоки-ловушки)
+- Java-зонд 1.21.11: у 128 состояний `tripwire` `getShape` — сплошная плита 0..8/16 при `attached=false` и 1/16..2.5/16 при `attached=true`, а модель давала тонкие CROSS-плоскости, курсор и крошка ломания промахивались.
+- `gen_1211_tables.py`: `tripwire_pick_shape` по `column_box(16,0,8)`/`column_box(16,1,2.5)`, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 2163 (было 2291, −128), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 113/113 (новый `TripwirePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 83 (25.11.2026, 7.2/7.3 — контур шляпочных грибов)
+- Java-зонд 1.21.11: у всех 192 состояний типа `minecraft:huge_mushroom` (`brown_mushroom_block`, `red_mushroom_block`, `mushroom_stem`) `HugeMushroomBlock` наследует `getShape` = unit cube, а модель рисует six тонких пластин, из-за чего курсор и крошка ломания проходили сквозь гриб.
+- `gen_1211_tables.py`: `huge_mushroom_pick_shape` по типу `minecraft:huge_mushroom` возвращает полный куб, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1971 (было 2163, −192), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 114/114 (новый `HugeMushroomPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 84 (25.11.2026, 7.2/7.3 — контур репитера)
+- Java-зонд 1.21.11: у всех 64 состояний `minecraft:repeater` `DiodeBlock.SHAPE = Block.column(16,0,2)` независимо от `delay`, `facing`, `powered` и `locked`, а модель давала мелкие коробки резистора и ползунка, курсор цеплялся не за ту геометрию.
+- `gen_1211_tables.py`: `diode_pick_shape` по `column_box(16,0,2)` для типа `minecraft:repeater`, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1907 (было 1971, −64), `block-physics.json` не тронут, `comparator` не тронут.
+- Тесты `tests.test_gen_1211_tables` 115/115 (новый `DiodePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 85 (25.11.2026, 7.2/7.3 — контур хорусового стебля)
+- Java-зонд 1.21.11: у всех 64 состояний `chorus_plant` (`PipeBlock(10)`) форма — внутренний куб 10/16 и по 10/16 рука к каждому подключённому боку, включая низ и верх; модель давала тонкие лозы, курсор и крошка ломания проваливались.
+- `gen_1211_tables.py`: `pipe_pick_shape` по `column_box(10,3,13)` + `_box_z`/`_rotate_all` для шести сторон, подключён в `special_pick_shape` и `outline_for_state`. Все 64 состояния сверены с зондом; регенерация 1.21.11: 1843 (было 1907, −64), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 116/116 (новый `PipePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 86 (25.11.2026, 7.2/7.3 — контур лозы)
+- Java-зонд 1.21.11: у 32 состояний `vine` `makeShapes` даёт 1/16-пластину на каждый прикреплённый бок (кроме низа), а при отсутствии всех боков — полный куб; модель давала тонкую четверть-плоскость, курсор и крошка ломания мазали.
+- `gen_1211_tables.py`: `vine_pick_shape` по `_box_z(16,0,16,0,1)` + `_rotate_all`, с полным кубом на пустом наборе, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1811 (было 1843, −32), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 117/117 (новый `VinePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 87 (25.11.2026, 7.2/7.3 — контур лесов)
+- Java-зонд 1.21.11: у 32 состояний `scaffolding` `getShape` без предмета в руке — верхняя плита 14/16..1 и четыре угловых столбика 2/16, при `bottom=true` плюс нижняя плита 0..2/16; модель давала тонкие палочки решётки, курсор и крошка ломания проваливались.
+- `gen_1211_tables.py`: `scaffolding_pick_shape` по `column_box`/`_rotate_horizontal` для типа `minecraft:scaffolding`, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1779 (было 1811, −32), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 118/118 (новый `ScaffoldingPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 88 (25.11.2026, 7.2/7.3 — контур костров)
+- Java-зонд 1.21.11: у всех 64 состояний `campfire` и `soul_campfire` `CampfireBlock.SHAPE = Block.column(16,0,7)` независимо от `lit`, `signal_fire` и `waterlogged`, а модель давала тонкие поленья, курсор и крошка ломания цеплялись за них.
+- `gen_1211_tables.py`: `campfire_pick_shape` по `column_box(16,0,7)` для типа `minecraft:campfire` (общий для обоих блоков), подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1715 (было 1779, −64), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 119/119 (новый `CampfirePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 89 (25.11.2026, 7.2/7.3 — контур колокола)
+- Java-зонд 1.21.11: у 32 состояний `bell` `getShape` — тело из двух колонн 6/16 и 8/16 плюс кронштейн по `attachment` (потолок, пол, одна/две стены) с поворотом по `facing`; модель давала тонкие дуги, курсор и крошка ломания мазали.
+- `gen_1211_tables.py`: `bell_pick_shape` для типа `minecraft:bell` по `column_box`/`_rotate_horizontal`, подключён в `special_pick_shape` и `outline_for_state`. Все 32 состояния сверены с зондом; регенерация 1.21.11: 1683 (было 1715, −32), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 120/120 (новый `BellPickShapeTests`) после регенерации; 26.3 не задет.
