@@ -258,6 +258,8 @@ const CAMERA_CONTROLS_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const NET_EXPORTS: __host::Exports = __host::Exports {
@@ -340,6 +342,32 @@ const TEAMS_EXPORTS: __host::Exports = __host::Exports {
             })
             .collect();
         chat::show(&line.join(";"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
+const OBJECTIVES_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let objectives: Vec<String> = net::objectives()
+            .iter()
+            .map(|o| format!("{}|{}|{}", o.name, o.title, o.slot.as_deref().unwrap_or("-")))
+            .collect();
+        let rows = net::objective_scores("money")
+            .map(|r| {
+                r.iter()
+                    .map(|s| format!("{}={}", s.name, s.score))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_else(|| "none".into());
+        chat::show(&format!("{}#{}", objectives.join(";"), rows));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -664,6 +692,37 @@ extern "C" fn atlas(
             },
         ])
         .unwrap(),
+        wire::OBJECTIVES_READ => postcard::to_allocvec(&vec![
+            net::Objective {
+                name: "money".into(),
+                title: "Coins".into(),
+                slot: Some("sidebar".into()),
+            },
+            net::Objective {
+                name: "kills".into(),
+                title: "Kills".into(),
+                slot: Some("sidebar.team.red".into()),
+            },
+        ])
+        .unwrap(),
+        wire::OBJECTIVE_SCORES_READ => {
+            let name: String = postcard::from_bytes(query).unwrap();
+            let rows = if name == "money" {
+                Some(vec![
+                    net::ObjectiveScore {
+                        name: "Bob".into(),
+                        score: "30".into(),
+                    },
+                    net::ObjectiveScore {
+                        name: "Alice".into(),
+                        score: "10".into(),
+                    },
+                ])
+            } else {
+                None
+            };
+            postcard::to_allocvec(&rows).unwrap()
+        }
         wire::SERVER_ADDRESS_READ => {
             postcard::to_allocvec(&"example.org:25565".to_string()).unwrap()
         }
@@ -1441,6 +1500,20 @@ fn a_frame_reads_the_scoreboard_teams() {
         o,
         __host::Output::Chat { text, .. }
             if text == "blue|Blue|blue|[B] ||Alice,Bob;spec|spec|-|| [S]|Carol"
+    )));
+}
+
+#[test]
+fn a_frame_reads_all_objectives_and_one_objectives_scores() {
+    let reply = call_with(
+        &OBJECTIVES_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "money|Coins|sidebar;kills|Kills|sidebar.team.red#Bob=30,Alice=10"
     )));
 }
 

@@ -515,6 +515,17 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::TEAMS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_teams()).unwrap_or_default();
             }
+            wire::OBJECTIVES_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_objectives()).unwrap_or_default();
+            }
+            wire::OBJECTIVE_SCORES_READ => {
+                let name: String = match postcard::from_bytes(query) {
+                    Ok(name) => name,
+                    Err(_) => return Vec::new(),
+                };
+                return postcard::to_allocvec(&live.borrow().sdk_objective_scores(&name))
+                    .unwrap_or_default();
+            }
             wire::SERVER_ADDRESS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_server_address())
                     .unwrap_or_default();

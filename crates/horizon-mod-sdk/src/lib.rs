@@ -885,6 +885,56 @@ pub mod net {
     pub fn teams() -> Vec<Team> {
         super::wire::lookup(super::wire::TEAMS_READ, &()).unwrap_or_default()
     }
+
+    /// One scoreboard objective the server gave the client (the `SetObjective`
+    /// packet, vanilla's `Objective`): its name, title and where the HUD
+    /// would draw it.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Objective {
+        /// The objective's own name (`getName`, the key `/scoreboard` uses).
+        pub name: String,
+        /// The title it draws as, plain text (the `SetObjective` display
+        /// name, formatting dropped the way a HUD draws words).
+        pub title: String,
+        /// The display slot showing it, `sidebar`, `list`, `below_name` or
+        /// `sidebar.team.<color>` (`DisplaySlot`); `None` when no slot shows
+        /// it (a scoreboard the server keeps for commands only).
+        pub slot: Option<String>,
+    }
+
+    /// The scoreboard objectives the server gave the client, in the scoreboard's
+    /// own order (vanilla's `getObjectives()` hash order), with their title and
+    /// display slot. `net::scoreboard`
+    /// reads only the sidebar the HUD draws; this reads every objective, so a
+    /// HUD mod can pick one by name (a server's `sidebar.team.red` list or its
+    /// own objective) the way a Hypixel QOL mod does. Empty on a server with
+    /// no scoreboard or with no server behind the player. Read in any callback.
+    pub fn objectives() -> Vec<Objective> {
+        super::wire::lookup(super::wire::OBJECTIVES_READ, &()).unwrap_or_default()
+    }
+
+    /// One line of a scoreboard objective: the holder's name and its score, as
+    /// the sidebar would draw them (team colours and formatting stripped to
+    /// plain text, the number formatted with the objective's own format).
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct ObjectiveScore {
+        /// The holder as drawn: a player's or team member's name, or the
+        /// literal entry a server uses for a title line.
+        pub name: String,
+        /// The score formatted the way the sidebar shows it (the objective's
+        /// `NumberFormat` applied), plain text.
+        pub score: String,
+    }
+
+    /// One objective's scores, by its name, sorted highest first (ties by
+    /// name, case-insensitive, like `net::scoreboard` and the sidebar), with
+    /// hidden holders (`#...` entries) skipped. `None` when no objective has
+    /// that name, so a mod can tell a missing objective from an empty one.
+    /// Not capped at the sidebar's 15 rows: a QOL mod reading a server's
+    /// data wants every line. Read in any callback.
+    pub fn objective_scores(objective: &str) -> Option<Vec<ObjectiveScore>> {
+        super::wire::lookup(super::wire::OBJECTIVE_SCORES_READ, &objective.to_owned()).flatten()
+    }
 }
 
 pub mod ui {
@@ -1960,6 +2010,10 @@ pub mod wire {
     pub const PLAYERS_WITH_DISPLAY_NAMES_READ: u32 = 17;
     #[doc(hidden)]
     pub const TEAMS_READ: u32 = 18;
+    #[doc(hidden)]
+    pub const OBJECTIVES_READ: u32 = 19;
+    #[doc(hidden)]
+    pub const OBJECTIVE_SCORES_READ: u32 = 20;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.

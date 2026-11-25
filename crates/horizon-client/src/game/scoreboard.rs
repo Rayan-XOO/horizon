@@ -111,6 +111,64 @@ fn sdk_sidebar_rows(
     }
 }
 
+/// `net::objectives`: each objective as plain text, in the order the server
+/// created them, with the first display slot that names it.
+fn sdk_objectives_from(board: &Scoreboard) -> Vec<horizon_mod_sdk::net::Objective> {
+    board
+        .objectives
+        .iter()
+        .map(|objective| {
+            let slot = board
+                .display
+                .iter()
+                .find(|(_, shown)| shown.as_str() == objective.name)
+                .map(|(slot, _)| slot.clone());
+            horizon_mod_sdk::net::Objective {
+                name: objective.name.clone(),
+                title: objective.display_text().plain(),
+                slot,
+            }
+        })
+        .collect()
+}
+
+/// `net::objective_scores`: one objective's rows sorted like the sidebar,
+/// hidden holders skipped, `None` when no objective has that name.
+fn sdk_objective_scores_from(
+    board: &Scoreboard,
+    name: &str,
+) -> Option<Vec<horizon_mod_sdk::net::ObjectiveScore>> {
+    use horizon_client::scoreboard::NumberFormat;
+    let objective = board.objective(name)?;
+    let format = objective.format_or_default(NumberFormat::sidebar_default());
+    let mut entries: Vec<_> = board
+        .list_scores(&objective.name)
+        .into_iter()
+        .filter(|e| !e.is_hidden())
+        .collect();
+    entries.sort_by(|a, b| {
+        b.value
+            .cmp(&a.value)
+            .then_with(|| hud_overlays::compare_ignore_case(&a.owner, &b.owner))
+    });
+    Some(
+        entries
+            .into_iter()
+            .map(|e| {
+                let entry = match board.players_team(&e.owner) {
+                    Some(team) => team.formatted_name(e.owner_name()),
+                    None => e.owner_name(),
+                }
+                .plain();
+                horizon_mod_sdk::net::ObjectiveScore {
+                    name: entry,
+                    score: e.format_value(&format).plain(),
+                }
+            })
+            .collect(),
+    )
+}
+
 /// `net::teams`: each scoreboard team as plain text, in the order the server
 /// added them, with its members in `getPlayers()` order.
 fn sdk_teams_from(board: &Scoreboard) -> Vec<horizon_mod_sdk::net::Team> {
@@ -882,6 +940,24 @@ impl Game<'_> {
         sdk_teams_from(&self.score.board)
     }
 
+    /// `net::objectives`: every objective the server gave the client, in the
+    /// order it created them, with its plain title and the display slot that
+    /// shows it (the first slot naming it, in `Board.display` order, so a
+    /// sidebar.team.<color> entry wins over the plain sidebar).
+    pub(in crate::game) fn sdk_objectives(&self) -> Vec<horizon_mod_sdk::net::Objective> {
+        sdk_objectives_from(&self.score.board)
+    }
+
+    /// `net::objective_scores`: one objective's scores by name, sorted like the
+    /// sidebar (highest first, ties by name) and without the hidden `#`
+    /// holders, `None` when no objective has the name.
+    pub(in crate::game) fn sdk_objective_scores(
+        &self,
+        name: &str,
+    ) -> Option<Vec<horizon_mod_sdk::net::ObjectiveScore>> {
+        sdk_objective_scores_from(&self.score.board, name)
+    }
+
     /// `Hud.extractScoreboardSidebar` / `displayScoreboardSidebar`.
     pub(super) fn draw_scoreboard(&self, batch: &mut HudBatch) {
         let board = &self.score.board;
@@ -1388,6 +1464,56 @@ mod sdk_sidebar_tests {
         assert_eq!(teams[1].color, None);
         assert_eq!(teams[1].suffix, " [S]");
         assert_eq!(teams[1].players, vec!["Carol".to_string()]);
+    }
+
+    #[test]
+    fn sdk_objectives_report_slot_and_scores_by_name() {
+        let mut board = Scoreboard::default();
+        assert!(board.add_objective(
+            "money",
+            sb::CRITERIA_DUMMY,
+            literal("Coins"),
+            RenderType::Integer,
+            false,
+            None,
+        ));
+        assert!(board.add_objective(
+            "kills",
+            sb::CRITERIA_DUMMY,
+            literal("Kills"),
+            RenderType::Integer,
+            false,
+            None,
+        ));
+        board.set_display_objective(sb::SLOT_SIDEBAR, Some("money"));
+        board.set_display_objective("sidebar.team.red", Some("kills"));
+
+        let objectives = sdk_objectives_from(&board);
+        assert_eq!(objectives.len(), 2);
+        let money = objectives.iter().find(|o| o.name == "money").unwrap();
+        assert_eq!(money.title, "Coins");
+        assert_eq!(money.slot.as_deref(), Some(sb::SLOT_SIDEBAR));
+        let kills = objectives.iter().find(|o| o.name == "kills").unwrap();
+        assert_eq!(kills.slot.as_deref(), Some("sidebar.team.red"));
+
+        board.add_team("red").color = Some("red".into());
+        let red = board.team_mut("red").unwrap();
+        red.prefix = literal("<");
+        red.suffix = literal(">");
+        board.add_to_team("Alice", "red");
+        board.set("#hidden", "money", 999);
+        board.set("Alice", "money", 10);
+        board.set("Bob", "money", 30);
+        board.set("alice2", "money", 10);
+
+        let rows = sdk_objective_scores_from(&board, "money").expect("objective exists");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], horizon_mod_sdk::net::ObjectiveScore { name: "Bob".into(), score: "30".into() });
+        assert_eq!(rows[1].name, "<Alice>");
+        assert_eq!(rows[2].name, "alice2");
+        assert!(rows.iter().all(|r| !r.name.contains("hidden")));
+
+        assert!(sdk_objective_scores_from(&board, "missing").is_none());
     }
 }
 
