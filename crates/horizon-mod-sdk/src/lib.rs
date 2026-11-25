@@ -6,6 +6,7 @@
 //!
 //! SDK 0.4 uses wire v2 for player state and held input. The host also loads wire v1 mods.
 //! See [`game::player_state`] and [`input::hand_state`] for the player and hand snapshots.
+//! [`net::players`] reads the server tab list, and [`game::latency`] gives the local latency.
 //! Append new `Output` variants to preserve existing postcard tags. Version the transport
 //! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
