@@ -1,6 +1,7 @@
 use first_person_demo::{Action, current_pose, pose_for};
 use horizon_mod_sdk::{
     __host,
+    input::{HandState, HandSwing},
     render::Hand,
     wire::{self, Call, Input, Request, SdkCall},
 };
@@ -21,7 +22,7 @@ extern "C" fn atlas(
     reply(reply_ctx, NONE.as_ptr(), NONE.len());
 }
 
-fn call(call: Call) -> wire::Reply {
+fn call_with_atlas(call: Call, handshake: wire::AtlasFn) -> wire::Reply {
     let req = Request {
         call,
         input: Input::default(),
@@ -34,7 +35,7 @@ fn call(call: Call) -> wire::Reply {
         len: bytes.len(),
         reply: take,
         reply_ctx: (&raw mut out).cast(),
-        atlas,
+        atlas: handshake,
         atlas_ctx: std::ptr::null_mut(),
         atlas_version: 0,
     };
@@ -42,11 +43,44 @@ fn call(call: Call) -> wire::Reply {
     postcard::from_bytes(&out).unwrap()
 }
 
+fn call(call: Call) -> wire::Reply {
+    call_with_atlas(call, atlas)
+}
+
+extern "C" fn swinging_atlas(
+    _ctx: *mut std::ffi::c_void,
+    kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut std::ffi::c_void,
+) {
+    let out = if kind == wire::HAND_STATE_READ {
+        postcard::to_allocvec(&Some(HandState {
+            main_hand_left: false,
+            equip_height: [0.0, 0.0],
+            swing: Some(HandSwing {
+                hand: Hand::Main,
+                progress: 0.25,
+                duration_ticks: 6,
+            }),
+            using: None,
+        }))
+        .unwrap()
+    } else {
+        vec![0]
+    };
+    reply(reply_ctx, out.as_ptr(), out.len());
+}
+
 #[test]
 fn idle_and_swing_move_both_bones() {
     let idle = pose_for(Action::Idle, 0.0);
     assert_ne!(idle.arm.rotation, pose_for(Action::Idle, 0.7).arm.rotation);
-    assert_ne!(idle.empty_arm.rotation, pose_for(Action::Idle, 0.7).empty_arm.rotation);
+    assert_ne!(
+        idle.empty_arm.rotation,
+        pose_for(Action::Idle, 0.7).empty_arm.rotation
+    );
 
     let swing = pose_for(Action::Swing, 0.18);
     assert!(swing.arm.rotation[0] < idle.arm.rotation[0] - 40.0);
@@ -136,4 +170,48 @@ fn a_frame_call_publishes_a_pose_for_the_view_model() {
             1.0,
         ],
     }));
+}
+
+#[test]
+fn a_vanilla_swing_starts_the_view_model_animation() {
+    call(Call::Init {
+        id: "demo".into(),
+        name: "Demo".into(),
+        data_dir: "/tmp/unused".into(),
+    });
+    let tick = call_with_atlas(Call::Tick(1), swinging_atlas);
+    assert!(!tick.panicked);
+    let frame = call(Call::Frame(0.05));
+    assert!(!frame.panicked);
+
+    let pose = current_pose().unwrap();
+    assert!(pose.arm.rotation[0] < -20.0);
+    assert!(pose.item.rotation[0] < -5.0);
+    assert_ne!(pose.arm.rotation, pose.item.rotation);
+    assert!(frame.out.contains(&__host::Output::HandPose {
+        hand: Hand::Main,
+        pose: [
+            pose.arm.translation[0],
+            pose.arm.translation[1],
+            pose.arm.translation[2],
+            pose.arm.rotation[0],
+            pose.arm.rotation[1],
+            pose.arm.rotation[2],
+            1.0,
+        ],
+    }));
+    assert!(frame.out.contains(&__host::Output::ItemPose {
+        hand: Hand::Main,
+        pose: [
+            pose.item.translation[0],
+            pose.item.translation[1],
+            pose.item.translation[2],
+            pose.item.rotation[0],
+            pose.item.rotation[1],
+            pose.item.rotation[2],
+            1.0,
+        ],
+    }));
+    let (_, lines) = frame.panel.unwrap();
+    assert!(lines[0].text.starts_with("swing"));
 }

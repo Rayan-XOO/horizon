@@ -164,6 +164,7 @@ struct FirstPersonDemo {
     action: Action,
     action_time: f32,
     held: String,
+    swing_progress: Option<f32>,
 }
 
 impl FirstPersonDemo {
@@ -192,6 +193,7 @@ impl Mod for FirstPersonDemo {
                 action: Action::Idle,
                 action_time: 0.0,
                 held: String::new(),
+                swing_progress: None,
             },
             Registration::new().command("fp").on_tick().on_frame(),
         ))
@@ -206,6 +208,14 @@ impl Mod for FirstPersonDemo {
                 self.cycle();
             }
         }
+        let swing = input::hand_state()
+            .and_then(|state| state.swing)
+            .filter(|swing| swing.hand == render::Hand::Main)
+            .map(|swing| swing.progress);
+        if swing.is_some() && (self.swing_progress.is_none() || swing < self.swing_progress) {
+            self.set_action(Action::Swing);
+        }
+        self.swing_progress = swing;
     }
 
     fn frame(&mut self, seconds: f32) {
