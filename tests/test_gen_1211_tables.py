@@ -1589,5 +1589,243 @@ class BarsPickShapeTests(unittest.TestCase):
         )
 
 
+class FirePickShapeTests(unittest.TestCase):
+    def test_a_fire_outline_is_one_plate_per_burning_face(self):
+        cold = {"north": "false", "east": "false", "south": "false", "west": "false", "up": "false"}
+        plate = [[0.0, 0.0, 0.0, 1.0, 1 / 16, 1.0]]
+        self.assertEqual(tables.fire_pick_shape(cold), plate)
+        up = {**cold, "up": "true"}
+        self.assertEqual(
+            tables.fire_pick_shape(up), [[0.0, 15 / 16, 0.0, 1.0, 1.0, 1.0]]
+        )
+        north = {**cold, "north": "true"}
+        facing = [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]]
+        self.assertEqual(tables.fire_pick_shape(north), facing)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:fire",
+                north,
+                False,
+                [[0.0, 0.0, 1 / 160, 1.0, 1.4, 1 / 160]],
+                "minecraft:fire",
+            ),
+            facing,
+        )
+        self.assertEqual(tables.fire_pick_shape({}), plate)
+
+
+class RedstoneWirePickShapeTests(unittest.TestCase):
+    def test_a_wire_outline_is_its_center_plate_and_connected_runs(self):
+        sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
+        center = [[3 / 16, 0.0, 3 / 16, 13 / 16, 1 / 16, 13 / 16]]
+        self.assertEqual(tables.redstone_wire_pick_shape(sides), center)
+        east_side = {**sides, "east": "side"}
+        east_run = [[0.5, 0.0, 3 / 16, 1.0, 1 / 16, 13 / 16]]
+        self.assertEqual(tables.redstone_wire_pick_shape(east_side), center + east_run)
+        west_up = {**sides, "west": "up"}
+        self.assertEqual(
+            tables.redstone_wire_pick_shape(west_up),
+            center
+            + [[0.0, 0.0, 3 / 16, 0.5, 1 / 16, 13 / 16]]
+            + [[0.0, 0.0, 3 / 16, 1 / 16, 1.0, 13 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:redstone_wire",
+                east_side,
+                False,
+                [[0.5 / 16, 0.0, 1 / 160, 1.0, 1.4, 1 / 160]],
+                "minecraft:redstone_wire",
+            ),
+            center + east_run,
+        )
+
+
+class TripwirePickShapeTests(unittest.TestCase):
+    def test_an_attached_string_sits_above_the_floor(self):
+        self.assertEqual(
+            tables.tripwire_pick_shape({"attached": "true"}),
+            [[0.0, 1 / 16, 0.0, 1.0, 2.5 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.tripwire_pick_shape({"attached": "false"}),
+            [[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:tripwire",
+                {"attached": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:tripwire",
+            ),
+            [[0.0, 1 / 16, 0.0, 1.0, 2.5 / 16, 1.0]],
+        )
+
+
+class CampfirePickShapeTests(unittest.TestCase):
+    def test_every_campfire_variant_picks_the_low_plate(self):
+        plate = [[0.0, 0.0, 0.0, 1.0, 7 / 16, 1.0]]
+        for kind in ("minecraft:campfire", "minecraft:soul_campfire"):
+            for properties in ({"lit": "false"}, {"lit": "true", "waterlogged": "true"}):
+                with self.subTest(kind=kind, properties=properties):
+                    self.assertEqual(
+                        tables.outline_for_state(
+                            "minecraft:campfire",
+                            properties,
+                            False,
+                            [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                            kind,
+                        ),
+                        plate,
+                    )
+
+
+class ScaffoldingPickShapeTests(unittest.TestCase):
+    def test_a_stable_scaffold_picks_its_top_plate_and_corner_posts(self):
+        top = [0.0, 14 / 16, 0.0, 1.0, 1.0, 1.0]
+        self.assertEqual(
+            sorted(tuple(box) for box in tables.scaffolding_pick_shape({"bottom": "false"})),
+            sorted(
+                tuple(box)
+                for box in [
+                    top,
+                    [0.0, 0.0, 0.0, 2 / 16, 1.0, 2 / 16],
+                    [14 / 16, 0.0, 0.0, 1.0, 1.0, 2 / 16],
+                    [0.0, 0.0, 14 / 16, 2 / 16, 1.0, 1.0],
+                    [14 / 16, 0.0, 14 / 16, 1.0, 1.0, 1.0],
+                ]
+            ),
+        )
+        bottom = tables.scaffolding_pick_shape({"bottom": "true"})
+        self.assertIn([0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0], bottom)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:scaffolding",
+                {"bottom": "false"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:scaffolding",
+            ),
+            tables.scaffolding_pick_shape({"bottom": "false"}),
+        )
+
+
+class VinePickShapeTests(unittest.TestCase):
+    def test_attached_faces_are_plates_and_an_empty_vine_is_a_cube(self):
+        cube = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        self.assertEqual(tables.vine_pick_shape({}), cube)
+        self.assertEqual(
+            tables.vine_pick_shape({"east": "true"}),
+            [[15 / 16, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:vine",
+                {"north": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:vine",
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]],
+        )
+
+
+class PipePickShapeTests(unittest.TestCase):
+    def test_a_chorus_plant_picks_its_core_and_connected_arms(self):
+        core = [[3 / 16, 3 / 16, 3 / 16, 13 / 16, 13 / 16, 13 / 16]]
+        self.assertEqual(tables.pipe_pick_shape({}), core)
+        down = {**dict.fromkeys(("north", "east", "south", "west", "up"), "false"), "down": "true"}
+        self.assertEqual(
+            tables.pipe_pick_shape(down),
+            core + [[3 / 16, 0.0, 3 / 16, 13 / 16, 8 / 16, 13 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:chorus_plant",
+                down,
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:chorus_plant",
+            ),
+            core + [[3 / 16, 0.0, 3 / 16, 13 / 16, 8 / 16, 13 / 16]],
+        )
+
+
+class DiodePickShapeTests(unittest.TestCase):
+    def test_every_repeater_variant_picks_the_two_pixel_plate(self):
+        plate = [[0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0]]
+        for properties in (
+            {"delay": "1", "facing": "north", "locked": "false", "powered": "false"},
+            {"delay": "4", "facing": "east", "locked": "true", "powered": "true"},
+        ):
+            with self.subTest(properties=properties):
+                self.assertEqual(tables.diode_pick_shape(properties), plate)
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:repeater",
+                        properties,
+                        False,
+                        [[0.375, 0.0625, 0.375, 0.625, 0.125, 0.625]],
+                        "minecraft:repeater",
+                    ),
+                    plate,
+                )
+
+
+class HugeMushroomPickShapeTests(unittest.TestCase):
+    def test_every_cap_shape_is_still_a_full_cube_to_pick(self):
+        cube = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        plates = [
+            [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0, 1.0, 1.0],
+        ]
+        for name in (
+            "minecraft:brown_mushroom_block",
+            "minecraft:red_mushroom_block",
+            "minecraft:mushroom_stem",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:huge_mushroom",
+                        {"down": "false", "up": "false"},
+                        False,
+                        plates,
+                        name,
+                    ),
+                    cube,
+                )
+
+
+class MossyCarpetPickShapeTests(unittest.TestCase):
+    def test_a_mossy_carpet_outline_is_its_base_and_wall_strips(self):
+        sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
+        base = [[0.0, 0.0, 0.0, 1.0, 1 / 16, 1.0]]
+        low = {**sides, "bottom": "true", "west": "low"}
+        self.assertEqual(
+            tables.mossy_carpet_pick_shape(low),
+            base + [[0.0, 0.0, 0.0, 1 / 16, 10 / 16, 1.0]],
+        )
+        tall = {**sides, "bottom": "false", "north": "tall"}
+        expected = [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]]
+        self.assertEqual(tables.mossy_carpet_pick_shape(tall), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:mossy_carpet",
+                tall,
+                False,
+                [[0.5 / 16, 0.0, 1 / 160, 1.0, 1.4, 1 / 160]],
+                "minecraft:pale_moss_carpet",
+            ),
+            expected,
+        )
+        self.assertEqual(
+            tables.mossy_carpet_pick_shape({**sides, "bottom": "false"}),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
