@@ -55,6 +55,7 @@ const EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const AFTER_HAND_SOURCE: &str = "fn tint() {}";
@@ -77,6 +78,7 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -91,6 +93,7 @@ const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const TINT_EXPORTS: __host::Exports = __host::Exports {
@@ -105,6 +108,7 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -119,6 +123,7 @@ const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const LAYER_EXPORTS: __host::Exports = __host::Exports {
@@ -133,6 +138,7 @@ const LAYER_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
@@ -144,6 +150,7 @@ const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const HUD_PRE_SOURCE: &str = "fn hud_pre() {}";
@@ -163,6 +170,7 @@ const HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
@@ -174,6 +182,7 @@ const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
@@ -188,6 +197,7 @@ const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const ENTITY_EXPORTS: __host::Exports = __host::Exports {
@@ -207,6 +217,7 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const VIEW_EXPORTS: __host::Exports = __host::Exports {
@@ -227,6 +238,7 @@ const VIEW_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const NET_EXPORTS: __host::Exports = __host::Exports {
@@ -243,6 +255,7 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const CHAT_EXPORTS: __host::Exports = __host::Exports {
@@ -260,6 +273,7 @@ const CHAT_EXPORTS: __host::Exports = __host::Exports {
     },
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
@@ -284,6 +298,7 @@ const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -304,6 +319,7 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
@@ -329,6 +345,7 @@ const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
@@ -347,6 +364,7 @@ const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
@@ -360,6 +378,7 @@ const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const TITLES_EXPORTS: __host::Exports = __host::Exports {
@@ -380,6 +399,7 @@ const TITLES_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
@@ -398,6 +418,7 @@ const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const BLOCK_EXPORTS: __host::Exports = __host::Exports {
@@ -415,6 +436,7 @@ const BLOCK_EXPORTS: __host::Exports = __host::Exports {
     player_chat: |_| {},
     plugin_message: |_, _| {},
 chat_info: |_| {},
+disconnect: |_| {},
 };
 
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
@@ -787,6 +809,7 @@ fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
         player_chat: |_| {},
         plugin_message: |_, _| {},
     chat_info: |_| {},
+    disconnect: |_| {},
     };
     let init = call_with(
         &exports,
@@ -1208,6 +1231,7 @@ const PLUGIN_EXPORTS: __host::Exports = __host::Exports {
         note(format!("{channel}:{}", data.len()));
     },
     chat_info: |_| {},
+    disconnect: |_| {},
 };
 
 const CHAT_INFO_EXPORTS: __host::Exports = __host::Exports {
@@ -1224,6 +1248,7 @@ const CHAT_INFO_EXPORTS: __host::Exports = __host::Exports {
             line.system, line.overlay, line.sender, line.chat_type, line.text
         ));
     },
+    disconnect: |_| {},
 };
 
 #[test]
