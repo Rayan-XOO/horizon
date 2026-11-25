@@ -169,4 +169,25 @@ impl Game<'_> {
             .map(|r| r.session.address.clone())
             .unwrap_or_default()
     }
+
+    /// `net::boss_bars`: the boss bars the client shows this player, in the
+    /// order the server added them, with the progress the HUD draws.
+    pub(in crate::game) fn sdk_boss_bars(&self) -> Vec<horizon_mod_sdk::net::BossBar> {
+        use horizon_client::bossbar::{COLORS, STYLES};
+        let now = horizon_client::boss_overlay::now_millis();
+        self.boss_overlay
+            .bars(now)
+            .into_iter()
+            .map(|bar| horizon_mod_sdk::net::BossBar {
+                name: bar.name.plain(),
+                progress: bar.progress,
+                color: COLORS.get(bar.color).copied().unwrap_or("white").to_owned(),
+                overlay: STYLES
+                    .get(bar.overlay)
+                    .copied()
+                    .unwrap_or("progress")
+                    .to_owned(),
+            })
+            .collect()
+    }
 }

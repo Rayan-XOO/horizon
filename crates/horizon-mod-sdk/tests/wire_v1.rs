@@ -239,6 +239,23 @@ const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::boss_bars()
+            .iter()
+            .map(|b| format!("{}|{:.2}|{}|{}", b.name, b.progress, b.color, b.overlay))
+            .collect::<Vec<_>>()
+            .join(",");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -359,6 +376,21 @@ extern "C" fn atlas(
         wire::SERVER_ADDRESS_READ => {
             postcard::to_allocvec(&"example.org:25565".to_string()).unwrap()
         }
+        wire::BOSS_BARS_READ => postcard::to_allocvec(&vec![
+            net::BossBar {
+                name: "Ender Dragon".into(),
+                progress: 0.5,
+                color: "pink".into(),
+                overlay: "progress".into(),
+            },
+            net::BossBar {
+                name: "Raid".into(),
+                progress: 1.0,
+                color: "red".into(),
+                overlay: "notched_10".into(),
+            },
+        ])
+        .unwrap(),
         wire::HAND_STATE_READ => {
             use horizon_mod_sdk::input::{HandState, HandSwing, HandUse};
 
@@ -834,6 +866,20 @@ fn a_frame_reads_the_server_address() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "example.org:25565"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_boss_bars() {
+    let reply = call_with(
+        &BOSS_BARS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "Ender Dragon|0.50|pink|progress,Raid|1.00|red|notched_10"
     )));
 }
 
