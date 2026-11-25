@@ -373,6 +373,26 @@ pub mod hud {
     }
 
     impl VanillaLayer {
+        /// Every layer a mod may hide, in declaration order. `net::hud_layers`
+        /// hands its result back in this order, so a mod can tell which of
+        /// them the game draws right now by checking membership.
+        pub const ALL: [VanillaLayer; 9] = [
+            VanillaLayer::BossOverlay,
+            VanillaLayer::Chat,
+            VanillaLayer::Crosshair,
+            VanillaLayer::Effects,
+            VanillaLayer::Hotbar,
+            VanillaLayer::PlayerHealth,
+            VanillaLayer::ScoreboardSidebar,
+            VanillaLayer::TabList,
+            VanillaLayer::Title,
+        ];
+
+        /// The layer a `gui_layer` id names, the reverse of [`id`](Self::id).
+        pub fn from_id(id: &str) -> Option<VanillaLayer> {
+            Self::ALL.into_iter().find(|layer| layer.id() == id)
+        }
+
         /// The vanilla layer id this maps to (the game's `gui_layer` name).
         pub fn id(self) -> &'static str {
             match self {
@@ -407,6 +427,15 @@ pub mod hud {
             s.out
                 .push(super::__host::Output::HudLayerVisible { layer: layer.id().to_owned(), visible: true })
         });
+    }
+
+    /// The vanilla HUD layers the game draws this frame, in [`VanillaLayer::ALL`]
+    /// order, so a mod can mirror the game's own visibility (F1, the chat
+    /// option, spectator, the open chat) instead of guessing from input. Each
+    /// layer is listed only when the HUD would draw it and no running mod's
+    /// `hide_layer` takes it away. Empty with no world behind the player.
+    pub fn hud_layers() -> Vec<VanillaLayer> {
+        super::wire::lookup(super::wire::HUD_LAYERS_READ, &()).unwrap_or_default()
     }
 }
 
@@ -680,6 +709,44 @@ pub mod net {
                 })
                 .collect()
         })
+    }
+
+    /// One row of the tab list exactly as the overlay draws it now
+    /// (`PlayerTabOverlay`), beyond what [`players`] reads: the sorted display
+    /// order, the drawn name with the team's prefix, suffix and colour, and the
+    /// new-list-order flag the server can set. The client's own entry included.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct TabPlayer {
+        pub uuid: u128,
+        /// `GameProfile.name`.
+        pub name: String,
+        /// The server's `tabListDisplayName` as plain text, or `None`.
+        pub display_name: Option<String>,
+        /// The name the list draws for this row as plain text: a custom display
+        /// name, else the team's prefix, the name and its suffix
+        /// (`PlayerTabOverlay.getNameForDisplay`), its colour dropped the way a
+        /// drawn name is plain; a spectator's display name is drawn italic.
+        pub drawn_name: String,
+        /// The team this player is on, by its scoreboard name, or `None`.
+        pub team: Option<String>,
+        /// Game mode id: 0 survival, 1 creative, 2 adventure, 3 spectator.
+        pub game_mode: i32,
+        /// Milliseconds, negative when unknown.
+        pub latency: i32,
+        /// Whether this is the local player.
+        pub me: bool,
+        /// Whether this row draws as a spectator's (its name drawn italic).
+        pub spectator: bool,
+    }
+
+    /// The tab list as the overlay draws it right now: its rows in display
+    /// order (`PlayerTabOverlay.getPlayerInfos`: higher list order first,
+    /// spectators last, then team name, then profile name ignoring case, at
+    /// most 80), each with its drawn name and team. Empty while the list is
+    /// down (the list key is not held) and with no server behind the player,
+    /// like the overlay. Read in any callback.
+    pub fn tab_players() -> Vec<TabPlayer> {
+        super::wire::lookup(super::wire::TAB_PLAYERS_READ, &()).unwrap_or_default()
     }
 
     /// The server's tab list header as plain text (the `SetTabListHeader`
@@ -2044,6 +2111,10 @@ pub mod wire {
     pub const OBJECTIVE_SCORES_READ: u32 = 20;
     #[doc(hidden)]
     pub const CONNECTION_READ: u32 = 21;
+    #[doc(hidden)]
+    pub const HUD_LAYERS_READ: u32 = 22;
+    #[doc(hidden)]
+    pub const TAB_PLAYERS_READ: u32 = 23;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.

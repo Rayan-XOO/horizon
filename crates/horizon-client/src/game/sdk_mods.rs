@@ -542,6 +542,12 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::CONNECTION_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_connection()).unwrap_or_default();
             }
+            wire::HUD_LAYERS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_hud_layers()).unwrap_or_default();
+            }
+            wire::TAB_PLAYERS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_tab_players()).unwrap_or_default();
+            }
             wire::BLOCK_READ => {
                 let pos: (i32, i32, i32) = match postcard::from_bytes(query) {
                     Ok(pos) => pos,
@@ -2596,6 +2602,55 @@ mod tests {
             parse_fully(held.custom_data.as_deref().unwrap()).unwrap(),
             custom_data,
         );
+    }
+
+    /// `hud.hud_layers` reports the layers the HUD draws this frame: F1 hides
+    /// them all, spectator keeps only the boss bar, the chat option drops the
+    /// chat, and an objective or a title is listed only while it shows.
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn hud_layers_follow_the_same_switches_the_hud_draws_with() {
+        use horizon_client::text::Text;
+        use horizon_mod_sdk::hud::VanillaLayer;
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.player = Some(horizon_client::motion::PlayerMotion::new(
+            game.motion,
+            horizon_core::geometry::Vec3::new(0.5, 65.0, 0.5),
+        )
+        .unwrap());
+        let shown = |g: &crate::game::Game<'_>| g.sdk_hud_layers();
+
+        assert!(!shown(&game).contains(&VanillaLayer::Chat));
+
+        game.settings.chat_visibility = 0;
+        let combat = shown(&game);
+        assert!(combat.contains(&VanillaLayer::Chat));
+        assert!(combat.contains(&VanillaLayer::Hotbar));
+        assert!(!combat.contains(&VanillaLayer::ScoreboardSidebar));
+        assert!(!combat.contains(&VanillaLayer::Title));
+
+        game.titles.set_title(Text::literal("Hello"));
+        let sb = &mut game.score.board;
+        assert!(sb.add_objective(
+            "kills",
+            horizon_client::scoreboard::CRITERIA_DUMMY,
+            horizon_client::scoreboard::literal("Kills"),
+            horizon_client::scoreboard::RenderType::Integer,
+            false,
+            None,
+        ));
+        sb.set_display_objective(horizon_client::scoreboard::SLOT_SIDEBAR, Some("kills"));
+        let with_title = shown(&game);
+        assert!(with_title.contains(&VanillaLayer::ScoreboardSidebar));
+        assert!(with_title.contains(&VanillaLayer::Title));
+
+        game.ui.hide_gui = true;
+        assert!(shown(&game).is_empty());
+
+        game.ui.hide_gui = false;
+        game.mode = horizon_client::command::args::GameMode::Spectator;
+        assert_eq!(shown(&game), Vec::new());
     }
 
     #[test]

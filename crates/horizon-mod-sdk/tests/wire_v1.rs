@@ -484,6 +484,44 @@ const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
 };
 
+const HUD_LAYERS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = hud::hud_layers()
+            .iter()
+            .map(|l| format!("{l:?}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
+const TAB_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::tab_players()
+            .iter()
+            .map(|p| format!("{}|{}", p.name, p.drawn_name))
+            .collect::<Vec<_>>()
+            .join(",");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
 const TITLES_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -782,6 +820,23 @@ extern "C" fn atlas(
             simulation_distance: 6,
             secure_chat: true,
         }))
+        .unwrap(),
+        wire::HUD_LAYERS_READ => postcard::to_allocvec(&vec![
+            hud::VanillaLayer::Hotbar,
+            hud::VanillaLayer::PlayerHealth,
+        ])
+        .unwrap(),
+        wire::TAB_PLAYERS_READ => postcard::to_allocvec(&vec![net::TabPlayer {
+            uuid: 2,
+            name: "Bob".into(),
+            display_name: Some("[ADMIN] Bob".into()),
+            drawn_name: "[ADMIN] Bob".into(),
+            team: None,
+            game_mode: 0,
+            latency: 30,
+            me: false,
+            spectator: false,
+        }])
         .unwrap(),
         wire::TITLES_READ => postcard::to_allocvec(&net::Titles {
             title: Some("Welcome".into()),
@@ -1645,6 +1700,32 @@ fn a_frame_reads_the_connection_facts() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "10|6|true"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_drawn_hud_layers() {
+    let reply = call_with(
+        &HUD_LAYERS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Hotbar,PlayerHealth"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_drawn_tab_list() {
+    let reply = call_with(
+        &TAB_PLAYERS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Bob|[ADMIN] Bob"
     )));
 }
 

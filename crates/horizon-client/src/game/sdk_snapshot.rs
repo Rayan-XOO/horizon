@@ -196,6 +196,49 @@ impl Game<'_> {
             .collect()
     }
 
+    /// `net::tab_players`: the tab list exactly as the overlay draws it now
+    /// (`PlayerTabOverlay.getPlayerInfos` order: a higher list order first,
+    /// spectators last, then team name, then profile name ignoring case, at
+    /// most 80 rows), hidden players skipped. Empty while the list is down and
+    /// with no server, like the overlay. Each row says whether its name shows
+    /// in the drawing colour and whether its head is a spectator's.
+    pub(in crate::game) fn sdk_tab_players(&self) -> Vec<horizon_mod_sdk::net::TabPlayer> {
+        use horizon_client::scoreboard as sb;
+        let Some(remote) = self.remote.as_ref() else {
+            return Vec::new();
+        };
+        if !self.tab_list.is_visible() {
+            return Vec::new();
+        }
+        // The list draws every listed entry; `listed` is the server's seen set,
+        // so an entry the server removed is not in it and does not show.
+        let players: Vec<_> = remote
+            .tab_player_list()
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        let board = &self.score.board;
+        let me = remote.profile();
+        horizon_client::tab_list::sorted_players(&players, board)
+            .into_iter()
+            .map(|p| {
+                let drawn = horizon_client::tab_list::name_for_display(p, board);
+                let team = board.players_team(&p.name);
+                horizon_mod_sdk::net::TabPlayer {
+                    uuid: p.uuid,
+                    name: p.name.clone(),
+                    display_name: p.display_name.as_ref().map(|c| sb::comp_text(c).plain()),
+                    drawn_name: drawn.plain(),
+                    team: team.map(|t| t.name.clone()),
+                    game_mode: p.game_mode,
+                    latency: p.latency,
+                    me: p.uuid == me,
+                    spectator: p.game_mode == 3,
+                }
+            })
+            .collect()
+    }
+
     /// `net::server_address`: the address this player connected to, as the
     /// server list holds it. Empty on the single-player world, where the
     /// server thread sets no address, and with no server behind the player.
@@ -204,6 +247,48 @@ impl Game<'_> {
             .as_ref()
             .map(|r| r.session.address.clone())
             .unwrap_or_default()
+    }
+
+    /// `net::hud_layers`: which vanilla HUD layers this frame draws, read from
+    /// the same switches the HUD itself tests each frame (F1, the chat
+    /// visibility option, the GUI scale's health bar) plus the per-frame hides
+    /// `hud::hide_layer` puts on top. The list order matches `VanillaLayer`.
+    pub(in crate::game) fn sdk_hud_layers(&self) -> Vec<horizon_mod_sdk::hud::VanillaLayer> {
+        use horizon_mod_sdk::hud::VanillaLayer;
+        VanillaLayer::ALL
+            .into_iter()
+            .filter(|layer| self.vanilla_layer_drawn(*layer))
+            .filter(|layer| !self.sdk_layer_hidden(layer.id()))
+            .collect()
+    }
+
+    /// Whether the vanilla HUD itself would draw `layer` this frame, from the
+    /// same switches `render` tests: F1 (`Options.hideGui`) takes every layer,
+    /// a spectator keeps only the boss bar, the chat option decides the chat,
+    /// and a layer with nothing to show (no bars, no objective, no title, the
+    /// hotbar/health while a screen hides the HUD) is not listed either.
+    fn vanilla_layer_drawn(&self, layer: horizon_mod_sdk::hud::VanillaLayer) -> bool {
+        use horizon_mod_sdk::hud::VanillaLayer;
+        if self.ui.hide_gui || self.player.is_none() {
+            return false;
+        }
+        let spectator = self.mode_id() == 3;
+        if spectator && layer != VanillaLayer::BossOverlay {
+            return false;
+        }
+        match layer {
+            VanillaLayer::BossOverlay => {
+                !self.boss_overlay.bars(horizon_client::boss_overlay::now_millis()).is_empty()
+            }
+            VanillaLayer::Chat => self.chat_abilities().receive_system_messages,
+            VanillaLayer::Crosshair => self.camera_type.first_person(),
+            VanillaLayer::Effects => !self.potions.effects.list.is_empty(),
+            VanillaLayer::Hotbar => true,
+            VanillaLayer::PlayerHealth => !self.creative,
+            VanillaLayer::ScoreboardSidebar => self.sidebar_objective().is_some(),
+            VanillaLayer::TabList => self.tab_list.is_visible(),
+            VanillaLayer::Title => self.titles.time > 0,
+        }
     }
 
     /// `net::connection`: the live facts of the connection this player is on
