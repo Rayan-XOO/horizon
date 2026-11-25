@@ -48,6 +48,7 @@ const EXPORTS: __host::Exports = __host::Exports {
         Ok(Some(format!("{name} {args}")))
     },
     chat: |text| note(format!("chat:{text}")),
+    player_chat: |_| {},
 };
 
 const AFTER_HAND_SOURCE: &str = "fn tint() {}";
@@ -67,6 +68,7 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     },
     command: |_, _| Ok(None),
     chat: |_| {},
+    player_chat: |_| {},
 };
 
 const TINT_EXPORTS: __host::Exports = __host::Exports {
@@ -78,6 +80,7 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     },
     command: |_, _| Ok(None),
     chat: |_| {},
+    player_chat: |_| {},
 };
 
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
@@ -86,6 +89,7 @@ const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     frame: |_| render::clear_hand_post(),
     command: |_, _| Ok(None),
     chat: |_| {},
+    player_chat: |_| {},
 };
 
 const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
@@ -97,6 +101,7 @@ const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     },
     command: |_, _| Ok(None),
     chat: |_| {},
+    player_chat: |_| {},
 };
 
 const ENTITY_EXPORTS: __host::Exports = __host::Exports {
@@ -113,6 +118,7 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
     },
     command: |_, _| Ok(None),
     chat: |_| {},
+    player_chat: |_| {},
 };
 
 const VIEW_EXPORTS: __host::Exports = __host::Exports {
@@ -130,6 +136,7 @@ const VIEW_EXPORTS: __host::Exports = __host::Exports {
     },
     command: |_, _| Ok(None),
     chat: |_| {},
+    player_chat: |_| {},
 };
 
 const NET_EXPORTS: __host::Exports = __host::Exports {
@@ -143,6 +150,22 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     },
     command: |_, _| Ok(None),
     chat: |_| {},
+    player_chat: |_| {},
+};
+
+const CHAT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {},
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |text| {
+        if text == "/secret" {
+            chat::intercept(chat::Action::Cancel);
+        } else {
+            chat::intercept(chat::Action::Replace(text.replace("bad", "good")));
+        }
+    },
 };
 
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
@@ -573,6 +596,32 @@ fn a_frame_publishes_network_and_clipboard_requests() {
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
     }));
+}
+
+#[test]
+fn an_outgoing_chat_call_carries_the_mods_answer() {
+    let cancel = call_with(
+        &CHAT_EXPORTS,
+        &request(Call::PlayerChat("/secret".into()), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        cancel.out,
+        [__host::Output::ChatAct {
+            action: chat::Action::Cancel
+        }]
+    );
+    let rewrite = call_with(
+        &CHAT_EXPORTS,
+        &request(Call::PlayerChat("a bad idea".into()), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        rewrite.out,
+        [__host::Output::ChatAct {
+            action: chat::Action::Replace("a good idea".into())
+        }]
+    );
 }
 
 #[test]
