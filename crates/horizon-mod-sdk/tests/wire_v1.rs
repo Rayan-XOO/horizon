@@ -116,6 +116,19 @@ const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const LAYER_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::entity_layer(41, "humanoid", "entity/cape", Some(0x40FF_0080), true);
+        render::entity_layer(42, "humanoid", "entity/cape", None, false);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -814,6 +827,29 @@ fn a_v1_frame_publishes_entity_tints_and_a_restore() {
     assert!(reply.out.contains(&__host::Output::EntityTint {
         entity_id: 42,
         color: None
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_entity_layers() {
+    let reply = call_with(
+        &LAYER_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::EntityLayer {
+        entity_id: 41,
+        model: "humanoid".to_owned(),
+        texture: "entity/cape".to_owned(),
+        color: Some(0x40FF_0080),
+        full_bright: true,
+    }));
+    assert!(reply.out.contains(&__host::Output::EntityLayer {
+        entity_id: 42,
+        model: "humanoid".to_owned(),
+        texture: "entity/cape".to_owned(),
+        color: None,
+        full_bright: false,
     }));
 }
 
