@@ -887,14 +887,18 @@ impl Menu {
             return self.enchant_click(id);
         }
         if self.kind == Kind::Stonecutter {
-            // StonecutterMenu.clickMenuButton: an invalid index is taken too.
+            // StonecutterMenu.clickMenuButton: an invalid index is taken too,
+            // clearing the selection and the result (setupResultSlot leaves
+            // them empty), so a stale result is never left behind.
             if self.data[0] == id {
                 return false;
             }
             if id >= 0 && (id as usize) < self.stone.recipes.len() {
                 self.data[0] = id;
-                self.stone_setup_result(env, id);
+            } else {
+                self.data[0] = -1;
             }
+            self.stone_setup_result(env, id);
             return true;
         }
         if self.kind != Kind::Loom || id < 0 || id as usize >= self.loom_patterns.len() {
@@ -3981,6 +3985,50 @@ pub(crate) mod tests {
 
     /// `StonecutterMenu`'s `lastSoundTime`: a shift-click crafting a whole
     /// stack plays the take sound once, not once per item.
+    /// `StonecutterMenu`: an input lists its recipes and clears the result;
+    /// picking one shows that recipe's result; taking it uses up one input
+    /// and keeps the selected recipe so the next copy is ready. Picking the
+    /// same index again is refused, an out-of-range one is taken but leaves
+    /// the result empty.
+    #[test]
+    fn a_stonecutter_picks_a_recipe_and_takes_one_input_per_result() {
+        with_menu(Kind::Stonecutter, |env, menu| {
+            menu.creative = false;
+            menu.set_slot(env, 0, stack("granite", 5));
+            assert!(!menu.stone.recipes.is_empty(), "granite lists cuts");
+            let polished = menu
+                .stone
+                .recipes
+                .iter()
+                .position(|&r| {
+                    &*env.station_recipes.stonecutting[r].result.item
+                        == "minecraft:polished_granite"
+                })
+                .expect("granite cuts into polished granite");
+            let cut = env.station_recipes.stonecutting[menu.stone.recipes[polished]]
+                .result
+                .clone();
+            assert!(menu.button(env, polished as i32));
+            assert_eq!(menu.data[0], polished as i32);
+            assert_eq!(menu.slot(1), Some(&cut));
+            // Picking the same recipe again changes nothing.
+            assert!(!menu.button(env, polished as i32));
+            // An index past the list is taken, clearing the result.
+            assert!(menu.button(env, menu.stone.recipes.len() as i32));
+            assert_eq!(menu.slot(1), None);
+            assert!(menu.button(env, polished as i32));
+            // Taking the result spends one granite and leaves four.
+            menu.click(env, 1, 0, Input::Pickup).unwrap();
+            assert_eq!(menu.carried.as_ref().map(|s| s.count), Some(cut.count));
+            assert_eq!(menu.slot(0).map(|s| s.count), Some(4));
+            assert_eq!(menu.data[0], polished as i32, "selection is kept");
+            // Changing the input re-lists the recipes and clears the result.
+            menu.set_slot(env, 0, stack("cobblestone", 1));
+            assert_eq!(menu.data[0], -1);
+            assert_eq!(menu.slot(1), None);
+        });
+    }
+
     #[test]
     fn a_stonecutter_shift_click_plays_the_take_sound_once() {
         with_menu(Kind::Stonecutter, |env, menu| {
