@@ -4271,6 +4271,40 @@ pub(crate) mod tests {
     /// A cancelled `AnvilCraftEvent.Pre` refuses the take: the result sits in
     /// its slot, both inputs and the cost are as they were, and neither the
     /// cursor nor the inventory holds the item (no dupe).
+    /// `AnvilMenu.setItemName` (`ServerboundRenameItemPacket`): the name is
+    /// filtered, capped at 50 UTF-16 units, and refused when unchanged or
+    /// with no anvil; a rename retitles the result and leaves a blank name
+    /// without a custom name.
+    #[test]
+    fn an_anvil_rename_filters_the_name_and_rebuilds_the_result() {
+        with_menu(Kind::Anvil, |env, menu| {
+            menu.creative = false;
+            menu.set_slot(env, 0, stack("diamond_sword", 1));
+            // Vanilla makes a result for a rename only when the hover name
+            // differs; check the filter on a name that is taken, so a stale
+            // result is not required. `set_slot` on a sword fills data[0] with
+            // its cost (0 without a rename), so the result may be absent.
+            // A section sign and a control character are dropped.
+            assert!(menu.rename(env, "Hi\u{a7}ther\u{7f}e"));
+            assert_eq!(menu.anvil.name.as_deref(), Some("Hithere"));
+            assert_eq!(
+                menu.slot(2).and_then(|s| s.data()).and_then(|d| d.custom_name_plain()),
+                Some("Hithere".to_owned())
+            );
+            // The same name again is refused.
+            assert!(!menu.rename(env, "Hithere"));
+            // 51 UTF-16 units are refused; exactly 50 are taken.
+            assert!(!menu.rename(env, &"a".repeat(51)));
+            assert!(menu.rename(env, &"b".repeat(50)));
+            // A blank name drops the custom name again.
+            assert!(menu.rename(env, "  "));
+            assert_eq!(menu.slot(2).and_then(|s| s.data()).and_then(|d| d.custom_name_plain()), None);
+            // Renames belong to the anvil only.
+            let mut chest = Menu::new(Kind::Chest(3));
+            assert!(!chest.rename(env, "nope"));
+        });
+    }
+
     #[test]
     fn a_cancelled_anvil_craft_leaves_the_menu_as_it_was() {
         let root =
