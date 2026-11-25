@@ -42,6 +42,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: слит хостовой тест lane-qa на серверную информацию, проверки после слияния зелёные.
 - 25.11.2026: SDK 0.4 получил `render::entity_layer(id, model, texture, color, full_bright)`: дополнительный слой модели сущности рисуется с её позой, в том числе у игрока. Имена ограничены 128 байтами, на мод 16 слоёв за кадр, цвет `None` даёт белый. Вариант добавлен в конец `Output`, старые моды не ломаются. Тест модели в `sdk_tests`, тесты SDK и wire зелёные, RU/EN документация обновлена.
 - 25.11.2026: слияние lane-net: сохранены варианты `EntityLayer` и `HudLayerVisible` в конце `Output`, оба набора тестов wire v1. Тесты SDK (37), модели и хуки зелёные.
+- 25.11.2026: слит lane-codex: новый порядок added-вариантов `HudLayerVisible`, затем `EntityLayer`, сохранены поля и очистка обоих хуков в хосте. Тесты SDK (38), модели, smoke .hnmod зелёные.
 
 ## Прогресс lane-codex (codex)
 
