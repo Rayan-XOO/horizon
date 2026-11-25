@@ -79,6 +79,13 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Проверены workspace, Android arm64 (API 26), загрузка ABI 4 / wire v1 и упаковка демо.
   Чтение ресурсов и версия SDK описаны в RU/EN и rustdocs, шаги обновления снимка приведены ниже.
 
+- 25.11.2026: при слиянии перехвата чата сохранён номер варианта управления видимостью руки.
+  Хуки описаны в RU/EN. Тесты ABI/SDK, проверка workspace и сборка демо .hnmod прошли.
+
+- 25.11.2026: `input::hand_state()` читает взмах, высоту рук и активное использование, включая еду во второй руке.
+  Новый запрос хоста сохраняет ABI 5 / wire v2. Обновлены RU/EN и rustdocs.
+  Проверены workspace, SDK, Android arm64 API 26, сборка демо и готовые библиотеки ABI 4 / wire v1.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.

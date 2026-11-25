@@ -340,6 +340,46 @@ pub mod storage {
 }
 
 pub mod input {
+    use super::render::Hand;
+    use serde::{Deserialize, Serialize};
+
+    /// The local player's current hand animation inputs.
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    pub struct HandState {
+        pub main_hand_left: bool,
+        /// Heights for main and off hand in that order. Zero is lowered and
+        /// one is fully raised. These are tick values before render interpolation.
+        pub equip_height: [f32; 2],
+        pub swing: Option<HandSwing>,
+        pub using: Option<HandUse>,
+    }
+
+    #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+    pub struct HandSwing {
+        pub hand: Hand,
+        /// Vanilla swing progress at the current tick, from 0 to 1.
+        pub progress: f32,
+        pub duration_ticks: u32,
+    }
+
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+    pub struct HandUse {
+        pub hand: Hand,
+        /// Namespaced ID of the stack that started the use.
+        pub item_id: String,
+        pub elapsed_ticks: u32,
+        /// Remaining ticks at the game's current use rate, clamped to zero.
+        /// None for a claimed item whose use lasts until the button is released.
+        pub remaining_ticks: Option<u32>,
+    }
+
+    /// Reads swing, sustained item use and equip heights in a mod callback.
+    /// Works for vanilla items, including eating and blocking with the offhand.
+    /// Returns None before the local player is available.
+    pub fn hand_state() -> Option<HandState> {
+        super::wire::lookup(super::wire::HAND_STATE_READ, &()).flatten()
+    }
+
     /// Whether a key or mouse button is held in the latest snapshot, including
     /// touch controls that the game maps to keys, attack or use.
     /// Uses vanilla input names, for example `key.keyboard.space` or `key.mouse.left`.
@@ -1332,10 +1372,13 @@ pub mod wire {
     pub const EFFECTS_READ: u32 = 6;
     #[doc(hidden)]
     pub const PLAYERS_READ: u32 = 7;
+    #[doc(hidden)]
+    pub const HAND_STATE_READ: u32 = 8;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
-    /// read and list resources. Kinds 4, 5 and 6 read camera, inventory and effects.
+    /// read and list resources. Kinds 4, 5, 6 and 8 read camera, inventory,
+    /// effects and hand animation state.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

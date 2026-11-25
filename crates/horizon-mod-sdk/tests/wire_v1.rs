@@ -80,6 +80,7 @@ const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     },
     command: |_, _| Ok(None),
     chat: |_| {},
+    player_chat: |_| {},
 };
 
 const TINT_EXPORTS: __host::Exports = __host::Exports {
@@ -294,6 +295,26 @@ extern "C" fn atlas(
             },
         ])
         .unwrap(),
+        wire::HAND_STATE_READ => {
+            use horizon_mod_sdk::input::{HandState, HandSwing, HandUse};
+
+            postcard::to_allocvec(&Some(HandState {
+                main_hand_left: true,
+                equip_height: [0.75, 1.0],
+                swing: Some(HandSwing {
+                    hand: render::Hand::Main,
+                    progress: 0.5,
+                    duration_ticks: 6,
+                }),
+                using: Some(HandUse {
+                    hand: render::Hand::Off,
+                    item_id: "minecraft:apple".into(),
+                    elapsed_ticks: 8,
+                    remaining_ticks: Some(24),
+                }),
+            }))
+            .unwrap()
+        }
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
@@ -880,6 +901,31 @@ fn a_v1_frame_publishes_render_scale_and_camera_changes() {
                 camera::Perspective::ThirdPersonBack
             )))
     );
+}
+
+#[test]
+fn a_frame_can_read_an_offhand_use_and_the_current_swing() {
+    const HAND_STATE: __host::Exports = __host::Exports {
+        frame: |_| {
+            let state = horizon_mod_sdk::input::hand_state().unwrap();
+            assert!(state.main_hand_left);
+            assert_eq!(state.equip_height, [0.75, 1.0]);
+            let swing = state.swing.unwrap();
+            assert_eq!(swing.hand, render::Hand::Main);
+            assert_eq!(swing.progress, 0.5);
+            let using = state.using.unwrap();
+            assert_eq!(using.hand, render::Hand::Off);
+            assert_eq!(using.item_id, "minecraft:apple");
+            assert_eq!((using.elapsed_ticks, using.remaining_ticks), (8, Some(24)));
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &HAND_STATE,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
 }
 
 #[test]

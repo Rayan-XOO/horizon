@@ -440,6 +440,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
                 return resources::lookup(&live.borrow().options.resources, kind, query);
             }
             wire::INVENTORY_READ => return live.borrow_mut().sdk_inventory(query),
+            wire::HAND_STATE_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_hand_state()).unwrap_or_default();
+            }
             wire::EFFECTS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_status_effects())
                     .unwrap_or_default();

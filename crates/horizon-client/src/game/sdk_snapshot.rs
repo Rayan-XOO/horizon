@@ -1,7 +1,11 @@
 //! Player and input state shared by the prebuilt mod entry points.
 use crate::game::{Game, shield::OFFHAND_SLOT};
-use horizon_client::{keybinds, pose::Pose};
-use horizon_mod_sdk::game::PlayerState;
+use horizon_client::{first_person::Hand, keybinds, pose::Pose};
+use horizon_mod_sdk::{
+    game::PlayerState,
+    input::{HandState, HandSwing, HandUse},
+    render::Hand as SdkHand,
+};
 use horizon_native_abi::player_flags as flag;
 
 impl Game<'_> {
@@ -77,6 +81,41 @@ impl Game<'_> {
             offhand: self.mod_held(OFFHAND_SLOT).map(super::held),
             time_since_rest: self.mod_time_since_rest(),
             attack_strength: self.attack_strength_scale(),
+        })
+    }
+
+    pub(super) fn sdk_hand_state(&self) -> Option<HandState> {
+        self.player.as_ref()?;
+        let sdk_hand = |hand| match hand {
+            Hand::Main => SdkHand::Main,
+            Hand::Off => SdkHand::Off,
+        };
+        let using = self
+            .using
+            .zip(self.used_hand())
+            .and_then(|((slot, ticks), hand)| {
+                let stack = self
+                    .use_start
+                    .item
+                    .as_ref()
+                    .or_else(|| self.stack_in(slot))?;
+                Some(HandUse {
+                    hand: sdk_hand(hand),
+                    item_id: stack.item.to_string(),
+                    elapsed_ticks: ticks,
+                    remaining_ticks: (!self.native_input.owns(self.using))
+                        .then(|| self.use_duration.saturating_sub_unsigned(ticks).max(0) as u32),
+                })
+            });
+        Some(HandState {
+            main_hand_left: self.settings.main_hand_left,
+            equip_height: [self.heights.main, self.heights.off],
+            swing: self.swing.current.map(|swing| HandSwing {
+                hand: sdk_hand(swing.hand),
+                progress: self.swing.animation,
+                duration_ticks: swing.duration_ticks.max(0) as u32,
+            }),
+            using,
         })
     }
 
