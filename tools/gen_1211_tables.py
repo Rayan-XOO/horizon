@@ -2318,6 +2318,101 @@ def mossy_carpet_pick_shape(properties):
     return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
 
 
+CROP_KINDS = {
+    "minecraft:crop",
+    "minecraft:carrot",
+    "minecraft:potato",
+    "minecraft:beetroot",
+    "minecraft:nether_wart",
+}
+
+
+def crop_pick_shape(kind, properties):
+    """`getShape` of the 1.21.11 crop classes: a full-width column whose height
+    follows `age`, not the thin cross the model draws."""
+    age = int((properties or {}).get("age", "0"))
+    if kind in ("minecraft:carrot", "minecraft:potato"):
+        return column_box(16, 0, 2 + age)
+    if kind == "minecraft:nether_wart":
+        return column_box(16, 0, 5 + age * 3)
+    return column_box(16, 0, 2 + age * 2)
+
+
+SCULK_SHRIEKER_KINDS = {"minecraft:sculk_shrieker"}
+
+
+def sculk_shrieker_pick_shape(properties):
+    """`SculkShriekerBlock` leaves `getShape` at the default unit cube; its
+    bottom-half column is only the collision and occlusion shape."""
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
+def is_flower_pot(kind):
+    """Every `potted_*` block is registered as a `FlowerPotBlock` in 1.21.11."""
+    return kind == "minecraft:flower_pot" or kind.startswith("minecraft:potted_")
+
+
+def flower_pot_pick_shape():
+    """`FlowerPotBlock.SHAPE = Block.column(6.0, 0.0, 6.0)`; the plant drawn
+    inside a pot is part of the model, not of `getShape`."""
+    return column_box(6, 0, 6)
+
+
+GRINDSTONE_KINDS = {"minecraft:grindstone"}
+
+
+def grindstone_pick_shape(properties, block_boxes):
+    """`GrindstoneBlock.getShape` is built by `rotateAttachFace`. For a wall
+    mounting the model faces the opposite of `FACING`, so the boxes are
+    mirrored across the axis perpendicular to that wall."""
+    props = properties or {}
+    if props.get("face") != "wall":
+        return block_boxes
+    if props.get("facing", "north") in ("north", "south"):
+        return [[b[0], b[1], 1.0 - b[5], b[3], b[4], 1.0 - b[2]] for b in block_boxes]
+    return [[1.0 - b[3], b[1], b[2], 1.0 - b[0], b[4], b[5]] for b in block_boxes]
+
+
+CHORUS_FLOWER_KINDS = {"minecraft:chorus_flower"}
+
+
+def chorus_flower_pick_shape():
+    """`ChorusFlowerBlock` overrides only `getBlockSupportShape` with
+    `column(14, 0, 15)`; `getShape` stays the default unit cube."""
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
+END_ROD_KINDS = {"minecraft:end_rod"}
+
+
+def end_rod_pick_shape(properties):
+    """`RodBlock.getShape`: `rotateAllAxis(Block.cube(4, 4, 16))` keyed by the
+    `FACING` axis, a single 4x4 rod instead of the model's cap and thin stem."""
+    facing = (properties or {}).get("facing", "up")
+    rod = [6.0 / 16, 6.0 / 16, 0.0, 10.0 / 16, 10.0 / 16, 1.0]
+    return [_rotate_all(rod, facing)]
+
+
+PISTON_KINDS = {"minecraft:piston_base", "minecraft:piston_head"}
+
+
+def piston_pick_shape(kind, properties):
+    """`PistonBaseBlock`/`PistonHeadBlock.getShape` for 1.21.11. A retracted
+    base is the unit cube; an extended one is a plate against the face it
+    pushes toward. The head is that plate plus a stem that reaches past the
+    block unless `short` is set."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    if kind == "minecraft:piston_base":
+        if str(properties.get("extended", "false")).lower() != "true":
+            return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        return [_rotate_all(_box_z(16.0, 0.0, 16.0, 4.0, 16.0), facing)]
+    z1 = 16.0 if str(properties.get("short", "true")).lower() == "true" else 20.0
+    platform = _box_z(16.0, 0.0, 16.0, 0.0, 4.0)
+    stem = _box_z(4.0, 6.0, 10.0, 4.0, z1)
+    return [_rotate_all(platform, facing), _rotate_all(stem, facing)]
+
+
 def special_pick_shape(kind, name, properties):
     """The class outline for families whose model box is not their `getShape`."""
     if kind == "minecraft:wall":
@@ -2374,6 +2469,18 @@ def special_pick_shape(kind, name, properties):
         return mossy_carpet_pick_shape(properties)
     if kind in MULTIFACE_KINDS:
         return multiface_pick_shape(properties)
+    if kind in CROP_KINDS:
+        return crop_pick_shape(kind, properties)
+    if kind in PISTON_KINDS:
+        return piston_pick_shape(kind, properties)
+    if kind in SCULK_SHRIEKER_KINDS:
+        return sculk_shrieker_pick_shape(properties)
+    if is_flower_pot(kind):
+        return flower_pot_pick_shape()
+    if kind in END_ROD_KINDS:
+        return end_rod_pick_shape(properties)
+    if kind in CHORUS_FLOWER_KINDS:
+        return chorus_flower_pick_shape()
     return class_pick_shape(name, properties)
 
 
@@ -2384,6 +2491,8 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
     their `getShape` through `unit_shape_get_shape`, so the drawn model never
     decides their outline. A rotated cross has no box; its class shape does."""
+    if kind in GRINDSTONE_KINDS:
+        return grindstone_pick_shape(properties, block_boxes)
     if (
         kind == "minecraft:wall"
         or kind == "minecraft:fence_gate"
@@ -2412,6 +2521,12 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in HUGE_MUSHROOM_KINDS
         or kind in MOSSY_CARPET_KINDS
         or kind in MULTIFACE_KINDS
+        or kind in CROP_KINDS
+        or kind in PISTON_KINDS
+        or kind in SCULK_SHRIEKER_KINDS
+        or is_flower_pot(kind)
+        or kind in END_ROD_KINDS
+        or kind in CHORUS_FLOWER_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
@@ -2465,16 +2580,17 @@ def skull_get_shape(name, properties):
     `WitherSkullBlock`) and `WallSkullBlock.getShape` (inherited by
     `PlayerWallHeadBlock`, `PiglinWallSkullBlock`, `WitherWallSkullBlock`).
     Standing heads are `column(8, 0, 8)` — `SHAPE_PIGLIN = column(10, 0, 8)`
-    for the piglin head alone; wall heads are `rotateHorizontal(boxZ(8, 8, 16))`.
+    for the piglin head alone; wall heads are `rotateHorizontal(boxZ(8, 8,
+    16))`, or `boxZ(10, 8, 8, 16)` for `PiglinWallSkullBlock`.
     `powered`/`rotation` do not change the box."""
     name = name or ""
     wall = name.endswith("_wall_head") or name.endswith("_wall_skull")
-    if wall:
-        base = [4.0 / 16, 4.0 / 16, 8.0 / 16, 12.0 / 16, 12.0 / 16, 1.0]
-        return [_rotate_horizontal(base, (properties or {}).get("facing", "north"))]
-    piglin = name == "minecraft:piglin_head"
+    piglin = name in ("minecraft:piglin_head", "minecraft:piglin_wall_head")
     width = 10.0 / 16 if piglin else 8.0 / 16
     low = 8.0 / 16 - width / 2
+    if wall:
+        base = [low, 4.0 / 16, 8.0 / 16, low + width, 12.0 / 16, 1.0]
+        return [_rotate_horizontal(base, (properties or {}).get("facing", "north"))]
     return [[low, 0.0, low, low + width, 8.0 / 16, low + width]]
 
 

@@ -751,6 +751,24 @@ class UnitShapeOutlineTests(unittest.TestCase):
             [[4 / 16, 4 / 16, 8 / 16, 12 / 16, 12 / 16, 1.0]],
         )
 
+    def test_a_piglin_wall_head_is_10_wide_on_its_face(self):
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:piglinwallskull",
+                {"facing": "north"},
+                "minecraft:piglin_wall_head",
+            ),
+            [[3 / 16, 4 / 16, 8 / 16, 13 / 16, 12 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:piglinwallskull",
+                {"facing": "east"},
+                "minecraft:piglin_wall_head",
+            ),
+            [[0.0, 4 / 16, 3 / 16, 0.5, 12 / 16, 13 / 16]],
+        )
+
     def test_a_copper_chest_picks_as_the_14_wide_chest_column(self):
         # `CopperChestBlock` inherits `ChestBlock.SHAPE = column(14, 0, 14)`.
         self.assertEqual(
@@ -2116,6 +2134,122 @@ class HugeMushroomPickShapeTests(unittest.TestCase):
                 )
 
 
+class SculkShriekerPickShapeTests(unittest.TestCase):
+    def test_a_shrieker_picks_as_the_unit_cube_in_every_state(self):
+        cube = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        for can_summon in ("true", "false"):
+            for shrieking in ("true", "false"):
+                for waterlogged in ("true", "false"):
+                    properties = {
+                        "can_summon": can_summon,
+                        "shrieking": shrieking,
+                        "waterlogged": waterlogged,
+                    }
+                    with self.subTest(**properties):
+                        self.assertEqual(
+                            tables.outline_for_state(
+                                "minecraft:sculk_shrieker",
+                                properties,
+                                False,
+                                [[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]],
+                                "minecraft:sculk_shrieker",
+                            ),
+                            cube,
+                        )
+
+
+class PistonPickShapeTests(unittest.TestCase):
+    def test_an_extended_piston_is_a_plate_on_its_facing_side(self):
+        self.assertEqual(
+            tables.piston_pick_shape(
+                "minecraft:piston_base", {"extended": "false", "facing": "up"}
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+        self.assertEqual(
+            tables.piston_pick_shape(
+                "minecraft:piston_base", {"extended": "true", "facing": "north"}
+            ),
+            [[0.0, 0.0, 0.25, 1.0, 1.0, 1.0]],
+        )
+        up = [[0.0, 0.0, 0.0, 1.0, 0.75, 1.0]]
+        self.assertEqual(
+            tables.piston_pick_shape(
+                "minecraft:piston_base", {"extended": "true", "facing": "up"}
+            ),
+            up,
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:piston_base",
+                {"extended": "true", "facing": "up"},
+                False,
+                [[0.0, 0.25, 0.0, 1.0, 1.0, 1.0]],
+                "minecraft:piston",
+            ),
+            up,
+        )
+
+    def test_a_piston_head_keeps_its_stem_up_to_the_block_face(self):
+        short = tables.piston_pick_shape(
+            "minecraft:piston_head", {"facing": "north", "short": "true"}
+        )
+        self.assertEqual(
+            short,
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 0.25],
+             [6 / 16, 6 / 16, 0.25, 10 / 16, 10 / 16, 1.0]],
+        )
+        long = tables.piston_pick_shape(
+            "minecraft:piston_head", {"facing": "north", "short": "false"}
+        )
+        self.assertEqual(long[1], [6 / 16, 6 / 16, 0.25, 10 / 16, 10 / 16, 1.25])
+        up = tables.piston_pick_shape(
+            "minecraft:piston_head", {"facing": "up", "short": "true"}
+        )
+        self.assertEqual(
+            up,
+            [[0.0, 0.75, 0.0, 1.0, 1.0, 1.0],
+             [6 / 16, 0.0, 6 / 16, 10 / 16, 0.75, 10 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:piston_head",
+                {"facing": "up", "short": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 0.25, 1.0]],
+                "minecraft:piston_head",
+            ),
+            up,
+        )
+
+
+class CropPickShapeTests(unittest.TestCase):
+    def test_crops_pick_as_growing_full_width_columns(self):
+        families = (
+            ("minecraft:crop", "minecraft:wheat", {0: 2, 7: 16}),
+            ("minecraft:carrot", "minecraft:carrots", {0: 2, 7: 9}),
+            ("minecraft:potato", "minecraft:potatoes", {0: 2, 7: 9}),
+            ("minecraft:beetroot", "minecraft:beetroots", {0: 2, 3: 8}),
+            ("minecraft:nether_wart", "minecraft:nether_wart", {0: 5, 3: 14}),
+        )
+        for kind, name, heights in families:
+            for age, top in heights.items():
+                properties = {"age": str(age)}
+                expected = [[0.0, 0.0, 0.0, 1.0, top / 16, 1.0]]
+                with self.subTest(kind=kind, age=age):
+                    self.assertEqual(tables.crop_pick_shape(kind, properties), expected)
+                    self.assertEqual(
+                        tables.outline_for_state(
+                            kind,
+                            properties,
+                            False,
+                            [[0.25, 0.0, 0.25, 0.75, 0.9, 0.75]],
+                            name,
+                        ),
+                        expected,
+                    )
+
+
 class MossyCarpetPickShapeTests(unittest.TestCase):
     def test_a_mossy_carpet_outline_is_its_base_and_wall_strips(self):
         sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
@@ -2141,6 +2275,140 @@ class MossyCarpetPickShapeTests(unittest.TestCase):
         self.assertEqual(
             tables.mossy_carpet_pick_shape({**sides, "bottom": "false"}),
             [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+
+
+class FlowerPotPickShapeTests(unittest.TestCase):
+    def test_a_pot_picks_as_the_six_pixel_column_for_every_potted_block(self):
+        expected = [
+            [5.0 / 16, 0.0, 5.0 / 16, 11.0 / 16, 6.0 / 16, 11.0 / 16]
+        ]
+        model = [
+            [5.0 / 16, 0.0, 5.0 / 16, 6.0 / 16, 6.0 / 16, 11.0 / 16],
+            [10.0 / 16, 0.0, 5.0 / 16, 11.0 / 16, 6.0 / 16, 11.0 / 16],
+            [6.0 / 16, 0.0, 6.0 / 16, 10.0 / 16, 4.0 / 16, 10.0 / 16],
+        ]
+        for kind in (
+            "minecraft:flower_pot",
+            "minecraft:potted_oak_sapling",
+            "minecraft:potted_torchflower",
+            "minecraft:potted_azalea_bush",
+        ):
+            with self.subTest(kind=kind):
+                self.assertEqual(tables.flower_pot_pick_shape(), expected)
+                self.assertTrue(tables.is_flower_pot(kind))
+                self.assertEqual(
+                    tables.outline_for_state(kind, {}, False, model, kind),
+                    expected,
+                )
+        self.assertFalse(tables.is_flower_pot("minecraft:azalea_bush"))
+
+
+class EndRodPickShapeTests(unittest.TestCase):
+    def test_an_end_rod_picks_as_one_rod_along_its_facing_axis(self):
+        thin = 6.0 / 16
+        thick = 10.0 / 16
+        z_axis = [[thin, thin, 0.0, thick, thick, 1.0]]
+        x_axis = [[0.0, thin, thin, 1.0, thick, thick]]
+        y_axis = [[thin, 0.0, thin, thick, 1.0, thick]]
+        expected = {
+            "north": z_axis,
+            "south": z_axis,
+            "east": x_axis,
+            "west": x_axis,
+            "up": y_axis,
+            "down": y_axis,
+        }
+        model = [
+            [7.0 / 16, 7.0 / 16, 0.0, 9.0 / 16, 9.0 / 16, 1.0],
+            [6.0 / 16, 6.0 / 16, 0.0, 10.0 / 16, 10.0 / 16, 2.0 / 16],
+        ]
+        for facing, shape in expected.items():
+            properties = {"facing": facing}
+            with self.subTest(facing=facing):
+                self.assertEqual(tables.end_rod_pick_shape(properties), shape)
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:end_rod",
+                        properties,
+                        False,
+                        model,
+                        "minecraft:end_rod",
+                    ),
+                    shape,
+                )
+
+
+class ChorusFlowerPickShapeTests(unittest.TestCase):
+    def test_a_chorus_flower_picks_as_a_unit_cube_at_every_age(self):
+        expected = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        model = [
+            [0.125, 0.875, 0.125, 0.875, 1.0, 0.875],
+            [0.0, 0.125, 0.125, 0.125, 0.875, 0.875],
+            [0.125, 0.0, 0.125, 0.875, 0.875, 0.875],
+        ]
+        for age in range(6):
+            properties = {"age": str(age)}
+            with self.subTest(age=age):
+                self.assertEqual(tables.chorus_flower_pick_shape(), expected)
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:chorus_flower",
+                        properties,
+                        False,
+                        model,
+                        "minecraft:chorus_flower",
+                    ),
+                    expected,
+                )
+
+
+class GrindstonePickShapeTests(unittest.TestCase):
+    def test_a_wall_grindstone_mirrors_the_model_to_vanilla_facing(self):
+        model = [
+            [0.75, 0.375, 0.0, 0.875, 0.625, 0.4375],
+            [0.125, 0.375, 0.0, 0.25, 0.625, 0.4375],
+            [0.75, 0.3125, 0.4375, 0.875, 0.6875, 0.8125],
+            [0.125, 0.3125, 0.4375, 0.25, 0.6875, 0.8125],
+            [0.25, 0.125, 0.25, 0.75, 0.875, 1.0],
+        ]
+        expected = [
+            [0.75, 0.375, 0.5625, 0.875, 0.625, 1.0],
+            [0.125, 0.375, 0.5625, 0.25, 0.625, 1.0],
+            [0.75, 0.3125, 0.1875, 0.875, 0.6875, 0.5625],
+            [0.125, 0.3125, 0.1875, 0.25, 0.6875, 0.5625],
+            [0.25, 0.125, 0.0, 0.75, 0.875, 0.75],
+        ]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:grindstone",
+                {"face": "wall", "facing": "north"},
+                False,
+                model,
+                "minecraft:grindstone",
+            ),
+            expected,
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:grindstone",
+                {"face": "floor", "facing": "north"},
+                False,
+                model,
+                "minecraft:grindstone",
+            ),
+            model,
+        )
+        east = [[0.0, 0.1, 0.2, 0.3, 0.9, 0.6]]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:grindstone",
+                {"face": "wall", "facing": "east"},
+                False,
+                east,
+                "minecraft:grindstone",
+            ),
+            [[0.7, 0.1, 0.2, 1.0, 0.9, 0.6]],
         )
 
 

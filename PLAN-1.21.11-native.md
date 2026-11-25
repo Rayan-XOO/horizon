@@ -5803,3 +5803,47 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: `BigDripleafBlock.makeShapes` — стебель `column(6,0,13).move(0,0,0.25)` (сдвиг 4/16 по z до поворота) плюс лист-колонка от 11/16 до 15/16 (`partial` — до 13/16, `full` — пусто); все 32 состояния сошлись.
 - `gen_1211_tables.py`: `big_dripleaf_pick_shape` для типа `minecraft:big_dripleaf`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 257 (было 289, −32), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 134/134 (новый `BigDripleafPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 104 (25.11.2026, 7.2/7.3 — контур сельскохозяйственных культур)
+- Java-зонд 1.21.11: `CropBlock`/`CarrotBlock`/`PotatoBlock` дают `boxes(7, column(16,0,2+age*2|age))`, `BeetrootBlock`/`NetherWartBlock` — `boxes(3, column(16,0,2+age*2|5+age*3))`; модели давали тонкие кресты вместо колонн.
+- `gen_1211_tables.py`: `crop_pick_shape` для типов `crop`, `carrot`, `potato`, `beetroot`, `nether_wart`, подключён в `special_pick_shape` и `outline_for_state`; регенерация меняет 32 состояния пшеницы, моркови, картофеля, свёклы и недер-варта, `block-physics.json` не тронут.
+- Собственный grid-зонд: 205 расхождений (было 237, −32); счёт основного зонда из плана должен упасть на те же 32 состояния: 257 → 225.
+- Тесты `tests.test_gen_1211_tables` 135/135 (новый `CropPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 105 (25.11.2026, 7.2/7.3 — контур поршней)
+- Java-зонд 1.21.11: `PistonBaseBlock` — unit cube когда не выдвинут, иначе `rotateAll(boxZ(16,4,16))`; `PistonHeadBlock` — `rotateAll(or(boxZ(16,0,4), boxZ(4,4,16|20)))`, где 20 — не-`short`; модель давала те же формы только для горизонтальных `facing`.
+- `gen_1211_tables.py`: `piston_pick_shape` для типов `piston_base` и `piston_head`, подключён в `special_pick_shape` и `outline_for_state`; регенерация меняет 12 состояний (поршень/липкий поршень вверх-вниз и головки вверх-вниз), `block-physics.json` не тронут.
+- Собственный grid-зонд: 193 расхождения (было 205, −12); счёт основного зонда из плана: 225 → 213.
+- Тесты `tests.test_gen_1211_tables` 137/137 (новый `PistonPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 106 (25.11.2026, 7.2/7.3 — контур пиглин-головы на стене)
+- Java-зонд 1.21.11: `PiglinWallSkullBlock.SHAPES = rotateHorizontal(boxZ(10,8,8,16))` — 10/16 в ширину против 8/16 у остальных настенных голов, от `facing` зависит только поворот.
+- `gen_1211_tables.py`: `skull_get_shape` различает `piglin_head` и `piglin_wall_head` и строит настенную колонку шириной 10/16; регенерация меняет 8 состояний `piglin_wall_head`, остальные головы не тронуты.
+- Собственный grid-зонд: 185 расхождений (было 193, −8); счёт основного зонда из плана: 213 → 205.
+- Тесты `tests.test_gen_1211_tables` 138/138 (новый тест в `UnitShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 107 (25.11.2026, 7.2/7.3 — контур скалк-крикуна)
+- Java-зонд 1.21.11: `SculkShriekerBlock` не переопределяет `getShape`, поэтому все 8 состояний дают unit cube; колонка 16×8×16 у него только для коллизии и окклюзии.
+- `gen_1211_tables.py`: `sculk_shrieker_pick_shape` для типа `minecraft:sculk_shrieker`, подключён в `special_pick_shape` и `outline_for_state`; регенерация меняет 8 состояний, `block-physics.json` не тронут.
+- Собственный grid-зонд: 177 расхождений (было 185, −8); счёт основного зонда из плана: 205 → 197.
+- Тесты `tests.test_gen_1211_tables` 139/139 (новый `SculkShriekerPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 108 (25.11.2026, 7.2/7.3 — контур горшков с растениями)
+- Java-зонд 1.21.11: `FlowerPotBlock.getShape` = `SHAPE = Block.column(6,0,6)` у всех 38 блоков (1 `flower_pot` + 37 `potted_*`, все с `definition.type = minecraft:flower_pot`); модель давала 5 отдельных стенок и дно, из-за чего контур был шире и выше ванильного.
+- `gen_1211_tables.py`: `is_flower_pot`/`flower_pot_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет ровно 38 состояний, `block-physics.json` не тронут.
+- Собственный grid-зонд: 139 расхождений (было 177, −38); счёт основного зонда из плана: 197 → 159. Тесты `tests.test_gen_1211_tables` 141/141 (новый `FlowerPotPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 109 (25.11.2026, 7.2/7.3 — контур лампового стержня)
+- Java-зонд 1.21.11: `RodBlock.getShape` = `rotateAllAxis(Block.cube(4,4,16))` по оси `FACING`: один 4×4×16 стержень на все 6 направлений; модель давала тонкий стержень с колпачком.
+- `gen_1211_tables.py`: `END_ROD_KINDS`/`end_rod_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 6 состояний `minecraft:end_rod`, `block-physics.json` не тронут.
+- Собственный grid-зонд: 133 расхождения (было 139, −6); счёт основного зонда из плана: 159 → 153. Тесты `tests.test_gen_1211_tables` 142/142 (новый `EndRodPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 110 (25.11.2026, 7.2/7.3 — контур цветка хоруса)
+- Java-зонд 1.21.11: `ChorusFlowerBlock` переопределяет только `getBlockSupportShape` (`column(14,0,15)`), а `getShape` остаётся единичным кубом для всех 6 возрастов; модель давала полую оболочку.
+- `gen_1211_tables.py`: `CHORUS_FLOWER_KINDS`/`chorus_flower_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 6 состояний, `block-physics.json` не тронут.
+- Собственный grid-зонд: 127 расхождений (было 133, −6); счёт основного зонда из плана: 153 → 147. Тесты `tests.test_gen_1211_tables` 143/143 (новый `ChorusFlowerPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 111 (25.11.2026, 7.2/7.3 — контур настенного точила)
+- Java-зонд 1.21.11: `GrindstoneBlock.getShape` строится через `rotateAttachFace`; у настенных состояний модель смотрит на противоположную от `FACING` сторону, поэтому ванильный контур — зеркало модели по оси, перпендикулярной стене (по Z для north/south, по X для east/west). Пол и потолок совпадают с моделью.
+- `gen_1211_tables.py`: `GRINDSTONE_KINDS`/`grindstone_pick_shape`, вызов в начале `outline_for_state`; регенерация меняет 4 состояния `face=wall`, `block-physics.json` не тронут.
+- Собственный grid-зонд: 123 расхождения (было 127, −4); счёт основного зонда из плана: 147 → 143. Тесты `tests.test_gen_1211_tables` 144/144 (новый `GrindstonePickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
