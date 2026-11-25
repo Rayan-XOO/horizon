@@ -6,7 +6,8 @@
 //!
 //! SDK 0.4 uses wire v2 for player state and held input. The host also loads wire v1 mods.
 //! See [`game::player_state`] and [`input::hand_state`] for the player and hand snapshots.
-//! [`net::players`] reads the server tab list, and [`game::latency`] gives the local latency.
+//! [`net::players`] reads the server tab list, [`net::tab_header`] and [`net::tab_footer`]
+//! read its header and footer text, and [`game::latency`] gives the local latency.
 //! Append new `Output` variants to preserve existing postcard tags. Version the transport
 //! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
@@ -524,6 +525,20 @@ pub mod net {
     /// tab order. Empty with no server behind the player. Read in any callback.
     pub fn players() -> Vec<Player> {
         super::wire::lookup(super::wire::PLAYERS_READ, &()).unwrap_or_default()
+    }
+
+    /// The server's tab list header as plain text (the `SetTabListHeader`
+    /// packet, Bukkit's `setPlayerListHeaderFooter`), its formatting dropped
+    /// the way the tab list draws words. Empty when the server set none or
+    /// there is no server behind the player. Read in any callback.
+    pub fn tab_header() -> String {
+        super::__host::with(|s| s.snapshot.tab_header.clone())
+    }
+
+    /// The server's tab list footer as plain text, like [`tab_header`].
+    /// Empty when the server set none or there is no server behind the player.
+    pub fn tab_footer() -> String {
+        super::__host::with(|s| s.snapshot.tab_footer.clone())
     }
 }
 
@@ -1231,6 +1246,12 @@ pub mod __host {
         pub mod_net: bool,
         /// What the game last copied (`clipboard.get`).
         pub clipboard: String,
+        /// The server's tab list header (`net::tab_header`) as plain text,
+        /// empty when the server set none.
+        pub tab_header: String,
+        /// The server's tab list footer (`net::tab_footer`) as plain text,
+        /// empty when the server set none.
+        pub tab_footer: String,
     }
 
     /// A keybind the mod registered.
@@ -1999,6 +2020,20 @@ mod tests {
         assert_eq!(game::latency(), None);
         state(|s| s.snapshot.latency = Some(42));
         assert_eq!(game::latency(), Some(42));
+    }
+
+    /// The tab list header and footer read the snapshot the game filled, and
+    /// stay empty when the server set none.
+    #[test]
+    fn tab_header_and_footer_read_the_snapshot() {
+        assert_eq!(net::tab_header(), "");
+        assert_eq!(net::tab_footer(), "");
+        state(|s| {
+            s.snapshot.tab_header = "Welcome to the server".into();
+            s.snapshot.tab_footer = "24 players online".into();
+        });
+        assert_eq!(net::tab_header(), "Welcome to the server");
+        assert_eq!(net::tab_footer(), "24 players online");
     }
 
     /// The clipboard queues a copy, and an empty copy is skipped; `get`

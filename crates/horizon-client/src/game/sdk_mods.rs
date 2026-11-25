@@ -357,6 +357,18 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
         latency: game.own_latency().and_then(|ms| u32::try_from(ms).ok()),
         mod_net: game.remote.as_ref().is_some_and(|r| r.mod_net),
         clipboard: game.clipboard.copied().unwrap_or_default().to_owned(),
+        tab_header: game
+            .tab_list
+            .header
+            .as_ref()
+            .map(Text::plain)
+            .unwrap_or_default(),
+        tab_footer: game
+            .tab_list
+            .footer
+            .as_ref()
+            .map(Text::plain)
+            .unwrap_or_default(),
     }
 }
 
