@@ -1663,6 +1663,27 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class PipePickShapeTests(unittest.TestCase):
+    def test_a_chorus_plant_picks_its_core_and_connected_arms(self):
+        core = [[3 / 16, 3 / 16, 3 / 16, 13 / 16, 13 / 16, 13 / 16]]
+        self.assertEqual(tables.pipe_pick_shape({}), core)
+        down = {**dict.fromkeys(("north", "east", "south", "west", "up"), "false"), "down": "true"}
+        self.assertEqual(
+            tables.pipe_pick_shape(down),
+            core + [[3 / 16, 0.0, 3 / 16, 13 / 16, 8 / 16, 13 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:chorus_plant",
+                down,
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:chorus_plant",
+            ),
+            core + [[3 / 16, 0.0, 3 / 16, 13 / 16, 8 / 16, 13 / 16]],
+        )
+
+
 class DiodePickShapeTests(unittest.TestCase):
     def test_every_repeater_variant_picks_the_two_pixel_plate(self):
         plate = [[0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0]]

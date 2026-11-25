@@ -1943,6 +1943,22 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+PIPE_KINDS = {"minecraft:chorus_plant"}
+
+
+def pipe_pick_shape(properties):
+    """`PipeBlock(10)` for chorus plants: a 10 px inner cube plus a 10 px
+    arm to every connected face. The drawn vine model does not carry the
+    pick ray or the destruction particles."""
+    properties = properties or {}
+    boxes = [column_box(10, 3, 13)[0]]
+    arm = _box_z(10.0, 3.0, 13.0, 0.0, 8.0)
+    for side in ("north", "east", "south", "west", "up", "down"):
+        if str(properties.get(side, "false")).lower() == "true":
+            boxes.append(_rotate_all(arm, side))
+    return boxes
+
+
 DIODE_KINDS = {"minecraft:repeater"}
 
 
@@ -2011,6 +2027,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in PIPE_KINDS:
+        return pipe_pick_shape(properties)
     if kind in DIODE_KINDS:
         return diode_pick_shape(properties)
     if kind in HUGE_MUSHROOM_KINDS:
@@ -2036,6 +2054,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in PIPE_KINDS
         or kind in DIODE_KINDS
         or kind in HUGE_MUSHROOM_KINDS
         or kind in MOSSY_CARPET_KINDS

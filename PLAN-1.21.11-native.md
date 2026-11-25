@@ -5682,3 +5682,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у всех 64 состояний `minecraft:repeater` `DiodeBlock.SHAPE = Block.column(16,0,2)` независимо от `delay`, `facing`, `powered` и `locked`, а модель давала мелкие коробки резистора и ползунка, курсор цеплялся не за ту геометрию.
 - `gen_1211_tables.py`: `diode_pick_shape` по `column_box(16,0,2)` для типа `minecraft:repeater`, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1907 (было 1971, −64), `block-physics.json` не тронут, `comparator` не тронут.
 - Тесты `tests.test_gen_1211_tables` 115/115 (новый `DiodePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 85 (25.11.2026, 7.2/7.3 — контур хорусового стебля)
+- Java-зонд 1.21.11: у всех 64 состояний `chorus_plant` (`PipeBlock(10)`) форма — внутренний куб 10/16 и по 10/16 рука к каждому подключённому боку, включая низ и верх; модель давала тонкие лозы, курсор и крошка ломания проваливались.
+- `gen_1211_tables.py`: `pipe_pick_shape` по `column_box(10,3,13)` + `_box_z`/`_rotate_all` для шести сторон, подключён в `special_pick_shape` и `outline_for_state`. Все 64 состояния сверены с зондом; регенерация 1.21.11: 1843 (было 1907, −64), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 116/116 (новый `PipePickShapeTests`) после регенерации; 26.3 не задет.
