@@ -98,6 +98,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Список игроков и снимок руки используют разные запросы; сохранён порядок HandVisible и ChatAct из lane-codex.
   В RU/EN описаны оба вызова. Проверены SDK/ABI, workspace, Android arm64 и демо .hnmod.
 
+- 25.11.2026: `input::action_held()` читает удержание девяти игровых действий в текущем колбэке, включая переназначения и переключатели.
+  Добавлен отдельный запрос SDK. ABI 5 и wire v2 сохранены, тесты ABI/SDK и `cargo check --workspace` прошли.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
