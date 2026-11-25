@@ -1943,6 +1943,133 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+BUTTON_KINDS = {"minecraft:button"}
+
+
+def button_pick_shape(properties):
+    """`ButtonBlock.makeShapes`: `boxZ(6, 4, 8, 16)` turned to the attach face
+    and clipped by `cube(12)` (or `cube(14)` when powered). The pick box is a
+    6 px stick reaching 2 px out of its face, 1 px when pressed."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    face = str(properties.get("face", "wall")).upper()
+    depth = 1 / 16 if str(properties.get("powered", "false")).lower() == "true" else 2 / 16
+    wide, narrow = (5 / 16, 11 / 16), (6 / 16, 10 / 16)
+    if facing in ("north", "south"):
+        wx, nz = wide, narrow
+    else:
+        wx, nz = narrow, wide
+    if face == "FLOOR":
+        return [[wx[0], 0.0, nz[0], wx[1], depth, nz[1]]]
+    if face == "CEILING":
+        return [[wx[0], 1.0 - depth, nz[0], wx[1], 1.0, nz[1]]]
+    if facing == "north":
+        return [[wx[0], narrow[0], 1.0 - depth, wx[1], narrow[1], 1.0]]
+    if facing == "south":
+        return [[wx[0], narrow[0], 0.0, wx[1], narrow[1], depth]]
+    if facing == "west":
+        return [[1.0 - depth, narrow[0], nz[0], 1.0, narrow[1], nz[1]]]
+    return [[0.0, narrow[0], nz[0], depth, narrow[1], nz[1]]]
+
+
+CANDLE_KINDS = {"minecraft:candle"}
+
+
+def candle_pick_shape(properties):
+    """`CandleBlock.SHAPES[candles - 1]`: one thin column, then three flat
+    boxes for two, three and four candles. The drawn flames do not change the
+    pick box, nor does `lit` or `waterlogged`."""
+    properties = properties or {}
+    count = int(properties.get("candles", "1"))
+    if count <= 1:
+        return column_box(2, 0, 6)
+    boxes = (
+        [5 / 16, 0.0, 6 / 16, 11 / 16, 6 / 16, 9 / 16],
+        [5 / 16, 0.0, 6 / 16, 10 / 16, 6 / 16, 11 / 16],
+        [5 / 16, 0.0, 5 / 16, 11 / 16, 6 / 16, 10 / 16],
+    )
+    return [boxes[min(count, 4) - 2]]
+
+
+RAIL_KINDS = {
+    "minecraft:rail",
+    "minecraft:powered_rail",
+    "minecraft:detector_rail",
+}
+
+
+def rail_pick_shape(properties):
+    """`RailBlock.getShape`: a 2 px plate, 8 px for an ascending rail. The
+    drawn ties and rails are too thin to serve as the pick box."""
+    properties = properties or {}
+    if str(properties.get("shape", "")).startswith("ascending_"):
+        return column_box(16, 0, 8)
+    return column_box(16, 0, 2)
+
+
+LIGHTNING_ROD_KINDS = {
+    "minecraft:lightning_rod",
+    "minecraft:weathering_lightning_rod",
+}
+
+
+def lightning_rod_pick_shape(properties):
+    """`RodBlock.getShape`: a 4 px rod along the facing's axis, from the
+    weathering and waxed lightning rods. The drawn spike is not the pick box."""
+    properties = properties or {}
+    facing = properties.get("facing", "up")
+    if facing in ("east", "west"):
+        return [[0.0, 6 / 16, 6 / 16, 1.0, 10 / 16, 10 / 16]]
+    if facing in ("north", "south"):
+        return [[6 / 16, 6 / 16, 0.0, 10 / 16, 10 / 16, 1.0]]
+    return [[6 / 16, 0.0, 6 / 16, 10 / 16, 1.0, 10 / 16]]
+
+
+FENCE_KINDS = {"minecraft:fence"}
+
+
+def fence_pick_shape(properties):
+    """`CrossCollisionBlock.makeShapes(4, 16, 4, 0, 16)`: a 4 px post and a
+    4 px arm to every connected side, full height. The drawn rails and the
+    `occlusionShapes` use other dimensions; neither is the pick box."""
+    properties = properties or {}
+    boxes = list(column_box(4, 0, 16))
+    arm = _box_z(4.0, 0.0, 16.0, 0.0, 8.0)
+    for side in ("north", "east", "south", "west"):
+        if str(properties.get(side, "false")).lower() == "true":
+            boxes.append(_rotate_horizontal(arm, side))
+    return boxes
+
+
+BELL_KINDS = {"minecraft:bell"}
+
+
+def bell_pick_shape(properties):
+    """`BellBlock.getShape`: the bell body plus a hanger chosen by
+    `attachment`; `facing` turns the single/double wall bracket."""
+    properties = properties or {}
+    attachment = str(properties.get("attachment", "floor")).upper()
+    facing = properties.get("facing", "north")
+    body = [
+        [5 / 16, 6 / 16, 5 / 16, 11 / 16, 13 / 16, 11 / 16],
+        [4 / 16, 4 / 16, 4 / 16, 12 / 16, 6 / 16, 12 / 16],
+    ]
+    if attachment == "CEILING":
+        return body + [[7 / 16, 13 / 16, 7 / 16, 9 / 16, 1.0, 9 / 16]]
+    if attachment == "FLOOR":
+        if facing in ("north", "south"):
+            return [[0.0, 0.0, 4 / 16, 1.0, 1.0, 12 / 16]]
+        return [[4 / 16, 0.0, 0.0, 12 / 16, 1.0, 1.0]]
+    if attachment == "SINGLE_WALL":
+        arm = [7 / 16, 13 / 16, 0.0, 9 / 16, 15 / 16, 13 / 16]
+        return body + [_rotate_horizontal(arm, facing)]
+    if attachment == "DOUBLE_WALL":
+        if facing in ("north", "south"):
+            return body + [[7 / 16, 13 / 16, 0.0, 9 / 16, 15 / 16, 1.0]]
+        return body + [[0.0, 13 / 16, 7 / 16, 1.0, 15 / 16, 9 / 16]]
+    return body
+
+
 CAMPFIRE_KINDS = {"minecraft:campfire"}
 
 
@@ -2001,7 +2128,7 @@ def pipe_pick_shape(properties):
     return boxes
 
 
-DIODE_KINDS = {"minecraft:repeater"}
+DIODE_KINDS = {"minecraft:repeater", "minecraft:comparator"}
 
 
 def diode_pick_shape(properties):
@@ -2069,6 +2196,18 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in BUTTON_KINDS:
+        return button_pick_shape(properties)
+    if kind in CANDLE_KINDS:
+        return candle_pick_shape(properties)
+    if kind in RAIL_KINDS:
+        return rail_pick_shape(properties)
+    if kind in LIGHTNING_ROD_KINDS:
+        return lightning_rod_pick_shape(properties)
+    if kind in FENCE_KINDS:
+        return fence_pick_shape(properties)
+    if kind in BELL_KINDS:
+        return bell_pick_shape(properties)
     if kind in CAMPFIRE_KINDS:
         return campfire_pick_shape(properties)
     if kind in SCAFFOLDING_KINDS:
@@ -2102,6 +2241,12 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in BUTTON_KINDS
+        or kind in CANDLE_KINDS
+        or kind in RAIL_KINDS
+        or kind in LIGHTNING_ROD_KINDS
+        or kind in FENCE_KINDS
+        or kind in BELL_KINDS
         or kind in CAMPFIRE_KINDS
         or kind in SCAFFOLDING_KINDS
         or kind in VINE_KINDS
@@ -2266,7 +2411,7 @@ def unit_shape_get_shape(kind, properties, name=None):
         base = [
             [0.0, 3.0 / 16, 0.0, 1.0, 9.0 / 16, 1.0],
             [0.0, 0.0, 0.0, 3.0 / 16, 3.0 / 16, 3.0 / 16],
-            [0.0, 0.0, 13.0 / 16, 3.0 / 16, 3.0 / 16, 1.0],
+            [13.0 / 16, 0.0, 0.0, 1.0, 3.0 / 16, 3.0 / 16],
         ]
         direction = facing
         if properties.get("part", "foot") == "head":
