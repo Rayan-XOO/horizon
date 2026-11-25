@@ -466,6 +466,14 @@ pub mod input {
         super::__host::with(|s| s.held_keys.iter().any(|held| held == key))
     }
 
+    /// Reads whether a gameplay action is down right now, with rebinding, toggles,
+    /// controller and touch input applied. Supports `key.attack`, `key.use`,
+    /// `key.forward`, `key.back`, `key.left`, `key.right`, `key.jump`, `key.sneak`
+    /// and `key.sprint`. Returns false outside play and on hosts without this lookup.
+    pub fn action_held(action: &str) -> bool {
+        super::wire::lookup(super::wire::ACTION_HELD_READ, action).unwrap_or(false)
+    }
+
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct HeldItem {
         pub id: String,
@@ -1800,6 +1808,8 @@ pub mod wire {
     pub const BLOCK_READ: u32 = 13;
     #[doc(hidden)]
     pub const SERVER_INFO_READ: u32 = 14;
+    #[doc(hidden)]
+    pub const ACTION_HELD_READ: u32 = 15;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
@@ -1808,7 +1818,7 @@ pub mod wire {
     /// scoreboard, kind 10 the server address, kind 11 the boss bars shown,
     /// kind 12 the title, subtitle and action bar, kind 13 one block of the
     /// loaded world, kind 14 the server settings (permission, difficulty and
-    /// world border).
+    /// world border), and kind 15 whether a gameplay action is down.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

@@ -12,11 +12,13 @@ Android build and must not be installed on a phone. It needs only cargo and the
 toolchain already used by the repository.
 """
 
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".local" / "mod-api-smoke"
@@ -46,6 +48,20 @@ def build(name, manifest):
         if path.is_file():
             return path
     raise RuntimeError(f"no library built for {name} in {lib}")
+
+
+def pack_demo(library):
+    details = subprocess.check_output(["rustc", "-vV"], cwd=ROOT, text=True)
+    target = next(line[6:] for line in details.splitlines() if line.startswith("host: "))
+    manifest_path = ROOT / "mods" / "first-person-demo" / "horizon-native.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    inner = f"bin/{target}/{library.name}"
+    manifest["binaries"] = {target: inner}
+    bundle = OUT / f"{manifest['id']}.hnmod"
+    with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("horizon-native.json", json.dumps(manifest, indent=2))
+        archive.write(library, inner)
+    return bundle
 
 
 def main():
@@ -83,15 +99,8 @@ def main():
         ],
         env={**os.environ, "HORIZON_SDK_TEST_LIB": str(demo)},
     )
-    packer = ROOT / "target" / "debug" / "cargo-horizon-mod"
-    if not packer.is_file():
-        run(["cargo", "build", "--offline", "-p", "cargo-horizon-mod"])
-    demo_dir = ROOT / "mods" / "first-person-demo"
-    bundle = demo_dir / "target" / "horizon-mod" / "first_person_demo.hnmod"
-    subprocess.run(
-        [str(packer), "android", "--lib", str(demo)], cwd=demo_dir, check=True
-    )
-    subprocess.run([str(packer), "check", str(bundle)], cwd=demo_dir, check=True)
+    bundle = pack_demo(demo)
+    run(["cargo", "run", "--offline", "-p", "cargo-horizon-mod", "--", "check", str(bundle)])
     print("The native and SDK mods load and the SDK demo publishes hand and item poses")
 
 

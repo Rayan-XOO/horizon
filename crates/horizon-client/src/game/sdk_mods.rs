@@ -492,6 +492,11 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::HAND_STATE_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_hand_state()).unwrap_or_default();
             }
+            wire::ACTION_HELD_READ => {
+                let held = postcard::from_bytes::<&str>(query)
+                    .is_ok_and(|action| live.borrow().sdk_action_held(action));
+                return postcard::to_allocvec(&held).unwrap_or_default();
+            }
             wire::EFFECTS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_status_effects())
                     .unwrap_or_default();

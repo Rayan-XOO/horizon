@@ -119,6 +119,28 @@ impl Game<'_> {
         })
     }
 
+    /// The logical state after the devices and gameplay controls have applied their mappings.
+    pub(super) fn sdk_action_held(&self, name: &str) -> bool {
+        if self.player.is_none()
+            || !crate::game::key_codes::gameplay_has_keyboard(
+                self.screen,
+                self.title.is_some(),
+                self.screen_over_playing(),
+            )
+        {
+            return false;
+        }
+        match name {
+            "key.attack" => self.left,
+            "key.use" => self.right,
+            _ => crate::game::native_hooks::MAPPINGS
+                .iter()
+                .find(|(mapping, _)| *mapping == name)
+                .and_then(|(_, key)| *key)
+                .is_some_and(|key| self.movement_key_held(key)),
+        }
+    }
+
     pub(super) fn sdk_held_keys(&self) -> Vec<String> {
         let mut keys: Vec<String> = self
             .physical_keys

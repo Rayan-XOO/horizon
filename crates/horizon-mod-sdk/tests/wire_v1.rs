@@ -572,6 +572,10 @@ extern "C" fn atlas(
             }))
             .unwrap()
         }
+        wire::ACTION_HELD_READ => {
+            let action: &str = postcard::from_bytes(query).unwrap();
+            postcard::to_allocvec(&(action == "key.attack")).unwrap()
+        }
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
@@ -1501,6 +1505,25 @@ fn a_v1_frame_publishes_render_scale_and_camera_changes() {
                 camera::Perspective::ThirdPersonBack
             )))
     );
+}
+
+#[test]
+fn a_frame_can_read_gameplay_actions_without_a_physical_key_snapshot() {
+    use horizon_mod_sdk::input;
+
+    const ACTIONS: __host::Exports = __host::Exports {
+        frame: |_| {
+            assert!(input::action_held("key.attack"));
+            assert!(!input::action_held("key.use"));
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &ACTIONS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
 }
 
 #[test]

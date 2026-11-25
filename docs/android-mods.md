@@ -148,6 +148,7 @@ Android-библиотеки, там будет написано почему о
 - SDK 0.3 добавляет второй проход: `render::set_hand_post` вместе с `set_hand_post_params`, `set_hand_post_data` и `clear_hand_post`. Он рисуется после руки и предмета, до контуров сущностей, пост-эффектов и HUD. Обычный `render::set_post` рисуется после мира, до руки. SDK 0.4 добавляет третий проход: `render::set_hud_pre` вместе с `set_hud_pre_params`, `set_hud_pre_data` и `clear_hud_pre`. Он рисуется после эффектов камеры, прямо перед HUD и его фоном. Проход публикуется каждый кадр из `Mod::frame`; источник и данные пересылаются только при изменении. Порядок проходов фиксирован: мир, первый проход, рука, второй проход, контуры, пост-эффекты, эффекты камеры, третий проход, HUD.
 - ABI 5 добавляет в конец `State` поля `player_flags`, `time_since_rest` и `attack_strength`. Биты определены в `horizon_native_abi::player_flags`. Для неизвестного времени используется `u32::MAX`.
 - SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Если мод использует новый ABI или SDK, клиент запрашивает статистику раз в 100 тиков. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться.
+- `input::action_held("key.attack")` проверяет состояние игрового действия с учётом переназначений, режима переключения, контроллера и сенсорных кнопок. Поддерживаются `key.attack`, `key.use`, `key.forward`, `key.back`, `key.left`, `key.right`, `key.jump`, `key.sneak` и `key.sprint`. Вызов читает текущее состояние из колбэка и возвращает `false` вне игрового управления.
 - `input::hand_state()` возвращает ведущую руку, высоту обеих рук от 0 (опущена) до 1 (поднята), руку и прогресс взмаха, а также активное использование предмета. Для использования доступны ID предмета, рука, прошедшие и оставшиеся тики. Если мод обрабатывает использование через `input::claim_items`, оставшееся время равно `None`. Например, мод может отследить еду во второй руке и применить позу в `Mod::frame`.
 - `inventory::get()` читает 36 слотов игрока, выбранную ячейку хотбара, броню и вторую руку. Данные предмета включают износ, максимальную прочность и обычные/сохранённые чары. `inventory::menu()` читает видимые слоты открытого контейнера и предмет на курсоре. `inventory::tooltip(slot)` возвращает локализованные текстовые строки с цветом. `game::status_effects()` возвращает активные эффекты, уровень с нуля, оставшиеся тики или `None` для бесконечного эффекта, флаги частиц и значка.
 - В `Mod::frame` вызов `hud::overlay` помещает до 512 примитивов поверх хотбара, здоровья с бронёй или эффектов. Координаты считаются от центра GUI. `hud::append_tooltip(item_id, lines)` добавляет до 16 строк к подсказке указанного предмета в том же кадре.
@@ -155,6 +156,17 @@ Android-библиотеки, там будет написано почему о
 - `camera::get()` возвращает координаты, yaw/pitch и FOV последнего кадра, режим обзора и данные текущей анимации урона. `camera::set_angles(yaw, pitch)` поворачивает камеру, а `camera::look(yaw, pitch)` направляет самого игрока с обычными ограничениями транспорта. `camera::set_perspective` меняет режим как F5. В `Mod::frame` можно задать `set_fov` (1..=179 градусов), `set_third_person_distance` (0..=1024 блока до проверки препятствий) и `set_hurt_scale` (0..=4 от настройки наклона при уроне).
 - `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. SDK читает ресурсы из `horizon-data.bin` подготовленного набора и из обычных файлов активного дерева. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
 
+
+### Локальная проверка на Linux
+
+Соберите библиотеку для целевой платформы своего клиента, например `x86_64-unknown-linux-gnu`.
+Укажите её в `binaries` файла `horizon-native.json` и положите по тому же пути внутри `.hnmod`,
+например `bin/x86_64-unknown-linux-gnu/libfirst_person_demo.so`. Поместите пакет в папку
+`mods/` отдельной тестовой игровой директории и запустите клиент с
+`HORIZON_PREBUILT_MODS=1` и `--game-dir`, указывающим на эту директорию.
+
+Команда `python3 tools/mod_api_smoke.py` собирает проверочный пакет для текущей
+платформы в `.local/mod-api-smoke/first_person_demo.hnmod`.
 
 ### Ограничения
 
@@ -337,6 +349,11 @@ In `Mod::frame`, a mod can call `set_fov` (1..=179 degrees), `set_third_person_d
 discrete-scroll setting applied. Normal wheel handling continues. `input::click_attack()` and
 `input::click_use()` queue one click through the ordinary play controls.
 
+`input::action_held("key.attack")` reads the live gameplay action with rebinding, toggles, controller
+and touch input applied. Supported actions are `key.attack`, `key.use`, `key.forward`, `key.back`,
+`key.left`, `key.right`, `key.jump`, `key.sneak` and `key.sprint`. Call it from a mod callback.
+It returns `false` when gameplay controls are unavailable.
+
 `input::hand_state()` reads handedness, each hand's equip height from 0 (lowered) to 1 (raised),
 and the current swing's hand and progress. Sustained item use includes the item ID, hand and elapsed
 and remaining ticks. Uses handled through `input::claim_items` report `None` for remaining ticks.
@@ -355,14 +372,23 @@ Use the SDK calls above for world and rendering access. Native mods run with the
 
 ---
 
+### Local testing on Linux
+
+Build the library for your client's target, for example `x86_64-unknown-linux-gnu`.
+Add its path to `binaries` in `horizon-native.json` and put it at the same path inside
+the `.hnmod`, for example `bin/x86_64-unknown-linux-gnu/libfirst_person_demo.so`.
+Place the bundle in `mods/` in a separate test game directory. Start the client with
+`HORIZON_PREBUILT_MODS=1` and point `--game-dir` at that directory.
+
+Run `python3 tools/mod_api_smoke.py` to build a demo bundle for the current host
+at `.local/mod-api-smoke/first_person_demo.hnmod`.
+
 # Reference
 
-A `.hnmod` is a **source** bundle: `horizon-native.json` plus a horizon-mixins bundle
-(`mixins/<id>/horizon-mixin.toml` and `.rs` files) that patches the game's own Rust source. The PC launcher
-applies it and compiles a game of its own with it ([native-mods.md](native-mods.md)). A phone has no Rust
-toolchain and the game's internals have no stable binary interface, so a source-only `.hnmod` can't run on
-Android. Instead a `.hnmod` may also carry **prebuilt libraries**, one per target, that speak a small C ABI
-(`crates/horizon-native-abi`). Android opens those.
+A `.hnmod` contains `horizon-native.json` and can carry source patches, prebuilt libraries, or both.
+The PC launcher applies source patches from `mixins/<id>/` and compiles the patched game
+([native-mods.md](native-mods.md)). Android loads the prebuilt library for its target through
+`horizon-native-abi` or `horizon-mod-sdk`. Linux can use the same loader for local testing.
 
 ## The format
 
@@ -376,9 +402,9 @@ Android. Instead a `.hnmod` may also carry **prebuilt libraries**, one per targe
 }
 ```
 
-A path is always `bin/<target>/<file>`. A bundle may hold both its mixins (for the PC launcher) and its
-libraries (for Android); a bundle with libraries only needs no `horizon-mixin.toml`. The PC game ignores
-`binaries`.
+A path is always `bin/<target>/<file>`. A bundle may hold both mixins for the PC launcher and prebuilt
+libraries. A library-only bundle needs no `horizon-mixin.toml`. On Linux, the prebuilt library loader
+is available for local testing with `HORIZON_PREBUILT_MODS=1`.
 
 ## The ABI (`horizon-native-abi`, version 5)
 
