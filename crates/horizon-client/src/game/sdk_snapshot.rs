@@ -12,7 +12,7 @@ impl Game<'_> {
             .and_then(|id| self.boats.iter().find(|b| b.id == id));
         let flags = [
             (flag::SWIMMING, player.swimming),
-            (flag::SLEEPING, player.sleeping),
+            (flag::SLEEPING, self.sleeping.is_some() || player.sleeping),
             (flag::OFFHAND, self.offhand.is_some()),
             (flag::IN_WATER, player.fluids.was_touching_water),
             (
