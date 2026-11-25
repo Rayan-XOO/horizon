@@ -241,6 +241,7 @@ impl Game<'_> {
                     latency: p.latency,
                     me: p.uuid == me,
                     spectator: p.game_mode == 3,
+                    list_order: p.list_order,
                 }
             })
             .collect()

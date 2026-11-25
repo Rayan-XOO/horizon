@@ -509,7 +509,7 @@ const TAB_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     frame: |_| {
         let line = net::tab_players()
             .iter()
-            .map(|p| format!("{}|{}", p.name, p.drawn_name))
+            .map(|p| format!("{}|{}|{}", p.name, p.drawn_name, p.list_order))
             .collect::<Vec<_>>()
             .join(",");
         chat::show(&line);
@@ -879,7 +879,7 @@ extern "C" fn atlas(
             hud::VanillaLayer::PlayerHealth,
         ])
         .unwrap(),
-        wire::TAB_PLAYERS_READ => postcard::to_allocvec(&vec![net::TabPlayer {
+        wire::TAB_PLAYERS_READ => wire::encode_tab_players_v1(vec![net::TabPlayer {
             uuid: 2,
             name: "Bob".into(),
             display_name: Some("[ADMIN] Bob".into()),
@@ -889,6 +889,19 @@ extern "C" fn atlas(
             latency: 30,
             me: false,
             spectator: false,
+            list_order: 7,
+        }]),
+        wire::TAB_PLAYERS_WITH_ORDER_READ => postcard::to_allocvec(&vec![net::TabPlayer {
+            uuid: 2,
+            name: "Bob".into(),
+            display_name: Some("[ADMIN] Bob".into()),
+            drawn_name: "[ADMIN] Bob".into(),
+            team: None,
+            game_mode: 0,
+            latency: 30,
+            me: false,
+            spectator: false,
+            list_order: 7,
         }])
         .unwrap(),
         wire::TITLES_READ => postcard::to_allocvec(&net::Titles {
@@ -1811,7 +1824,7 @@ fn a_frame_reads_the_drawn_tab_list() {
     );
     assert!(reply.out.iter().any(|o| matches!(
         o,
-        __host::Output::Chat { text, .. } if text == "Bob|[ADMIN] Bob"
+        __host::Output::Chat { text, .. } if text == "Bob|[ADMIN] Bob|7"
     )));
 }
 

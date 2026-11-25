@@ -807,16 +807,43 @@ pub mod net {
         pub me: bool,
         /// Whether this row draws as a spectator's (its name drawn italic).
         pub spectator: bool,
+        /// The server's tab list order for this row (`PlayerInfoUpdatePacket`
+        /// `UPDATE_LIST_ORDER`, `PlayerInfo.getTabListOrder`): a higher number
+        /// draws first, the same weight the overlay sorts by. `0` when the
+        /// server sends none (the common case), which leaves the team then the
+        /// name deciding. Read from a host that answers the order lookup; the
+        /// original lookup never carried it, so it is `0` there.
+        pub list_order: i32,
     }
 
     /// The tab list as the overlay draws it right now: its rows in display
     /// order (`PlayerTabOverlay.getPlayerInfos`: higher list order first,
     /// spectators last, then team name, then profile name ignoring case, at
-    /// most 80), each with its drawn name and team. Empty while the list is
-    /// down (the list key is not held) and with no server behind the player,
-    /// like the overlay. Read in any callback.
+    /// most 80), each with its drawn name, team and list order. Empty while the
+    /// list is down (the list key is not held) and with no server behind the
+    /// player, like the overlay. Read in any callback.
     pub fn tab_players() -> Vec<TabPlayer> {
-        super::wire::lookup(super::wire::TAB_PLAYERS_READ, &()).unwrap_or_default()
+        use super::wire::{self, TabPlayerV1};
+        wire::lookup(wire::TAB_PLAYERS_WITH_ORDER_READ, &()).unwrap_or_else(|| {
+            wire::lookup::<Vec<TabPlayerV1>>(wire::TAB_PLAYERS_READ, &())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(uuid, name, display_name, drawn_name, team, game_mode, latency, me, spectator)| {
+                    TabPlayer {
+                        uuid,
+                        name,
+                        display_name,
+                        drawn_name,
+                        team,
+                        game_mode,
+                        latency,
+                        me,
+                        spectator,
+                        list_order: 0,
+                    }
+                })
+                .collect()
+        })
     }
 
     /// The server's tab list header as plain text (the `SetTabListHeader`
@@ -2213,16 +2240,55 @@ pub mod wire {
     pub const CHANNELS_READ: u32 = 28;
     #[doc(hidden)]
     pub const ENTITIES_READ: u32 = 29;
+    #[doc(hidden)]
+    pub const TAB_PLAYERS_WITH_ORDER_READ: u32 = 30;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
     pub(super) type PlayerListEntryV1 = (u128, String, i32, i32, bool);
+
+    // The tab row before the list order, as the original host answers it. Nine
+    // positional fields; reading the newer ten-field row from these bytes would
+    // run past the record, so a host that only knows `TAB_PLAYERS_READ` gets a
+    // row with `list_order: 0`.
+    pub(super) type TabPlayerV1 = (
+        u128,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        i32,
+        i32,
+        bool,
+        bool,
+    );
 
     #[doc(hidden)]
     pub fn encode_players_v1(players: Vec<super::net::Player>) -> Vec<u8> {
         let rows: Vec<PlayerListEntryV1> = players
             .into_iter()
             .map(|p| (p.uuid, p.name, p.game_mode, p.latency, p.me))
+            .collect();
+        postcard::to_allocvec(&rows).unwrap_or_default()
+    }
+
+    #[doc(hidden)]
+    pub fn encode_tab_players_v1(players: Vec<super::net::TabPlayer>) -> Vec<u8> {
+        let rows: Vec<TabPlayerV1> = players
+            .into_iter()
+            .map(|p| {
+                (
+                    p.uuid,
+                    p.name,
+                    p.display_name,
+                    p.drawn_name,
+                    p.team,
+                    p.game_mode,
+                    p.latency,
+                    p.me,
+                    p.spectator,
+                )
+            })
             .collect();
         postcard::to_allocvec(&rows).unwrap_or_default()
     }
@@ -2237,8 +2303,9 @@ pub mod wire {
     /// world border), kind 15 whether a gameplay action is down, kind 16
     /// the local player's movement and water contact, kind 17 the
     /// server player list including custom tab names, kind 28 the plugin
-    /// channels the server registered, and kind 29 the entities the server
-    /// tracks in this client level.
+    /// channels the server registered, kind 29 the entities the server
+    /// tracks in this client level, and kind 30 the tab list with each row's
+    /// list order.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

@@ -546,6 +546,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
                 return postcard::to_allocvec(&live.borrow().sdk_hud_layers()).unwrap_or_default();
             }
             wire::TAB_PLAYERS_READ => {
+                return wire::encode_tab_players_v1(live.borrow().sdk_tab_players());
+            }
+            wire::TAB_PLAYERS_WITH_ORDER_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_tab_players()).unwrap_or_default();
             }
             wire::STAT_READ => {
