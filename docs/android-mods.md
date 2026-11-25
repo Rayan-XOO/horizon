@@ -214,15 +214,14 @@ ABI 4 introduced SDK mods, whose `.hnmod` can include shaders, sounds, items, mo
 and HUD. Use `crates/horizon-mod-sdk` version 0.4 from the same source tree as the game. The first-person
 demo shows how to animate the hand and held item. [mods/first-person-demo](../mods/first-person-demo)
 
-Same as listed above: `tick`/`hud`/`key`/`command` callbacks; `log`, `chat`, `hud_line`, `data_dir`;
-player state. ABI 4: SDK mods (`crates/horizon-mod-sdk`), whose `.hnmod` carries their own shaders, sounds, items,
-models, textures, screens, HUD, camera shake and direct world edits; see `mods/orbital-laser`.
 SDK 0.3 (wire 1, ABI 4 unchanged: older mods still load and run) adds the network surfaces a HUD or chat mod uses: `game::latency()` (the player's ping in ms, the tab list's and F3's number, none until the server samples it), `chat::tell(target, text)` (a line as the player: a `/` command runs, a target sends it to that player alone), `chat::client(text)` (a line only in their own chat), `net::available()` and `net::send(channel, data)` (Horizon mod messages to the server mods), `net::send_raw(channel, data)` (a plain plugin channel packet on any server), and `clipboard::get()`/`clipboard::set(text)` (the system clipboard, as the player's Ctrl+V sees it).
 
 SDK 0.4 can intercept the player's outgoing chat. Return `true` from `Mod::wants_player_chat`
 and implement `Mod::player_chat(text)`. Use `chat::intercept` with `chat::Action::Send`,
 `Cancel` or `Replace(text)` to send, suppress or replace the line. The game calls only libraries
 that opt in through `horizon_sdk_wants_player_chat`.
+`net::players()` returns tab-list entries in display order with name, UUID, game mode, ping
+and a flag for the local player.
 
 SDK 0.3 adds first-person poses: `render::hand_pose(Hand::Main` or `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) moves that hand, its empty
 arm and the item it holds, while `render::item_pose(...)` moves only the item on top of the hand pose. Coordinates are
@@ -248,7 +247,7 @@ Size, hitboxes and server state stay unchanged. SDK 0.3 also adds a second pass:
 `render::set_hand_post` with `set_hand_post_params`, `set_hand_post_data` and `clear_hand_post`. It draws after the hand
 and held item, before entity outlines, post effects and the HUD. The usual `render::set_post` draws after the world and
 before the hand. The order is fixed: world, first pass, hand, second pass, outlines, post effects, HUD.
-SDK 0.3 (wire 1 in the C call, ABI 4 unchanged: older mods still load and run) adds the network surfaces a HUD or chat mod uses: `game::latency()` (the player's ping in ms, the tab list's and F3's number, none until the server samples it), `chat::tell(target, text)` (a line as the player: a `/` command runs, a target sends it to that player alone), `chat::client(text)` (a line only in their own chat), `net::available()` and `net::send(channel, data)` (Horizon mod messages to the server mods), `net::send_raw(channel, data)` (a plain plugin channel packet on any server), and `clipboard::get()`/`clipboard::set(text)` (the system clipboard, as the player's Ctrl+V sees it). SDK 0.4 also lets a mod read the player's outgoing chat before it is sent: override `Mod::wants_player_chat` to return `true`, then override `Mod::player_chat(text)` and answer with `chat::intercept` - `chat::Action::Send` (unchanged), `Cancel` (the line never leaves) or `Replace(text)` (other words are sent). This is opt-in through an optional export (`horizon_sdk_wants_player_chat`), so a mod that does not override it costs nothing and older mods never see the call. `net::players()` reads the server's tab list (name, UUID, game mode, ping, and whether it is the local player), in tab order. `render::hand_visible(hand, visible)` hides one first-person hand and its held item for a frame.
+
 ABI 5 appends `player_flags`, `time_since_rest` and `attack_strength` to `State`. Flag bits are defined in
 `horizon_native_abi::player_flags`. An unavailable rest timer is `u32::MAX`.
 

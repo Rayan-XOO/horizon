@@ -4,13 +4,11 @@
 //! snapshot the game gave before the call, or keeps state, or queues an `Output`. The game's glue drives it through
 //! `__host`. The WebAssembly sandbox's per-call caps are left out; value clamps stay.
 //!
-//! SDK 0.4 uses wire v2 for the player state and held input. Its host also loads wire v1 mods.
-//! SDK 0.3 adds the network surfaces a HUD or a chat mod uses (ABI 4 stays: the `.hnmod`
-//! loads the same): `game::latency`, `chat::tell` and `chat::client`, the `net` payload
-//! packets (`net::send`, `net::send_raw`), `clipboard` and `net::players`.
-//! New `Output` ends go after `Carry`, so the wire-1 variant numbers hold; raise
-//! [`wire::VERSION`] only when existing `Request` or `Reply` fields change.
-//! See [`wire::VERSION`] for the transport version and [`game::player_state`] for the snapshot.
+//! SDK 0.4 uses wire v2 for player state and held input. The host also loads wire v1 mods.
+//! See [`game::player_state`] and [`input::hand_state`] for the player and hand snapshots.
+//! [`net::players`] reads the server tab list, and [`game::latency`] gives the local latency.
+//! Append new `Output` variants to preserve existing postcard tags. Version the transport
+//! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
 
 
@@ -1291,11 +1289,11 @@ pub mod __host {
         },
         /// `render.entity_tint`: one entity's render-only model colour this frame.
         EntityTint { entity_id: u32, color: Option<u32> },
+        /// `render.hand_visible`: whether one first-person hand and its held item are drawn this frame.
+        HandVisible { hand: super::render::Hand, visible: bool },
         /// `chat.intercept`: the answer for the line the player is sending:
         /// send it as typed, cancel it, or send `text` instead.
         ChatAct { action: super::chat::Action },
-        /// `render.hand_visible`: whether one first-person hand and its held item are drawn this frame.
-        HandVisible { hand: super::render::Hand, visible: bool },
     }
 
     #[derive(Default)]
@@ -1377,8 +1375,8 @@ pub mod wire {
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
-    /// read and list resources. Kinds 4, 5, 6 and 8 read camera, inventory,
-    /// effects and hand animation state.
+    /// read and list resources. Kinds 4 through 8 read camera, inventory,
+    /// effects, the server player list and hand animation state.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
@@ -1881,7 +1879,6 @@ mod tests {
                 if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
         ));
     }
-
     fn state<T>(f: impl FnOnce(&mut __host::State) -> T) -> T {
         __host::with(f)
     }

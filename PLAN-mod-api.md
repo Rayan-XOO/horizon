@@ -86,6 +86,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Новый запрос хоста сохраняет ABI 5 / wire v2. Обновлены RU/EN и rustdocs.
   Проверены workspace, SDK, Android arm64 API 26, сборка демо и готовые библиотеки ABI 4 / wire v1.
 
+- 25.11.2026: слиты master и lane-net с чтением списка игроков.
+  Список игроков и снимок руки используют разные запросы; сохранён порядок HandVisible и ChatAct из lane-codex.
+  В RU/EN описаны оба вызова. Проверены SDK/ABI, workspace, Android arm64 и демо .hnmod.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
