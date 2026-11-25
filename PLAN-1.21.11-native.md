@@ -5753,3 +5753,8 @@ esources loaded in 2.2s; 29671
 - `gen_1211_tables.py`: `lever_pick_shape` для типа `minecraft:lever` по `face`/`facing`, подключён в `special_pick_shape` и `outline_for_state`. Все 24 состояния сверены с зондом; регенерация 1.21.11: 381 (было 405, −24), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 129/129 (новый `LeverPickShapeTests`) после регенерации; 26.3 не задет.
 - Заметка: `pointed_dripstone` (20) и `mangrove_propagule` (40) в зонде сдвинуты `getOffset(BlockPos.ZERO)`; статическая таблица не знает позиции, поэтому не меняется.
+
+## Прогон main 99 (25.11.2026, 7.2/7.3 — контур малой водяной лилии)
+- Java-зонд 1.21.11: у всех 16 состояний `small_dripleaf` `SHAPE = Block.column(12,0,13)`, независимо от `facing`, `half` и `waterlogged`; модель давала тонкую пластинку.
+- `gen_1211_tables.py`: `small_dripleaf_pick_shape` для типа `minecraft:small_dripleaf` через `column_box(12,0,13)`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 365 (было 381, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 130/130 (новый `SmallDripleafPickShapeTests`) после регенерации; 26.3 не задет.

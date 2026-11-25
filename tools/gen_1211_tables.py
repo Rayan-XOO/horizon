@@ -1943,6 +1943,15 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+SMALL_DRIPLEAF_KINDS = {"minecraft:small_dripleaf"}
+
+
+def small_dripleaf_pick_shape(properties):
+    """`SmallDripleafBlock.SHAPE = Block.column(12, 0, 13)`: a 12 px column
+    for every facing and waterlogged state. The drawn leaf is not the box."""
+    return column_box(12, 0, 13)
+
+
 LEVER_KINDS = {"minecraft:lever"}
 
 
@@ -2239,6 +2248,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in SMALL_DRIPLEAF_KINDS:
+        return small_dripleaf_pick_shape(properties)
     if kind in LEVER_KINDS:
         return lever_pick_shape(properties)
     if kind in TRIPWIRE_HOOK_KINDS:
@@ -2288,6 +2299,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in SMALL_DRIPLEAF_KINDS
         or kind in LEVER_KINDS
         or kind in TRIPWIRE_HOOK_KINDS
         or kind in BUTTON_KINDS

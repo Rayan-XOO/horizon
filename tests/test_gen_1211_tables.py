@@ -1690,6 +1690,22 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class SmallDripleafPickShapeTests(unittest.TestCase):
+    def test_a_small_dripleaf_picks_its_twelve_pixel_column(self):
+        plate = [[2 / 16, 0.0, 2 / 16, 14 / 16, 13 / 16, 14 / 16]]
+        self.assertEqual(tables.small_dripleaf_pick_shape({}), plate)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:small_dripleaf",
+                {"facing": "east", "waterlogged": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:small_dripleaf",
+            ),
+            plate,
+        )
+
+
 class LeverPickShapeTests(unittest.TestCase):
     def test_a_lever_base_is_six_pixels_deep_on_every_face(self):
         self.assertEqual(
