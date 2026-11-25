@@ -55,6 +55,23 @@ pub struct TooltipLine {
     pub argb: u32,
 }
 
+/// A localized text span with the effective tooltip formatting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TooltipSpan {
+    pub text: String,
+    /// Text color as 0xAARRGGBB, including the line's alpha.
+    pub argb: u32,
+    /// Explicit shadow color as 0xAARRGGBB. Zero disables the shadow.
+    pub shadow_argb: Option<u32>,
+    /// Namespaced font ID, or `None` for the default font.
+    pub font: Option<String>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underlined: bool,
+    pub strikethrough: bool,
+    pub obfuscated: bool,
+}
+
 #[doc(hidden)]
 #[derive(Serialize, Deserialize)]
 pub enum Query {
@@ -62,6 +79,7 @@ pub enum Query {
     Menu,
     Tooltip(Slot),
     Components(Slot),
+    StyledTooltip(Slot),
 }
 
 /// Reads the player's inventory and equipment. None outside a world.
@@ -78,6 +96,14 @@ pub fn menu() -> Option<Menu> {
 /// unavailable slot. Image components are drawn by the game.
 pub fn tooltip(slot: Slot) -> Vec<TooltipLine> {
     wire::lookup(wire::INVENTORY_READ, &Query::Tooltip(slot)).unwrap_or_default()
+}
+
+/// Reads up to 128 tooltip lines as ordered text spans, with one vector per
+/// line. Inline objects use their text fallback. Call during an SDK callback.
+/// An unavailable slot, an unsupported host, or a reply over 256 KiB gives
+/// an empty result.
+pub fn styled_tooltip(slot: Slot) -> Vec<Vec<TooltipSpan>> {
+    wire::lookup(wire::INVENTORY_READ, &Query::StyledTooltip(slot)).unwrap_or_default()
 }
 
 /// Reads a stack's component patch as an SNBT compound during an SDK callback.
