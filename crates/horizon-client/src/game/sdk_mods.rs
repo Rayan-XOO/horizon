@@ -1,7 +1,8 @@
 //! Prebuilt SDK mods (mod ABI 4, docs/android-mods.md): a mod written against `horizon-mod-sdk` and built as a library
 //! for this game's target, opened from its `.hnmod` where the game can't build mods from source (Android). The game
-//! hands it a snapshot and its input each call and does what it asks: its post pass (any WGSL the mod ships, drawn by
-//! `horizon_client_render::sdk_post`), its sounds (from its content in the same `.hnmod`), its screen of quads,
+//! hands it a snapshot and its input each call and does what it asks: its post passes (any WGSL the mod ships, drawn by
+//! `horizon_client_render::sdk_post`, one after the world and one after the hand) and first-person hand and item poses,
+//! its sounds (from its content in the same `.hnmod`), its screen of quads,
 //! sprites, items and text, its HUD panel, its camera shake, its keys, the items it claims, the player's push, carry
 //! and flying speed, and its world work: commands, direct block edits, surface heights and column reads, done by the
 //! server half in the level being ticked. Nothing here is particular to one mod: a new mod needs only its `.hnmod`.
@@ -62,6 +63,9 @@ pub(super) struct SdkMod {
     post: Option<(Arc<str>, u64)>,
     params: Option<[f32; host::POST_PARAMS]>,
     data: Option<(Arc<[u32]>, u64)>,
+    hand_post: Option<(Arc<str>, u64)>,
+    hand_post_params: Option<[f32; host::POST_PARAMS]>,
+    hand_post_data: Option<(Arc<[u32]>, u64)>,
     // first-person poses asked for this frame, main hand then off hand
     hand_pose: [Option<[f32; 7]>; 2],
     item_pose: [Option<[f32; 7]>; 2],
@@ -118,6 +122,9 @@ pub(super) fn open(id: &str, name: &str, title: &str, lib: &std::path::Path) -> 
             post: None,
             params: None,
             data: None,
+            hand_post: None,
+            hand_post_params: None,
+            hand_post_data: None,
             hand_pose: [None, None],
             item_pose: [None, None],
             pending: Input::default(),
@@ -257,6 +264,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         input.snapshot = snap;
         input.cursor = Some(cursor);
         input.post_have = (m.post.as_ref().map_or(0, |(_, h)| *h), m.data.as_ref().map_or(0, |(_, v)| *v));
+        input.hand_post_have = (
+            m.hand_post.as_ref().map_or(0, |(_, h)| *h),
+            m.hand_post_data.as_ref().map_or(0, |(_, v)| *v),
+        );
         (m.lib.clone(), Request { call, input })
     })?;
     // the game's resources, for the mod's atlas lookups in this call
@@ -290,6 +301,7 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         log::warn!("[mod {id}] panicked: stopped");
         with_mod(id, |m| m.started = Some(false));
         horizon_client_render::sdk_post::set(id, None);
+        horizon_client_render::sdk_post::set_hand(id, None);
         return None;
     }
     with_mod(id, |m| {
@@ -401,6 +413,27 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.item_pose[i] = Some(pose));
             }
+            host::Output::HandPost { hash, source, params, data_version, data, no_data, clear } => {
+                with_mod(id, |m| {
+                    if clear {
+                        m.hand_post = None;
+                        m.hand_post_params = None;
+                        m.hand_post_data = None;
+                    } else {
+                        if let Some(src) = source {
+                            m.hand_post = Some((Arc::from(src.as_str()), hash));
+                        }
+                        if let Some(p) = params {
+                            m.hand_post_params = Some(p);
+                        }
+                        if let Some(d) = data {
+                            m.hand_post_data = Some((Arc::from(&d[..]), data_version));
+                        } else if no_data {
+                            m.hand_post_data = None;
+                        }
+                    }
+                });
+            }
             host::Output::Screen { open: false } => {
                 game.native_mod_screen_close(id);
                 with_mod(id, |m| m.client.screen_open = false);
@@ -439,6 +472,18 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
     })
     .flatten();
     horizon_client_render::sdk_post::set(id, pass);
+    let hand_pass = with_mod(id, |m| match (&m.hand_post, m.hand_post_params) {
+        (Some((source, version)), Some(params)) => Some(horizon_client_render::sdk_post::Pass {
+            source: source.clone(),
+            version: *version,
+            params,
+            data: m.hand_post_data.clone(),
+            day_time,
+        }),
+        _ => None,
+    })
+    .flatten();
+    horizon_client_render::sdk_post::set_hand(id, hand_pass);
 }
 
 fn sync_flying_speed(game: &mut Game<'_>, id: &str, want: Option<f32>) {

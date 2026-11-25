@@ -126,6 +126,8 @@ pub struct HandDrawn<'a> {
     pub color: &'a wgpu::Texture,
     pub color_view: &'a wgpu::TextureView,
     pub color_format: wgpu::TextureFormat,
+    /// The depth the hand was drawn with (a mod's pass after the hand can sample it).
+    pub depth: &'a wgpu::TextureView,
     /// The size of `color`.
     pub size: [u32; 2],
     /// The hand and held item just drawn, camera-relative quads of 4 vertices: empty when no
@@ -168,6 +170,8 @@ pub fn native_world_drawn(world: &mut WorldDrawn<'_>) {
 #[inline(never)]
 pub fn native_hand_drawn(hand: &mut HandDrawn<'_>) {
     generated::dispatch_hand_drawn(RENDERERS.get().map_or(&[], |renderers| renderers), hand);
+    // Prebuilt SDK mods' passes over the frame with the hand in it (mod ABI 4).
+    crate::sdk_post::draw_hand(hand);
 }
 
 /// Asked as a frame is built and drawn: set what your mod needs.
