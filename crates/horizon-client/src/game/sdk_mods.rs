@@ -9,6 +9,8 @@
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O), native/mixins/orbital/glue.rs: the
 //! Stink-O/horizon fork's game/mods.rs host, made generic over any number of mods behind the C boundary.
+#[path = "sdk_camera.rs"]
+mod camera;
 #[path = "sdk_resources.rs"]
 mod resources;
 #[path = "sdk_snapshot.rs"]
@@ -88,6 +90,7 @@ pub(super) struct SdkMod {
     particles: Vec<SdkParticle>,
     // input waiting for its next call
     pending: Input,
+    camera: camera::Overrides,
 }
 
 /// A mod's light numbers at one block, drawn with the debug billboards this frame.
@@ -176,6 +179,7 @@ pub(super) fn open(
             name_tags: BTreeMap::new(),
             particles: Vec::new(),
             pending: Input::default(),
+            camera: camera::Overrides::default(),
         })
     });
     Ok(true)
@@ -410,6 +414,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
     let context = game.pack.context.clone();
     let root = &game.options.resources;
     let lookup = |kind: u32, query: &[u8]| -> Vec<u8> {
+        if kind == wire::CAMERA_READ {
+            return postcard::to_allocvec(&game.sdk_camera_state()).unwrap_or_default();
+        }
         if matches!(kind, wire::RESOURCE_READ | wire::RESOURCE_LIST) {
             return resources::lookup(root, kind, query);
         }
@@ -575,6 +582,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 use horizon_client::clipboard::Clipboard;
                 game.clipboard.set(&text);
             }
+            host::Output::Camera(change) => game.sdk_camera_change(id, change),
             host::Output::Keys => {}
             host::Output::Edit { edit } => send_edit(id, &edit),
             host::Output::Surface {
@@ -1753,6 +1761,7 @@ impl Game<'_> {
                 m.outlines.clear();
                 m.highlights.clear();
                 m.light_markers.clear();
+                m.camera = camera::Overrides::default();
                 m.name_tags.clear();
                 m.particles.clear();
             });

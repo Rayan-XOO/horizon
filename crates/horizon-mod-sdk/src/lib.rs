@@ -37,6 +37,9 @@ pub mod log {
 #[cfg(feature = "host")]
 mod legacy;
 
+/// Local view and camera controls (SDK 0.4).
+pub mod camera;
+
 pub mod game {
     /// Tick snapshot of the local player's movement and pose (SDK 0.4).
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
@@ -1046,6 +1049,8 @@ pub mod __host {
         NameTag { entity_id: u32, visible: Option<bool>, text: Option<String> },
         /// `render.particle`: one of the mod's particles in the client's loaded world.
         Particle { name: String, at: [f64; 3], velocity: [f64; 3] },
+        /// A local camera adjustment.
+        Camera(super::camera::Change),
     }
 
     #[derive(Default)]
@@ -1111,10 +1116,12 @@ pub mod wire {
     pub const RESOURCE_READ: u32 = 2;
     #[doc(hidden)]
     pub const RESOURCE_LIST: u32 = 3;
+    #[doc(hidden)]
+    pub const CAMERA_READ: u32 = 4;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
-    /// Host asset lookups. Kinds 0 and 1 query atlas sprites. Wire v2 also
-    /// supports reading and listing assets with kinds 2 and 3. Both directions use postcard.
+    /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
+    /// read and list resources, and 4 reads the camera.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

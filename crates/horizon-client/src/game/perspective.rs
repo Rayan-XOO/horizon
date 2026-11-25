@@ -269,8 +269,12 @@ fn wrap(d: f32) -> f32 {
 impl Game<'_> {
     /// `key.togglePerspective`.
     pub(super) fn cycle_camera(&mut self) {
+        self.set_camera_type(self.camera_type.cycle());
+    }
+
+    pub(super) fn set_camera_type(&mut self, kind: CameraType) {
         let previous = self.camera_type;
-        self.camera_type = self.camera_type.cycle();
+        self.camera_type = kind;
         // Minecraft.handleKeybinds: the chain follows the first-person view.
         if previous.first_person() != self.camera_type.first_person() {
             self.check_entity_post_effect(self.camera_type.first_person());
@@ -345,7 +349,7 @@ impl Game<'_> {
             |distance| {
                 let mut distance = distance * pull;
                 self.native_camera_distance(partial, kind.is_mirrored(), &entity, &mut distance);
-                distance
+                self.sdk_camera_distance().unwrap_or(distance)
             },
             |from, to| {
                 let hit = clip_world(
