@@ -1943,6 +1943,35 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+BELL_KINDS = {"minecraft:bell"}
+
+
+def bell_pick_shape(properties):
+    """`BellBlock.getShape`: the bell body plus a hanger chosen by
+    `attachment`; `facing` turns the single/double wall bracket."""
+    properties = properties or {}
+    attachment = str(properties.get("attachment", "floor")).upper()
+    facing = properties.get("facing", "north")
+    body = [
+        [5 / 16, 6 / 16, 5 / 16, 11 / 16, 13 / 16, 11 / 16],
+        [4 / 16, 4 / 16, 4 / 16, 12 / 16, 6 / 16, 12 / 16],
+    ]
+    if attachment == "CEILING":
+        return body + [[7 / 16, 13 / 16, 7 / 16, 9 / 16, 1.0, 9 / 16]]
+    if attachment == "FLOOR":
+        if facing in ("north", "south"):
+            return [[0.0, 0.0, 4 / 16, 1.0, 1.0, 12 / 16]]
+        return [[4 / 16, 0.0, 0.0, 12 / 16, 1.0, 1.0]]
+    if attachment == "SINGLE_WALL":
+        arm = [7 / 16, 13 / 16, 0.0, 9 / 16, 15 / 16, 13 / 16]
+        return body + [_rotate_horizontal(arm, facing)]
+    if attachment == "DOUBLE_WALL":
+        if facing in ("north", "south"):
+            return body + [[7 / 16, 13 / 16, 0.0, 9 / 16, 15 / 16, 1.0]]
+        return body + [[0.0, 13 / 16, 7 / 16, 1.0, 15 / 16, 9 / 16]]
+    return body
+
+
 CAMPFIRE_KINDS = {"minecraft:campfire"}
 
 
@@ -2069,6 +2098,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in BELL_KINDS:
+        return bell_pick_shape(properties)
     if kind in CAMPFIRE_KINDS:
         return campfire_pick_shape(properties)
     if kind in SCAFFOLDING_KINDS:
@@ -2102,6 +2133,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in BELL_KINDS
         or kind in CAMPFIRE_KINDS
         or kind in SCAFFOLDING_KINDS
         or kind in VINE_KINDS

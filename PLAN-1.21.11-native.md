@@ -5702,3 +5702,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у всех 64 состояний `campfire` и `soul_campfire` `CampfireBlock.SHAPE = Block.column(16,0,7)` независимо от `lit`, `signal_fire` и `waterlogged`, а модель давала тонкие поленья, курсор и крошка ломания цеплялись за них.
 - `gen_1211_tables.py`: `campfire_pick_shape` по `column_box(16,0,7)` для типа `minecraft:campfire` (общий для обоих блоков), подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1715 (было 1779, −64), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 119/119 (новый `CampfirePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 89 (25.11.2026, 7.2/7.3 — контур колокола)
+- Java-зонд 1.21.11: у 32 состояний `bell` `getShape` — тело из двух колонн 6/16 и 8/16 плюс кронштейн по `attachment` (потолок, пол, одна/две стены) с поворотом по `facing`; модель давала тонкие дуги, курсор и крошка ломания мазали.
+- `gen_1211_tables.py`: `bell_pick_shape` для типа `minecraft:bell` по `column_box`/`_rotate_horizontal`, подключён в `special_pick_shape` и `outline_for_state`. Все 32 состояния сверены с зондом; регенерация 1.21.11: 1683 (было 1715, −32), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 120/120 (новый `BellPickShapeTests`) после регенерации; 26.3 не задет.

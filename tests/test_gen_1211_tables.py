@@ -1663,6 +1663,30 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class BellPickShapeTests(unittest.TestCase):
+    def test_a_floor_bell_is_a_facing_plate_and_a_ceiling_bell_has_a_hanger(self):
+        self.assertEqual(
+            tables.bell_pick_shape({"attachment": "floor", "facing": "north"}),
+            [[0.0, 0.0, 4 / 16, 1.0, 1.0, 12 / 16]],
+        )
+        self.assertEqual(
+            tables.bell_pick_shape({"attachment": "floor", "facing": "west"}),
+            [[4 / 16, 0.0, 0.0, 12 / 16, 1.0, 1.0]],
+        )
+        ceiling = tables.bell_pick_shape({"attachment": "ceiling", "facing": "east"})
+        self.assertIn([7 / 16, 13 / 16, 7 / 16, 9 / 16, 1.0, 9 / 16], ceiling)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:bell",
+                {"attachment": "floor", "facing": "south", "powered": "false"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:bell",
+            ),
+            [[0.0, 0.0, 4 / 16, 1.0, 1.0, 12 / 16]],
+        )
+
+
 class CampfirePickShapeTests(unittest.TestCase):
     def test_every_campfire_variant_picks_the_low_plate(self):
         plate = [[0.0, 0.0, 0.0, 1.0, 7 / 16, 1.0]]
