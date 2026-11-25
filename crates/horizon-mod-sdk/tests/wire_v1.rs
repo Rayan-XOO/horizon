@@ -292,7 +292,12 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     frame: |_| {
         let players = net::players();
         let me = players.iter().find(|p| p.me).map(|p| p.name.clone());
-        chat::show(&format!("{}:{}", players.len(), me.unwrap_or_default()));
+        let named = players
+            .iter()
+            .find(|p| !p.me)
+            .and_then(|p| p.display_name.clone())
+            .unwrap_or_default();
+        chat::show(&format!("{}:{}:{}", players.len(), me.unwrap_or_default(), named));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -512,6 +517,7 @@ extern "C" fn atlas(
                 game_mode: 1,
                 latency: 42,
                 me: true,
+                display_name: None,
             },
             net::Player {
                 uuid: 2,
@@ -519,6 +525,7 @@ extern "C" fn atlas(
                 game_mode: 0,
                 latency: -1,
                 me: false,
+                display_name: Some("[ADMIN] Bob".into()),
             },
         ])
         .unwrap(),
@@ -1228,7 +1235,7 @@ fn a_frame_reads_the_player_list() {
     );
     assert!(reply.out.iter().any(|o| matches!(
         o,
-        __host::Output::Chat { text, .. } if text == "2:Alice"
+        __host::Output::Chat { text, .. } if text == "2:Alice:[ADMIN] Bob"
     )));
 }
 

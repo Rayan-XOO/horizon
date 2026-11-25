@@ -631,6 +631,11 @@ pub mod net {
         pub latency: i32,
         /// Whether this is the local player.
         pub me: bool,
+        /// The server's `tabListDisplayName` as plain text (colours and
+        /// formatting stripped the way the tab list draws it): the custom
+        /// name and rank a server gives a player. None when the server sends
+        /// none, then [`Player::name`] is what the tab draws.
+        pub display_name: Option<String>,
     }
 
     /// The players the server lists (the tab list's `PlayerInfo` entries), in

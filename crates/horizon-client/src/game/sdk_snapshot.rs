@@ -178,6 +178,9 @@ impl Game<'_> {
                 game_mode: p.game_mode,
                 latency: p.latency,
                 me,
+                display_name: p
+                    .display_name
+                    .map(|c| horizon_client::scoreboard::comp_text(&c).plain()),
             })
             .collect()
     }
