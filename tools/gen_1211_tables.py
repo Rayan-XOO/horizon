@@ -1943,6 +1943,27 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+BIG_DRIPLEAF_KINDS = {"minecraft:big_dripleaf"}
+
+
+def big_dripleaf_pick_shape(properties):
+    """`BigDripleafBlock.makeShapes`: a stem from `column(6,0,13).move(0,0,0.25)`
+    (a 4 px shift on z before rotating) plus a leaf column from 11 px up to 15
+    px, 13 px for `partial`, and nothing for `full`."""
+    properties = properties or {}
+    tilt = str(properties.get("tilt", "NONE")).upper()
+    leaf = []
+    if tilt in ("NONE", "UNSTABLE"):
+        leaf = [[0.0, 11 / 16, 0.0, 1.0, 15 / 16, 1.0]]
+    elif tilt == "PARTIAL":
+        leaf = [[0.0, 11 / 16, 0.0, 1.0, 13 / 16, 1.0]]
+    stem = _rotate_horizontal(
+        [5 / 16, 0.0, 9 / 16, 11 / 16, 13 / 16, 15 / 16],
+        properties.get("facing", "north"),
+    )
+    return leaf + [stem]
+
+
 TURTLE_EGG_KINDS = {"minecraft:turtle_egg"}
 
 
@@ -2311,6 +2332,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in BIG_DRIPLEAF_KINDS:
+        return big_dripleaf_pick_shape(properties)
     if kind in TURTLE_EGG_KINDS:
         return turtle_egg_pick_shape(properties)
     if kind in LECTERN_KINDS:
@@ -2368,6 +2391,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in BIG_DRIPLEAF_KINDS
         or kind in TURTLE_EGG_KINDS
         or kind in LECTERN_KINDS
         or kind in SEGMENT_KINDS

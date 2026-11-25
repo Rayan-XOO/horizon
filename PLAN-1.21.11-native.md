@@ -5773,3 +5773,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у одного яйца `SHAPE_SINGLE = Block.box(3,0,3,12,7,12)`, у гнезда из 2–4 `SHAPE_MULTIPLE = Block.column(14,0,7)`; `hatch` на контур не влияет — все 12 состояний сошлись.
 - `gen_1211_tables.py`: `turtle_egg_pick_shape` для типа `minecraft:turtle_egg`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 289 (было 301, −12), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 133/133 (новый `TurtleEggPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 103 (25.11.2026, 7.2/7.3 — контур большого водяного листа)
+- Java-зонд 1.21.11: `BigDripleafBlock.makeShapes` — стебель `column(6,0,13).move(0,0,0.25)` (сдвиг 4/16 по z до поворота) плюс лист-колонка от 11/16 до 15/16 (`partial` — до 13/16, `full` — пусто); все 32 состояния сошлись.
+- `gen_1211_tables.py`: `big_dripleaf_pick_shape` для типа `minecraft:big_dripleaf`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 257 (было 289, −32), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 134/134 (новый `BigDripleafPickShapeTests`) после регенерации; 26.3 не задет.

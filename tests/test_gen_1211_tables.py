@@ -1690,6 +1690,29 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class BigDripleafPickShapeTests(unittest.TestCase):
+    def test_the_leaf_disappears_only_at_full_tilt(self):
+        north_stem = [5 / 16, 0.0, 9 / 16, 11 / 16, 13 / 16, 15 / 16]
+        self.assertEqual(
+            tables.big_dripleaf_pick_shape({"facing": "north", "tilt": "NONE"}),
+            [[0.0, 11 / 16, 0.0, 1.0, 15 / 16, 1.0], north_stem],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:big_dripleaf",
+                {"facing": "north", "tilt": "FULL", "waterlogged": "false"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:big_dripleaf",
+            ),
+            [north_stem],
+        )
+        self.assertIn(
+            [9 / 16, 0.0, 5 / 16, 15 / 16, 13 / 16, 11 / 16],
+            tables.big_dripleaf_pick_shape({"facing": "west", "tilt": "PARTIAL"}),
+        )
+
+
 class TurtleEggPickShapeTests(unittest.TestCase):
     def test_a_single_egg_has_its_own_box(self):
         self.assertEqual(
