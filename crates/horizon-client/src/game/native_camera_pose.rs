@@ -38,9 +38,8 @@ const SHAKE_MAX_DEGREES: f32 = 10.0;
 /// The largest offset a shake gives, in blocks, along each axis.
 const SHAKE_MAX_OFFSET: f32 = 0.5;
 
-/// The pose a native mod asks for the first-person hand, each out-of-range
-/// or non-finite component replaced by its identity.
-pub(in crate::game) fn hand_pose_matrix(values: [f32; 7]) -> glam::Mat4 {
+/// Bound one first-person pose: each out-of-range or non-finite component is replaced by its identity.
+pub(in crate::game) fn clamp_pose(values: [f32; 7]) -> [f32; 7] {
     let valid = |value: f32, min: f32, max: f32, default: f32| {
         if value.is_finite() && (min..=max).contains(&value) {
             value
@@ -49,14 +48,26 @@ pub(in crate::game) fn hand_pose_matrix(values: [f32; 7]) -> glam::Mat4 {
         }
     };
     let [x, y, z, pitch, yaw, roll, scale] = values;
-    glam::Mat4::from_translation(glam::Vec3::new(
+    [
         valid(x, -16.0, 16.0, 0.0),
         valid(y, -16.0, 16.0, 0.0),
         valid(z, -16.0, 16.0, 0.0),
-    )) * glam::Mat4::from_rotation_x(valid(pitch, -3600.0, 3600.0, 0.0).to_radians())
-        * glam::Mat4::from_rotation_y(valid(yaw, -3600.0, 3600.0, 0.0).to_radians())
-        * glam::Mat4::from_rotation_z(valid(roll, -3600.0, 3600.0, 0.0).to_radians())
-        * glam::Mat4::from_scale(glam::Vec3::splat(valid(scale, 0.01, 100.0, 1.0)))
+        valid(pitch, -3600.0, 3600.0, 0.0),
+        valid(yaw, -3600.0, 3600.0, 0.0),
+        valid(roll, -3600.0, 3600.0, 0.0),
+        valid(scale, 0.01, 100.0, 1.0),
+    ]
+}
+
+/// The pose a native mod asks for the first-person hand, each out-of-range
+/// or non-finite component replaced by its identity.
+pub(in crate::game) fn hand_pose_matrix(values: [f32; 7]) -> glam::Mat4 {
+    let [x, y, z, pitch, yaw, roll, scale] = clamp_pose(values);
+    glam::Mat4::from_translation(glam::Vec3::new(x, y, z))
+        * glam::Mat4::from_rotation_x(pitch.to_radians())
+        * glam::Mat4::from_rotation_y(yaw.to_radians())
+        * glam::Mat4::from_rotation_z(roll.to_radians())
+        * glam::Mat4::from_scale(glam::Vec3::splat(scale))
 }
 
 /// `shake` scaled by `scale` (Distortion Effects) and bounded on each axis;

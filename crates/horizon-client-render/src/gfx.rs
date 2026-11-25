@@ -12142,6 +12142,7 @@ impl Renderer {
                 color: target_texture,
                 color_view: view_target,
                 color_format: self.output.frame.overlay_format,
+                depth: &self.depth,
                 size: [self.config.width, self.config.height],
                 hand: if overlay.hand_drawn { frame.hand } else { &[] },
                 view_proj: overlay.hand_view_proj,

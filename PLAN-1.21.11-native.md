@@ -1,4 +1,4 @@
-See `PLAN-mod-api.md` (Android mod ABI/SDK direction, 2026-11-25).
+Расширение Android mod ABI / SDK: см. [PLAN-mod-api.md](PLAN-mod-api.md) (приоритет с 25.11.2026).
 
 ## Этап 8 - одиночная игра и LAN на 1.21.11 (найдено пользователем 16.11.2026, НЕ ГОТОВО)
 
