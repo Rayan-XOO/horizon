@@ -157,6 +157,30 @@ impl Native774 {
         let Some(old) = VERSION.clientbound_id_down(state, id) else {
             return Ok(None);
         };
+        // 1.21.11's equipment enum stops at BODY (6): the saddle slot (7) the
+        // pinned release added does not exist there. A saddled mount's
+        // equipment, sent whole or in part, loses that slot; a packet carrying
+        // only it is not sent at all.
+        if state == State::Play && id == ids::play::clientbound::SET_EQUIPMENT {
+            let mut e = {
+                let _pinned = crate::adapter::ids::pinned();
+                play::SetEquipment::read(&mut Reader::new(payload))?
+            };
+            e.slots.retain(|(slot, _)| *slot != 7);
+            if e.slots.is_empty() {
+                return Ok(None);
+            }
+            let body = {
+                let _write = native_write();
+                let mut w = Writer::new();
+                play::SetEquipment::write(&e, &mut w);
+                w.data
+            };
+            let mut w = Writer::new();
+            w.varint(old);
+            w.bytes(&body);
+            return Ok(Some(w.data));
+        }
         // The server's writing side moves with what it tells the client.
         match (state, id) {
             (State::Login, ids::login::clientbound::LOGIN_FINISHED) => {
@@ -2125,6 +2149,31 @@ mod tests {
         // The 1.21.11 reports assign TNT 132 (the pinned reports assign 136).
         assert_eq!(r.varint().unwrap(), 132);
         assert_eq!(server.kinds.lock().unwrap().get(&7), Some(&136));
+    }
+
+    #[test]
+    fn a_774_guest_reads_a_saddled_mounts_equipment_without_the_saddle() {
+        let item = crate::item::Stack::new(1, 1);
+        let packet = play::Clientbound::SetEquipment(play::SetEquipment {
+            id: 4,
+            slots: vec![(0, Some(item.clone())), (7, Some(item.clone())), (5, None)],
+        })
+        .encode();
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(r.varint().unwrap(), nids::play::clientbound::SET_EQUIPMENT);
+        let back = play::SetEquipment::read(&mut r).unwrap();
+        assert_eq!(back.id, 4);
+        assert_eq!(back.slots, vec![(0, Some(item)), (5, None)]);
+
+        let only_saddle = play::Clientbound::SetEquipment(play::SetEquipment {
+            id: 4,
+            slots: vec![(7, Some(crate::item::Stack::new(1, 1)))],
+        })
+        .encode();
+        assert!(server.serving_clientbound(&only_saddle).unwrap().is_none());
     }
 
     #[test]
