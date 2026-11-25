@@ -684,7 +684,7 @@ pub(super) struct Remote {
     /// `ClientPacketListener.nextChatIndex`: the global index the next chat packet must carry.
     next_chat_index: i32,
     /// `serverEnforcesSecureChat`, from the login packet.
-    enforces_secure_chat: bool,
+    pub(super) enforces_secure_chat: bool,
     services_keys: Arc<std::sync::Mutex<ServicesKeys>>,
     /// The `RemoteChatSession.Data` each player's list entry last carried (INITIALIZE_CHAT).
     chat_sessions: HashMap<u128, Option<(u128, i64, Vec<u8>, Vec<u8>)>>,

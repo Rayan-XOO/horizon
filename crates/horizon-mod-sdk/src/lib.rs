@@ -858,6 +858,34 @@ pub mod net {
         super::wire::lookup(super::wire::SERVER_INFO_READ, &()).flatten()
     }
 
+    /// The live facts of the connection this player is on, for a server-info
+    /// or reconnect HUD: the server's own view and simulation distances and
+    /// whether it kicks clients that do not sign chat. These come from the
+    /// server's login and its chunk-cache and simulation-distance packets
+    /// (`ServerData` and `ClientboundSetChunkCacheRadiusPacket`), not the
+    /// client's own render settings.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+    pub struct Connection {
+        /// The server's view distance in chunks (`Options.serverRenderDistance`,
+        /// `ServerPlayer.serverViewDistance`): how far it sends and keeps
+        /// chunks, which a HUD shows as the server render distance.
+        pub view_distance: i32,
+        /// The server's simulation distance in chunks
+        /// (`ClientLevel.serverSimulationDistance`): how far it ticks.
+        pub simulation_distance: i32,
+        /// Whether the server enforces secure chat (`serverEnforcesSecureChat`,
+        /// the login packet): a client whose chat is unsigned is kicked, so a
+        /// mod that sends lines notices when this is true.
+        pub secure_chat: bool,
+    }
+
+    /// The connection facts for this player. `None` with no world behind the
+    /// player (the title, a menu) or on the world's own server thread, where
+    /// there is no remote connection to report. Read in any callback.
+    pub fn connection() -> Option<Connection> {
+        super::wire::lookup(super::wire::CONNECTION_READ, &()).flatten()
+    }
+
     /// One scoreboard team the server gave the client (`PlayerTeam`, the
     /// `/team` command's teams): the prefix, suffix and colour that colour a
     /// player's name in chat, the tab list and nametags, plus its members.
@@ -2014,6 +2042,8 @@ pub mod wire {
     pub const OBJECTIVES_READ: u32 = 19;
     #[doc(hidden)]
     pub const OBJECTIVE_SCORES_READ: u32 = 20;
+    #[doc(hidden)]
+    pub const CONNECTION_READ: u32 = 21;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.

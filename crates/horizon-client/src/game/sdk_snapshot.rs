@@ -206,6 +206,19 @@ impl Game<'_> {
             .unwrap_or_default()
     }
 
+    /// `net::connection`: the live facts of the connection this player is on
+    /// (the server's view and simulation distances and whether it enforces
+    /// secure chat), from `Remote`. `None` on the window's own server thread or
+    /// with no remote connection.
+    pub(in crate::game) fn sdk_connection(&self) -> Option<horizon_mod_sdk::net::Connection> {
+        let r = self.remote.as_ref()?;
+        Some(horizon_mod_sdk::net::Connection {
+            view_distance: r.view_distance,
+            simulation_distance: r.simulation_distance,
+            secure_chat: r.enforces_secure_chat,
+        })
+    }
+
     /// `net::boss_bars`: the boss bars the client shows this player, in the
     /// order the server added them, with the progress the HUD draws.
     pub(in crate::game) fn sdk_boss_bars(&self) -> Vec<horizon_mod_sdk::net::BossBar> {

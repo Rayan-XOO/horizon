@@ -463,6 +463,27 @@ const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
 };
 
+const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let text = match net::connection() {
+            Some(c) => format!(
+                "{}|{}|{}",
+                c.view_distance, c.simulation_distance, c.secure_chat
+            ),
+            None => "none".into(),
+        };
+        chat::show(&text);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
 const TITLES_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -756,6 +777,12 @@ extern "C" fn atlas(
         wire::SERVER_ADDRESS_READ => {
             postcard::to_allocvec(&"example.org:25565".to_string()).unwrap()
         }
+        wire::CONNECTION_READ => postcard::to_allocvec(&Some(net::Connection {
+            view_distance: 10,
+            simulation_distance: 6,
+            secure_chat: true,
+        }))
+        .unwrap(),
         wire::TITLES_READ => postcard::to_allocvec(&net::Titles {
             title: Some("Welcome".into()),
             subtitle: None,
@@ -1605,6 +1632,19 @@ fn a_frame_reads_hud_and_debug_visibility() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "true|false|true"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_connection_facts() {
+    let reply = call_with(
+        &CONNECTION_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "10|6|true"
     )));
 }
 
