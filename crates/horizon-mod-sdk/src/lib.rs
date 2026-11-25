@@ -738,6 +738,50 @@ pub mod net {
             action_bar: None,
         })
     }
+
+    /// The world border the server set for this player (its `WorldBorder`
+    /// packets, vanilla's blue or red wall): the centre, the size in blocks
+    /// right now and the size it is growing or shrinking to, with the
+    /// direction and the ticks left in that change.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct WorldBorder {
+        /// Centre x and z in blocks.
+        pub center: [f64; 2],
+        /// `getSize`: the size in blocks right now (partial-tick smoothed).
+        pub size: f64,
+        /// `getLerpTarget`: the size the border is moving to, `size` when
+        /// the border is still.
+        pub target_size: f64,
+        /// Ticks left in the size change, 0 when the border is still.
+        pub remaining_ticks: i64,
+        /// "stationary", "growing" or "shrinking" (`getStatus`).
+        pub status: String,
+    }
+
+    /// The server's settings for this player that a HUD or command mod
+    /// reads: the permission level, the difficulty and the world border.
+    /// Every field is the server's, not the client's own menu.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct ServerInfo {
+        /// The player's command permission level the server gave them
+        /// (`EntityEvent` 24..28, vanilla's 0 none .. 4 the highest, the
+        /// level `/op` grants: `PlayerList.isOp` / `getPermissionLevel`).
+        pub permission: u8,
+        /// Difficulty: 0 peaceful, 1 easy, 2 normal, 3 hard (`SetDifficulty`).
+        pub difficulty: u8,
+        /// Whether the difficulty is locked (`SetDifficulty`, `/difficulty`
+        /// fails until it is unlocked).
+        pub difficulty_locked: bool,
+        /// The world border, or `None` before the client has loaded a level.
+        pub border: Option<WorldBorder>,
+    }
+
+    /// The server settings this player is under right now: permission,
+    /// difficulty and world border. `None` with no world behind the player
+    /// (the title, a menu). Read in any callback.
+    pub fn server_info() -> Option<ServerInfo> {
+        super::wire::lookup(super::wire::SERVER_INFO_READ, &()).flatten()
+    }
 }
 
 pub mod ui {
@@ -1721,6 +1765,8 @@ pub mod wire {
     pub const TITLES_READ: u32 = 12;
     #[doc(hidden)]
     pub const BLOCK_READ: u32 = 13;
+    #[doc(hidden)]
+    pub const SERVER_INFO_READ: u32 = 14;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
@@ -1728,7 +1774,8 @@ pub mod wire {
     /// effects, the server player list, hand animation state and the sidebar
     /// scoreboard, kind 10 the server address, kind 11 the boss bars shown,
     /// kind 12 the title, subtitle and action bar, kind 13 one block of the
-    /// loaded world.
+    /// loaded world, kind 14 the server settings (permission, difficulty and
+    /// world border).
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

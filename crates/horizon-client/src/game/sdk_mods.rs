@@ -500,6 +500,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::TITLES_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_titles()).unwrap_or_default();
             }
+            wire::SERVER_INFO_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_server_info()).unwrap_or_default();
+            }
             wire::BLOCK_READ => {
                 let pos: (i32, i32, i32) = match postcard::from_bytes(query) {
                     Ok(pos) => pos,

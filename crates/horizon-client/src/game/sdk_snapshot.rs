@@ -203,4 +203,30 @@ impl Game<'_> {
             action_bar: shown(&self.titles.overlay, self.titles.overlay_time),
         }
     }
+
+    /// `net::server_info`: the permission level the server gave this player,
+    /// the difficulty (and whether it is locked) and the world border. `None`
+    /// with no world behind the player.
+    pub(in crate::game) fn sdk_server_info(&self) -> Option<horizon_mod_sdk::net::ServerInfo> {
+        use horizon_mod_sdk::net::{ServerInfo, WorldBorder};
+        self.player.as_ref()?;
+        let border = &self.border;
+        let status = match border.status() {
+            horizon_client::worldborder::BorderStatus::Growing => "growing",
+            horizon_client::worldborder::BorderStatus::Shrinking => "shrinking",
+            horizon_client::worldborder::BorderStatus::Stationary => "stationary",
+        };
+        Some(ServerInfo {
+            permission: self.ui.registries.permission.min(4),
+            difficulty: self.ui.difficulty,
+            difficulty_locked: self.level.difficulty_locked,
+            border: Some(WorldBorder {
+                center: border.center(),
+                size: border.size(),
+                target_size: border.target_size(),
+                remaining_ticks: border.remaining_ticks(),
+                status: status.to_owned(),
+            }),
+        })
+    }
 }

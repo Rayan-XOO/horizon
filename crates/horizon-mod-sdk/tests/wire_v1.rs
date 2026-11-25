@@ -275,15 +275,20 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
 const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
-    frame: |_| {
-        let ping = game::latency().map_or("none".into(), |v| v.to_string());
-        chat::show(&format!(
-            "{}|{}|{}|{}",
-            ping,
-            net::tab_header(),
-            net::tab_footer(),
-            net::server_brand()
-        ));
+    frame: |_| match net::server_info() {
+        Some(info) => {
+            let border = info.border.map_or("none".to_string(), |b| {
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    b.center[0], b.center[1], b.size, b.target_size, b.status
+                )
+            });
+            chat::show(&format!(
+                "{}|{}|{}|{}",
+                info.permission, info.difficulty, info.difficulty_locked, border
+            ));
+        }
+        None => chat::show("none"),
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -505,6 +510,19 @@ extern "C" fn atlas(
             subtitle: None,
             action_bar: Some("Ready".into()),
         })
+        .unwrap(),
+        wire::SERVER_INFO_READ => postcard::to_allocvec(&Some(net::ServerInfo {
+            permission: 2,
+            difficulty: 3,
+            difficulty_locked: true,
+            border: Some(net::WorldBorder {
+                center: [100.0, -200.0],
+                size: 500.0,
+                target_size: 250.0,
+                remaining_ticks: 40,
+                status: "shrinking".into(),
+            }),
+        }))
         .unwrap(),
         wire::BOSS_BARS_READ => postcard::to_allocvec(&vec![
             net::BossBar {
@@ -1129,43 +1147,15 @@ fn a_frame_reads_the_sidebar_scoreboard() {
 
 #[test]
 fn a_frame_reads_server_info_from_the_snapshot() {
-    let snapshot = __host::Snapshot {
-        latency: Some(42),
-        tab_header: "Welcome".into(),
-        tab_footer: "24 online".into(),
-        server_brand: "Paper".into(),
-        ..__host::Snapshot::default()
-    };
     let reply = call_with(
         &SERVER_INFO_EXPORTS,
-        &request(
-            Call::Frame(0.1),
-            Input {
-                snapshot: Some(snapshot),
-                ..Input::default()
-            },
-        ),
+        &request(Call::Frame(0.1), Input::default()),
         wire::VERSION,
     );
     assert!(reply.out.iter().any(|o| matches!(
         o,
-        __host::Output::Chat { text, .. } if text == "42|Welcome|24 online|Paper"
-    )));
-
-    let empty = call_with(
-        &SERVER_INFO_EXPORTS,
-        &request(
-            Call::Frame(0.1),
-            Input {
-                snapshot: Some(__host::Snapshot::default()),
-                ..Input::default()
-            },
-        ),
-        wire::VERSION,
-    );
-    assert!(empty.out.iter().any(|o| matches!(
-        o,
-        __host::Output::Chat { text, .. } if text == "none|||"
+        __host::Output::Chat { text, .. }
+            if text == "2|3|true|100|-200|500|250|shrinking"
     )));
 }
 

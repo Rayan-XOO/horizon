@@ -179,4 +179,29 @@ mod tests {
         assert!(game.sdk_block(2, 71, 5).is_some_and(|b| b.id == "minecraft:air"));
         assert!(game.sdk_block(200, 70, 5).is_none());
     }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn server_info_reads_permission_difficulty_and_border() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        assert!(game.sdk_server_info().is_none(), "no player, no server info");
+        game.player = Some(
+            crate::game::PlayerMotion::new(game.motion, horizon_core::geometry::Vec3::new(0.0, 64.0, 0.0))
+                .unwrap(),
+        );
+        game.ui.registries.permission = 3;
+        game.ui.difficulty = 2;
+        game.border.set_center([10.0, -20.0]);
+        game.border.set_size(200.0);
+        let info = game.sdk_server_info().expect("a player in a world");
+        assert_eq!(info.permission, 3);
+        assert_eq!(info.difficulty, 2);
+        let border = info.border.expect("a loaded world has a border");
+        assert_eq!(border.center, [10.0, -20.0]);
+        assert_eq!(border.size, 200.0);
+        assert_eq!(border.target_size, 200.0);
+        assert_eq!(border.remaining_ticks, 0);
+        assert_eq!(border.status, "stationary");
+    }
 }
