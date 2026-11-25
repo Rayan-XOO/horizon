@@ -124,6 +124,18 @@ pub mod game {
     pub fn player_flying() -> bool {
         super::__host::with(|s| s.snapshot.flying)
     }
+    /// Whether the vanilla HUD is drawn (hotbar, health, chat, scoreboard, the
+    /// tab list and the rest): false while F1 hides it (`Options.hideGui`,
+    /// `Minecraft.options.hideGui`). A mod's own drawn layers and the debug
+    /// screen are separate; read them with their own calls.
+    pub fn hud_visible() -> bool {
+        super::__host::with(|s| s.snapshot.hud_visible)
+    }
+    /// Whether F3's debug screen is toggled on (`DebugScreenOverlay.showDebugScreen`,
+    /// the F3 key): false until F3 is pressed, then the last F3 leaves it.
+    pub fn debug_screen() -> bool {
+        super::__host::with(|s| s.snapshot.debug_screen)
+    }
     /// The player's round trip to the server, milliseconds, from the
     /// server's own keep-alive sampling (vanilla's `PlayerInfo` ping): the
     /// same number the F3 screen's ping line shows and the tab list draws.
@@ -290,6 +302,70 @@ pub mod hud {
     }
     pub fn clear() {
         super::__host::with(|s| s.panel = None);
+    }
+
+    /// One vanilla HUD layer a mod may hide for a frame, by its vanilla
+    /// layer id (the same ids the game's `Gui` layers carry). Only these
+    /// draw through the mod-visible path; other layers are ignored.
+    #[derive(
+        serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+    )]
+    pub enum VanillaLayer {
+        /// The boss bar column (`BossHealthOverlay`).
+        BossOverlay,
+        /// The chat and its input line (`ChatComponent`).
+        Chat,
+        /// The crosshair (`Gui.renderCrosshair`).
+        Crosshair,
+        /// Status effect icons (`Gui.renderEffects`).
+        Effects,
+        /// The hotbar and its selection (`Gui.renderItemHotbar`).
+        Hotbar,
+        /// The health, armor, food and air rows (`Gui.renderPlayerHealth`).
+        PlayerHealth,
+        /// The sidebar objective (`Gui.renderScoreboardSidebar`).
+        ScoreboardSidebar,
+        /// The server tab list (`PlayerTabOverlay`).
+        TabList,
+        /// The title and subtitle (`Gui.renderTitle`).
+        Title,
+    }
+
+    impl VanillaLayer {
+        /// The vanilla layer id this maps to (the game's `gui_layer` name).
+        pub fn id(self) -> &'static str {
+            match self {
+                VanillaLayer::BossOverlay => "minecraft:boss_overlay",
+                VanillaLayer::Chat => "minecraft:chat",
+                VanillaLayer::Crosshair => "minecraft:crosshair",
+                VanillaLayer::Effects => "minecraft:effects",
+                VanillaLayer::Hotbar => "minecraft:hotbar",
+                VanillaLayer::PlayerHealth => "minecraft:player_health",
+                VanillaLayer::ScoreboardSidebar => "minecraft:scoreboard_sidebar",
+                VanillaLayer::TabList => "minecraft:tab_list",
+                VanillaLayer::Title => "minecraft:title",
+            }
+        }
+    }
+
+    /// Hide one vanilla HUD layer for this frame, so a mod can draw its own
+    /// bars, list or chat in its place. Call every frame from `Mod::frame`;
+    /// a frame without a call lets the game draw the layer again. A running
+    /// mod that hides a layer has the last word over one that shows it.
+    pub fn hide_layer(layer: VanillaLayer) {
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::HudLayerVisible { layer: layer.id().to_owned(), visible: false })
+        });
+    }
+
+    /// Keep one vanilla HUD layer drawn for this frame (the default). Lets a
+    /// mod turn a layer back on after hiding it, within the same frame.
+    pub fn show_layer(layer: VanillaLayer) {
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::HudLayerVisible { layer: layer.id().to_owned(), visible: true })
+        });
     }
 }
 
@@ -545,6 +621,15 @@ pub mod net {
         super::__host::with(|s| s.snapshot.tab_footer.clone())
     }
 
+    /// Whether the server's tab list (the player list `net::players` reads)
+    /// is up right now, the same test the HUD runs each frame
+    /// (`PlayerTabOverlay.setVisible`): the list key held, F1 not hiding the
+    /// HUD, and a single-player world with more than the local player (or a
+    /// `list`-slot sidebar). False on the title and with no world.
+    pub fn tab_list_visible() -> bool {
+        super::__host::with(|s| s.snapshot.tab_list_visible)
+    }
+
     /// The server's brand string (the client's brand channel packet, the
     /// name server software reports: "vanilla", "Paper", a proxy's name),
     /// as the server sent it. Empty with no server behind the player or
@@ -626,6 +711,24 @@ pub mod net {
         pub action_bar: Option<String>,
     }
 
+    /// One block the client has loaded, named from its block state (every
+    /// state of a block keeps the block's name). Its properties are not
+    /// given; the name is what `world.raycast` and `atlas` use.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
+    pub struct Block {
+        /// `minecraft:stone`, `minecraft:oak_stairs` and the like.
+        pub id: String,
+        /// The block state the client holds there.
+        pub state: u32,
+    }
+
+    /// The block at one position of the loaded world, `None` outside the
+    /// loaded chunks (the distant terrain included) or in another dimension.
+    /// Read in any callback.
+    pub fn block_id(x: i32, y: i32, z: i32) -> Option<Block> {
+        super::wire::lookup(super::wire::BLOCK_READ, &(x, y, z)).flatten()
+    }
+
     /// What the server is showing as the title, subtitle and action bar right
     /// now, as plain text. Read in any callback.
     pub fn titles() -> Titles {
@@ -634,6 +737,50 @@ pub mod net {
             subtitle: None,
             action_bar: None,
         })
+    }
+
+    /// The world border the server set for this player (its `WorldBorder`
+    /// packets, vanilla's blue or red wall): the centre, the size in blocks
+    /// right now and the size it is growing or shrinking to, with the
+    /// direction and the ticks left in that change.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct WorldBorder {
+        /// Centre x and z in blocks.
+        pub center: [f64; 2],
+        /// `getSize`: the size in blocks right now (partial-tick smoothed).
+        pub size: f64,
+        /// `getLerpTarget`: the size the border is moving to, `size` when
+        /// the border is still.
+        pub target_size: f64,
+        /// Ticks left in the size change, 0 when the border is still.
+        pub remaining_ticks: i64,
+        /// "stationary", "growing" or "shrinking" (`getStatus`).
+        pub status: String,
+    }
+
+    /// The server's settings for this player that a HUD or command mod
+    /// reads: the permission level, the difficulty and the world border.
+    /// Every field is the server's, not the client's own menu.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct ServerInfo {
+        /// The player's command permission level the server gave them
+        /// (`EntityEvent` 24..28, vanilla's 0 none .. 4 the highest, the
+        /// level `/op` grants: `PlayerList.isOp` / `getPermissionLevel`).
+        pub permission: u8,
+        /// Difficulty: 0 peaceful, 1 easy, 2 normal, 3 hard (`SetDifficulty`).
+        pub difficulty: u8,
+        /// Whether the difficulty is locked (`SetDifficulty`, `/difficulty`
+        /// fails until it is unlocked).
+        pub difficulty_locked: bool,
+        /// The world border, or `None` before the client has loaded a level.
+        pub border: Option<WorldBorder>,
+    }
+
+    /// The server settings this player is under right now: permission,
+    /// difficulty and world border. `None` with no world behind the player
+    /// (the title, a menu). Read in any callback.
+    pub fn server_info() -> Option<ServerInfo> {
+        super::wire::lookup(super::wire::SERVER_INFO_READ, &()).flatten()
     }
 }
 
@@ -1255,6 +1402,10 @@ pub trait Mod: Sized + 'static {
     fn command(&mut self, _name: &str, _args: &str) -> Result<Option<String>, String> {
         Err("This command does nothing".into())
     }
+    /// A line about to show in the player's chat, called only when `init`
+    /// registered [`Registration::on_chat`]. The text already carries the
+    /// sender's name, after vanilla and native mods shaped the line. Read
+    /// only: it cannot change or cancel the line.
     fn chat(&mut self, _text: &str) {}
     /// Opt in to seeing the player's outgoing chat before it is sent (SDK
     /// 0.4). Answer with [`chat::intercept`]; the default leaves the line
@@ -1435,6 +1586,13 @@ pub mod __host {
         /// The server's brand string (`net::server_brand`), e.g. "vanilla"
         /// or "Paper", empty with no server behind the player.
         pub server_brand: String,
+        /// Whether the vanilla HUD is drawn (`game::hud_visible`), false when
+        /// F1 hides it (`Options.hideGui`).
+        pub hud_visible: bool,
+        /// Whether F3's debug screen is showing (`game::debug_screen`).
+        pub debug_screen: bool,
+        /// Whether the server tab list is up right now (`net::tab_list_visible`).
+        pub tab_list_visible: bool,
     }
 
     /// A keybind the mod registered.
@@ -1540,6 +1698,9 @@ pub mod __host {
             color: Option<u32>,
             full_bright: bool,
         },
+        /// `hud.hide_layer`/`hud.show_layer`: whether one vanilla HUD layer
+        /// (by its `gui_layer` id) is drawn this frame.
+        HudLayerVisible { layer: String, visible: bool },
     }
 
     #[derive(Default)]
@@ -1635,13 +1796,19 @@ pub mod wire {
     pub const BOSS_BARS_READ: u32 = 11;
     #[doc(hidden)]
     pub const TITLES_READ: u32 = 12;
+    #[doc(hidden)]
+    pub const BLOCK_READ: u32 = 13;
+    #[doc(hidden)]
+    pub const SERVER_INFO_READ: u32 = 14;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
     /// read and list resources. Kinds 4 through 9 read camera, inventory,
     /// effects, the server player list, hand animation state and the sidebar
     /// scoreboard, kind 10 the server address, kind 11 the boss bars shown,
-    /// kind 12 the title, subtitle and action bar.
+    /// kind 12 the title, subtitle and action bar, kind 13 one block of the
+    /// loaded world, kind 14 the server settings (permission, difficulty and
+    /// world border).
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

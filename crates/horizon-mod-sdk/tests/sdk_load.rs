@@ -4,7 +4,7 @@
 use horizon_mod_sdk::{
     __host, Registration,
     host::SdkLib,
-    input,
+    input::{self, HandState, HandSwing},
     render::Hand,
     wire::{self, Call, Input, Request, VERSION},
 };
@@ -34,6 +34,20 @@ fn pose(reply: &wire::Reply, item: bool) -> [f32; 7] {
             _ => None,
         })
         .expect("a main hand or item pose")
+}
+
+fn arm_pose(reply: &wire::Reply) -> [f32; 7] {
+    reply
+        .out
+        .iter()
+        .find_map(|out| match out {
+            __host::Output::ArmPose {
+                hand: Hand::Main,
+                pose,
+            } => Some(*pose),
+            _ => None,
+        })
+        .expect("a main arm pose")
 }
 
 fn request(call: Call, input: Input) -> Request {
@@ -150,6 +164,8 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     let (_, lines) = swing.panel.as_ref().expect("the mod draws a HUD panel");
     assert_eq!(lines[0].text.split(' ').next(), Some("swing"));
     assert!(pose(&swing, false)[3] < -40.0);
+    assert!(arm_pose(&swing)[3] < -40.0);
+    assert_ne!(arm_pose(&swing), pose(&swing, true));
     assert!(pose(&swing, true)[5] > 5.0);
 
     send(Call::Tick(2), key());
@@ -157,6 +173,8 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     let (_, lines) = inspect.panel.as_ref().expect("the mod draws a HUD panel");
     assert_eq!(lines[0].text.split(' ').next(), Some("inspect"));
     assert!(pose(&inspect, false)[4] > 5.0);
+    assert!(arm_pose(&inspect)[4] > 1.0);
+    assert_ne!(arm_pose(&inspect), pose(&inspect, true));
     assert!(pose(&inspect, true)[5] > 10.0);
 
     let mut idle = send(Call::Frame(0.25), Input::default());
@@ -166,5 +184,59 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     let (_, lines) = idle.panel.as_ref().expect("the mod draws a HUD panel");
     assert_eq!(lines[0].text.split(' ').next(), Some("idle"));
     assert!((-10.0..-6.0).contains(&pose(&idle, false)[3]));
+    assert!((-10.0..-6.0).contains(&arm_pose(&idle)[3]));
+    assert_ne!(arm_pose(&idle), pose(&idle, true));
     assert_eq!(pose(&idle, true)[5], 0.0);
+}
+
+#[test]
+fn a_vanilla_swing_reaches_the_loaded_library_and_moves_the_view_model() {
+    let _guard = LIB.lock().unwrap();
+    let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
+        return;
+    };
+    let sdk = SdkLib::open(lib.as_ref())
+        .unwrap()
+        .expect("the library exports horizon_sdk_entry");
+    let hand = postcard::to_allocvec(&Some(HandState {
+        main_hand_left: false,
+        equip_height: [0.0, 0.0],
+        swing: Some(HandSwing {
+            hand: Hand::Main,
+            progress: 0.25,
+            duration_ticks: 6,
+        }),
+        using: None,
+    }))
+    .unwrap();
+    let lookup = |kind: u32, _bytes: &[u8]| {
+        if kind == wire::HAND_STATE_READ {
+            hand.clone()
+        } else {
+            Vec::new()
+        }
+    };
+    let send = |call, input| {
+        sdk.call(&request(call, input), VERSION.into(), &lookup)
+            .unwrap()
+    };
+
+    send(
+        Call::Init {
+            id: "demo".into(),
+            name: "Demo".into(),
+            data_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+        },
+        Input::default(),
+    );
+    let tick = send(Call::Tick(1), Input::default());
+    assert!(!tick.panicked);
+    let swing = send(Call::Frame(0.1), Input::default());
+    assert!(!swing.panicked);
+    let (_, lines) = swing.panel.as_ref().expect("the mod draws a HUD panel");
+    assert_eq!(lines[0].text.split(' ').next(), Some("swing"));
+    assert!(pose(&swing, false)[3] < -40.0);
+    assert!(arm_pose(&swing)[3] < -40.0);
+    assert!(pose(&swing, true)[3] < -5.0);
+    assert_ne!(arm_pose(&swing), pose(&swing, true));
 }

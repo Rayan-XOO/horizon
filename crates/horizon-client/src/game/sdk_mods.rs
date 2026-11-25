@@ -101,6 +101,8 @@ pub(super) struct SdkMod {
     render_scales: BTreeMap<u32, f32>,
     entity_tints: BTreeMap<u32, u32>,
     entity_layers: Vec<SdkEntityLayer>,
+    /// Vanilla HUD layers hidden or shown this frame, by `gui_layer` id.
+    hidden_layers: BTreeMap<String, bool>,
     // input waiting for its next call
     pending: Input,
     camera: camera::Overrides,
@@ -209,6 +211,7 @@ pub(super) fn open(
             render_scales: BTreeMap::new(),
             entity_tints: BTreeMap::new(),
             entity_layers: Vec::new(),
+            hidden_layers: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
             overlays: overlays::Overlays::default(),
@@ -234,6 +237,12 @@ fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
 /// A running mod that hides a hand wins; mods that are not running have no say.
 fn hand_shown(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
     asks.into_iter().all(|ask| ask != Some(false))
+}
+
+/// A layer is hidden when some running mod asked to hide it (`Some(false)`);
+/// `None` (a mod that didn't ask) and `Some(true)` (a mod that shows it) do not.
+fn layer_hidden(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
+    asks.into_iter().any(|ask| ask == Some(false))
 }
 
 /// Add one mod's pose to what other mods already asked for, keeping the hand's bounds.
@@ -394,6 +403,9 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             .as_ref()
             .map(|r| r.brand.clone())
             .unwrap_or_default(),
+        hud_visible: !game.ui.hide_gui,
+        debug_screen: game.debug,
+        tab_list_visible: game.tab_list.is_visible(),
     }
 }
 
@@ -499,6 +511,17 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             }
             wire::TITLES_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_titles()).unwrap_or_default();
+            }
+            wire::SERVER_INFO_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_server_info()).unwrap_or_default();
+            }
+            wire::BLOCK_READ => {
+                let pos: (i32, i32, i32) = match postcard::from_bytes(query) {
+                    Ok(pos) => pos,
+                    Err(_) => return Vec::new(),
+                };
+                return postcard::to_allocvec(&live.borrow().sdk_block(pos.0, pos.1, pos.2))
+                    .unwrap_or_default();
             }
             _ => {}
         }
@@ -711,6 +734,13 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::HandVisible { hand, visible } => {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.hand_visible[i] = visible);
+            }
+            host::Output::HudLayerVisible { layer, visible } => {
+                with_mod(id, |m| {
+                    if m.hidden_layers.len() < 32 || m.hidden_layers.contains_key(&layer) {
+                        m.hidden_layers.insert(layer, visible);
+                    }
+                });
             }
             host::Output::EntityOutline { entity_id, color } => {
                 with_mod(id, |m| {
@@ -1720,6 +1750,22 @@ impl Game<'_> {
         }))
     }
 
+    /// `hud.hide_layer`: whether SDK mods hide one vanilla HUD layer this frame.
+    /// A running mod that hides it wins; mods that are not running have no say.
+    pub(super) fn sdk_layer_hidden(&self, layer: &str) -> bool {
+        if !self.native_window() {
+            return false;
+        }
+        layer_hidden(ids().into_iter().map(|id| {
+            with_mod(&id, |m| {
+                (m.started == Some(true))
+                    .then(|| m.hidden_layers.get(layer).copied())
+                    .flatten()
+            })
+            .flatten()
+        }))
+    }
+
     /// `native_entity_outline`: SDK mods' glow override for one entity.
     pub(super) fn sdk_entity_outline(&self, entity_id: u32, outline: &mut Option<u32>) {
         if !self.native_window() {
@@ -1963,6 +2009,27 @@ impl Game<'_> {
         Some(current)
     }
 
+    /// Gives the SDK mods a line that just arrived in the player's chat (SDK 0.3, the `on_chat`
+    /// registration): each started mod that asked for `chat` gets the shown line's plain text
+    /// through `Mod::chat`. Read-only and passive: a mod sees the line after it is decided to show,
+    /// so it can log it, count it, or play a sound, but cannot change or cancel it (that is
+    /// `Mod::player_chat` for the line the player sends, and the native `client_chat_received`
+    /// hook for the one that arrives).
+    pub(super) fn sdk_chat_line(&mut self, text: &str) {
+        if !self.native_window() {
+            return;
+        }
+        let text = text.to_owned();
+        for id in ids() {
+            let on = with_mod(&id, |m| m.started == Some(true) && m.registration.chat)
+                .unwrap_or(false);
+            if !on {
+                continue;
+            }
+            call(self, &id, Call::Chat(text.clone()));
+        }
+    }
+
     /// A server mod's `chat.tell`, in the level being ticked with the acting player swapped in:
     /// a `/` command runs as that player (their permission level checks it), and a line goes to
     /// everyone, a system chat line, as `/tellraw @a {"text": ...}` (Bukkit's `broadcastMessage`)
@@ -2091,6 +2158,7 @@ impl Game<'_> {
                 m.render_scales.clear();
                 m.entity_tints.clear();
                 m.entity_layers.clear();
+                m.hidden_layers.clear();
             });
         }
         for id in ids() {
@@ -2403,7 +2471,7 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_pose, hand_shown};
+    use super::{add_pose, hand_shown, layer_hidden};
 
     #[test]
     fn one_running_mod_hides_a_hand_and_an_inactive_one_does_not() {
@@ -2412,6 +2480,15 @@ mod tests {
         assert!(!hand_shown([Some(true), Some(false)]));
         assert!(!hand_shown([Some(true), None, Some(false), Some(true)]));
         assert!(hand_shown([Some(true), None, Some(true)]));
+    }
+
+    #[test]
+    fn a_layer_is_hidden_when_a_running_mod_hides_it() {
+        assert!(!layer_hidden([]));
+        assert!(!layer_hidden([Some(true), None]));
+        assert!(layer_hidden([Some(false)]));
+        assert!(layer_hidden([Some(true), Some(false)]));
+        assert!(!layer_hidden([Some(true), Some(true)]));
     }
 
     #[test]

@@ -2058,16 +2058,22 @@ impl Game<'_> {
         chat_type: Option<i32>,
         line: &mut horizon_client::text::Text,
     ) -> bool {
-        if horizon_client::mod_api::mods().is_empty() {
-            return true;
+        if !horizon_client::mod_api::mods().is_empty() {
+            let registries = self.remote.as_ref().map(|r| Arc::clone(&r.registries));
+            let name = chat_type
+                .zip(registries.as_deref())
+                .and_then(|(id, registries)| registries.name("minecraft:chat_type", id));
+            let mut cancel = false;
+            self.native_client_chat_received(system, overlay, sender, name, line, &mut cancel);
+            if cancel {
+                return false;
+            }
         }
-        let registries = self.remote.as_ref().map(|r| Arc::clone(&r.registries));
-        let name = chat_type
-            .zip(registries.as_deref())
-            .and_then(|(id, registries)| registries.name("minecraft:chat_type", id));
-        let mut cancel = false;
-        self.native_client_chat_received(system, overlay, sender, name, line, &mut cancel);
-        !cancel
+        // SDK 0.3 `Mod::chat`: the line the player is about to see, after the native hook settled
+        // it. Read-only: it cannot change or cancel the line. Independent of native mods.
+        let shown = line.plain();
+        self.sdk_chat_line(&shown);
+        true
     }
 
     /// `ChatListener.messageDelay`: Chat Delay in milliseconds, as Java

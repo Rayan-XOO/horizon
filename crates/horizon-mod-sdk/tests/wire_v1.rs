@@ -1,7 +1,7 @@
 //! Host-side SDK smoke: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
-    __host, Registration, Server, camera, chat, clipboard, game, hud, net, render,
+    __host, Registration, Server, camera, chat, clipboard, game, hud, input, net, render,
     wire::{self, Call, Input, Request, SdkCall},
 };
 use std::{cell::RefCell, ffi::c_void};
@@ -109,6 +109,19 @@ const LAYER_EXPORTS: __host::Exports = __host::Exports {
     frame: |_| {
         render::entity_layer(41, "humanoid", "entity/cape", Some(0x40FF_0080), true);
         render::entity_layer(42, "humanoid", "entity/cape", None, false);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
+const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        hud::hide_layer(hud::VanillaLayer::ScoreboardSidebar);
+        hud::show_layer(hud::VanillaLayer::BossOverlay);
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -275,14 +288,36 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
 const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
+    frame: |_| match net::server_info() {
+        Some(info) => {
+            let border = info.border.map_or("none".to_string(), |b| {
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    b.center[0], b.center[1], b.size, b.target_size, b.status
+                )
+            });
+            chat::show(&format!(
+                "{}|{}|{}|{}",
+                info.permission, info.difficulty, info.difficulty_locked, border
+            ));
+        }
+        None => chat::show("none"),
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
+const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
     frame: |_| {
-        let ping = game::latency().map_or("none".into(), |v| v.to_string());
         chat::show(&format!(
-            "{}|{}|{}|{}",
-            ping,
-            net::tab_header(),
-            net::tab_footer(),
-            net::server_brand()
+            "{}|{}|{}",
+            game::hud_visible(),
+            game::debug_screen(),
+            net::tab_list_visible()
         ));
     },
     command: |_, _| Ok(None),
@@ -339,6 +374,22 @@ const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const BLOCK_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let at = |pos: (i32, i32, i32)| match net::block_id(pos.0, pos.1, pos.2) {
+            Some(b) => format!("{}#{}", b.id, b.state),
+            None => "air".into(),
+        };
+        chat::show(&format!("{}|{}", at((10, 64, -3)), at((0, 0, 0))));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -368,6 +419,14 @@ extern "C" fn atlas(
                 Vec::new()
             };
             postcard::to_allocvec(&ids).unwrap()
+        }
+        wire::BLOCK_READ => {
+            let pos: (i32, i32, i32) = postcard::from_bytes(query).unwrap();
+            let block = (pos == (10, 64, -3)).then_some(net::Block {
+                id: "minecraft:stone".into(),
+                state: 1,
+            });
+            postcard::to_allocvec(&block).unwrap()
         }
         wire::CAMERA_READ => postcard::to_allocvec(&Some(camera::State {
             position: [1.0, 2.0, 3.0],
@@ -464,6 +523,19 @@ extern "C" fn atlas(
             subtitle: None,
             action_bar: Some("Ready".into()),
         })
+        .unwrap(),
+        wire::SERVER_INFO_READ => postcard::to_allocvec(&Some(net::ServerInfo {
+            permission: 2,
+            difficulty: 3,
+            difficulty_locked: true,
+            border: Some(net::WorldBorder {
+                center: [100.0, -200.0],
+                size: 500.0,
+                target_size: 250.0,
+                remaining_ticks: 40,
+                status: "shrinking".into(),
+            }),
+        }))
         .unwrap(),
         wire::BOSS_BARS_READ => postcard::to_allocvec(&vec![
             net::BossBar {
@@ -627,6 +699,46 @@ fn the_mod_answers_every_call_the_game_makes() {
     );
 }
 
+/// A mod asks for incoming chat by registering `on_chat`; the host reads that flag back from
+/// the Init reply and only then sends `Call::Chat`, whose line reaches the mod's handler.
+#[test]
+fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
+    thread_local! {
+        static CHAT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+    let exports = __host::Exports {
+        init: || Ok(Registration::new().on_chat()),
+        tick: |_| {},
+        frame: |_| {},
+        command: |_, _| Err("none".into()),
+        chat: |text| CHAT.with(|c| c.borrow_mut().push(text.to_owned())),
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+    };
+    let init = call_with(
+        &exports,
+        &request(
+            Call::Init {
+                id: "reader".into(),
+                name: "Reader".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    let registration = init.init.expect("init ran").expect("init ok");
+    assert!(registration.chat, "on_chat sets the flag the host gates on");
+    assert!(!registration.tick && !registration.frame);
+
+    call_with(
+        &exports,
+        &request(Call::Chat("Alice: hello".into()), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(CHAT.with(|c| c.borrow().clone()), ["Alice: hello"]);
+}
+
 #[allow(dead_code)]
 #[derive(serde::Deserialize)]
 struct V1Input {
@@ -680,6 +792,23 @@ fn a_frame_can_hide_one_hand_and_show_the_other() {
     }));
     assert!(reply.out.contains(&__host::Output::HandVisible {
         hand: render::Hand::Off,
+        visible: true,
+    }));
+}
+
+#[test]
+fn a_v1_frame_can_hide_a_vanilla_hud_layer_and_show_another() {
+    let reply = call_with(
+        &LAYER_VISIBLE_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::HudLayerVisible {
+        layer: "minecraft:scoreboard_sidebar".to_owned(),
+        visible: false,
+    }));
+    assert!(reply.out.contains(&__host::Output::HudLayerVisible {
+        layer: "minecraft:boss_overlay".to_owned(),
         visible: true,
     }));
 }
@@ -1054,19 +1183,32 @@ fn a_frame_reads_the_sidebar_scoreboard() {
 
 #[test]
 fn a_frame_reads_server_info_from_the_snapshot() {
-    let snapshot = __host::Snapshot {
-        latency: Some(42),
-        tab_header: "Welcome".into(),
-        tab_footer: "24 online".into(),
-        server_brand: "Paper".into(),
+    let reply = call_with(
+        &SERVER_INFO_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "2|3|true|100|-200|500|250|shrinking"
+    )));
+}
+
+#[test]
+fn a_frame_reads_hud_and_debug_visibility() {
+    let hidden = __host::Snapshot {
+        hud_visible: false,
+        debug_screen: true,
+        tab_list_visible: false,
         ..__host::Snapshot::default()
     };
     let reply = call_with(
-        &SERVER_INFO_EXPORTS,
+        &HUD_VISIBILITY_EXPORTS,
         &request(
             Call::Frame(0.1),
             Input {
-                snapshot: Some(snapshot),
+                snapshot: Some(hidden),
                 ..Input::default()
             },
         ),
@@ -1074,23 +1216,29 @@ fn a_frame_reads_server_info_from_the_snapshot() {
     );
     assert!(reply.out.iter().any(|o| matches!(
         o,
-        __host::Output::Chat { text, .. } if text == "42|Welcome|24 online|Paper"
+        __host::Output::Chat { text, .. } if text == "false|true|false"
     )));
 
-    let empty = call_with(
-        &SERVER_INFO_EXPORTS,
+    let shown = __host::Snapshot {
+        hud_visible: true,
+        debug_screen: false,
+        tab_list_visible: true,
+        ..__host::Snapshot::default()
+    };
+    let reply = call_with(
+        &HUD_VISIBILITY_EXPORTS,
         &request(
             Call::Frame(0.1),
             Input {
-                snapshot: Some(__host::Snapshot::default()),
+                snapshot: Some(shown),
                 ..Input::default()
             },
         ),
         wire::VERSION,
     );
-    assert!(empty.out.iter().any(|o| matches!(
+    assert!(reply.out.iter().any(|o| matches!(
         o,
-        __host::Output::Chat { text, .. } if text == "none|||"
+        __host::Output::Chat { text, .. } if text == "true|false|true"
     )));
 }
 
@@ -1118,6 +1266,19 @@ fn a_frame_reads_the_boss_bars() {
         o,
         __host::Output::Chat { text, .. }
             if text == "Ender Dragon|0.50|pink|progress,Raid|1.00|red|notched_10"
+    )));
+}
+
+#[test]
+fn a_frame_reads_blocks_of_the_loaded_world() {
+    let reply = call_with(
+        &BLOCK_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "minecraft:stone#1|air"
     )));
 }
 
@@ -1185,7 +1346,14 @@ fn tick_state_and_held_input_are_visible_until_the_next_snapshot() {
     const PLAYER: __host::Exports = __host::Exports {
         tick: |_| {
             let p = game::player_state().unwrap();
-            assert!(p.swimming && p.in_water);
+            assert!(p.swimming && p.sleeping && p.in_water);
+            assert!(p.falling && p.fall_flying && p.sneaking && p.sprinting);
+            assert!(p.crawling && p.riding);
+            assert_eq!(p.rowing, [true, false]);
+            let offhand = p.offhand.unwrap();
+            assert_eq!(offhand.id, "minecraft:shield");
+            assert_eq!(offhand.count, 1);
+            assert_eq!(offhand.slot, 45);
             assert_eq!(p.attack_strength, 0.5);
             assert_eq!(p.time_since_rest, Some(29));
             assert!(horizon_mod_sdk::input::key_held("key.mouse.left"));
@@ -1204,10 +1372,24 @@ fn tick_state_and_held_input_are_visible_until_the_next_snapshot() {
             snapshot: Some(__host::Snapshot::default()),
             player_state: Some(game::PlayerState {
                 swimming: true,
+                sleeping: true,
                 in_water: true,
+                falling: true,
+                fall_flying: true,
+                sneaking: true,
+                sprinting: true,
+                crawling: true,
+                riding: true,
+                rowing: [true, false],
+                offhand: Some(input::HeldItem {
+                    id: "minecraft:shield".into(),
+                    count: 1,
+                    slot: 45,
+                    custom_name: None,
+                    custom_data: None,
+                }),
                 attack_strength: 0.5,
                 time_since_rest: Some(29),
-                ..game::PlayerState::default()
             }),
             held_keys: vec!["key.mouse.left".into()],
             ..Input::default()

@@ -3,6 +3,22 @@ use horizon_client::{creative::Creative, items::ItemStack};
 use horizon_mod_sdk::{game::StatusEffect, inventory::*};
 
 impl Game<'_> {
+    /// `net::block_id`: the block at one loaded position, named from its
+    /// state. `None` outside the loaded chunks and the distant terrain, or
+    /// with no player behind the client.
+    pub(in crate::game) fn sdk_block(&self, x: i32, y: i32, z: i32) -> Option<horizon_mod_sdk::net::Block> {
+        self.player.as_ref()?;
+        if !self.world.chunks.contains_key(&(x >> 4, z >> 4)) {
+            return None;
+        }
+        let state = self.world.block(x, y, z);
+        let id = self.res.facts().get(state).name.to_string();
+        Some(horizon_mod_sdk::net::Block {
+            id,
+            state: state.0,
+        })
+    }
+
     pub(super) fn sdk_inventory(&mut self, query: &[u8]) -> Vec<u8> {
         match postcard::from_bytes::<Query>(query) {
             Ok(Query::Inventory) => postcard::to_allocvec(&self.sdk_inventory_view()),
@@ -129,5 +145,63 @@ impl Game<'_> {
                 show_icon: effect.show_icon,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_client::chunk::Chunk;
+    use std::sync::Arc;
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_block_lookup_names_loaded_blocks_and_misses_the_rest() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.player = Some(
+            crate::game::PlayerMotion::new(game.motion, horizon_core::geometry::Vec3::new(2.5, 71.0, 2.5))
+                .unwrap(),
+        );
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap()
+            .0;
+        let mut chunk = Chunk::empty(0, 0);
+        chunk.set(2, 70, 5, stone);
+        game.world.chunks.insert((0, 0), Arc::new(chunk));
+        let block = game.sdk_block(2, 70, 5).expect("a loaded block");
+        assert_eq!(block.id, "minecraft:stone");
+        assert_eq!(block.state, stone);
+        assert!(game.sdk_block(2, 71, 5).is_some_and(|b| b.id == "minecraft:air"));
+        assert!(game.sdk_block(200, 70, 5).is_none());
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn server_info_reads_permission_difficulty_and_border() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        assert!(game.sdk_server_info().is_none(), "no player, no server info");
+        game.player = Some(
+            crate::game::PlayerMotion::new(game.motion, horizon_core::geometry::Vec3::new(0.0, 64.0, 0.0))
+                .unwrap(),
+        );
+        game.ui.registries.permission = 3;
+        game.ui.difficulty = 2;
+        game.border.set_center([10.0, -20.0]);
+        game.border.set_size(200.0);
+        let info = game.sdk_server_info().expect("a player in a world");
+        assert_eq!(info.permission, 3);
+        assert_eq!(info.difficulty, 2);
+        let border = info.border.expect("a loaded world has a border");
+        assert_eq!(border.center, [10.0, -20.0]);
+        assert_eq!(border.size, 200.0);
+        assert_eq!(border.target_size, 200.0);
+        assert_eq!(border.remaining_ticks, 0);
+        assert_eq!(border.status, "stationary");
     }
 }
