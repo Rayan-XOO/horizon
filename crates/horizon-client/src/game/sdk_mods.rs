@@ -512,6 +512,20 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::SCOREBOARD_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_scoreboard()).unwrap_or_default();
             }
+            wire::TEAMS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_teams()).unwrap_or_default();
+            }
+            wire::OBJECTIVES_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_objectives()).unwrap_or_default();
+            }
+            wire::OBJECTIVE_SCORES_READ => {
+                let name: String = match postcard::from_bytes(query) {
+                    Ok(name) => name,
+                    Err(_) => return Vec::new(),
+                };
+                return postcard::to_allocvec(&live.borrow().sdk_objective_scores(&name))
+                    .unwrap_or_default();
+            }
             wire::SERVER_ADDRESS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_server_address())
                     .unwrap_or_default();
@@ -2056,6 +2070,24 @@ impl Game<'_> {
                 .unwrap_or(false);
             if wants {
                 call(self, &id, Call::ChatInfo(line.clone()));
+            }
+        }
+    }
+
+    /// `Mod::disconnect` for each started mod that opted in, when the player is
+    /// dropped from a server: `reason` the server's message as plain text,
+    /// empty when it gave none. Not called for an intentional leave or the
+    /// single-player world closing.
+    pub(super) fn sdk_disconnect(&mut self, reason: &str) {
+        if !self.native_window() {
+            return;
+        }
+        let reason = reason.to_owned();
+        for id in ids() {
+            let wants = with_mod(&id, |m| m.started == Some(true) && m.lib.wants_disconnect())
+                .unwrap_or(false);
+            if wants {
+                call(self, &id, Call::Disconnect(reason.clone()));
             }
         }
     }

@@ -24,6 +24,11 @@ pub trait RenderHooks: Send + Sync {
     fn world_warp(&self, event: &mut WorldWarpEvent<'_>) {
         let _ = event;
     }
+    /// The camera effects are drawn (see [`HudPreDrawn`]), on every frame [`native_hand_drawn`]
+    /// runs. Prebuilt SDK mods' passes just before the HUD. API 646.
+    fn hud_pre(&self, event: &mut HudPreEvent<'_, '_>) {
+        let _ = event;
+    }
 }
 /// What [`RenderHooks::world_drawn`] is told. Fields may be added: the struct is `#[non_exhaustive]`.
 #[non_exhaustive]
@@ -67,5 +72,16 @@ pub fn dispatch_world_warp(mods: &[&dyn RenderHooks], warp: &mut WorldWarp) {
     let mut event = WorldWarpEvent { warp };
     for mod_hook in mods {
         mod_hook.world_warp(&mut event);
+    }
+}
+/// What [`RenderHooks::hud_pre`] is told. Fields may be added: the struct is `#[non_exhaustive]`.
+#[non_exhaustive]
+pub struct HudPreEvent<'a, 'b> {
+    pub hud: &'a mut HudPreDrawn<'b>,
+}
+pub fn dispatch_hud_pre(mods: &[&dyn RenderHooks], hud: &mut HudPreDrawn<'_>) {
+    let mut event = HudPreEvent { hud };
+    for mod_hook in mods {
+        mod_hook.hud_pre(&mut event);
     }
 }

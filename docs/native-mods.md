@@ -2306,6 +2306,8 @@ API 644 adds `native_explosion_entities(dimension, center, entities)` (server) r
 
 API 645 adds `native_terrain_surface(dimension, columns)` returns the generator's surface height, top block, water surface and biome at up to 4,096 columns, loaded or not, without creating a chunk. Bundles need "hooks": 645.
 
+API 646 adds the render hook point `native_hud_pre(hud)`, after the camera effects and just before the HUD and its backdrop (`HudPreDrawn`). Bundles need "hooks": 646.
+
 ## What the launcher does
 
 **Developing a mod?** Run `horizon-launcher settings native-profile dev` once, or pick "Dev build" in the Mods page's
@@ -5197,6 +5199,9 @@ render thread with the frame's wgpu objects; what a mod draws there shows in tha
   of view and the view bob, no jitter), the camera, the entity atlas and the quad index buffer. The hand's depth isn't
   kept: draw its quads into a depth of your own. A motion blur can match the hand's quads with last frame's for the
   swing, attack, equip and bob motion, and blur the picture with the hand in it.
+- `native_hud_pre(hud)`: the camera effects are drawn, just before the HUD and its backdrop, on every frame
+  `native_hand_drawn` runs. `HudPreDrawn` holds the device, queue and encoder, the frame's colour target (copy it
+  out before sampling it), its view and format, the world's depth, its size and the camera's position. API 646.
 - `native_render_needs(needs)`: set `entity_spans` to have the entity geometry split into runs by entity without a
   shader pack (each run's id is stable from frame to frame: a hash of the entity type's name, a block entity's state),
   and `world_depth` to keep the world pass's depth when nothing else needs it. Set what you need and leave the rest:

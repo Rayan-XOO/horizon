@@ -764,6 +764,16 @@ pub(super) fn summonable_entities(
     summonable
 }
 
+/// The line a player is about to send, settled the way vanilla's packet needs
+/// it: `normalizeChatMessage` (trimmed, whitespace runs collapsed, cut to the
+/// 256 UTF-16 units the packet holds), `None` when nothing is left. Run on the
+/// typed line and again on a line an SDK mod rewrote, so a rewrite is held to
+/// the same size and shape as a typed line rather than the server kicking it.
+fn settle_outgoing_line(message: &str) -> Option<String> {
+    let message = normalize_chat_message(message);
+    (!message.is_empty()).then_some(message)
+}
+
 impl Game<'_> {
     /// The caches `build_registries` and `join_server` read (`resource_ids`,
     /// `block_properties`, `command_export`, `builtin_registries`), filled on a helper
@@ -1410,8 +1420,10 @@ impl Game<'_> {
     /// a chat line. The Chat option's restrictions stop the message here too,
     /// so a control-socket `chat` cannot send what the player's setting hides.
     pub(super) fn handle_chat_input(&mut self, message: &str) {
-        let message = normalize_chat_message(message);
-        if message.is_empty() || !self.chat_abilities().allows(&message) {
+        let Some(message) = settle_outgoing_line(message) else {
+            return;
+        };
+        if !self.chat_abilities().allows(&message) {
             return;
         }
         if self.touch_button_command(&message) {
@@ -1425,10 +1437,20 @@ impl Game<'_> {
             return;
         }
         // SDK mods may read and change the line before it leaves (SDK 0.4): a
-        // cancel stops it, a rewrite sends other words.
+        // cancel stops it, a rewrite sends other words. A rewrite is the mod's
+        // own text, so settle it again (`settle_outgoing_line`): vanilla's
+        // packet holds 256 UTF-16 units and a server kicks a longer line.
         let Some(message) = self.sdk_player_chat(&message) else {
             return;
         };
+        let Some(message) = settle_outgoing_line(&message) else {
+            return;
+        };
+        // The Chat option's rules stop a rewritten line too, so a setting
+        // that hides chat keeps hiding it.
+        if !self.chat_abilities().allows(&message) {
+            return;
+        }
         // On a server (single player's own included) the server runs it,
         // unless a client mod owns the command.
         if self.remote.is_some() {
@@ -2154,6 +2176,25 @@ const LINK_COPY: usize = 1;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line an SDK mod rewrote is held to the size and shape of a typed one
+    /// (`normalizeChatMessage`), so the server never kicks it for length and a
+    /// rewrite of only spaces sends nothing.
+    #[test]
+    fn a_rewritten_line_is_settled_like_a_typed_one() {
+        assert_eq!(
+            super::settle_outgoing_line("  hello   there  ").as_deref(),
+            Some("hello there"),
+        );
+        assert_eq!(
+            super::settle_outgoing_line(&format!("/msg Alex {}", "a".repeat(300)))
+                .unwrap()
+                .encode_utf16()
+                .count(),
+            256,
+        );
+        assert_eq!(super::settle_outgoing_line("   \t\n "), None);
+    }
 
     #[test]
     fn a_typed_profiler_is_the_clients_unless_the_server_owns_the_name() {

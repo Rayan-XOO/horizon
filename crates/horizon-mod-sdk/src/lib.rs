@@ -857,6 +857,84 @@ pub mod net {
     pub fn server_info() -> Option<ServerInfo> {
         super::wire::lookup(super::wire::SERVER_INFO_READ, &()).flatten()
     }
+
+    /// One scoreboard team the server gave the client (`PlayerTeam`, the
+    /// `/team` command's teams): the prefix, suffix and colour that colour a
+    /// player's name in chat, the tab list and nametags, plus its members.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Team {
+        /// The team's own name (`PlayerTeam.getName`).
+        pub name: String,
+        /// The team's display name as plain text, the name itself by default.
+        pub display_name: String,
+        /// The team colour's registry name (`red`, `dark_aqua`, ...), `None`
+        /// when it takes no colour.
+        pub color: Option<String>,
+        /// The prefix placed before each member's name, plain text (empty by
+        /// default): a server's rank or bracket.
+        pub prefix: String,
+        /// The suffix placed after each member's name, plain text.
+        pub suffix: String,
+        /// The team's member names, in `getPlayers()`'s hash-set order.
+        pub players: Vec<String>,
+    }
+
+    /// The scoreboard teams the server lists, in the order it added them.
+    /// Empty on a server with no teams or with no server behind the player.
+    /// Read in any callback.
+    pub fn teams() -> Vec<Team> {
+        super::wire::lookup(super::wire::TEAMS_READ, &()).unwrap_or_default()
+    }
+
+    /// One scoreboard objective the server gave the client (the `SetObjective`
+    /// packet, vanilla's `Objective`): its name, title and where the HUD
+    /// would draw it.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Objective {
+        /// The objective's own name (`getName`, the key `/scoreboard` uses).
+        pub name: String,
+        /// The title it draws as, plain text (the `SetObjective` display
+        /// name, formatting dropped the way a HUD draws words).
+        pub title: String,
+        /// The display slot showing it, `sidebar`, `list`, `below_name` or
+        /// `sidebar.team.<color>` (`DisplaySlot`); `None` when no slot shows
+        /// it (a scoreboard the server keeps for commands only).
+        pub slot: Option<String>,
+    }
+
+    /// The scoreboard objectives the server gave the client, in the scoreboard's
+    /// own order (vanilla's `getObjectives()` hash order), with their title and
+    /// display slot. `net::scoreboard`
+    /// reads only the sidebar the HUD draws; this reads every objective, so a
+    /// HUD mod can pick one by name (a server's `sidebar.team.red` list or its
+    /// own objective) the way a Hypixel QOL mod does. Empty on a server with
+    /// no scoreboard or with no server behind the player. Read in any callback.
+    pub fn objectives() -> Vec<Objective> {
+        super::wire::lookup(super::wire::OBJECTIVES_READ, &()).unwrap_or_default()
+    }
+
+    /// One line of a scoreboard objective: the holder's name and its score, as
+    /// the sidebar would draw them (team colours and formatting stripped to
+    /// plain text, the number formatted with the objective's own format).
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct ObjectiveScore {
+        /// The holder as drawn: a player's or team member's name, or the
+        /// literal entry a server uses for a title line.
+        pub name: String,
+        /// The score formatted the way the sidebar shows it (the objective's
+        /// `NumberFormat` applied), plain text.
+        pub score: String,
+    }
+
+    /// One objective's scores, by its name, sorted highest first (ties by
+    /// name, case-insensitive, like `net::scoreboard` and the sidebar), with
+    /// hidden holders (`#...` entries) skipped. `None` when no objective has
+    /// that name, so a mod can tell a missing objective from an empty one.
+    /// Not capped at the sidebar's 15 rows: a QOL mod reading a server's
+    /// data wants every line. Read in any callback.
+    pub fn objective_scores(objective: &str) -> Option<Vec<ObjectiveScore>> {
+        super::wire::lookup(super::wire::OBJECTIVE_SCORES_READ, &objective.to_owned()).flatten()
+    }
 }
 
 pub mod ui {
@@ -1518,6 +1596,17 @@ pub trait Mod: Sized + 'static {
     /// overlay, sender and chat-type fields. Read only, taken after vanilla
     /// and native mods shaped the line.
     fn chat_info(&mut self, _line: chat::ChatLine) {}
+    /// Opt in to hearing when the player is dropped from a server (a kick, a
+    /// network loss, a server shutdown) or otherwise leaves it (SDK 0.4). Kept
+    /// opt-in so a mod that does not track the connection pays nothing.
+    fn wants_disconnect() -> bool {
+        false
+    }
+    /// The player is no longer on the server (SDK 0.4): `reason` is the
+    /// disconnect message as plain text, empty when the server gave none,
+    /// called only when [`Mod::wants_disconnect`] is true. Read only: a mod
+    /// can log it, close its own HUD, or play a sound.
+    fn disconnect(&mut self, _reason: &str) {}
 }
 
 impl Registration {
@@ -1583,6 +1672,7 @@ macro_rules! export_mod {
                 __mod_with(|m| $crate::Mod::plugin_message(m, channel, data))
             },
             chat_info: |line| __mod_with(|m| $crate::Mod::chat_info(m, line)),
+            disconnect: |reason| __mod_with(|m| $crate::Mod::disconnect(m, reason)),
         };
         /// The transport version requested by this prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1607,6 +1697,12 @@ macro_rules! export_mod {
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_wants_chat_info() -> u32 {
             <$t as $crate::Mod>::wants_chat_info() as u32
+        }
+        /// Whether this mod wants to hear when the player leaves a server.
+        /// Optional export: an old mod lacks it and the game never sends one.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_disconnect() -> u32 {
+            <$t as $crate::Mod>::wants_disconnect() as u32
         }
         /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1641,6 +1737,7 @@ pub mod __host {
         pub player_chat: fn(&str),
         pub plugin_message: fn(&str, &[u8]),
         pub chat_info: fn(super::chat::ChatLine),
+        pub disconnect: fn(&str),
     }
 
     /// The game's answers to `atlas`, given by the glue (and again when the resources load anew): lookups over the
@@ -1873,6 +1970,9 @@ pub mod wire {
     /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
     /// [`Call::ChatInfo`]. Absent on mods that don't.
     pub const CHAT_INFO_ENTRY: &str = "horizon_sdk_wants_chat_info";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::Disconnect`]. Absent on mods that don't.
+    pub const DISCONNECT_ENTRY: &str = "horizon_sdk_wants_disconnect";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
@@ -1908,6 +2008,12 @@ pub mod wire {
     pub const MOTION_READ: u32 = 16;
     #[doc(hidden)]
     pub const PLAYERS_WITH_DISPLAY_NAMES_READ: u32 = 17;
+    #[doc(hidden)]
+    pub const TEAMS_READ: u32 = 18;
+    #[doc(hidden)]
+    pub const OBJECTIVES_READ: u32 = 19;
+    #[doc(hidden)]
+    pub const OBJECTIVE_SCORES_READ: u32 = 20;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
@@ -1968,6 +2074,10 @@ pub mod wire {
         /// (`system`, `overlay`, the sender's UUID when a player sent it, the
         /// chat type's registry name) and its plain text.
         ChatInfo(chat::ChatLine),
+        /// The player was dropped from a server (or left it), for a mod that
+        /// exports the disconnect opt-in symbol: the disconnect reason as
+        /// plain text, empty when the server gave none. Read-only.
+        Disconnect(String),
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -2120,6 +2230,7 @@ pub mod wire {
             Call::PlayerChat(t) => (exports.player_chat)(&t),
             Call::PluginMessage { channel, data } => (exports.plugin_message)(&channel, &data),
             Call::ChatInfo(line) => (exports.chat_info)(line),
+            Call::Disconnect(reason) => (exports.disconnect)(&reason),
             Call::Sync => {}
         }
         ATLAS.with(|a| a.set(None));
@@ -2208,6 +2319,7 @@ pub mod host {
         wants_player_chat: bool,
         wants_plugin_messages: bool,
         wants_chat_info: bool,
+        wants_disconnect: bool,
     }
 
     /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
@@ -2269,6 +2381,12 @@ pub mod host {
             }
             .map(|f| f() != 0)
             .unwrap_or(false);
+            // SAFETY: the optional symbol has this type by the ABI.
+            let wants_disconnect = unsafe {
+                lib.get::<extern "C" fn() -> u32>(wire::DISCONNECT_ENTRY.as_bytes())
+            }
+            .map(|f| f() != 0)
+            .unwrap_or(false);
             let mut sdk = Self {
                 _lib: lib,
                 entry,
@@ -2277,6 +2395,7 @@ pub mod host {
                 wants_player_chat,
                 wants_plugin_messages,
                 wants_chat_info,
+                wants_disconnect,
             };
             if version == 1 {
                 sdk.legacy = super::legacy::detect(|bytes| {
@@ -2312,6 +2431,12 @@ pub mod host {
         /// system/overlay/sender/chat-type fields.
         pub fn wants_chat_info(&self) -> bool {
             self.wants_chat_info
+        }
+
+        /// Whether this mod exported the opt-in to hear when the player
+        /// leaves a server.
+        pub fn wants_disconnect(&self) -> bool {
+            self.wants_disconnect
         }
 
         /// One call; none when the mod's answer can't be read.
@@ -2752,5 +2877,41 @@ mod tests {
             }
         }
         assert!(!<Quiet as super::Mod>::wants_chat_info());
+    }
+
+    /// `Disconnect` carries the reason through the wire, appended after
+    /// `ChatInfo` so the earlier variants keep their numbers.
+    #[test]
+    fn disconnect_is_an_appended_call() {
+        let call = super::wire::Call::Disconnect("Server is restarting".into());
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&bytes).unwrap(),
+            super::wire::Call::Disconnect(reason) if reason == "Server is restarting"
+        ));
+        // `ChatInfo` keeps tag 8: the appended `Disconnect` takes 9.
+        let info = postcard::to_allocvec(&super::wire::Call::ChatInfo(chat::ChatLine {
+            text: String::new(),
+            system: false,
+            overlay: false,
+            sender: String::new(),
+            chat_type: String::new(),
+        }))
+        .unwrap();
+        assert_eq!(info[0], 8);
+        assert_eq!(bytes[0], 9);
+    }
+
+    /// The disconnect hook is opt-in: a mod that never overrides it is not
+    /// offered the call.
+    #[test]
+    fn disconnect_is_opt_in() {
+        struct Quiet;
+        impl super::Mod for Quiet {
+            fn init() -> Result<(Self, super::Registration), String> {
+                Ok((Quiet, super::Registration::new()))
+            }
+        }
+        assert!(!<Quiet as super::Mod>::wants_disconnect());
     }
 }
