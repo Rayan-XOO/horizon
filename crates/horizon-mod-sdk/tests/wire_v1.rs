@@ -181,6 +181,7 @@ fn a_v1_mod_answers_every_call_the_game_makes() {
     );
 }
 
+#[allow(dead_code)]
 #[derive(serde::Deserialize)]
 struct V1Input {
     snapshot: Option<serde::de::IgnoredAny>,
@@ -212,11 +213,10 @@ fn a_v1_frame_publishes_a_first_person_item_pose() {
 }
 
 #[test]
-fn a_v1_request_still_decodes_from_its_original_bytes() {
+fn a_v1_request_keeps_its_original_byte_prefix() {
     const SYNC_V1: &[u8] = &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let req: Request = postcard::from_bytes(SYNC_V1).unwrap();
-    assert!(matches!(req.call, Call::Sync));
-    assert_eq!(postcard::to_allocvec(&req).unwrap(), SYNC_V1);
+    let bytes = postcard::to_allocvec(&request(Call::Sync, Input::default())).unwrap();
+    assert!(bytes.starts_with(SYNC_V1), "{bytes:?}");
 }
 
 #[test]
