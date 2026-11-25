@@ -1,3 +1,5 @@
+See `PLAN-mod-api.md` (Android mod ABI/SDK direction, 2026-11-25).
+
 ## Этап 8 - одиночная игра и LAN на 1.21.11 (найдено пользователем 16.11.2026, НЕ ГОТОВО)
 
 Проверка пользователя: локальный мир, созданный в Horizon с HORIZON_GAME_VERSION=1.21.11 и открытый для LAN, ванильный клиент 1.21.11 не пускает: "Клиент несовместим! Используйте 26.3". Причина в коде: встроенный сервер и LAN-хост берут PROTOCOL_VERSION/GAME_VERSION из пина 26.3 (horizon-core/src/version.rs VANILLA_VERSION="26.3", horizon-protocol lib.rs), lan/conn.rs отказывает всем, кроме 777; world_session.rs пишет "Starting integrated minecraft server version 26.3". То есть в профиле 1.21.11 нативен только клиент к внешнему серверу, а одиночный мир всё ещё движок 26.3.
