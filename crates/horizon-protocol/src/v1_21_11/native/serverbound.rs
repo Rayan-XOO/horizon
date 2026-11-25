@@ -28,6 +28,7 @@ impl Native774 {
             return self.intention(payload).map(Some);
         }
         if state == State::Play && wire == nids::play::serverbound::SWING {
+            self.server_place.lock().unwrap().interact_at = None;
             return Ok((Reader::new(payload).varint()? == 0)
                 .then(|| play::Serverbound::Punch(crate::packets::Empty).encode()));
         }
@@ -127,6 +128,7 @@ impl Native774 {
                             place.interact_at = None;
                             return Ok(None);
                         }
+                        place.interact_at = None;
                         drop(place);
                         let hand = r.varint()?;
                         let secondary = r.bool()?;
@@ -137,6 +139,7 @@ impl Native774 {
                     }
                     1 => {
                         r.bool()?;
+                        self.server_place.lock().unwrap().interact_at = None;
                         return Ok(Some(
                             play::Serverbound::Attack(play::Attack { id: entity }).encode(),
                         ));

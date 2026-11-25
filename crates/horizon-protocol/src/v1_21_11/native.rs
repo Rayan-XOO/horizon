@@ -2568,6 +2568,78 @@ mod interact_tests {
     }
 
     #[test]
+    fn a_swing_or_attack_after_interact_at_keeps_the_next_plain_interact() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        let wire = |action: i32| {
+            let mut w = Writer::new();
+            w.varint(nids::play::serverbound::INTERACT);
+            w.varint(12);
+            w.varint(action);
+            if action == 2 {
+                w.f32(1.0);
+                w.f32(2.0);
+                w.f32(3.0);
+            }
+            w.varint(1);
+            w.bool(true);
+            w.data
+        };
+        let delivered = |packet: Vec<u8>, expected: i32| {
+            let mut r = Reader::new(&packet);
+            assert_eq!(r.varint().unwrap(), expected);
+            play::Serverbound::decode(expected, r.rest()).unwrap()
+        };
+
+        assert!(server.serverbound(&wire(2)).unwrap().is_some());
+        let punch = server
+            .serverbound(&[nids::play::serverbound::SWING as u8, 0])
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            delivered(punch, ids::play::serverbound::PUNCH),
+            play::Serverbound::Punch(_)
+        ));
+        let interact = server.serverbound(&wire(0)).unwrap().unwrap();
+        assert!(matches!(
+            delivered(interact, ids::play::serverbound::INTERACT),
+            play::Serverbound::Interact(_)
+        ));
+
+        assert!(server.serverbound(&wire(2)).unwrap().is_some());
+        let mut attack = Writer::new();
+        attack.varint(nids::play::serverbound::INTERACT);
+        attack.varint(12);
+        attack.varint(1);
+        attack.bool(false);
+        let attack = server.serverbound(&attack.data).unwrap().unwrap();
+        assert!(matches!(
+            delivered(attack, ids::play::serverbound::ATTACK),
+            play::Serverbound::Attack(_)
+        ));
+        let interact = server.serverbound(&wire(0)).unwrap().unwrap();
+        assert!(matches!(
+            delivered(interact, ids::play::serverbound::INTERACT),
+            play::Serverbound::Interact(_)
+        ));
+
+        assert!(server.serverbound(&wire(2)).unwrap().is_some());
+        let mut other = Writer::new();
+        other.varint(nids::play::serverbound::INTERACT);
+        other.varint(99);
+        other.varint(0);
+        other.varint(1);
+        other.bool(true);
+        assert!(server.serverbound(&other.data).unwrap().is_some());
+        let interact = server.serverbound(&wire(0)).unwrap().unwrap();
+        assert!(matches!(
+            delivered(interact, ids::play::serverbound::INTERACT),
+            play::Serverbound::Interact(_)
+        ));
+    }
+
+    #[test]
     fn a_pinned_interact_becomes_a_1_21_11_interact_at_and_interact() {
         let mut w = Writer::new();
         w.varint(12); // entity
