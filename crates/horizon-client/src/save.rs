@@ -5290,6 +5290,54 @@ mod tests {
         assert_eq!(ender.get("id"), Some(&string("minecraft:ender_chest")));
         assert!(ender.get("Items").is_none(), "{ender:?}");
     }
+    /// Every container block keeps its `BlockEntity::Chest` slots across a save
+    /// and a load: `block_entity_id` names the block's own block entity type
+    /// (trapped chests and copper chests are `minecraft:chest`, barrels, droppers,
+    /// dispensers and shulker boxes theirs), and `for_block` rebuilds an entity of
+    /// the block's own size. A divergence would reload the container empty.
+    #[test]
+    fn every_container_size_keeps_its_items_across_a_round_trip() {
+        use crate::containers::BlockEntity;
+        // `(block, slots, the block entity type id vanilla saves)`:
+        // `TrappedChestBlockEntity` is `BlockEntityType.TRAPPED_CHEST`, while a
+        // plain chest and every `CopperChestBlock` are `BlockEntityType.CHEST`
+        // (`minecraft:chest`); every shulker box is `SHULKER_BOX`; a dropper and a
+        // dispenser are distinct types even though both are nine slots.
+        for (block, size, id) in [
+            ("minecraft:chest", 27, "minecraft:chest"),
+            ("minecraft:trapped_chest", 27, "minecraft:trapped_chest"),
+            ("minecraft:copper_chest", 27, "minecraft:chest"),
+            ("minecraft:exposed_copper_chest", 27, "minecraft:chest"),
+            ("minecraft:waxed_oxidized_copper_chest", 27, "minecraft:chest"),
+            ("minecraft:barrel", 27, "minecraft:barrel"),
+            ("minecraft:shulker_box", 27, "minecraft:shulker_box"),
+            ("minecraft:white_shulker_box", 27, "minecraft:shulker_box"),
+            ("minecraft:dispenser", 9, "minecraft:dispenser"),
+            ("minecraft:dropper", 9, "minecraft:dropper"),
+            ("minecraft:hopper", 5, "minecraft:hopper"),
+        ] {
+            let mut slots = vec![None; size];
+            slots[0] = Some(crate::items::ItemStack::new("minecraft:diamond", 7));
+            let saved = encode_block_entity((4, 5, 6), &BlockEntity::Chest(slots), block);
+            assert_eq!(
+                saved.get("id"),
+                Some(&string(id)),
+                "{block} saved under the wrong block entity id"
+            );
+            let (pos, loaded) =
+                decode_block_entity(&saved).unwrap_or_else(|| panic!("{block} did not reload"));
+            assert_eq!(pos, (4, 5, 6), "{block}");
+            let BlockEntity::Chest(items) = loaded else {
+                panic!("{block} reloaded as another kind");
+            };
+            assert_eq!(items.len(), size, "{block} reloaded at the wrong size");
+            assert_eq!(
+                items[0].as_ref().map(|s| (&*s.item, s.count)),
+                Some(("minecraft:diamond", 7)),
+                "{block} lost its item"
+            );
+        }
+    }
     #[test]
     fn a_server_falls_back_to_level_dat_old_and_restores_it() {
         let world = std::env::temp_dir().join(format!("horizon-dat-old-{}", std::process::id()));
