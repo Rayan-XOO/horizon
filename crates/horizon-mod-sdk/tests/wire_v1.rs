@@ -103,12 +103,12 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
-const LAYER_EXPORTS: __host::Exports = __host::Exports {
+const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
     frame: |_| {
-        render::entity_layer(41, "humanoid", "entity/cape", Some(0x40FF_0080), true);
-        render::entity_layer(42, "humanoid", "entity/cape", None, false);
+        hud::hide_layer(hud::VanillaLayer::ScoreboardSidebar);
+        hud::show_layer(hud::VanillaLayer::BossOverlay);
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -116,12 +116,12 @@ const LAYER_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
-const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
+const LAYER_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
     frame: |_| {
-        hud::hide_layer(hud::VanillaLayer::ScoreboardSidebar);
-        hud::show_layer(hud::VanillaLayer::BossOverlay);
+        render::entity_layer(41, "humanoid", "entity/cape", Some(0x40FF_0080), true);
+        render::entity_layer(42, "humanoid", "entity/cape", None, false);
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -571,6 +571,10 @@ extern "C" fn atlas(
                 }),
             }))
             .unwrap()
+        }
+        wire::ACTION_HELD_READ => {
+            let action: &str = postcard::from_bytes(query).unwrap();
+            postcard::to_allocvec(&(action == "key.attack")).unwrap()
         }
         _ => vec![0],
     };
@@ -1501,6 +1505,25 @@ fn a_v1_frame_publishes_render_scale_and_camera_changes() {
                 camera::Perspective::ThirdPersonBack
             )))
     );
+}
+
+#[test]
+fn a_frame_can_read_gameplay_actions_without_a_physical_key_snapshot() {
+    use horizon_mod_sdk::input;
+
+    const ACTIONS: __host::Exports = __host::Exports {
+        frame: |_| {
+            assert!(input::action_held("key.attack"));
+            assert!(!input::action_held("key.use"));
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &ACTIONS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
 }
 
 #[test]

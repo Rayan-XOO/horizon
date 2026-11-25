@@ -100,9 +100,9 @@ pub(super) struct SdkMod {
     particles: Vec<SdkParticle>,
     render_scales: BTreeMap<u32, f32>,
     entity_tints: BTreeMap<u32, u32>,
-    entity_layers: Vec<SdkEntityLayer>,
     /// Vanilla HUD layers hidden or shown this frame, by `gui_layer` id.
     hidden_layers: BTreeMap<String, bool>,
+    entity_layers: Vec<SdkEntityLayer>,
     // input waiting for its next call
     pending: Input,
     camera: camera::Overrides,
@@ -210,8 +210,8 @@ pub(super) fn open(
             particles: Vec::new(),
             render_scales: BTreeMap::new(),
             entity_tints: BTreeMap::new(),
-            entity_layers: Vec::new(),
             hidden_layers: BTreeMap::new(),
+            entity_layers: Vec::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
             overlays: overlays::Overlays::default(),
@@ -491,6 +491,11 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::INVENTORY_READ => return live.borrow_mut().sdk_inventory(query),
             wire::HAND_STATE_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_hand_state()).unwrap_or_default();
+            }
+            wire::ACTION_HELD_READ => {
+                let held = postcard::from_bytes::<&str>(query)
+                    .is_ok_and(|action| live.borrow().sdk_action_held(action));
+                return postcard::to_allocvec(&held).unwrap_or_default();
             }
             wire::EFFECTS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_status_effects())
@@ -2157,8 +2162,8 @@ impl Game<'_> {
                 m.particles.clear();
                 m.render_scales.clear();
                 m.entity_tints.clear();
-                m.entity_layers.clear();
                 m.hidden_layers.clear();
+                m.entity_layers.clear();
             });
         }
         for id in ids() {

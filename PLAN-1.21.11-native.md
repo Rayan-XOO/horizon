@@ -1237,6 +1237,12 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 119 (9.4 торговля с жителем: клик агента в окне 774). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
+  `use-entity ID` поворачивал вид через `face_point`, но `mob_hit()` брал `tick_mob`, луч кэшированный тиком до поворота, поэтому `remote_use_entity` не находил моба и торговля не открывалась (`.local/net-r94-*`, `screen:playing`).
+  Новый `Game::mob_hit_now()` целится по текущему виду; `use-entity ID` берёт его после поворота. `game::agent::tests` 8/8, включая новый `a_fresh_aim_follows_the_turned_view`; `cargo check -p horizon-client --lib` зелёный.
+- Прогон 118 (8.1/8.3: снаряжение оседланного маунта у 774-гостя). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет (в слиянии master разрешены `Output::HudLayerVisible`+`EntityLayer` и `hidden_layers`+`entity_layers`; сохранены оба).
+  У 26.3 в `set_equipment` есть слот седла (7), а у 1.21.11 (протокол 774) его нет: гость читал слот 7 как чужой и разъезжался по остальным слоям. Теперь серверная половина 774 выбрасывает слот 7 и не шлёт пакет, если в нём только седло.
+  Тест `a_774_guest_reads_a_saddled_mounts_equipment_without_the_saddle` был красным, после правки `horizon-protocol` 534 passed, 1 ignored, Clippy по креиту зелёный.
 - Прогон 117 (8.1/8.3: выбор сущности ванильным 774-гостем). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
   Гость 774 шлёт `teleport_to_entity` с UUID, а общая таблица id переводила его в пинный `spectator_action`, не меняя тело: хост читал 16 байт как optional VarInt и не видел цель. Теперь серверная половина 774 запоминает UUID из `add_entity` хоста и переводит выбор в `SpectatorAction` с entity id; при удалении сущности запись убирается.
   Тест `a_774_guest_spectator_pick_reaches_the_host_with_the_tracked_entity` был красным (`15 extra bytes`), после правки `horizon-protocol` 532 passed, 1 ignored, Clippy по креиту зелёный.
