@@ -1909,6 +1909,18 @@ class PipePickShapeTests(unittest.TestCase):
 
 
 class DiodePickShapeTests(unittest.TestCase):
+    def test_a_comparator_shares_the_diode_plate(self):
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:comparator",
+                {"facing": "east", "mode": "subtract", "powered": "true"},
+                False,
+                [[0.375, 0.0625, 0.375, 0.625, 0.125, 0.625]],
+                "minecraft:comparator",
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0]],
+        )
+
     def test_every_repeater_variant_picks_the_two_pixel_plate(self):
         plate = [[0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0]]
         for properties in (

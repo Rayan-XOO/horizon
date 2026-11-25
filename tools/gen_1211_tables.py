@@ -2128,7 +2128,7 @@ def pipe_pick_shape(properties):
     return boxes
 
 
-DIODE_KINDS = {"minecraft:repeater"}
+DIODE_KINDS = {"minecraft:repeater", "minecraft:comparator"}
 
 
 def diode_pick_shape(properties):

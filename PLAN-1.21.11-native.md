@@ -5737,3 +5737,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 336 состояний 14 кнопок `ButtonBlock.makeShapes` — `boxZ(6,4,8,16)` по `face`/`facing`, пересечённый с `cube(12)` (`cube(14)` при `powered=true`): стержень 6/16, выступающий на 2/16 или 1/16, а модель давала другую глубину по части состояний.
 - `gen_1211_tables.py`: `button_pick_shape` для типа `minecraft:button` по `face`, `facing` и `powered`, подключён в `special_pick_shape` и `outline_for_state`. Все 336 состояний сверены с зондом; регенерация 1.21.11: 437 (было 549, −112), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 126/126 (новый `ButtonPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 96 (25.11.2026, 7.2/7.3 — контур компаратора)
+- Java-зонд 1.21.11: у всех 16 состояний `comparator` `DiodeBlock.SHAPE = Block.column(16,0,2)`, как у репитера; модель с торчащими факелами давала неправильный курсор и крошку ломания.
+- `gen_1211_tables.py`: тип `minecraft:comparator` добавлен в `DIODE_KINDS`, уже подключённый к `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 421 (было 437, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 127/127 (новый `test_a_comparator_shares_the_diode_plate`) после регенерации; 26.3 не задет.
