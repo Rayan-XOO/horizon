@@ -1,0 +1,180 @@
+//! Host-side smoke for a wire v1 mod: the same C call the game makes, with
+//! postcard bytes in and out and no phone or game binary involved.
+use horizon_mod_sdk::{
+    __host, Registration, chat, game, hud,
+    wire::{self, Call, Input, Request, SdkCall},
+};
+use std::{cell::RefCell, ffi::c_void};
+
+thread_local! {
+    static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn note(s: impl Into<String>) {
+    CALLS.with(|c| c.borrow_mut().push(s.into()));
+}
+
+const EXPORTS: __host::Exports = __host::Exports {
+    init: || {
+        note("init");
+        horizon_mod_sdk::info("v1 init");
+        Ok(Registration::new().on_tick().on_frame().command("wave"))
+    },
+    tick: |tick| {
+        note(format!("tick:{tick}"));
+        let p = game::get_player().unwrap();
+        hud::set_panel(
+            hud::Corner::TopLeft,
+            &[hud::Line {
+                text: format!("{:.1}", p.x),
+                color: 0x33_44_55,
+            }],
+        );
+    },
+    frame: |seconds| {
+        note(format!("frame:{seconds:.1}"));
+        chat::show("frame ran");
+    },
+    command: |name, args| {
+        note(format!("command:{name}:{args}"));
+        Ok(Some(format!("{name} {args}")))
+    },
+    chat: |text| note(format!("chat:{text}")),
+};
+
+extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
+    // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
+    unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
+}
+
+extern "C" fn atlas(
+    _ctx: *mut c_void,
+    _kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    const NONE: [u8; 1] = [0];
+    reply(reply_ctx, NONE.as_ptr(), NONE.len());
+}
+
+fn call(req: &Request, version: u32) -> wire::Reply {
+    let bytes = postcard::to_allocvec(req).unwrap();
+    let mut out = Vec::new();
+    let call = SdkCall {
+        version,
+        req: bytes.as_ptr(),
+        len: bytes.len(),
+        reply: take,
+        reply_ctx: (&raw mut out).cast(),
+        atlas,
+        atlas_ctx: std::ptr::null_mut(),
+        atlas_version: 0,
+    };
+    wire::serve(&EXPORTS, &call);
+    postcard::from_bytes(&out).unwrap()
+}
+
+fn request(call: Call, input: Input) -> Request {
+    Request { call, input }
+}
+
+#[test]
+fn a_v1_mod_answers_every_call_the_game_makes() {
+    assert_eq!(wire::VERSION, 1);
+    CALLS.with(|c| c.borrow_mut().clear());
+
+    let init = call(
+        &request(
+            Call::Init {
+                id: "demo".into(),
+                name: "Demo".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert_eq!(
+        init.init,
+        Some(Ok(Registration::new().on_tick().on_frame().command("wave")))
+    );
+    assert!(init.logs.iter().any(|(_, line)| line == "v1 init"));
+
+    let snapshot = __host::Snapshot {
+        player: Some(game::Player {
+            x: 1.5,
+            ..game::Player::default()
+        }),
+        ..__host::Snapshot::default()
+    };
+    let tick = call(
+        &request(
+            Call::Tick(17),
+            Input {
+                snapshot: Some(snapshot),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    let (corner, lines) = tick.panel.unwrap();
+    assert_eq!(corner, hud::Corner::TopLeft);
+    assert_eq!(lines[0].text, "1.5");
+    assert_eq!(lines[0].color, 0x33_44_55);
+
+    let frame = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
+    assert_eq!(
+        frame.out,
+        [__host::Output::Chat {
+            name: "Demo".into(),
+            text: "frame ran".into()
+        }]
+    );
+
+    let command = call(
+        &request(
+            Call::Command {
+                name: "wave".into(),
+                args: "now".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert_eq!(command.command, Some(Ok(Some("wave now".into()))));
+
+    call(
+        &request(Call::Chat("hi".into()), Input::default()),
+        wire::VERSION,
+    );
+    call(&request(Call::Sync, Input::default()), wire::VERSION);
+
+    assert_eq!(
+        CALLS.with(|c| c.borrow().clone()),
+        [
+            "init",
+            "tick:17",
+            "frame:0.2",
+            "command:wave:now",
+            "chat:hi",
+        ]
+    );
+}
+
+#[test]
+fn a_v1_request_still_decodes_from_its_original_bytes() {
+    const SYNC_V1: &[u8] = &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let req: Request = postcard::from_bytes(SYNC_V1).unwrap();
+    assert!(matches!(req.call, Call::Sync));
+    assert_eq!(postcard::to_allocvec(&req).unwrap(), SYNC_V1);
+}
+
+#[test]
+fn a_call_from_another_wire_version_never_runs_the_mod() {
+    CALLS.with(|c| c.borrow_mut().clear());
+    let reply = call(&request(Call::Tick(1), Input::default()), wire::VERSION + 1);
+    assert!(reply.panicked);
+    assert!(CALLS.with(|c| c.borrow().is_empty()));
+}
