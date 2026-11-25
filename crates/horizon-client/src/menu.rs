@@ -3645,6 +3645,35 @@ pub(crate) mod tests {
         });
     }
 
+    /// `LoomMenu`'s onTake: taking the result uses one banner and one dye,
+    /// plays the take sound, and once either input runs out the pattern is
+    /// cleared (`LoomMenu.onTake`), so no stale result stays selected.
+    #[test]
+    fn taking_a_loom_result_uses_a_banner_and_a_dye() {
+        with_menu(Kind::Loom, |env, menu| {
+            menu.set_slot(env, 0, stack("white_banner", 2));
+            menu.set_slot(env, 1, stack("red_dye", 2));
+            menu.set_slot(env, 2, stack("flower_banner_pattern", 1));
+            assert_eq!(menu.data[0], 0, "the pattern item auto-selects it");
+            menu.sounds.clear();
+            // Taking the result plays the take sound and uses one banner and
+            // one dye; the selection refreshes through the slot change.
+            assert!(menu.slot(3).is_some(), "a result is shown");
+            menu.click(env, 3, 0, Input::Pickup).unwrap();
+            assert_eq!(menu.slot(0).map(|s| s.count), Some(1));
+            assert_eq!(menu.slot(1).map(|s| s.count), Some(1));
+            assert_eq!(menu.data[0], 0, "the pattern is still selectable");
+            assert_eq!(menu.sounds, ["minecraft:ui.loom.take_result"]);
+            // The second take uses the last banner and dye, clearing the
+            // selection (`LoomMenu.onTake` leaves no inputs).
+            menu.click(env, 3, 0, Input::Pickup).unwrap();
+            assert_eq!(menu.slot(0), None);
+            assert_eq!(menu.slot(1), None);
+            assert_eq!(menu.data[0], -1);
+            assert_eq!(menu.slot(3), None);
+        });
+    }
+
     /// A menu over the game's data (`.local/horizon-client`); skipped without it.
     pub(crate) fn with_menu(kind: Kind, test: impl FnOnce(&Env, &mut Menu)) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
