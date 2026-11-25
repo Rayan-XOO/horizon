@@ -7,6 +7,19 @@ from tools import gen_1211_tables as tables
 
 
 class BlockTagBundleTests(unittest.TestCase):
+    def test_chorus_uses_end_stone_for_its_native_support(self):
+        with tempfile.TemporaryDirectory() as directory:
+            blocks = {"minecraft:end_stone": {}, "minecraft:stone": {}}
+            kinds = dict.fromkeys(blocks, "minecraft:block")
+            full = dict.fromkeys(blocks, True)
+            tags = tables.block_tag_bundle(Path(directory), blocks, kinds, full)
+
+        for name in ("supports_chorus_plant", "supports_chorus_flower"):
+            self.assertEqual(
+                json.loads(tags[f"minecraft:{name}"])["values"],
+                ["minecraft:end_stone"],
+            )
+
     def test_bamboo_uses_the_legacy_planting_and_podzol_tags(self):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory)
@@ -33,6 +46,29 @@ class BlockTagBundleTests(unittest.TestCase):
 
 
 class FeatureBundleTests(unittest.TestCase):
+    def test_configured_feature_ids_join_the_existing_command_registries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "command-registries.json"
+            component_registry = "minecraft:data_component_type"
+            feature_registry = "minecraft:worldgen/feature"
+            commands = {
+                "by_registry": {
+                    component_registry: {"ids": ["minecraft:potion_contents"]},
+                    feature_registry: {"ids": ["minecraft:old"], "tags": ["test:plants"]},
+                },
+                "persistent_components": ["minecraft:potion_contents"],
+            }
+            path.write_text(json.dumps(commands), encoding="utf-8")
+            tables.write_feature_command_ids(root, ["test:caves/plant", "minecraft:chorus_plant"])
+            result = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(result["persistent_components"], commands["persistent_components"])
+        self.assertEqual(result["by_registry"][component_registry], commands["by_registry"][component_registry])
+        self.assertEqual(result["by_registry"][feature_registry], {
+            "ids": ["minecraft:chorus_plant", "test:caves/plant"],
+            "tags": ["test:plants"],
+        })
+
     def test_legacy_root_system_checks_only_the_tree_column(self):
         places = {"feature": "minecraft:azalea_tree", "placement": []}
         result = tables.feature_definition({
