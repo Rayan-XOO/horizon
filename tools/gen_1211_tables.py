@@ -1867,10 +1867,21 @@ def multiface_pick_shape(properties):
     return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
 
 
+def gate_pick_shape(properties):
+    """`FenceGateBlock.getShape`: a 4 px panel, lowered when `in_wall`."""
+    properties = properties or {}
+    top = 13.0 / 16.0 if properties.get("in_wall") == "true" else 1.0
+    if properties.get("facing") in ("east", "west"):
+        return [[6.0 / 16.0, 0.0, 0.0, 10.0 / 16.0, top, 1.0]]
+    return [[0.0, 0.0, 6.0 / 16.0, 1.0, top, 10.0 / 16.0]]
+
+
 def special_pick_shape(kind, name, properties):
     """The class outline for families whose model box is not their `getShape`."""
     if kind == "minecraft:wall":
         return wall_pick_shape(properties)
+    if kind == "minecraft:fence_gate":
+        return gate_pick_shape(properties)
     if kind in MULTIFACE_KINDS:
         return multiface_pick_shape(properties)
     return class_pick_shape(name, properties)
@@ -1883,7 +1894,11 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
     their `getShape` through `unit_shape_get_shape`, so the drawn model never
     decides their outline. A rotated cross has no box; its class shape does."""
-    if kind == "minecraft:wall" or kind in MULTIFACE_KINDS:
+    if (
+        kind == "minecraft:wall"
+        or kind == "minecraft:fence_gate"
+        or kind in MULTIFACE_KINDS
+    ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
         return unit_shape_get_shape(kind, properties, name)

@@ -1507,5 +1507,26 @@ class MultifacePickShapeTests(unittest.TestCase):
         )
 
 
+class FenceGatePickShapeTests(unittest.TestCase):
+    def test_a_gate_outline_is_the_four_pixel_panel_not_its_posts(self):
+        north = {"facing": "north", "in_wall": "false", "open": "false"}
+        self.assertEqual(
+            tables.gate_pick_shape(north), [[0.0, 0.0, 6 / 16, 1.0, 1.0, 10 / 16]]
+        )
+        west_wall = {"facing": "west", "in_wall": "true", "open": "true"}
+        expected = [[6 / 16, 0.0, 0.0, 10 / 16, 13 / 16, 1.0]]
+        self.assertEqual(tables.gate_pick_shape(west_wall), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:fence_gate",
+                west_wall,
+                False,
+                [[0.875, 0.125, 0.4375, 1.0, 0.8125, 0.5625]],
+                "minecraft:oak_fence_gate",
+            ),
+            expected,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
