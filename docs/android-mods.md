@@ -133,7 +133,7 @@ Android-библиотеки, там будет написано почему о
 - ABI 2: `Host::set_option(key, value)` - опции игры, которыми управляет мод, пока он включён: `entity_culling` (`off`, `sync`, `async`; действует, пока своя настройка игрока выключена) и `hide_occluded_name_tags` (`true`/`false`). Пример - `mods/entity-culling`.
 - ABI 3: `Host::run_command(cmd)` - команда от имени игрока (на сервере отправляется как набранная), и в `State`: `aim_hit`/`aim_block`/`aim_point` (блок по взгляду до 200 блоков), `min_y`, `dimension`.
 - ABI 4: **SDK-моды** (`crates/horizon-mod-sdk`). Мод на полном SDK Horizon (`input`, `ui`, `render`, `world`, `atlas`, `hud`, `storage`) собирается как `.so` и экспортирует `horizon_sdk_entry` (это делает `horizon_mod_sdk::export_mod!`). Всё своё мод несёт в `.hnmod`: свои шейдеры (WGSL post pass с параметрами и данными, рисуется поверх мира, читает цвет, глубину, камеру и текстуры блоков), звуки, предметы, модели, текстуры и язык (`horizon-mod.toml`, `assets/`, `data/` в том же файле), свой экран (квады, спрайты, предметы, текст, клики и ввод), HUD-панель, тряску камеры, клавиши, толчок/перенос игрока и правку мира напрямую (`world.edit-blocks`, высоты, чтение колонок). Игре для нового мода ничего менять не нужно. Пример - `mods/orbital-laser` (оригинальный Orbital Laser 0.5.10, собранный из исходников без изменений). Работа с миром идёт через сервер одиночной игры и требует уровня оператора 4 (читы включены).
-- SDK 0.3 (wire 1, ABI 4 прежний: старые `.hnmod` грузятся и работают как раньше) добавляет сетевые возможности для HUD и чат-модов. `game::latency()` отдаёт пинг игрока до сервера в мс (как строка ping в F3 и Tab), пока сервер не пришлёт свою пробу значения нет; `chat::tell(target, text)` пишет от имени игрока (строка с `/` выполняется как команда, `target` шлёт то же одному игроку через `/tell`), `chat::client(text)` добавляет строку только в собственный чат; `net::available()` сообщает, принимает ли сервер сообщения mod-ов, `net::send(channel, data)` шлёт их серверной половине через `horizon:mod_net`, `net::send_raw(channel, data)` шлёт обычный plugin channel пакет любому серверу; `clipboard::get()` читает текст, скопированный игрой, `clipboard::set(text)` копирует свой (как Ctrl+C). SDK 0.4 также даёт моду увидеть исходящую строку чата до отправки: верните `true` из `Mod::wants_player_chat`, затем переопределите `Mod::player_chat(text)` и ответьте через `chat::intercept` - `chat::Action::Send` (без изменений), `Cancel` (строка не уходит) или `Replace(text)` (уходят другие слова). Это включается необязательным экспортом `horizon_sdk_wants_player_chat`, поэтому мод без переопределения ничего не стоит, а старые моды такой вызов не получают. `net::players()` читает список игроков сервера из таб-листа (имя, UUID, режим игры, пинг и признак локального игрока) в порядке вкладок; `net::tab_header()` и `net::tab_footer()` отдают заголовок и подпись этого таб-листа, которые задаёт сервер, обычным текстом; `net::server_brand()` отдаёт строку бренда сервера (её присылает сервер: "vanilla", "Paper", имя прокси). `net::server_address()` отдаёт адрес, к которому подключён игрок (`host` или `host:port`, как в списке серверов); в одиночной игре и без сервера строка пустая. `net::boss_bars()` отдаёт полосы боссов, которые клиент показывает игроку по пакетам сервера, в порядке добавления: имя обычным текстом, прогресс 0..1 (сглаженный, как рисует HUD), цвет (`pink`, `blue`, `red`, `green`, `yellow`, `purple`, `white`) и стиль (`progress`, `notched_6`, `notched_10`, `notched_12`, `notched_20`); без полос список пустой. `net::titles()` отдаёт заголовок, подзаголовок и строку над хотбаром (action bar), которые сейчас рисует клиент по пакетам сервера (`title`, `subtitle`, `/title actionbar`), обычным текстом; поле `None`, когда там ничего нет или время вышло. `net::server_info()` отдаёт настройки сервера для этого игрока в одном вызове: уровень прав (0..4, как `/op`), сложность (0 мирная .. 3 тяжёлая) и заперта ли она, а также границу мира (`center`, `size` сейчас, `target_size` и `remaining_ticks` в текущем изменении, `status` - `stationary`, `growing` или `shrinking`); без мира за игроком (титул, меню) возвращается `None`. `net::scoreboard()` отдаёт сайдбар-скоринг, который HUD показывает справа (`None`, если он не отображается): название цели и её строки обычным текстом (`name`, `score`), уже отсортированные по убыванию очков, скрытые держатели пропущены, не больше 15 строк как в ваниле, с учётом сайдбара команды игрока, как у HUD. Плагин-сообщения от сервера моду тоже доступны: верните `true` из `Mod::wants_plugin_messages` (необязательный экспорт `horizon_sdk_wants_plugin_messages`), и игра вызовет `Mod::plugin_message(channel, data)` для каждого входящего `CustomPayloadPacket` на любом сервере, ванильном тоже; собственные каналы Horizon (`horizon:*`) до мода не доходят. `net::block_id(x, y, z)` называет блок в одной загруженной позиции (`Block { id, state }`, например `minecraft:stone` и числовой state), чтобы мод понимал, на что смотрит или на чём стоит игрок, без обхода всего мира; вне загруженных чанков, дальний рельеф в том числе, возвращается `None`. `game::hud_visible()` сообщает, рисуется ли обычный HUD (хотбар, здоровье, чат, сайдбар, таб-лист и прочее): `false`, пока его скрывает F1 (`Options.hideGui`); `game::debug_screen()` сообщает, показан ли экран отладки F3; `net::tab_list_visible()` сообщает, поднят ли сейчас таб-лист сервера (тот же, что читает `net::players`), по тому же правилу, что и HUD каждый кадр: клавиша списка удерживается, F1 HUD не скрывает, а в одиночной игре есть другой игрок в списке или сайдбар в слоте `list`. `game::hud_visible` и `net::tab_list_visible` - состояние кадра, по нему мод может включать свои оверлеи, не угадывая по вводу. SDK 0.4 даёт моду скрыть один слой обычного HUD на кадр, чтобы нарисовать на его месте свои полосы, список или чат: `hud::hide_layer(VanillaLayer::ScoreboardSidebar)` (или `BossOverlay`, `Chat`, `Crosshair`, `Effects`, `Hotbar`, `PlayerHealth`, `TabList`, `Title`); `hud::show_layer` включает слой обратно в том же кадре. Вызывать каждый кадр из `Mod::frame`; кадр без вызова снова рисует слой, и запущенный мод, который его скрыл, важнее мода, который его показывает. Через путь модов идут только эти слои; те же id доходят до нативных хуков `native_gui_layer_pre`/`post`. Входящий чат мод получает, если зарегистрирует его в `init` через `Registration::on_chat()`: тогда игра вызовет `Mod::chat(text)` для каждой строки, которая вот-вот покажется в чате игрока (текст уже с ником отправителя, после ванильных и нативных модов), на любом сервере и в одиночной игре. Вызов только читающий: строку нельзя изменить или отменить (для этого есть `Mod::player_chat` для исходящих и нативный хук `client_chat_received`); мод, не зарегистрировавший `on_chat`, этих вызовов не получает.
+- SDK 0.3 (wire 1, ABI 4 прежний: старые `.hnmod` грузятся и работают как раньше) добавляет сетевые возможности для HUD и чат-модов. `game::latency()` отдаёт пинг игрока до сервера в мс (как строка ping в F3 и Tab), пока сервер не пришлёт свою пробу значения нет; `chat::tell(target, text)` пишет от имени игрока (строка с `/` выполняется как команда, `target` шлёт то же одному игроку через `/tell`), `chat::client(text)` добавляет строку только в собственный чат; `net::available()` сообщает, принимает ли сервер сообщения mod-ов, `net::send(channel, data)` шлёт их серверной половине через `horizon:mod_net`, `net::send_raw(channel, data)` шлёт обычный plugin channel пакет любому серверу; `clipboard::get()` читает системный буфер обмена так же, как его вставляет Ctrl+V (текст, скопированный в игре или в любом другом приложении; пусто, если буфер недоступен), `clipboard::set(text)` копирует свой (как Ctrl+C). SDK 0.4 также даёт моду увидеть исходящую строку чата до отправки: верните `true` из `Mod::wants_player_chat`, затем переопределите `Mod::player_chat(text)` и ответьте через `chat::intercept` - `chat::Action::Send` (без изменений), `Cancel` (строка не уходит) или `Replace(text)` (уходят другие слова). Это включается необязательным экспортом `horizon_sdk_wants_player_chat`, поэтому мод без переопределения ничего не стоит, а старые моды такой вызов не получают. `net::players()` читает список игроков сервера из таб-листа (имя, UUID, режим игры, пинг и признак локального игрока) в порядке вкладок; поле `display_name` каждой записи отдаёт заданное сервером имя в таб-листе (ранг, цвет) обычным текстом, `None`, если сервер его не шлёт или версия игры поддерживает только исходный запрос списка; `net::tab_header()` и `net::tab_footer()` отдают заголовок и подпись этого таб-листа, которые задаёт сервер, обычным текстом; `net::server_brand()` отдаёт строку бренда сервера (её присылает сервер: "vanilla", "Paper", имя прокси). `net::server_address()` отдаёт адрес, к которому подключён игрок (`host` или `host:port`, как в списке серверов); в одиночной игре и без сервера строка пустая. `net::boss_bars()` отдаёт полосы боссов, которые клиент показывает игроку по пакетам сервера, в порядке добавления: имя обычным текстом, прогресс 0..1 (сглаженный, как рисует HUD), цвет (`pink`, `blue`, `red`, `green`, `yellow`, `purple`, `white`) и стиль (`progress`, `notched_6`, `notched_10`, `notched_12`, `notched_20`); без полос список пустой. `net::titles()` отдаёт заголовок, подзаголовок и строку над хотбаром (action bar), которые сейчас рисует клиент по пакетам сервера (`title`, `subtitle`, `/title actionbar`), обычным текстом; поле `None`, когда там ничего нет или время вышло. `net::server_info()` отдаёт настройки сервера для этого игрока в одном вызове: уровень прав (0..4, как `/op`), сложность (0 мирная .. 3 тяжёлая) и заперта ли она, а также границу мира (`center`, `size` сейчас, `target_size` и `remaining_ticks` в текущем изменении, `status` - `stationary`, `growing` или `shrinking`); без мира за игроком (титул, меню) возвращается `None`. `net::scoreboard()` отдаёт сайдбар-скоринг, который HUD показывает справа (`None`, если он не отображается): название цели и её строки обычным текстом (`name`, `score`), уже отсортированные по убыванию очков, скрытые держатели пропущены, не больше 15 строк как в ваниле, с учётом сайдбара команды игрока, как у HUD. Плагин-сообщения от сервера моду тоже доступны: верните `true` из `Mod::wants_plugin_messages` (необязательный экспорт `horizon_sdk_wants_plugin_messages`), и игра вызовет `Mod::plugin_message(channel, data)` для каждого входящего `CustomPayloadPacket` на любом сервере, ванильном тоже; собственные каналы Horizon (`horizon:*`) до мода не доходят. `net::block_id(x, y, z)` называет блок в одной загруженной позиции (`Block { id, state }`, например `minecraft:stone` и числовой state), чтобы мод понимал, на что смотрит или на чём стоит игрок, без обхода всего мира; вне загруженных чанков, дальний рельеф в том числе, возвращается `None`. `game::hud_visible()` сообщает, рисуется ли обычный HUD (хотбар, здоровье, чат, сайдбар, таб-лист и прочее): `false`, пока его скрывает F1 (`Options.hideGui`); `game::debug_screen()` сообщает, показан ли экран отладки F3; `net::tab_list_visible()` сообщает, поднят ли сейчас таб-лист сервера (тот же, что читает `net::players`), по тому же правилу, что и HUD каждый кадр: клавиша списка удерживается, F1 HUD не скрывает, а в одиночной игре есть другой игрок в списке или сайдбар в слоте `list`. `game::hud_visible` и `net::tab_list_visible` - состояние кадра, по нему мод может включать свои оверлеи, не угадывая по вводу. SDK 0.4 даёт моду скрыть один слой обычного HUD на кадр, чтобы нарисовать на его месте свои полосы, список или чат: `hud::hide_layer(VanillaLayer::ScoreboardSidebar)` (или `BossOverlay`, `Chat`, `Crosshair`, `Effects`, `Hotbar`, `PlayerHealth`, `TabList`, `Title`); `hud::show_layer` включает слой обратно в том же кадре. Вызывать каждый кадр из `Mod::frame`; кадр без вызова снова рисует слой, и запущенный мод, который его скрыл, важнее мода, который его показывает. Через путь модов идут только эти слои; те же id доходят до нативных хуков `native_gui_layer_pre`/`post`. Входящий чат мод получает, если зарегистрирует его в `init` через `Registration::on_chat()`: тогда игра вызовет `Mod::chat(text)` для каждой строки, которая вот-вот покажется в чате игрока (текст уже с ником отправителя, после ванильных и нативных модов), на любом сервере и в одиночной игре. Вызов только читающий: строку нельзя изменить или отменить (для этого есть `Mod::player_chat` для исходящих и нативный хук `client_chat_received`); мод, не зарегистрировавший `on_chat`, этих вызовов не получает. Чат-моду, которому нужен не только текст, достаточно вернуть `true` из `Mod::wants_chat_info` (необязательный экспорт `horizon_sdk_wants_chat_info`): тогда игра вызовет `Mod::chat_info(line)` с тем же текстом и тем, что ваниль знает о строке, - `system` (служебное сообщение сервера или игры, не игрок), `overlay` (рисуется в action bar), `sender` (UUID сказавшего игрока в обычной форме с дефисами, пусто для служебной строки и неизвестного отправителя) и `chat_type` (имя типа чата в реестре, например `minecraft:chat` или `minecraft:msg_command_incoming`). Этот opt-in отдельный от `on_chat`, поэтому мод, которому нужен только текст, по-прежнему ничего лишнего не платит. Мод, который следит за соединением, возвращает `true` из `Mod::wants_disconnect` (необязательный экспорт `horizon_sdk_wants_disconnect`): тогда игра вызовет `Mod::disconnect(reason)`, когда игрока выкидывает с сервера (кик, обрыв сети, перезапуск сервера), где `reason` - сообщение сервера обычным текстом, пусто, если его не было. Для добровольного выхода и закрытия мира одиночной игры вызов не приходит; вызов только читающий, мод может записать причину или закрыть свой HUD.
 
 - SDK 0.3 добавляет позы от первого лица: `render::hand_pose(Hand::Main` или `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) двигает руку, пустую кисть и предмет в этой руке, а `render::item_pose(...)` двигает только предмет поверх позы руки. Координаты в блоках, углы в градусах, масштаб множителем. Позу нужно задавать каждый кадр из `Mod::frame`; кадр без вызова возвращает ванильную позу. Значения вне допустимого диапазона заменяются исходными. Старые моды ABI 4 / wire v1 работают без изменений.
 
@@ -147,14 +147,32 @@ Android-библиотеки, там будет написано почему о
 - SDK 0.4 добавляет `render::entity_layer(id, model, texture, color, full_bright)`: поверх модели сущности рисуется ещё один слой с её позой. `model` и `texture` не длиннее 128 байт, `color` имеет вид `0xAARRGGBB` или `None` для белого, `full_bright` убирает затемнение. Слои задаются каждый кадр из `Mod::frame`; на мод действует предел 16 слоёв за кадр. Размеры, столкновения и состояние на сервере не меняются.
 - SDK 0.3 добавляет второй проход: `render::set_hand_post` вместе с `set_hand_post_params`, `set_hand_post_data` и `clear_hand_post`. Он рисуется после руки и предмета, до контуров сущностей, пост-эффектов и HUD. Обычный `render::set_post` рисуется после мира, до руки. SDK 0.4 добавляет третий проход: `render::set_hud_pre` вместе с `set_hud_pre_params`, `set_hud_pre_data` и `clear_hud_pre`. Он рисуется после эффектов камеры, прямо перед HUD и его фоном. Проход публикуется каждый кадр из `Mod::frame`; источник и данные пересылаются только при изменении. Порядок проходов фиксирован: мир, первый проход, рука, второй проход, контуры, пост-эффекты, эффекты камеры, третий проход, HUD.
 - ABI 5 добавляет в конец `State` поля `player_flags`, `time_since_rest` и `attack_strength`. Биты определены в `horizon_native_abi::player_flags`. Для неизвестного времени используется `u32::MAX`.
-- SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Если мод использует новый ABI или SDK, клиент запрашивает статистику раз в 100 тиков. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться.
+- SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Если мод использует новый ABI или SDK, клиент запрашивает статистику раз в 100 тиков. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться. Хост выбирает формат снимка при загрузке, в том числе для ранних сборок wire v2.
+- `game::motion()` читает скорость игрока `[x, y, z]` в блоках за тик, накопленную дистанцию падения в блоках, контакт с землёй и погружение тела и глаз в воду. Контакт с водой или приземление могут сбросить дистанцию падения. Для анимации входа в воду можно сравнить `in_water` с предыдущим тиком. Вызов из колбэка мода возвращает `None` без локального игрока или на старом хосте.
+- `input::action_held("key.attack")` проверяет состояние игрового действия с учётом переназначений, режима переключения, контроллера и сенсорных кнопок. Поддерживаются `key.attack`, `key.use`, `key.forward`, `key.back`, `key.left`, `key.right`, `key.jump`, `key.sneak` и `key.sprint`. Вызов читает текущее состояние из колбэка и возвращает `false` вне игрового управления.
+- `input::held()` читает предмет в основной руке из последнего снимка тика. Поля `custom_name` и `custom_data` содержат соответствующие компоненты предмета в формате SNBT, если они заданы. Те же поля доступны у предмета во второй руке в `game::player_state()`.
 - `input::hand_state()` возвращает ведущую руку, высоту обеих рук от 0 (опущена) до 1 (поднята), руку и прогресс взмаха, а также активное использование предмета. Для использования доступны ID предмета, рука, прошедшие и оставшиеся тики. Если мод обрабатывает использование через `input::claim_items`, оставшееся время равно `None`. Например, мод может отследить еду во второй руке и применить позу в `Mod::frame`.
 - `inventory::get()` читает 36 слотов игрока, выбранную ячейку хотбара, броню и вторую руку. Данные предмета включают износ, максимальную прочность и обычные/сохранённые чары. `inventory::menu()` читает видимые слоты открытого контейнера и предмет на курсоре. `inventory::tooltip(slot)` возвращает локализованные текстовые строки с цветом. `game::status_effects()` возвращает активные эффекты, уровень с нуля, оставшиеся тики или `None` для бесконечного эффекта, флаги частиц и значка.
+- `inventory::components(slot)` возвращает SNBT с изменениями компонентов конкретной стопки, включая `minecraft:custom_name`, `minecraft:custom_data` и явные удаления. `Slot::Carried` читает стопку на курсоре открытого инвентаря или контейнера и доступен также для `inventory::tooltip`. Для стопки без изменений результат равен `Some("{}")`. Пустой слот, старый хост или ответ больше 256 КиБ дают `None`.
+- `inventory::styled_tooltip(slot)` возвращает до 128 строк подсказки стопки в виде списков текстовых фрагментов. Каждый фрагмент содержит свой цвет ARGB, цвет тени, шрифт и начертания. Для встроенных изображений возвращается текстовый заменитель. Вызывайте из колбэка SDK. Пустой слот, старый хост или ответ больше 256 КиБ дают пустой список.
 - В `Mod::frame` вызов `hud::overlay` помещает до 512 примитивов поверх хотбара, здоровья с бронёй или эффектов. Координаты считаются от центра GUI. `hud::append_tooltip(item_id, lines)` добавляет до 16 строк к подсказке указанного предмета в том же кадре.
 - `input::poll()` получает `Event::Scroll { horizontal, vertical }` с учётом чувствительности колеса и дискретной прокрутки. Обычная обработка колеса продолжается. `input::click_attack()` и `input::click_use()` ставят один клик в обычную очередь игровых действий.
 - `camera::get()` возвращает координаты, yaw/pitch и FOV последнего кадра, режим обзора и данные текущей анимации урона. `camera::set_angles(yaw, pitch)` поворачивает камеру, а `camera::look(yaw, pitch)` направляет самого игрока с обычными ограничениями транспорта. `camera::set_perspective` меняет режим как F5. В `Mod::frame` можно задать `set_fov` (1..=179 градусов), `set_third_person_distance` (0..=1024 блока до проверки препятствий) и `set_hurt_scale` (0..=4 от настройки наклона при уроне).
 - `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. SDK читает ресурсы из `horizon-data.bin` подготовленного набора и из обычных файлов активного дерева. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
 
+
+### Локальная проверка на Linux
+
+Соберите библиотеку для целевой платформы своего клиента, например `x86_64-unknown-linux-gnu`.
+Укажите её в `binaries` файла `horizon-native.json` и положите по тому же пути внутри `.hnmod`,
+например `bin/x86_64-unknown-linux-gnu/libfirst_person_demo.so`. Поместите пакет в папку
+`mods/` отдельной тестовой игровой директории и запустите клиент с
+`HORIZON_PREBUILT_MODS=1` и `--game-dir`, указывающим на эту директорию.
+
+Команда `python3 tools/mod_api_smoke.py` собирает проверочный пакет для текущей
+платформы в `.local/mod-api-smoke/first_person_demo.hnmod`. В мире с демо `/fp wave` запускает
+взмах пустой руки, а `/fp inspect` поворачивает предмет в основной руке. Для снимков можно
+запустить клиент с `--offscreen` под локальным сервером дисплея и вызвать `horizon-ctl screenshot`.
 
 ### Ограничения
 
@@ -223,7 +241,9 @@ and implement `Mod::player_chat(text)`. Use `chat::intercept` with `chat::Action
 `Cancel` or `Replace(text)` to send, suppress or replace the line. The game calls only libraries
 that opt in through `horizon_sdk_wants_player_chat`.
 `net::players()` returns tab-list entries in display order with name, UUID, game mode, ping
-and a flag for the local player; `net::tab_header()` and `net::tab_footer()` return the
+and a flag for the local player; each entry's `display_name` is the server's custom tab name
+(rank, colour) as plain text. It is `None` when the server sends no custom name or the game
+supports only the original player list lookup. `net::tab_header()` and `net::tab_footer()` return the
 server's tab list header and footer as plain text; `net::server_brand()` returns the
 server's brand string (what the server software reports: "vanilla", "Paper", a proxy's
 name); `net::server_address()` returns the address the player connected to (`host` or
@@ -260,6 +280,20 @@ the game then calls `Mod::chat(text)` for every line about to show in the player
 and in a single-player world. The call only reads: a mod cannot change or cancel the line
 (that is `Mod::player_chat` for outgoing lines and the native `client_chat_received` hook);
 a mod that does not register `on_chat` never gets these calls.
+A chat mod that needs more than the text returns `true` from `Mod::wants_chat_info`
+(the optional `horizon_sdk_wants_chat_info` export): the game then calls
+`Mod::chat_info(line)` with the same text plus what vanilla knows about the line -
+`system` (a server or game notice, not a player), `overlay` (drawn in the action bar),
+`sender` (the speaking player's UUID in its hyphenated form, empty for a notice or an
+unknown sender) and `chat_type` (the chat type's registry name such as `minecraft:chat`
+or `minecraft:msg_command_incoming`). This opt-in is separate from `on_chat`, so a mod
+that only wants the text keeps paying nothing extra.
+A mod that tracks the connection returns `true` from `Mod::wants_disconnect` (the
+optional `horizon_sdk_wants_disconnect` export): the game then calls
+`Mod::disconnect(reason)` when the player is dropped from a server (a kick, a network
+loss, a server restart), `reason` the server's message as plain text, empty when it gave
+none. It is not called for an intentional leave or a single-player world closing; read
+only, so a mod can log it or close its own HUD.
 `game::hud_visible()` returns whether the vanilla HUD is drawn (hotbar, health, chat,
 scoreboard, the tab list and the rest); it is false while F1 hides it (`Options.hideGui`).
 `game::debug_screen()` returns whether F3's debug screen is showing.
@@ -321,6 +355,11 @@ every 100 ticks while a mod uses the new ABI or SDK. Attack strength is in
 0..=1. Frame callbacks read the latest tick snapshot. `input::key_held("key.mouse.left")` reports a held
 button, including touch attack. Keyboard names use the same form as `key.keyboard.space`.
 
+`game::motion()` reads the player's world-space velocity in X, Y and Z (blocks per tick), accumulated
+fall distance in blocks, ground contact, and body and eye contact with water. Landing or water contact
+can reset the distance. To animate water entry, compare `in_water` with its value on the previous tick.
+Call it from a mod callback. It returns `None` when the local player or the host lookup is unavailable.
+
 `resources::read("mymod:animations/player.animation.json")` reads up to 16 MiB from the active pack stack.
 The stack includes enabled mods' `assets/` and resolves replacements from selected and server packs.
 `resources::list("mymod", "animations")` returns up to 4096 sorted IDs recursively. An empty directory lists
@@ -337,6 +376,15 @@ In `Mod::frame`, a mod can call `set_fov` (1..=179 degrees), `set_third_person_d
 discrete-scroll setting applied. Normal wheel handling continues. `input::click_attack()` and
 `input::click_use()` queue one click through the ordinary play controls.
 
+`input::action_held("key.attack")` reads the live gameplay action with rebinding, toggles, controller
+and touch input applied. Supported actions are `key.attack`, `key.use`, `key.forward`, `key.back`,
+`key.left`, `key.right`, `key.jump`, `key.sneak` and `key.sprint`. Call it from a mod callback.
+It returns `false` when gameplay controls are unavailable.
+
+`input::held()` reads the main-hand stack from the latest tick snapshot. Its `custom_name`
+and `custom_data` fields hold the corresponding item components as SNBT when present.
+The offhand stack in `game::player_state()` exposes the same fields.
+
 `input::hand_state()` reads handedness, each hand's equip height from 0 (lowered) to 1 (raised),
 and the current swing's hand and progress. Sustained item use includes the item ID, hand and elapsed
 and remaining ticks. Uses handled through `input::claim_items` report `None` for remaining ticks.
@@ -345,24 +393,43 @@ A mod can track offhand eating and apply a pose in `Mod::frame`.
 `inventory::get()` reads the 36 player slots, selected hotbar slot, armor and offhand, with durability
 and applied or stored enchantments. `inventory::menu()` reads the visible slots and cursor stack of the
 open container. `inventory::tooltip(slot)` reads its localized text lines and colors.
+`inventory::components(slot)` reads the stack's component patch as SNBT, including values such as
+`minecraft:custom_name`, `minecraft:custom_data` and explicit component removals. Both calls accept
+`Slot::Carried` for the cursor stack while an inventory or container is open. An occupied slot with
+an empty patch returns `Some("{}")`. An empty slot, an older host, or a result over 256 KiB returns `None`.
+`inventory::styled_tooltip(slot)` reads up to 128 tooltip lines as lists of localized text spans.
+Each span includes its ARGB text and shadow colors, font and formatting. Inline objects use their text
+fallback. Call it from an SDK callback. An empty slot, an older host, or a reply over 256 KiB returns an empty list.
 `game::status_effects()` reads active effects, zero-based amplifier, remaining game ticks (None for
 infinite duration), and particle and icon flags. In `Mod::frame`, `hud::overlay` draws up to 512 primitives
 from the GUI center after the hotbar, health and armor, or effects layer. `hud::append_tooltip(item_id, lines)`
 adds up to 16 lines to that item's tooltip for the frame.
-Older ABI 4 / wire v1 mods keep working.
+Older ABI 4 / wire v1 mods keep working. The host selects the matching snapshot layout when
+loading a library, including early wire v2 builds.
 Android builds target arm64. The plain C ABI exposes the `ModTable`, `Host` and `State` described below.
 Use the SDK calls above for world and rendering access. Native mods run with the game's permissions.
 
 ---
 
+### Local testing on Linux
+
+Build the library for your client's target, for example `x86_64-unknown-linux-gnu`.
+Add its path to `binaries` in `horizon-native.json` and put it at the same path inside
+the `.hnmod`, for example `bin/x86_64-unknown-linux-gnu/libfirst_person_demo.so`.
+Place the bundle in `mods/` in a separate test game directory. Start the client with
+`HORIZON_PREBUILT_MODS=1` and point `--game-dir` at that directory.
+
+Run `python3 tools/mod_api_smoke.py` to build a demo bundle for the current host
+at `.local/mod-api-smoke/first_person_demo.hnmod`. In a world with the demo, `/fp wave`
+animates the empty hand and `/fp inspect` rotates a held item. To capture frames, run
+the client with `--offscreen` under a local display server and use `horizon-ctl screenshot`.
+
 # Reference
 
-A `.hnmod` is a **source** bundle: `horizon-native.json` plus a horizon-mixins bundle
-(`mixins/<id>/horizon-mixin.toml` and `.rs` files) that patches the game's own Rust source. The PC launcher
-applies it and compiles a game of its own with it ([native-mods.md](native-mods.md)). A phone has no Rust
-toolchain and the game's internals have no stable binary interface, so a source-only `.hnmod` can't run on
-Android. Instead a `.hnmod` may also carry **prebuilt libraries**, one per target, that speak a small C ABI
-(`crates/horizon-native-abi`). Android opens those.
+A `.hnmod` contains `horizon-native.json` and can carry source patches, prebuilt libraries, or both.
+The PC launcher applies source patches from `mixins/<id>/` and compiles the patched game
+([native-mods.md](native-mods.md)). Android loads the prebuilt library for its target through
+`horizon-native-abi` or `horizon-mod-sdk`. Linux can use the same loader for local testing.
 
 ## The format
 
@@ -376,9 +443,9 @@ Android. Instead a `.hnmod` may also carry **prebuilt libraries**, one per targe
 }
 ```
 
-A path is always `bin/<target>/<file>`. A bundle may hold both its mixins (for the PC launcher) and its
-libraries (for Android); a bundle with libraries only needs no `horizon-mixin.toml`. The PC game ignores
-`binaries`.
+A path is always `bin/<target>/<file>`. A bundle may hold both mixins for the PC launcher and prebuilt
+libraries. A library-only bundle needs no `horizon-mixin.toml`. On Linux, the prebuilt library loader
+is available for local testing with `HORIZON_PREBUILT_MODS=1`.
 
 ## The ABI (`horizon-native-abi`, version 5)
 

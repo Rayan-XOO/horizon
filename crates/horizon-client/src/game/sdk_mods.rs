@@ -100,9 +100,9 @@ pub(super) struct SdkMod {
     particles: Vec<SdkParticle>,
     render_scales: BTreeMap<u32, f32>,
     entity_tints: BTreeMap<u32, u32>,
-    entity_layers: Vec<SdkEntityLayer>,
     /// Vanilla HUD layers hidden or shown this frame, by `gui_layer` id.
     hidden_layers: BTreeMap<String, bool>,
+    entity_layers: Vec<SdkEntityLayer>,
     // input waiting for its next call
     pending: Input,
     camera: camera::Overrides,
@@ -210,8 +210,8 @@ pub(super) fn open(
             particles: Vec::new(),
             render_scales: BTreeMap::new(),
             entity_tints: BTreeMap::new(),
-            entity_layers: Vec::new(),
             hidden_layers: BTreeMap::new(),
+            entity_layers: Vec::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
             overlays: overlays::Overlays::default(),
@@ -344,6 +344,13 @@ fn gui_centre(game: &Game<'_>) -> [f32; 2] {
     [b.width / 2.0, b.height / 2.0]
 }
 
+/// What `clipboard::get` reports: the live system clipboard a Ctrl+V paste
+/// reads (`KeyboardHandler.getClipboard`), not only the text the game itself
+/// last copied.
+fn clipboard_text(clipboard: &mut dyn horizon_client::clipboard::Clipboard) -> String {
+    clipboard.get()
+}
+
 fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
     host::Snapshot {
         player: game.native_player().map(|p| g::Player {
@@ -363,13 +370,7 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             game_time: c.game_time.max(0) as u64,
             day_time: c.day_time.max(0) as u64,
         }),
-        held: game.native_held().map(|(id, count, _)| input::HeldItem {
-            id,
-            count,
-            slot: game.selected as u32,
-            custom_name: None,
-            custom_data: None,
-        }),
+        held: game.mod_held(game.selected).map(held),
         view_hit: game.native_view_hit().map(|(d, h)| (d, hit(h))),
         carried: horizon_client::sdk_carry::carried(),
         flying: game
@@ -385,7 +386,7 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
         },
         latency: game.own_latency().and_then(|ms| u32::try_from(ms).ok()),
         mod_net: game.remote.as_ref().is_some_and(|r| r.mod_net),
-        clipboard: game.clipboard.copied().unwrap_or_default().to_owned(),
+        clipboard: clipboard_text(&mut game.clipboard),
         tab_header: game
             .tab_list
             .header
@@ -492,11 +493,20 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::HAND_STATE_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_hand_state()).unwrap_or_default();
             }
+            wire::MOTION_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_motion()).unwrap_or_default();
+            }
+            wire::ACTION_HELD_READ => {
+                let held = postcard::from_bytes::<&str>(query)
+                    .is_ok_and(|action| live.borrow().sdk_action_held(action));
+                return postcard::to_allocvec(&held).unwrap_or_default();
+            }
             wire::EFFECTS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_status_effects())
                     .unwrap_or_default();
             }
-            wire::PLAYERS_READ => {
+            wire::PLAYERS_READ => return wire::encode_players_v1(live.borrow().sdk_players()),
+            wire::PLAYERS_WITH_DISPLAY_NAMES_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_players()).unwrap_or_default();
             }
             wire::SCOREBOARD_READ => {
@@ -2009,16 +2019,67 @@ impl Game<'_> {
         Some(current)
     }
 
-    /// Gives the SDK mods a line that just arrived in the player's chat (SDK 0.3, the `on_chat`
-    /// registration): each started mod that asked for `chat` gets the shown line's plain text
-    /// through `Mod::chat`. Read-only and passive: a mod sees the line after it is decided to show,
+    /// Incoming chat for the SDK mods (SDK 0.3 `Mod::chat` and 0.4 `Mod::chat_info`): the line
+    /// the player is about to see, after the native hook settled it. Each started mod that
+    /// registered `on_chat` gets the shown line's plain text through `Mod::chat`; a mod that
+    /// exported the chat-info opt-in also gets `Mod::chat_info` with the system/overlay/sender/
+    /// chat-type fields. Read-only and passive: a mod sees the line after it is decided to show,
     /// so it can log it, count it, or play a sound, but cannot change or cancel it (that is
     /// `Mod::player_chat` for the line the player sends, and the native `client_chat_received`
     /// hook for the one that arrives).
-    pub(super) fn sdk_chat_line(&mut self, text: &str) {
+    pub(super) fn sdk_chat_received(
+        &mut self,
+        system: bool,
+        overlay: bool,
+        sender: u128,
+        chat_type: Option<i32>,
+        text: &str,
+    ) {
         if !self.native_window() {
             return;
         }
+        self.sdk_chat_line(text);
+        let chat_type_name = chat_type
+            .zip(self.remote.as_ref().map(|r| r.registries.as_ref()))
+            .and_then(|(id, registries)| registries.name("minecraft:chat_type", id))
+            .unwrap_or("")
+            .to_owned();
+        let line = horizon_mod_sdk::chat::ChatLine {
+            text: text.to_owned(),
+            system,
+            overlay,
+            sender: if sender == 0 { String::new() } else { uuid(sender) },
+            chat_type: chat_type_name,
+        };
+        for id in ids() {
+            let wants = with_mod(&id, |m| m.started == Some(true) && m.lib.wants_chat_info())
+                .unwrap_or(false);
+            if wants {
+                call(self, &id, Call::ChatInfo(line.clone()));
+            }
+        }
+    }
+
+    /// `Mod::disconnect` for each started mod that opted in, when the player is
+    /// dropped from a server: `reason` the server's message as plain text,
+    /// empty when it gave none. Not called for an intentional leave or the
+    /// single-player world closing.
+    pub(super) fn sdk_disconnect(&mut self, reason: &str) {
+        if !self.native_window() {
+            return;
+        }
+        let reason = reason.to_owned();
+        for id in ids() {
+            let wants = with_mod(&id, |m| m.started == Some(true) && m.lib.wants_disconnect())
+                .unwrap_or(false);
+            if wants {
+                call(self, &id, Call::Disconnect(reason.clone()));
+            }
+        }
+    }
+
+    /// `Mod::chat` for each started mod that registered `on_chat`.
+    fn sdk_chat_line(&mut self, text: &str) {
         let text = text.to_owned();
         for id in ids() {
             let on = with_mod(&id, |m| m.started == Some(true) && m.registration.chat)
@@ -2157,8 +2218,8 @@ impl Game<'_> {
                 m.particles.clear();
                 m.render_scales.clear();
                 m.entity_tints.clear();
-                m.entity_layers.clear();
                 m.hidden_layers.clear();
+                m.entity_layers.clear();
             });
         }
         for id in ids() {
@@ -2471,7 +2532,54 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_pose, hand_shown, layer_hidden};
+    use super::{add_pose, hand_shown, layer_hidden, snapshot};
+
+    /// `clipboard::get` reports what Ctrl+V pastes: the live clipboard read,
+    /// so a mod sees text copied outside the game, not a stale copy of the
+    /// game's own last copy.
+    #[test]
+    fn the_snapshot_clipboard_is_the_one_paste_uses() {
+        use horizon_client::clipboard::{Clipboard, MemoryClipboard};
+
+        let mut clipboard = MemoryClipboard("copied in a browser".into());
+        assert_eq!(super::clipboard_text(&mut clipboard), "copied in a browser");
+        clipboard.set("written by the game");
+        assert_eq!(super::clipboard_text(&mut clipboard), "written by the game");
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn main_hand_snapshot_preserves_item_components() {
+        use horizon_client::{command::snbt::parse_fully, items::ItemStack};
+        use horizon_world::nbt::Tag;
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        assert!(snapshot(&mut game).held.is_none());
+
+        let name = Tag::String("Carved Sword".into());
+        let custom_data = Tag::compound([("animation", Tag::String("inspect".into()))]);
+        let mut stack = ItemStack::new("minecraft:diamond_sword", 1);
+        stack.data_mut().custom_name = Some(name.clone());
+        stack
+            .data_mut()
+            .set_other("minecraft:custom_data", Some(custom_data.clone()));
+        game.inventory[4] = Some(stack);
+        game.selected = 4;
+
+        let held = snapshot(&mut game).held.unwrap();
+        assert_eq!(
+            (held.id.as_str(), held.count, held.slot),
+            ("minecraft:diamond_sword", 1, 4),
+        );
+        assert_eq!(
+            parse_fully(held.custom_name.as_deref().unwrap()).unwrap(),
+            name,
+        );
+        assert_eq!(
+            parse_fully(held.custom_data.as_deref().unwrap()).unwrap(),
+            custom_data,
+        );
+    }
 
     #[test]
     fn one_running_mod_hides_a_hand_and_an_inactive_one_does_not() {

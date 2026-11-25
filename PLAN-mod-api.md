@@ -99,6 +99,45 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Список игроков и снимок руки используют разные запросы; сохранён порядок HandVisible и ChatAct из lane-codex.
   В RU/EN описаны оба вызова. Проверены SDK/ABI, workspace, Android arm64 и демо .hnmod.
 
+- 25.11.2026: `input::action_held()` читает удержание девяти игровых действий в текущем колбэке, включая переназначения и переключатели.
+  Добавлен отдельный запрос SDK. ABI 5 и wire v2 сохранены, тесты ABI/SDK и `cargo check --workspace` прошли.
+
+- 25.11.2026: Linux-клиент по `HORIZON_PREBUILT_MODS=1` читает `.hnmod` из тестовой игровой папки.
+  Smoke загружает обе библиотеки на хосте, проверяет позы руки и предмета и собирает пакет с платформой Linux.
+  Визуальная проверка отрисовки остаётся отдельным пунктом P0.
+
+- 25.11.2026: после слияния зафиксированы старые форматы сетевого снимка.
+  При загрузке SDK выбирает формат wire v1 или wire v2 до `Init`, сохраняя прежние номера ответов.
+  Проверены готовая библиотека ABI 4, две сборки wire v1 и ранняя сборка wire v2.
+
+- 25.11.2026: `input::held()` передаёт `custom_name` и `custom_data` основной руки в SNBT, как для второй руки и событий использования.
+  ABI 5 / wire v2 сохраняют прежний формат. Обновлены RU/EN и rustdocs.
+  Демо `.hnmod` проверено на Linux с Vulkan в `--offscreen`: взмах руки в `.local/fp.xS5ze3`, движение и осмотр меча в `.local/fp.7LczVr`.
+  Проверены снимок основной руки, workspace, Android arm64 API 26, загрузка ABI 4 / wire v1 и smoke демо.
+  Для обновления снимка SDK в портах нужен проверенный merge в master.
+
+- 25.11.2026: разрешены конфликты master и lane-codex в SDK.
+  Хост wire v2 принимает оба порядка команд HUD и слоя модели, прежние номера wire v1 сохранены.
+  Тесты ABI и SDK проходят, включая ответы с обоими порядками команд.
+
+- 25.11.2026: `game::motion()` читает скорость, дистанцию падения, контакт с землёй и погружение тела и глаз в воду.
+  Запрос `MOTION_READ = 16` добавлен без изменений ABI 5 и wire v2. RU/EN и rustdocs обновлены.
+  Прошли workspace, Android arm64 API 26, тесты ABI/SDK, загрузка ABI 4 / wire v1 и smoke демо .hnmod.
+
+- 25.11.2026: восстановлен формат записей списка игроков для готовых SDK-модов.
+  Отображаемые имена доступны через запрос 17. На старом хосте SDK читает исходный список и возвращает `display_name: None`.
+  Проверены оба формата списка, готовая библиотека с SDK из 0b55e33, загрузка ABI 4 и wire v1, workspace, Android arm64 (ABI и SDK) и smoke демо .hnmod.
+
+- 25.11.2026: `inventory::components` читает SNBT компонентов по слоту, включая `Slot::Carried` в открытом инвентаре. Тот же слот принимает `inventory::tooltip`.
+  Запрос добавлен в конец перечня, ABI 5 / SDK 0.4 / wire v2 сохранены. Обновлены RU/EN и rustdocs.
+  Проверены workspace, ABI/SDK на Android arm64 API 26, тесты на хосте, готовая библиотека ABI 4, две схемы wire v1 и smoke демо `.hnmod`.
+  Клиентский тест на ресурсах 26.3 проверил чтение `custom_data` под курсором и пустой ответ после закрытия инвентаря.
+
+- 25.11.2026: `inventory::styled_tooltip` читает цвета, шрифты и начертания по фрагментам локализованной подсказки.
+  Новый запрос оставляет доступным прежний формат `inventory::tooltip`. ABI 5 / SDK 0.4 / wire v2. Обновлены RU/EN и rustdocs.
+  Прошли проверка workspace, клиентский тест на ресурсах 26.3, тесты ABI/SDK, Android arm64 API 26 и smoke демо `.hnmod`.
+  Загрузились готовая библиотека ABI 4 и две библиотеки wire v1.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
@@ -155,6 +194,11 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 2026-11-25 net: видимость HUD в SDK (пункт 8). `game::hud_visible()` (F1, `Options.hideGui`), `game::debug_screen()` (F3) и `net::tab_list_visible()` (таб-лист, то же правило, что рисует HUD в `draw_tab_list`, через новый `TabList::is_visible`). Поля добавлены в конец `Snapshot`; легаси-кодировщик `legacy::Snapshot` их не шлёт, wire v1 моды не затронуты. Тесты SDK 35 host, tab_list с `is_visible`, `cargo check -p horizon-client --lib --no-default-features`, docs ru+en.
 - 2026-11-25 net: скрытие слоя HUD из SDK (дополнение к пункту 8). `hud::hide_layer`/`hud::show_layer` с `hud::VanillaLayer` (BossOverlay, Chat, Crosshair, Effects, Hotbar, PlayerHealth, ScoreboardSidebar, TabList, Title) прячут или возвращают один слой ванильного HUD на кадр через `gui_layer`; запущенный мод с `false` важнее мода с `true`. Вариант `HudLayerVisible` в конце `Output`, wire v1 не тронут. Тесты SDK 36 и wire (скрытие слоя), `cargo check -p horizon-client --lib --no-default-features` зелёные; docs ru+en.
 - 2026-11-25 net: настройки сервера в SDK (пункт 9, пинг/латентность и права). `net::server_info()` отдаёт `net::ServerInfo`: уровень прав (0..4), сложность и её замок, границу мира (`WorldBorder`: центр, размер, цель, остаток тиков, статус). Lookup `SERVER_INFO_READ = 14`, хост строит из `ui.registries.permission`, `ui.difficulty`, `level.difficulty_locked` и `self.border`, `None` без игрока (титул/меню). Тест `a_frame_reads_server_info_from_the_snapshot`, SDK 36+1 host, `cargo check -p horizon-client --lib --no-default-features`, docs ru+en.
+
+- 2026-11-25 net: входящий чат с полями ванили. `Mod::chat` получает только текст; новый opt-in `Mod::wants_chat_info` (символ `horizon_sdk_wants_chat_info`) даёт `Mod::chat_info(chat::ChatLine)` с `system`, `overlay`, `sender` (UUID с дефисами) и `chat_type`. `Call::ChatInfo` в конец перечисления (тег 8), `sdk_chat_received` строит из того, что уже считает `chat_received`, `remote.rs` не вырос. Тесты SDK (roundtrip тег, opt-in, доставка полей), 39 wire_v1, 26 lib, sdk_load и демо зелёные; `cargo check -p horizon-client --lib`, clippy SDK, public tree, file-size; docs ru+en.
+- 2026-11-25 net: имя в таб-листе для `net::players`. У записи появилось поле `display_name` (`Option<String>`): заданное сервером `tabListDisplayName` (ранг, цвет) обычным текстом, `None`, когда сервер его не шлёт. Поле в конце `net::Player`, хост строит из `TabPlayer.display_name` через `comp_text(...).plain()`, `wire_v1` читает имя Bob-а в `a_frame_reads_the_player_list`; ABI 4 и wire v1 прежние, старые моды не затронуты. Тесты SDK 22+39, `cargo check -p horizon-client --lib --no-default-features`, docs ru+en.
+- 2026-11-25 net: событие выхода с сервера в SDK. `Mod::wants_disconnect` (символ `horizon_sdk_wants_disconnect`) включает `Mod::disconnect(reason)` при кике, обрыве сети или перезапуске сервера; причина обычным текстом, пусто без сообщения. `Call::Disconnect` добавлен в конец (теги 0..8 не сдвинулись), добровольный выход и закрытие одиночного мира вызов не шлют. Host зовёт из `leave_server(Some(reason))`. Тесты SDK на тег и opt-in, `cargo check` SDK и клиента зелёные, docs ru+en.
+- 2026-11-25 net: `clipboard::get` теперь читает живой системный буфер, как Ctrl+V (`KeyboardHandler.getClipboard`), а не только последнюю копию самой игры: текст, скопированный в браузере, мод видит. Хост вынесен в `clipboard_text(&mut dyn Clipboard)`. ABI 5 / wire v2 прежние. Тест с `MemoryClipboard` зелёный, docs ru+en.
 
 ## Обновление снимка SDK для horizon-mods-port
 

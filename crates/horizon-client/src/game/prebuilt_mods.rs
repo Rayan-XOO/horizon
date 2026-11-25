@@ -1,6 +1,6 @@
-//! Prebuilt native mods (docs/android-mods.md): where the game can't build a
-//! `.hnmod` from its sources (Android), it opens the library the bundle
-//! carries for this target (`binaries` in `horizon-native.json`) and calls it
+//! Prebuilt native mods (docs/android-mods.md): Android and opt-in Linux
+//! testing open the library a `.hnmod` carries for the current target
+//! (`binaries` in `horizon-native.json`) and call it
 //! through `horizon-native-abi` at its tick, HUD, keys and commands. A
 //! bundle with no library for this target gets a row saying so.
 //!
@@ -25,8 +25,13 @@ use std::path::{Path, PathBuf};
 /// The folder players drop `.hnmod` files into, beside `options.txt`.
 pub(super) const DIR: &str = "mods";
 
-/// Whether this game opens prebuilt mods: only where it can't build them.
-pub(super) const ON: bool = cfg!(target_os = "android");
+/// Android opens prebuilt mods. Linux can use the same loader for local tests.
+pub(super) fn enabled() -> bool {
+    cfg!(target_os = "android")
+        || (cfg!(target_os = "linux")
+            && horizon_native_abi::host::target().is_some()
+            && std::env::var_os("HORIZON_PREBUILT_MODS").is_some_and(|value| value == "1"))
+}
 
 /// One prebuilt mod found at start.
 pub(super) struct Prebuilt {
@@ -214,13 +219,18 @@ impl Game<'_> {
         if !self.native_window() {
             return;
         }
-        let options = Self::options_path();
-        let dirs = [
-            options.with_file_name(DIR),
-            options.with_file_name(mod_list::NATIVE_DIR),
-        ];
+        let (root, libs) = if cfg!(target_os = "linux") {
+            let root = Self::game_dir();
+            let libs = root.join(".horizon-mod-libs");
+            (root, libs)
+        } else {
+            let mut root = Self::options_path();
+            root.pop();
+            (root, lib_dir())
+        };
+        let dirs = [root.join(DIR), root.join(mod_list::NATIVE_DIR)];
         let _ = std::fs::create_dir_all(&dirs[0]);
-        let (rows, mods) = scan(&dirs, horizon_native_abi::host::target(), &lib_dir());
+        let (rows, mods) = scan(&dirs, horizon_native_abi::host::target(), &libs);
         let installed = &mut self.settings.mods.installed;
         installed.retain(|r| !rows.iter().any(|n| n.id == r.id && !n.id.is_empty()));
         installed.extend(rows);

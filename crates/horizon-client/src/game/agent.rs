@@ -1440,6 +1440,7 @@ impl Game<'_> {
             "use-entity" => {
                 self.playing()?;
                 let id = a.pos.first().map(|i| i.parse::<u32>()).transpose()?;
+                let mut turned = false;
                 if let Some(id) = id {
                     let m = self
                         .mobs
@@ -1448,8 +1449,17 @@ impl Game<'_> {
                         .ok_or_else(|| format!("no entity {id}"))?;
                     let c = m.center();
                     self.face_point(c)?;
+                    turned = true;
                 }
-                let target = self.mob_hit().map(|(i, _, _)| self.mobs[i].id);
+                // face_point above moves the view after the tick cached its
+                // pick (tick_mob), so the click would use the old ray and miss
+                // the mob it was just made to look at (#9442). Take the hit
+                // along the view as it now stands.
+                let target = if turned {
+                    self.mob_hit_now().map(|(i, _, _)| self.mobs[i].id)
+                } else {
+                    self.mob_hit().map(|(i, _, _)| self.mobs[i].id)
+                };
                 if id.is_some() && target != id {
                     return Err("that entity is out of reach or hidden; get closer".into());
                 }
@@ -2457,6 +2467,8 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::{ray_box, view_vector};
+    use horizon_core::geometry::{Aabb, Vec3};
 
     #[test]
     fn whole_goto_coordinates_name_a_block() {
@@ -2483,6 +2495,31 @@ mod tests {
             entity_targeted: true,
         };
         assert!(use_entity.releases_input());
+    }
+
+    #[test]
+    fn a_fresh_aim_follows_the_turned_view() {
+        // A mob a block north (yaw 0 looks +z here) and one 3.2 east (yaw
+        // -90, like `face_point` turning towards it). The ray the tick cached
+        // for the first stays put; the aim taken after turning finds the
+        // second instead, which is what `use-entity ID` clicks after it turns.
+        let boxed = |lo: [f64; 3], hi: [f64; 3]| {
+            Aabb::new(
+                Vec3::new(lo[0], lo[1], lo[2]),
+                Vec3::new(hi[0], hi[1], hi[2]),
+            )
+        };
+        let north = boxed([-0.3, 0.0, -1.3], [0.3, 1.8, -0.7]);
+        let east = boxed([2.7, 0.0, -0.3], [3.3, 1.8, 0.3]);
+        let eye = [0.0, 1.62, 0.0];
+        let reach = 4.5;
+        let hit = |yaw: f32| {
+            [north, east]
+                .into_iter()
+                .find(|b| ray_box(eye, view_vector(yaw, 0.0), reach, *b).is_some())
+        };
+        assert_eq!(hit(180.0), Some(north));
+        assert_eq!(hit(-90.0), Some(east));
     }
 
     #[test]

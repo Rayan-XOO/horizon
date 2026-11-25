@@ -69,6 +69,26 @@ pub mod game {
         super::wire::lookup(super::wire::EFFECTS_READ, &()).unwrap_or_default()
     }
 
+    /// Local movement data for fall, landing and water-entry animations.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+    pub struct Motion {
+        /// World-space X, Y and Z velocity in blocks per game tick.
+        pub velocity: [f64; 3],
+        /// Accumulated fall distance in blocks. Landing or water contact can reset it.
+        pub fall_distance: f64,
+        pub on_ground: bool,
+        /// The player's body touches water.
+        pub in_water: bool,
+        /// The most recent local-player tick sampled the player's eyes in water.
+        pub eyes_in_water: bool,
+    }
+
+    /// Reads local movement straight from the game during a mod callback.
+    /// Returns None when the player or the host lookup is unavailable.
+    pub fn motion() -> Option<Motion> {
+        super::wire::lookup(super::wire::MOTION_READ, &()).flatten()
+    }
+
     /// Tick snapshot of the local player's movement and pose (SDK 0.4).
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
     pub struct PlayerState {
@@ -226,6 +246,27 @@ pub mod chat {
     pub fn intercept(action: Action) {
         super::__host::with(|s| s.out.push(super::__host::Output::ChatAct { action }));
     }
+
+    /// A line arriving in the player's chat, as [`super::Mod::chat_info`]
+    /// receives it (SDK 0.4): the plain text and what vanilla knows about
+    /// the line, so a mod can tell player chat from system notices and name
+    /// the sender.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+    pub struct ChatLine {
+        /// The line as it shows, already carrying the sender's name.
+        pub text: String,
+        /// A server or game notice (`SystemChatPacket`), not a player's line.
+        pub system: bool,
+        /// Drawn in the action bar instead of the chat box (vanilla's
+        /// `overlay` flag).
+        pub overlay: bool,
+        /// The sending player's UUID in the canonical hyphenated form, when
+        /// a player spoke; empty for a system line or an unknown sender.
+        pub sender: String,
+        /// The chat type's registry name (`minecraft:chat`, `minecraft:say_command`,
+        /// `minecraft:msg_command_incoming`, ...) when the server named one.
+        pub chat_type: String,
+    }
 }
 
 pub mod hud {
@@ -374,8 +415,10 @@ pub mod hud {
 /// `set` is queued and applied after the call, `get` answers what the last
 /// tick copied (empty when nothing).
 pub mod clipboard {
-    /// The text the game last copied (`ClipboardManager`): what Ctrl+V sees.
-    /// Empty when nothing was copied or the system clipboard is out of reach.
+    /// The system clipboard's text, the same read Ctrl+V pastes with
+    /// (`KeyboardHandler.getClipboard`, `ClipboardManager.getContents`): text
+    /// the player copied in the game or in any other application. Empty when
+    /// it holds no text or the system clipboard is out of reach.
     pub fn get() -> String {
         super::__host::with(|s| s.snapshot.clipboard.clone())
     }
@@ -466,12 +509,22 @@ pub mod input {
         super::__host::with(|s| s.held_keys.iter().any(|held| held == key))
     }
 
+    /// Reads whether a gameplay action is down right now, with rebinding, toggles,
+    /// controller and touch input applied. Supports `key.attack`, `key.use`,
+    /// `key.forward`, `key.back`, `key.left`, `key.right`, `key.jump`, `key.sneak`
+    /// and `key.sprint`. Returns false outside play and on hosts without this lookup.
+    pub fn action_held(action: &str) -> bool {
+        super::wire::lookup(super::wire::ACTION_HELD_READ, action).unwrap_or(false)
+    }
+
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct HeldItem {
         pub id: String,
         pub count: u32,
         pub slot: u32,
+        /// SNBT of the stack's `minecraft:custom_name` text component, if present.
         pub custom_name: Option<String>,
+        /// SNBT of the stack's `minecraft:custom_data` component, if present.
         pub custom_data: Option<String>,
     }
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -531,6 +584,7 @@ pub mod input {
             s.out.push(super::__host::Output::Keys);
         });
     }
+    /// The main-hand stack from the latest tick snapshot, including its custom components.
     pub fn held() -> Option<HeldItem> {
         super::__host::with(|s| s.snapshot.held.clone())
     }
@@ -599,12 +653,33 @@ pub mod net {
         pub latency: i32,
         /// Whether this is the local player.
         pub me: bool,
+        /// The server's `tabListDisplayName` as plain text (colours and
+        /// formatting stripped the way the tab list draws it): the custom
+        /// name and rank a server gives a player. None when the server sends
+        /// none, then [`Player::name`] is what the tab draws.
+        pub display_name: Option<String>,
     }
 
     /// The players the server lists (the tab list's `PlayerInfo` entries), in
     /// tab order. Empty with no server behind the player. Read in any callback.
+    /// When the host only supports the original lookup, `display_name` is `None`.
     pub fn players() -> Vec<Player> {
-        super::wire::lookup(super::wire::PLAYERS_READ, &()).unwrap_or_default()
+        use super::wire::{self, PlayerListEntryV1};
+
+        wire::lookup(wire::PLAYERS_WITH_DISPLAY_NAMES_READ, &()).unwrap_or_else(|| {
+            wire::lookup::<Vec<PlayerListEntryV1>>(wire::PLAYERS_READ, &())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(uuid, name, game_mode, latency, me)| Player {
+                    uuid,
+                    name,
+                    game_mode,
+                    latency,
+                    me,
+                    display_name: None,
+                })
+                .collect()
+        })
     }
 
     /// The server's tab list header as plain text (the `SetTabListHeader`
@@ -1430,6 +1505,30 @@ pub trait Mod: Sized + 'static {
     /// [`Mod::wants_plugin_messages`] is true. Horizon's own channels do not
     /// reach it: this is a server's to its client, not a native mod's halves.
     fn plugin_message(&mut self, _channel: &str, _data: &[u8]) {}
+    /// Opt in to seeing each chat line with what vanilla knows about it (SDK
+    /// 0.4): whether it is a system notice, whether it goes to the action
+    /// bar, the sender's UUID and the chat type, beside the text. Kept opt-in
+    /// and separate from [`Registration::on_chat`] so a mod that only wants
+    /// the text keeps paying nothing extra.
+    fn wants_chat_info() -> bool {
+        false
+    }
+    /// A line arriving in the player's chat, called only when
+    /// [`Mod::wants_chat_info`] is true: the plain text plus the system,
+    /// overlay, sender and chat-type fields. Read only, taken after vanilla
+    /// and native mods shaped the line.
+    fn chat_info(&mut self, _line: chat::ChatLine) {}
+    /// Opt in to hearing when the player is dropped from a server (a kick, a
+    /// network loss, a server shutdown) or otherwise leaves it (SDK 0.4). Kept
+    /// opt-in so a mod that does not track the connection pays nothing.
+    fn wants_disconnect() -> bool {
+        false
+    }
+    /// The player is no longer on the server (SDK 0.4): `reason` is the
+    /// disconnect message as plain text, empty when the server gave none,
+    /// called only when [`Mod::wants_disconnect`] is true. Read only: a mod
+    /// can log it, close its own HUD, or play a sound.
+    fn disconnect(&mut self, _reason: &str) {}
 }
 
 impl Registration {
@@ -1494,6 +1593,8 @@ macro_rules! export_mod {
             plugin_message: |channel, data| {
                 __mod_with(|m| $crate::Mod::plugin_message(m, channel, data))
             },
+            chat_info: |line| __mod_with(|m| $crate::Mod::chat_info(m, line)),
+            disconnect: |reason| __mod_with(|m| $crate::Mod::disconnect(m, reason)),
         };
         /// The transport version requested by this prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1511,6 +1612,19 @@ macro_rules! export_mod {
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_wants_plugin_messages() -> u32 {
             <$t as $crate::Mod>::wants_plugin_messages() as u32
+        }
+        /// Whether this mod wants each chat line with its system/overlay/
+        /// sender/chat-type fields. Optional export: an old mod lacks it and
+        /// the game never sends `chat_info`.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_chat_info() -> u32 {
+            <$t as $crate::Mod>::wants_chat_info() as u32
+        }
+        /// Whether this mod wants to hear when the player leaves a server.
+        /// Optional export: an old mod lacks it and the game never sends one.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_disconnect() -> u32 {
+            <$t as $crate::Mod>::wants_disconnect() as u32
         }
         /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1544,6 +1658,8 @@ pub mod __host {
         pub chat: fn(&str),
         pub player_chat: fn(&str),
         pub plugin_message: fn(&str, &[u8]),
+        pub chat_info: fn(super::chat::ChatLine),
+        pub disconnect: fn(&str),
     }
 
     /// The game's answers to `atlas`, given by the glue (and again when the resources load anew): lookups over the
@@ -1556,6 +1672,8 @@ pub mod __host {
     }
 
     /// What mods may read of the game, copied once per tick by the game.
+    /// This struct precedes the events in the postcard input. Prefer optional
+    /// host lookups for new data so existing mods keep reading the same layout.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
     pub struct Snapshot {
         pub player: Option<game::Player>,
@@ -1690,6 +1808,9 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
+        /// `hud.hide_layer`/`hud.show_layer`: whether one vanilla HUD layer
+        /// (by its `gui_layer` id) is drawn this frame.
+        HudLayerVisible { layer: String, visible: bool },
         /// `render.entity_layer`: one more model layer over an entity this frame.
         EntityLayer {
             entity_id: u32,
@@ -1698,9 +1819,6 @@ pub mod __host {
             color: Option<u32>,
             full_bright: bool,
         },
-        /// `hud.hide_layer`/`hud.show_layer`: whether one vanilla HUD layer
-        /// (by its `gui_layer` id) is drawn this frame.
-        HudLayerVisible { layer: String, visible: bool },
     }
 
     #[derive(Default)]
@@ -1756,7 +1874,7 @@ pub mod __host {
 /// its data, its sounds, its screen, its HUD, its camera shake, its block edits) crosses as data, so a new mod needs
 /// no change to the game.
 pub mod wire {
-    use super::{__host, Registration, game, hud, input, ui, world};
+    use super::{__host, Registration, chat, game, hud, input, ui, world};
     use serde::{Deserialize, Serialize};
     use std::ffi::c_void;
 
@@ -1771,6 +1889,12 @@ pub mod wire {
     /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
     /// [`Call::PluginMessage`]. Absent on mods that don't.
     pub const PLUGIN_MESSAGES_ENTRY: &str = "horizon_sdk_wants_plugin_messages";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::ChatInfo`]. Absent on mods that don't.
+    pub const CHAT_INFO_ENTRY: &str = "horizon_sdk_wants_chat_info";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::Disconnect`]. Absent on mods that don't.
+    pub const DISCONNECT_ENTRY: &str = "horizon_sdk_wants_disconnect";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
@@ -1800,6 +1924,25 @@ pub mod wire {
     pub const BLOCK_READ: u32 = 13;
     #[doc(hidden)]
     pub const SERVER_INFO_READ: u32 = 14;
+    #[doc(hidden)]
+    pub const ACTION_HELD_READ: u32 = 15;
+    #[doc(hidden)]
+    pub const MOTION_READ: u32 = 16;
+    #[doc(hidden)]
+    pub const PLAYERS_WITH_DISPLAY_NAMES_READ: u32 = 17;
+
+    // Postcard encodes the original record as five positional fields. A sixth
+    // field would be read as the start of the next record by older libraries.
+    pub(super) type PlayerListEntryV1 = (u128, String, i32, i32, bool);
+
+    #[doc(hidden)]
+    pub fn encode_players_v1(players: Vec<super::net::Player>) -> Vec<u8> {
+        let rows: Vec<PlayerListEntryV1> = players
+            .into_iter()
+            .map(|p| (p.uuid, p.name, p.game_mode, p.latency, p.me))
+            .collect();
+        postcard::to_allocvec(&rows).unwrap_or_default()
+    }
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
@@ -1808,7 +1951,9 @@ pub mod wire {
     /// scoreboard, kind 10 the server address, kind 11 the boss bars shown,
     /// kind 12 the title, subtitle and action bar, kind 13 one block of the
     /// loaded world, kind 14 the server settings (permission, difficulty and
-    /// world border).
+    /// world border), kind 15 whether a gameplay action is down, kind 16
+    /// the local player's movement and water contact, and kind 17 the
+    /// server player list including custom tab names.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
@@ -1840,6 +1985,15 @@ pub mod wire {
         /// A server plugin channel message, for a mod that exports the
         /// opt-in symbol: the channel and the server's bytes.
         PluginMessage { channel: String, data: Vec<u8> },
+        /// A line arriving in the player's chat, for a mod that exports the
+        /// chat-info opt-in symbol: the line with what vanilla knows about it
+        /// (`system`, `overlay`, the sender's UUID when a player sent it, the
+        /// chat type's registry name) and its plain text.
+        ChatInfo(chat::ChatLine),
+        /// The player was dropped from a server (or left it), for a mod that
+        /// exports the disconnect opt-in symbol: the disconnect reason as
+        /// plain text, empty when the server gave none. Read-only.
+        Disconnect(String),
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -1991,6 +2145,8 @@ pub mod wire {
             Call::Chat(t) => (exports.chat)(&t),
             Call::PlayerChat(t) => (exports.player_chat)(&t),
             Call::PluginMessage { channel, data } => (exports.plugin_message)(&channel, &data),
+            Call::ChatInfo(line) => (exports.chat_info)(line),
+            Call::Disconnect(reason) => (exports.disconnect)(&reason),
             Call::Sync => {}
         }
         ATLAS.with(|a| a.set(None));
@@ -2078,6 +2234,8 @@ pub mod host {
         legacy: Option<super::legacy::Layout>,
         wants_player_chat: bool,
         wants_plugin_messages: bool,
+        wants_chat_info: bool,
+        wants_disconnect: bool,
     }
 
     /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
@@ -2133,6 +2291,18 @@ pub mod host {
             }
             .map(|f| f() != 0)
             .unwrap_or(false);
+            // SAFETY: the optional symbol has this type by the ABI.
+            let wants_chat_info = unsafe {
+                lib.get::<extern "C" fn() -> u32>(wire::CHAT_INFO_ENTRY.as_bytes())
+            }
+            .map(|f| f() != 0)
+            .unwrap_or(false);
+            // SAFETY: the optional symbol has this type by the ABI.
+            let wants_disconnect = unsafe {
+                lib.get::<extern "C" fn() -> u32>(wire::DISCONNECT_ENTRY.as_bytes())
+            }
+            .map(|f| f() != 0)
+            .unwrap_or(false);
             let mut sdk = Self {
                 _lib: lib,
                 entry,
@@ -2140,6 +2310,8 @@ pub mod host {
                 legacy: None,
                 wants_player_chat,
                 wants_plugin_messages,
+                wants_chat_info,
+                wants_disconnect,
             };
             if version == 1 {
                 sdk.legacy = super::legacy::detect(|bytes| {
@@ -2169,6 +2341,18 @@ pub mod host {
         /// Whether this mod exported the opt-in to see server plugin messages.
         pub fn wants_plugin_messages(&self) -> bool {
             self.wants_plugin_messages
+        }
+
+        /// Whether this mod exported the opt-in to see chat lines with their
+        /// system/overlay/sender/chat-type fields.
+        pub fn wants_chat_info(&self) -> bool {
+            self.wants_chat_info
+        }
+
+        /// Whether this mod exported the opt-in to hear when the player
+        /// leaves a server.
+        pub fn wants_disconnect(&self) -> bool {
+            self.wants_disconnect
         }
 
         /// One call; none when the mod's answer can't be read.
@@ -2568,5 +2752,82 @@ mod tests {
         let chat = postcard::to_allocvec(&super::wire::Call::PlayerChat("x".into())).unwrap();
         assert_eq!(chat[0], 6);
         assert_eq!(bytes[0], 7);
+    }
+
+    /// `ChatInfo` carries the line's system/overlay/sender/chat-type fields
+    /// through the wire, appended after `PluginMessage` so the earlier
+    /// variants keep their numbers.
+    #[test]
+    fn chat_info_is_an_appended_call_with_the_extra_fields() {
+        let line = chat::ChatLine {
+            text: "<Bob> hi".into(),
+            system: false,
+            overlay: false,
+            sender: "123e4567-e89b-12d3-a456-426614174000".into(),
+            chat_type: "minecraft:chat".into(),
+        };
+        let call = super::wire::Call::ChatInfo(line.clone());
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&bytes).unwrap(),
+            super::wire::Call::ChatInfo(got) if got == line
+        ));
+        // `PluginMessage` keeps tag 7: the appended `ChatInfo` takes 8.
+        let plugin = postcard::to_allocvec(&super::wire::Call::PluginMessage {
+            channel: "x:y".into(),
+            data: vec![],
+        })
+        .unwrap();
+        assert_eq!(plugin[0], 7);
+        assert_eq!(bytes[0], 8);
+    }
+
+    /// The chat-info hook is opt-in: a mod that never overrides it neither
+    /// asks for the call nor costs the game anything extra.
+    #[test]
+    fn chat_info_is_opt_in() {
+        struct Quiet;
+        impl super::Mod for Quiet {
+            fn init() -> Result<(Self, super::Registration), String> {
+                Ok((Quiet, super::Registration::new()))
+            }
+        }
+        assert!(!<Quiet as super::Mod>::wants_chat_info());
+    }
+
+    /// `Disconnect` carries the reason through the wire, appended after
+    /// `ChatInfo` so the earlier variants keep their numbers.
+    #[test]
+    fn disconnect_is_an_appended_call() {
+        let call = super::wire::Call::Disconnect("Server is restarting".into());
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&bytes).unwrap(),
+            super::wire::Call::Disconnect(reason) if reason == "Server is restarting"
+        ));
+        // `ChatInfo` keeps tag 8: the appended `Disconnect` takes 9.
+        let info = postcard::to_allocvec(&super::wire::Call::ChatInfo(chat::ChatLine {
+            text: String::new(),
+            system: false,
+            overlay: false,
+            sender: String::new(),
+            chat_type: String::new(),
+        }))
+        .unwrap();
+        assert_eq!(info[0], 8);
+        assert_eq!(bytes[0], 9);
+    }
+
+    /// The disconnect hook is opt-in: a mod that never overrides it is not
+    /// offered the call.
+    #[test]
+    fn disconnect_is_opt_in() {
+        struct Quiet;
+        impl super::Mod for Quiet {
+            fn init() -> Result<(Self, super::Registration), String> {
+                Ok((Quiet, super::Registration::new()))
+            }
+        }
+        assert!(!<Quiet as super::Mod>::wants_disconnect());
     }
 }

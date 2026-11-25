@@ -126,10 +126,10 @@ fn content_root_at(
     paths.extend(horizon_mods::find(&here.join(mod_list::DIR)));
     paths.retain(|p| !dev.contains(p));
     paths.extend(dev.iter().cloned());
-    // Where the game opens prebuilt mods (Android), a `.hnmod` that carries content (its items, models, textures,
+    // Where the game opens prebuilt mods, a `.hnmod` that carries content (its items, models, textures,
     // sounds) has it read from the same file, on with its code.
     let mut bundles: Vec<std::path::PathBuf> = Vec::new();
-    if super::prebuilt_mods::ON {
+    if super::prebuilt_mods::enabled() {
         for dir in [here.join(super::prebuilt_mods::DIR), here.join(mod_list::NATIVE_DIR)] {
             for p in horizon_mods::find(&dir) {
                 let native = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("hnmod"));
@@ -645,8 +645,8 @@ impl Game<'_> {
                     .any(|m| m.native.is_some()),
         );
         let native_dir = Self::game_dir().join(mod_list::NATIVE_DIR);
-        if super::prebuilt_mods::ON {
-            // This game can't be built with mods: it opens the libraries they carry instead.
+        if super::prebuilt_mods::enabled() {
+            // List bundles for the prebuilt library loader.
             self.start_prebuilt_mods();
         } else {
             let unbuilt = not_built(&native_dir, &built, &self.settings.mods.installed);

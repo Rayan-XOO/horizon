@@ -84,6 +84,17 @@ impl Game<'_> {
         })
     }
 
+    pub(super) fn sdk_motion(&self) -> Option<horizon_mod_sdk::game::Motion> {
+        let player = self.player.as_ref()?;
+        Some(horizon_mod_sdk::game::Motion {
+            velocity: [player.velocity.x, player.velocity.y, player.velocity.z],
+            fall_distance: player.fall_distance,
+            on_ground: player.ground.on_ground,
+            in_water: player.fluids.was_touching_water,
+            eyes_in_water: player.is_under_water(),
+        })
+    }
+
     pub(super) fn sdk_hand_state(&self) -> Option<HandState> {
         self.player.as_ref()?;
         let sdk_hand = |hand| match hand {
@@ -117,6 +128,28 @@ impl Game<'_> {
             }),
             using,
         })
+    }
+
+    /// The logical state after the devices and gameplay controls have applied their mappings.
+    pub(super) fn sdk_action_held(&self, name: &str) -> bool {
+        if self.player.is_none()
+            || !crate::game::key_codes::gameplay_has_keyboard(
+                self.screen,
+                self.title.is_some(),
+                self.screen_over_playing(),
+            )
+        {
+            return false;
+        }
+        match name {
+            "key.attack" => self.left,
+            "key.use" => self.right,
+            _ => crate::game::native_hooks::MAPPINGS
+                .iter()
+                .find(|(mapping, _)| *mapping == name)
+                .and_then(|(_, key)| *key)
+                .is_some_and(|key| self.movement_key_held(key)),
+        }
     }
 
     pub(super) fn sdk_held_keys(&self) -> Vec<String> {
@@ -156,6 +189,9 @@ impl Game<'_> {
                 game_mode: p.game_mode,
                 latency: p.latency,
                 me,
+                display_name: p
+                    .display_name
+                    .map(|c| horizon_client::scoreboard::comp_text(&c).plain()),
             })
             .collect()
     }

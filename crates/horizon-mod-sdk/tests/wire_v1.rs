@@ -54,6 +54,8 @@ const EXPORTS: __host::Exports = __host::Exports {
     chat: |text| note(format!("chat:{text}")),
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const AFTER_HAND_SOURCE: &str = "fn tint() {}";
@@ -75,6 +77,8 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -88,6 +92,8 @@ const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const TINT_EXPORTS: __host::Exports = __host::Exports {
@@ -101,19 +107,8 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
-};
-
-const LAYER_EXPORTS: __host::Exports = __host::Exports {
-    init: || Ok(Registration::new().on_frame()),
-    tick: |_| {},
-    frame: |_| {
-        render::entity_layer(41, "humanoid", "entity/cape", Some(0x40FF_0080), true);
-        render::entity_layer(42, "humanoid", "entity/cape", None, false);
-    },
-    command: |_, _| Ok(None),
-    chat: |_| {},
-    player_chat: |_| {},
-    plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -127,6 +122,23 @@ const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
+};
+
+const LAYER_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::entity_layer(41, "humanoid", "entity/cape", Some(0x40FF_0080), true);
+        render::entity_layer(42, "humanoid", "entity/cape", None, false);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
@@ -137,6 +149,8 @@ const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const HUD_PRE_SOURCE: &str = "fn hud_pre() {}";
@@ -155,6 +169,8 @@ const HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
@@ -165,6 +181,8 @@ const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
@@ -178,6 +196,8 @@ const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const ENTITY_EXPORTS: __host::Exports = __host::Exports {
@@ -196,6 +216,8 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const VIEW_EXPORTS: __host::Exports = __host::Exports {
@@ -215,6 +237,8 @@ const VIEW_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const CAMERA_CONTROLS_EXPORTS: __host::Exports = __host::Exports {
@@ -249,6 +273,8 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const CHAT_EXPORTS: __host::Exports = __host::Exports {
@@ -265,6 +291,8 @@ const CHAT_EXPORTS: __host::Exports = __host::Exports {
         }
     },
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
@@ -288,6 +316,8 @@ const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -296,12 +326,19 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     frame: |_| {
         let players = net::players();
         let me = players.iter().find(|p| p.me).map(|p| p.name.clone());
-        chat::show(&format!("{}:{}", players.len(), me.unwrap_or_default()));
+        let named = players
+            .iter()
+            .find(|p| !p.me)
+            .and_then(|p| p.display_name.clone())
+            .unwrap_or_default();
+        chat::show(&format!("{}:{}:{}", players.len(), me.unwrap_or_default(), named));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
@@ -326,6 +363,8 @@ const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
@@ -343,6 +382,8 @@ const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
@@ -355,6 +396,8 @@ const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const TITLES_EXPORTS: __host::Exports = __host::Exports {
@@ -374,6 +417,8 @@ const TITLES_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
@@ -391,6 +436,8 @@ const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 const BLOCK_EXPORTS: __host::Exports = __host::Exports {
@@ -407,11 +454,48 @@ const BLOCK_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+chat_info: |_| {},
+disconnect: |_| {},
 };
 
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
+}
+
+fn tab_players() -> Vec<net::Player> {
+    vec![
+        net::Player {
+            uuid: 1,
+            name: "Alice".into(),
+            game_mode: 1,
+            latency: 42,
+            me: true,
+            display_name: None,
+        },
+        net::Player {
+            uuid: 2,
+            name: "Bob".into(),
+            game_mode: 0,
+            latency: -1,
+            me: false,
+            display_name: Some("[ADMIN] Bob".into()),
+        },
+    ]
+}
+
+extern "C" fn legacy_player_list_atlas(
+    _ctx: *mut c_void,
+    kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == wire::PLAYERS_READ {
+        let bytes = wire::encode_players_v1(tab_players());
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    }
 }
 
 extern "C" fn atlas(
@@ -458,6 +542,11 @@ extern "C" fn atlas(
             hurt_yaw: 120.0,
         }))
         .unwrap(),
+        wire::MOTION_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&Some(([0.125_f64, -0.75, 0.25], 3.5_f64, false, true, false)))
+                .unwrap()
+        }
         wire::INVENTORY_READ => {
             use horizon_mod_sdk::inventory::{Inventory, Menu, Query, Slot, Stack, TooltipLine};
             let query: Query = postcard::from_bytes(query).unwrap();
@@ -491,6 +580,15 @@ extern "C" fn atlas(
                 }])
                 .unwrap(),
                 Query::Tooltip(_) => postcard::to_allocvec(&Vec::<TooltipLine>::new()).unwrap(),
+                Query::StyledTooltip(_) => Vec::new(),
+                Query::Components(slot) => {
+                    let patch = match slot {
+                        Slot::Carried => Some(r#"{"minecraft:custom_data":{quest:7}}"#),
+                        Slot::Inventory(0) => Some("{}"),
+                        _ => None,
+                    };
+                    postcard::to_allocvec(&patch).unwrap()
+                }
             }
         }
         wire::EFFECTS_READ => postcard::to_allocvec(&vec![game::StatusEffect {
@@ -502,23 +600,7 @@ extern "C" fn atlas(
             show_icon: true,
         }])
         .unwrap(),
-        wire::PLAYERS_READ => postcard::to_allocvec(&vec![
-            net::Player {
-                uuid: 1,
-                name: "Alice".into(),
-                game_mode: 1,
-                latency: 42,
-                me: true,
-            },
-            net::Player {
-                uuid: 2,
-                name: "Bob".into(),
-                game_mode: 0,
-                latency: -1,
-                me: false,
-            },
-        ])
-        .unwrap(),
+        wire::PLAYERS_WITH_DISPLAY_NAMES_READ => postcard::to_allocvec(&tab_players()).unwrap(),
         wire::SCOREBOARD_READ => postcard::to_allocvec(&Some(net::Scoreboard {
             objective: "obj".into(),
             title: "Server".into(),
@@ -591,12 +673,25 @@ extern "C" fn atlas(
             }))
             .unwrap()
         }
+        wire::ACTION_HELD_READ => {
+            let action: &str = postcard::from_bytes(query).unwrap();
+            postcard::to_allocvec(&(action == "key.attack")).unwrap()
+        }
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
 }
 
 fn call_with(exports: &__host::Exports, req: &Request, version: u32) -> wire::Reply {
+    call_with_atlas(exports, req, version, atlas)
+}
+
+fn call_with_atlas(
+    exports: &__host::Exports,
+    req: &Request,
+    version: u32,
+    atlas: wire::AtlasFn,
+) -> wire::Reply {
     let bytes = postcard::to_allocvec(req).unwrap();
     let mut out = Vec::new();
     let call = SdkCall {
@@ -733,6 +828,8 @@ fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
         chat: |text| CHAT.with(|c| c.borrow_mut().push(text.to_owned())),
         player_chat: |_| {},
         plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
     };
     let init = call_with(
         &exports,
@@ -1153,7 +1250,46 @@ const PLUGIN_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |channel, data| {
         note(format!("{channel}:{}", data.len()));
     },
+    chat_info: |_| {},
+    disconnect: |_| {},
 };
+
+const CHAT_INFO_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {},
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |line| {
+        note(format!(
+            "{}/{}/{}/{} {}",
+            line.system, line.overlay, line.sender, line.chat_type, line.text
+        ));
+    },
+    disconnect: |_| {},
+};
+
+#[test]
+fn a_chat_info_call_reaches_an_opted_in_mod_with_its_fields() {
+    let line = chat::ChatLine {
+        text: "<Bob> hi".into(),
+        system: false,
+        overlay: false,
+        sender: "123e4567-e89b-12d3-a456-426614174000".into(),
+        chat_type: "minecraft:chat".into(),
+    };
+    let _ = call_with(
+        &CHAT_INFO_EXPORTS,
+        &request(Call::ChatInfo(line.clone()), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        CALLS.with(|c| c.borrow().last().cloned()),
+        Some("false/false/123e4567-e89b-12d3-a456-426614174000/minecraft:chat <Bob> hi".into())
+    );
+}
 
 #[test]
 fn a_plugin_message_reaches_an_opted_in_mod() {
@@ -1183,7 +1319,53 @@ fn a_frame_reads_the_player_list() {
     );
     assert!(reply.out.iter().any(|o| matches!(
         o,
-        __host::Output::Chat { text, .. } if text == "2:Alice"
+        __host::Output::Chat { text, .. } if text == "2:Alice:[ADMIN] Bob"
+    )));
+}
+
+#[test]
+fn legacy_player_list_keeps_the_original_records() {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct OldPlayer {
+        uuid: u128,
+        name: String,
+        game_mode: i32,
+        latency: i32,
+        me: bool,
+    }
+
+    let bytes = wire::encode_players_v1(tab_players());
+    let (players, remaining) = postcard::take_from_bytes::<Vec<OldPlayer>>(&bytes).unwrap();
+    assert!(remaining.is_empty());
+    assert_eq!(
+        players,
+        [
+            OldPlayer {
+                uuid: 1,
+                name: "Alice".into(),
+                game_mode: 1,
+                latency: 42,
+                me: true,
+            },
+            OldPlayer {
+                uuid: 2,
+                name: "Bob".into(),
+                game_mode: 0,
+                latency: -1,
+                me: false,
+            },
+        ]
+    );
+
+    let reply = call_with_atlas(
+        &PLAYERS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        legacy_player_list_atlas,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "2:Alice:"
     )));
 }
 
@@ -1550,6 +1732,47 @@ fn a_frame_publishes_camera_angles_look_distance_and_hurt_scale() {
 }
 
 #[test]
+fn a_frame_can_read_gameplay_actions_without_a_physical_key_snapshot() {
+    use horizon_mod_sdk::input;
+
+    const ACTIONS: __host::Exports = __host::Exports {
+        frame: |_| {
+            assert!(input::action_held("key.attack"));
+            assert!(!input::action_held("key.use"));
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &ACTIONS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+}
+
+#[test]
+fn a_frame_reads_a_descending_player_at_the_water_surface() {
+    let exports = __host::Exports {
+        frame: |_| {
+            let motion = game::motion().expect("the local player is present");
+            assert_eq!(motion.velocity, [0.125, -0.75, 0.25]);
+            assert_eq!(motion.fall_distance, 3.5);
+            assert!(!motion.on_ground);
+            assert!(motion.in_water);
+            assert!(!motion.eyes_in_water);
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &exports,
+        &request(Call::Frame(0.05), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(game::motion(), None);
+}
+
+#[test]
 fn a_frame_can_read_an_offhand_use_and_the_current_swing() {
     const HAND_STATE: __host::Exports = __host::Exports {
         frame: |_| {
@@ -1647,4 +1870,24 @@ fn a_mod_can_read_player_and_container_slots() {
     };
     let frame = request(Call::Frame(0.1), Input::default());
     assert!(!call_with(&SLOTS, &frame, wire::VERSION).panicked);
+}
+
+#[test]
+fn a_mod_can_read_stack_local_components() {
+    use horizon_mod_sdk::inventory::{self, Slot};
+
+    const COMPONENTS: __host::Exports = __host::Exports {
+        frame: |_| {
+            assert_eq!(
+                inventory::components(Slot::Carried).as_deref(),
+                Some(r#"{"minecraft:custom_data":{quest:7}}"#)
+            );
+            assert_eq!(inventory::components(Slot::Inventory(0)).as_deref(), Some("{}"));
+            assert_eq!(inventory::components(Slot::Offhand), None);
+            assert!(inventory::styled_tooltip(Slot::Offhand).is_empty());
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    assert!(!call_with(&COMPONENTS, &frame, wire::VERSION).panicked);
 }
