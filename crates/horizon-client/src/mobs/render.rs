@@ -1153,7 +1153,7 @@ pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 
     // it lies in does not.
     let mut base = origin
         * sleep_offset
-        * glam::Mat4::from_scale(glam::Vec3::splat(m.model_scale()))
+        * glam::Mat4::from_scale(glam::Vec3::splat(m.model_scale() * crate::sdk_visuals::scale(m.id)))
         * pufferfish_bob(m, alpha)
         * rotation;
     if m.death_time > 0 && !super::creaking::tearing_down(m) {
@@ -4135,5 +4135,28 @@ mod random_texture_tests {
                 "{axis:?} scales by {length}, not 2 * 0.9375"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod sdk_tests {
+    use super::*;
+    use horizon_core::geometry::Vec3;
+
+    #[test]
+    fn an_sdk_render_scale_changes_only_the_model_transform() {
+        let kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        let m = Mob::new(42, std::sync::Arc::new(kind), Vec3::ZERO, 0.0);
+        crate::sdk_visuals::clear();
+        let plain = base_transform_at(&m, 0.5, glam::Mat4::IDENTITY);
+        crate::sdk_visuals::set(42, 2.0);
+        let scaled = base_transform_at(&m, 0.5, glam::Mat4::IDENTITY);
+        crate::sdk_visuals::clear();
+        for axis in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
+            let want = plain.transform_vector3(axis).length() * 2.0;
+            let got = scaled.transform_vector3(axis).length();
+            assert!((got - want).abs() < 1.0e-5, "{axis:?}: {got} != {want}");
+        }
+        assert_eq!(crate::sdk_visuals::scale(42), 1.0);
     }
 }

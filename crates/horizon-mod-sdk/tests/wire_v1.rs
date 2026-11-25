@@ -131,7 +131,7 @@ extern "C" fn atlas(
             };
             postcard::to_allocvec(&lines).unwrap()
         }
-        wire::EFFECTS_READ => postcard::to_allocvec(&[game::StatusEffect {
+        wire::EFFECTS_READ => postcard::to_allocvec(&vec![game::StatusEffect {
             id: "minecraft:speed".into(),
             remaining_ticks: Some(40),
             amplifier: 1,

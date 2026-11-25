@@ -29,6 +29,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: после слияний lane-qa и lane-codex тест старых байт запроса заменён на проверку нужного направления: мод wire 1 читает `Input` с добавленным полем. Прогнаны тесты SDK (11 + 3 + ABI 4), `tools/mod_api_smoke.py` грузит оба мода.
 - 25.11.2026: SDK 0.3 получил `render::block_highlight` и `render::light_marker`: контур блока идёт через тот же путь, что и `NativeBlockRim`, числа света через тексты F3. Запросы сбрасываются каждый кадр, на мод 64 контура и 64 числа, ширина и значения света ограничены. Варианты добавлены в конец `Output`, wire v1 не тронут. Тест SDK на границы значений, `cargo check -p horizon-client --lib` зелёные. Документация обновлена.
 - 25.11.2026: SDK 0.3 получил `render::name_tag` и `render::particle`: имя сущности проходит через `native_render_name_tag`, частицы через `native_add_particle` с обычными клиентскими ограничениями. Текст до 256 символов, имя частицы `namespace:path` до 128 байт, до 32 частиц на мод за кадр. Варианты добавлены в конец `Output`, wire v1 не тронут. Тест SDK на границы и roundtrip, `cargo check -p horizon-client --lib` зелёный. Документация обновлена.
+- 25.11.2026: добавлен `render::entity_scale`: размер модели сущности меняется только в `base_transform_at` через `sdk_visuals`, без правки размеров и серверного состояния. Множитель 0.01..100, `None` возвращает ванильный размер, нечисловые значения игнорируются. Вариант добавлен в конец `Output`, wire v1 не тронут. Тест на transform в `horizon-client-lib` и тест SDK зелёные. Документация обновлена.
 
 ## Прогресс lane-codex (codex)
 
@@ -86,6 +87,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - Порядок render pass: сделаны проходы после мира и после руки, порядок задокументирован.
 - Оверлей мира: контур блока и числа света работают через SDK, с лимитом на мод и сбросом каждый кадр.
 - Имя сущности и частицы: хуки в SDK и хосте, частицы идут через клиентские ограничения.
+- Размер модели: render-only множитель через `sdk_visuals`, размеры и столкновения не меняются.
 - Снимок состояния: зона codex.
 - Чтение resource pack: зона codex.
 - ABI 4 / wire v1: совместимость сохранена.
@@ -97,6 +99,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - Render-pass order is documented, with hooks after the hand, after the world and before the HUD.
 - A mod can outline one block and show its light numbers for a frame, within a per-mod cap.
 - A mod can override one entity's name tag and spawn its own particle for a frame.
+- A mod can scale one entity's drawn model without changing its hitbox.
 - Snapshot exposes swim, sleep, offhand, in-water, falling, sneak, sprint and attack-strength.
 - A mod can read files from the active resource pack stack.
 - ABI 4 / wire v1 mods still load.
