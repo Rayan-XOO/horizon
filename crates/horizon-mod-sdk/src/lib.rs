@@ -1525,7 +1525,6 @@ pub mod host {
             if version == 1 {
                 sdk.legacy = super::legacy::detect(|bytes| {
                     sdk.call_bytes(bytes, 0, &|_, _| Vec::new())
-                        .is_some_and(|r| !r.panicked)
                 });
                 if sdk.legacy.is_none() {
                     return Err("unsupported wire v1 SDK layout".into());
@@ -1546,15 +1545,14 @@ pub mod host {
                 None => postcard::to_allocvec(req),
             }
             .ok()?;
-            self.call_bytes(&bytes, atlas_version, lookup)
+            let mut out = self.call_bytes(&bytes, atlas_version, lookup);
+            match self.legacy {
+                Some(layout) => layout.decode(&mut out).ok(),
+                None => postcard::from_bytes(&out).ok(),
+            }
         }
 
-        fn call_bytes(
-            &self,
-            bytes: &[u8],
-            atlas_version: u64,
-            lookup: Lookup<'_>,
-        ) -> Option<Reply> {
+        fn call_bytes(&self, bytes: &[u8], atlas_version: u64, lookup: Lookup<'_>) -> Vec<u8> {
             let mut out: Vec<u8> = Vec::new();
             let mut l: Lookup<'_> = lookup;
             let call = SdkCall {
@@ -1568,7 +1566,7 @@ pub mod host {
                 atlas_version,
             };
             (self.entry)(&call);
-            postcard::from_bytes(&out).ok()
+            out
         }
     }
 }

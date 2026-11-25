@@ -1,4 +1,4 @@
-//! Prebuilt SDK mods (mod ABI 4, docs/android-mods.md): a mod written against `horizon-mod-sdk` and built as a library
+//! Prebuilt SDK mods (docs/android-mods.md): a mod written against `horizon-mod-sdk` and built as a library
 //! for this game's target, opened from its `.hnmod` where the game can't build mods from source (Android). The game
 //! hands it a snapshot and its input each call and does what it asks: its post passes (any WGSL the mod ships, drawn by
 //! `horizon_client_render::sdk_post`, one after the world and one after the hand) and first-person hand and item poses,
