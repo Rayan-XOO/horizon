@@ -542,6 +542,41 @@ pub mod render {
             s.out.push(super::__host::Output::LightMarker { pos, block, sky })
         });
     }
+
+    /// Override one entity's name tag this frame. `visible` shows or hides it,
+    /// `text` replaces its words. The mod's own text is cut to 256 characters.
+    /// A call with neither value does nothing.
+    pub fn name_tag(entity_id: u32, visible: Option<bool>, text: Option<String>) {
+        let text = text.map(|t| t.chars().take(super::__host::NAME_TAG_CHARS).collect::<String>());
+        if visible.is_none() && text.is_none() {
+            return;
+        }
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::NameTag { entity_id, visible, text })
+        });
+    }
+
+    /// Spawn one of the mod's own particles in the client's loaded world, like
+    /// `assets/<namespace>/particles/<path>.json` in its `.hnmod`. `name` is
+    /// `namespace:path`; `at` and `velocity` must be finite. False when the
+    /// name is malformed or too long, or a number is not finite.
+    pub fn particle(name: &str, at: [f64; 3], velocity: [f64; 3]) -> bool {
+        let mut parts = name.split(':');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(ns), Some(path), None) if !ns.is_empty() && !path.is_empty() => {}
+            _ => return false,
+        }
+        if name.len() > super::__host::PARTICLE_NAME_MAX
+            || !at.into_iter().chain(velocity).all(f64::is_finite)
+        {
+            return false;
+        }
+        let name = name.to_owned();
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::Particle { name, at, velocity })
+        });
+        true
+    }
 }
 
 pub mod world {
@@ -843,6 +878,8 @@ pub mod __host {
     pub const POST_DATA_WORDS: usize = 1 << 18;
     pub const RAYCAST_MAX: f32 = 1024.0;
     pub const FLYING_SPEED_MAX: f32 = 50.0;
+    pub const NAME_TAG_CHARS: usize = 256;
+    pub const PARTICLE_NAME_MAX: usize = 128;
 
     /// The mod's calls.
     pub struct Exports {
@@ -940,6 +977,10 @@ pub mod __host {
         BlockHighlight { pos: [i32; 3], argb: u32, width: f32 },
         /// `render.light_marker`: block and sky light numbers at one block this frame.
         LightMarker { pos: [i32; 3], block: Option<u8>, sky: Option<u8> },
+        /// `render.name_tag`: one entity's name tag visibility or words this frame.
+        NameTag { entity_id: u32, visible: Option<bool>, text: Option<String> },
+        /// `render.particle`: one of the mod's particles in the client's loaded world.
+        Particle { name: String, at: [f64; 3], velocity: [f64; 3] },
     }
 
     #[derive(Default)]
@@ -1351,6 +1392,36 @@ mod tests {
         );
         let bytes = postcard::to_allocvec(&out[0]).unwrap();
         assert_eq!(postcard::from_bytes::<__host::Output>(&bytes).unwrap(), out[0]);
+    }
+
+    #[test]
+    fn name_tags_and_particles_are_bounded_and_appended() {
+        __host::with(|s| s.out.clear());
+        render::name_tag(7, Some(false), Some("x".repeat(300)));
+        render::name_tag(8, None, None);
+        assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
+        assert!(!render::particle("mymod:spark", [f64::NAN, 0.0, 0.0], [0.0; 3]));
+        assert!(render::particle("mymod:spark", [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]));
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::NameTag {
+                    entity_id: 7,
+                    visible: Some(false),
+                    text: Some("x".repeat(__host::NAME_TAG_CHARS)),
+                },
+                __host::Output::Particle {
+                    name: "mymod:spark".to_owned(),
+                    at: [1.0, 2.0, 3.0],
+                    velocity: [4.0, 5.0, 6.0],
+                },
+            ]
+        );
+        for want in &out {
+            let bytes = postcard::to_allocvec(want).unwrap();
+            assert_eq!(postcard::from_bytes::<__host::Output>(&bytes).unwrap(), *want);
+        }
     }
 
     #[test]
