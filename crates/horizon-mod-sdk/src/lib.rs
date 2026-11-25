@@ -614,6 +614,25 @@ pub mod render {
         });
         true
     }
+
+    /// Draw one entity's model bigger or smaller this frame, without changing
+    /// its size in the world. `scale` is a positive factor clamped to 0.01..100;
+    /// a non-finite number is ignored, `None` goes back to vanilla's scale.
+    pub fn entity_scale(entity_id: u32, scale: Option<f32>) {
+        let Some(scale) = scale else {
+            super::__host::with(|s| {
+                s.out.push(super::__host::Output::RenderScale { entity_id, scale: None })
+            });
+            return;
+        };
+        if !scale.is_finite() {
+            return;
+        }
+        let scale = scale.clamp(0.01, 100.0);
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::RenderScale { entity_id, scale: Some(scale) })
+        });
+    }
 }
 
 pub mod world {
@@ -1046,6 +1065,8 @@ pub mod __host {
         NameTag { entity_id: u32, visible: Option<bool>, text: Option<String> },
         /// `render.particle`: one of the mod's particles in the client's loaded world.
         Particle { name: String, at: [f64; 3], velocity: [f64; 3] },
+        /// `render.entity_scale`: one entity's render-only model scale this frame.
+        RenderScale { entity_id: u32, scale: Option<f32> },
     }
 
     #[derive(Default)]
@@ -1526,13 +1547,17 @@ mod tests {
     }
 
     #[test]
-    fn name_tags_and_particles_are_bounded_and_appended() {
+    fn entity_visuals_are_bounded_and_appended() {
         __host::with(|s| s.out.clear());
         render::name_tag(7, Some(false), Some("x".repeat(300)));
         render::name_tag(8, None, None);
         assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
         assert!(!render::particle("mymod:spark", [f64::NAN, 0.0, 0.0], [0.0; 3]));
         assert!(render::particle("mymod:spark", [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]));
+        render::entity_scale(7, None);
+        render::entity_scale(9, Some(200.0));
+        render::entity_scale(10, Some(f32::NAN));
+        render::entity_scale(11, Some(1.5));
         let out = __host::with(|s| s.out.clone());
         assert_eq!(
             out,
@@ -1547,6 +1572,9 @@ mod tests {
                     at: [1.0, 2.0, 3.0],
                     velocity: [4.0, 5.0, 6.0],
                 },
+                __host::Output::RenderScale { entity_id: 7, scale: None },
+                __host::Output::RenderScale { entity_id: 9, scale: Some(100.0) },
+                __host::Output::RenderScale { entity_id: 11, scale: Some(1.5) },
             ]
         );
         for want in &out {
