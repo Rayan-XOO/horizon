@@ -534,6 +534,11 @@ pub fn serverbound(
                 renumbered(id, payload.to_vec())
             }
         }
+        (State::Play, sb::SPECTATOR_ACTION) if session.version.at_most(ServerVersion::V1_21_11) => {
+            v26_1::spectate(session, payload)?.map_or(Ok(None), |(_, body)| {
+                renumbered(packet_ids::play::serverbound::TELEPORT_TO_ENTITY, body)
+            })
+        }
         // 26.1 is told the entity a spectator picked by its UUID (spectate_entity, at the same id).
         (State::Play, sb::SPECTATOR_ACTION) if session.version == ServerVersion::V26_1 => {
             v26_1::spectate(session, payload)
@@ -2659,6 +2664,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_1_21_11_spectator_action_uses_the_servers_teleport_to_entity() {
+        let session = Session::new(ServerVersion::V1_21_11);
+        let uuid = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10;
+        session.uuids.lock().unwrap().insert(7, uuid);
+        let mut w = Writer::new();
+        crate::buf::OptVarInt::write(&Some(7), &mut w);
+        let (id, body) = serverbound(
+            &session,
+            State::Play,
+            packet_ids::play::serverbound::SPECTATOR_ACTION,
+            &w.data,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            id,
+            session
+                .version
+                .serverbound_id(
+                    State::Play,
+                    packet_ids::play::serverbound::TELEPORT_TO_ENTITY
+                )
+                .unwrap()
+        );
+        assert_eq!(Reader::new(&body).uuid().unwrap(), uuid);
     }
 
     #[test]
