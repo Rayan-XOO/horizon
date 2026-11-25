@@ -5764,3 +5764,39 @@ esources loaded in 2.2s; 29671
 - `gen_1211_tables.py`: исправлены группы `SOUND_BLOCKS`; `gen_1211_sounds.py` теперь читает регистрации `Blocks.NAME` через `ResourceKey` и сравнивает группы без порядка; `--check` зелёный, регенерация локальных 1.21.11: 29671 состояние, звуки совпадают с зондом.
 - Новый `tests.test_gen_1211_tables.SoundTests::test_panes_and_stems_use_the_sound_types_of_the_1_21_11_blocks`: 8 блоков × 5 событий; на старой таблице падал, после правки 4/4 в классе, весь `unittest discover -s tests` — 1098, OK (skipped=8).
 - Тесты `tests.test_gen_1211_tables` 127/127 (новый `test_a_comparator_shares_the_diode_plate`) после регенерации; 26.3 не задет.
+
+## Прогон main 97 (25.11.2026, 7.2/7.3 — контур крючка проволоки-ловушки)
+- Java-зонд 1.21.11: у 16 состояний `tripwire_hook` `TripWireHookBlock.SHAPES = rotateHorizontal(boxZ(6,0,10,10,16))` — крючок 6/16 в ширину и на 6/16 от стены, а модель давала тонкий крючок с гвоздиком.
+- `gen_1211_tables.py`: `tripwire_hook_pick_shape` для типа `minecraft:trip_wire_hook` (в данных именно так, с подчёркиванием), подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 405 (было 421, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 128/128 (новый `TripwireHookPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 98 (25.11.2026, 7.2/7.3 — контур рычага)
+- Java-зонд 1.21.11: у 24 состояний `lever` `makeShapes` = `rotateAttachFace(boxZ(6,8,10,16))` — основание 6/16 с вылетом 6/16 от пола, потолка или стены; нажатие ручки контур не меняет, а модель давала тонкую ручку.
+- `gen_1211_tables.py`: `lever_pick_shape` для типа `minecraft:lever` по `face`/`facing`, подключён в `special_pick_shape` и `outline_for_state`. Все 24 состояния сверены с зондом; регенерация 1.21.11: 381 (было 405, −24), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 129/129 (новый `LeverPickShapeTests`) после регенерации; 26.3 не задет.
+- Заметка: `pointed_dripstone` (20) и `mangrove_propagule` (40) в зонде сдвинуты `getOffset(BlockPos.ZERO)`; статическая таблица не знает позиции, поэтому не меняется.
+
+## Прогон main 99 (25.11.2026, 7.2/7.3 — контур малой водяной лилии)
+- Java-зонд 1.21.11: у всех 16 состояний `small_dripleaf` `SHAPE = Block.column(12,0,13)`, независимо от `facing`, `half` и `waterlogged`; модель давала тонкую пластинку.
+- `gen_1211_tables.py`: `small_dripleaf_pick_shape` для типа `minecraft:small_dripleaf` через `column_box(12,0,13)`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 365 (было 381, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 130/130 (новый `SmallDripleafPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 100 (25.11.2026, 7.2/7.3 — контур клумб и опавших листьев)
+- Java-зонд 1.21.11: у 32 состояний `flower_amount` и 16 состояний `segment_amount` `SegmentableBlock.getShapeCalculator` — 1..4 квадрантов 8/16 от `facing` против часовой, с `singleEncompassing()`: три сегмента дают полный квадрат. Высота 3/16 у клумб и 1/16 у листьев.
+- `gen_1211_tables.py`: `segment_pick_shape` для типов `minecraft:flower_bed` и `minecraft:leaf_litter`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 317 (было 365, −48), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 131/131 (новый `SegmentPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 101 (25.11.2026, 7.2/7.3 — контур кафедры)
+- Java-зонд 1.21.11: у всех 16 состояний `lectern` `SHAPES = rotateHorizontal(or(column(16,0,2), column(8,2,14), три boxZ с высотой 10..18/16))` — столешница выходит за верх блока, а модель давала низкий ящик без неё.
+- `gen_1211_tables.py`: `lectern_pick_shape` для типа `minecraft:lectern` по `facing`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 301 (было 317, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 132/132 (новый `LecternPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 102 (25.11.2026, 7.2/7.3 — контур черепашьих яиц)
+- Java-зонд 1.21.11: у одного яйца `SHAPE_SINGLE = Block.box(3,0,3,12,7,12)`, у гнезда из 2–4 `SHAPE_MULTIPLE = Block.column(14,0,7)`; `hatch` на контур не влияет — все 12 состояний сошлись.
+- `gen_1211_tables.py`: `turtle_egg_pick_shape` для типа `minecraft:turtle_egg`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 289 (было 301, −12), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 133/133 (новый `TurtleEggPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 103 (25.11.2026, 7.2/7.3 — контур большого водяного листа)
+- Java-зонд 1.21.11: `BigDripleafBlock.makeShapes` — стебель `column(6,0,13).move(0,0,0.25)` (сдвиг 4/16 по z до поворота) плюс лист-колонка от 11/16 до 15/16 (`partial` — до 13/16, `full` — пусто); все 32 состояния сошлись.
+- `gen_1211_tables.py`: `big_dripleaf_pick_shape` для типа `minecraft:big_dripleaf`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 257 (было 289, −32), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 134/134 (новый `BigDripleafPickShapeTests`) после регенерации; 26.3 не задет.

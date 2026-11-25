@@ -1710,6 +1710,135 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class BigDripleafPickShapeTests(unittest.TestCase):
+    def test_the_leaf_disappears_only_at_full_tilt(self):
+        north_stem = [5 / 16, 0.0, 9 / 16, 11 / 16, 13 / 16, 15 / 16]
+        self.assertEqual(
+            tables.big_dripleaf_pick_shape({"facing": "north", "tilt": "NONE"}),
+            [[0.0, 11 / 16, 0.0, 1.0, 15 / 16, 1.0], north_stem],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:big_dripleaf",
+                {"facing": "north", "tilt": "FULL", "waterlogged": "false"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:big_dripleaf",
+            ),
+            [north_stem],
+        )
+        self.assertIn(
+            [9 / 16, 0.0, 5 / 16, 15 / 16, 13 / 16, 11 / 16],
+            tables.big_dripleaf_pick_shape({"facing": "west", "tilt": "PARTIAL"}),
+        )
+
+
+class TurtleEggPickShapeTests(unittest.TestCase):
+    def test_a_single_egg_has_its_own_box(self):
+        self.assertEqual(
+            tables.turtle_egg_pick_shape({"eggs": "1"}),
+            [[3 / 16, 0.0, 3 / 16, 12 / 16, 7 / 16, 12 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:turtle_egg",
+                {"eggs": "3", "hatch": "2"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:turtle_egg",
+            ),
+            [[1 / 16, 0.0, 1 / 16, 15 / 16, 7 / 16, 15 / 16]],
+        )
+
+
+class LecternPickShapeTests(unittest.TestCase):
+    def test_a_lectern_desk_rises_above_the_block(self):
+        boxes = tables.lectern_pick_shape({"facing": "north"})
+        self.assertIn([0.0, 14 / 16, 9.666667 / 16, 1.0, 18 / 16, 14 / 16], boxes)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:lectern",
+                {"facing": "north", "has_book": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:lectern",
+            ),
+            boxes,
+        )
+
+
+class SegmentPickShapeTests(unittest.TestCase):
+    def test_three_segments_span_the_whole_block(self):
+        self.assertEqual(
+            tables.segment_pick_shape(
+                "minecraft:flower_bed", {"facing": "north", "flower_amount": "2"}
+            ),
+            [[0.0, 0.0, 0.0, 0.5, 3 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:leaf_litter",
+                {"facing": "west", "segment_amount": "3"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:leaf_litter",
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 1 / 16, 1.0]],
+        )
+
+
+class SmallDripleafPickShapeTests(unittest.TestCase):
+    def test_a_small_dripleaf_picks_its_twelve_pixel_column(self):
+        plate = [[2 / 16, 0.0, 2 / 16, 14 / 16, 13 / 16, 14 / 16]]
+        self.assertEqual(tables.small_dripleaf_pick_shape({}), plate)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:small_dripleaf",
+                {"facing": "east", "waterlogged": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:small_dripleaf",
+            ),
+            plate,
+        )
+
+
+class LeverPickShapeTests(unittest.TestCase):
+    def test_a_lever_base_is_six_pixels_deep_on_every_face(self):
+        self.assertEqual(
+            tables.lever_pick_shape({"face": "floor", "facing": "north"}),
+            [[5 / 16, 0.0, 4 / 16, 11 / 16, 6 / 16, 12 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:lever",
+                {"face": "wall", "facing": "west", "powered": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:lever",
+            ),
+            [[10 / 16, 4 / 16, 5 / 16, 1.0, 12 / 16, 11 / 16]],
+        )
+
+
+class TripwireHookPickShapeTests(unittest.TestCase):
+    def test_a_hook_reaches_six_pixels_from_its_wall(self):
+        self.assertEqual(
+            tables.tripwire_hook_pick_shape({"facing": "north"}),
+            [[5 / 16, 0.0, 10 / 16, 11 / 16, 10 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:trip_wire_hook",
+                {"facing": "west", "attached": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:tripwire_hook",
+            ),
+            [[10 / 16, 0.0, 5 / 16, 1.0, 10 / 16, 11 / 16]],
+        )
+
+
 class ButtonPickShapeTests(unittest.TestCase):
     def test_a_button_reaches_two_pixels_out_of_its_face(self):
         self.assertEqual(

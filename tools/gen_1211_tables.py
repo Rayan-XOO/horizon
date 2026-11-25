@@ -1943,6 +1943,142 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+BIG_DRIPLEAF_KINDS = {"minecraft:big_dripleaf"}
+
+
+def big_dripleaf_pick_shape(properties):
+    """`BigDripleafBlock.makeShapes`: a stem from `column(6,0,13).move(0,0,0.25)`
+    (a 4 px shift on z before rotating) plus a leaf column from 11 px up to 15
+    px, 13 px for `partial`, and nothing for `full`."""
+    properties = properties or {}
+    tilt = str(properties.get("tilt", "NONE")).upper()
+    leaf = []
+    if tilt in ("NONE", "UNSTABLE"):
+        leaf = [[0.0, 11 / 16, 0.0, 1.0, 15 / 16, 1.0]]
+    elif tilt == "PARTIAL":
+        leaf = [[0.0, 11 / 16, 0.0, 1.0, 13 / 16, 1.0]]
+    stem = _rotate_horizontal(
+        [5 / 16, 0.0, 9 / 16, 11 / 16, 13 / 16, 15 / 16],
+        properties.get("facing", "north"),
+    )
+    return leaf + [stem]
+
+
+TURTLE_EGG_KINDS = {"minecraft:turtle_egg"}
+
+
+def turtle_egg_pick_shape(properties):
+    """`TurtleEggBlock.getShape`: a single egg is an offset 9x7 box, a nest of
+    two or more is the 14 px column. `hatch` does not change the pick box."""
+    properties = properties or {}
+    if int(properties.get("eggs", "1")) == 1:
+        return [[3 / 16, 0.0, 3 / 16, 12 / 16, 7 / 16, 12 / 16]]
+    return column_box(14, 0, 7)
+
+
+LECTERN_KINDS = {"minecraft:lectern"}
+
+
+def lectern_pick_shape(properties):
+    """`LecternBlock.SHAPES = rotateHorizontal(or(column(16,0,2),
+    column(8,2,14), boxZ(16,10,14,1,5.333333), boxZ(16,12,16,5.333333,
+    9.666667), boxZ(16,14,18,9.666667,14)))`: the desk's top rises above the
+    block. Neither `has_book` nor `powered` changes the pick box."""
+    properties = properties or {}
+    boxes = [
+        [0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0],
+        [4 / 16, 2 / 16, 4 / 16, 12 / 16, 14 / 16, 12 / 16],
+        [0.0, 10 / 16, 1 / 16, 1.0, 14 / 16, 5.333333 / 16],
+        [0.0, 12 / 16, 5.333333 / 16, 1.0, 1.0, 9.666667 / 16],
+        [0.0, 14 / 16, 9.666667 / 16, 1.0, 18 / 16, 14 / 16],
+    ]
+    return [_rotate_horizontal(box, properties.get("facing", "north")) for box in boxes]
+
+
+SEGMENT_KINDS = {"minecraft:flower_bed", "minecraft:leaf_litter"}
+
+
+def segment_pick_shape(kind, properties):
+    """`SegmentableBlock.getShapeCalculator`: `amount` quadrants of an 8 px
+    square, starting at `facing` and turning counter-clockwise. The returned
+    box is `singleEncompassing()`, so three segments fill the fourth quadrant.
+    Flower beds are 3 px tall, leaf litter 1 px."""
+    properties = properties or {}
+    flower_bed = kind == "minecraft:flower_bed"
+    amount_key = "flower_amount" if flower_bed else "segment_amount"
+    amount = max(1, min(4, int(properties.get(amount_key, "1"))))
+    height = 3 / 16 if flower_bed else 1 / 16
+    order = ("north", "west", "south", "east")
+    quadrants = {
+        "north": (0.0, 0.0, 0.5, 0.5),
+        "west": (0.0, 0.5, 0.5, 1.0),
+        "south": (0.5, 0.5, 1.0, 1.0),
+        "east": (0.5, 0.0, 1.0, 0.5),
+    }
+    start = order.index(properties.get("facing", "north"))
+    picked = [quadrants[order[(start + i) % 4]] for i in range(amount)]
+    return [[
+        min(q[0] for q in picked),
+        0.0,
+        min(q[1] for q in picked),
+        max(q[2] for q in picked),
+        height,
+        max(q[3] for q in picked),
+    ]]
+
+
+SMALL_DRIPLEAF_KINDS = {"minecraft:small_dripleaf"}
+
+
+def small_dripleaf_pick_shape(properties):
+    """`SmallDripleafBlock.SHAPE = Block.column(12, 0, 13)`: a 12 px column
+    for every facing and waterlogged state. The drawn leaf is not the box."""
+    return column_box(12, 0, 13)
+
+
+LEVER_KINDS = {"minecraft:lever"}
+
+
+def lever_pick_shape(properties):
+    """`LeverBlock.makeShapes` = `rotateAttachFace(boxZ(6, 8, 10, 16))`: a
+    6 px base with a 6 px reach out of its floor, ceiling or wall. The drawn
+    handle is thinner; `powered` does not change the pick box."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    face = str(properties.get("face", "wall")).upper()
+    horizontal = facing in ("north", "south")
+    if face == "FLOOR":
+        return [
+            [5 / 16, 0.0, 4 / 16, 11 / 16, 6 / 16, 12 / 16]
+            if horizontal
+            else [4 / 16, 0.0, 5 / 16, 12 / 16, 6 / 16, 11 / 16]
+        ]
+    if face == "CEILING":
+        return [
+            [5 / 16, 10 / 16, 4 / 16, 11 / 16, 1.0, 12 / 16]
+            if horizontal
+            else [4 / 16, 10 / 16, 5 / 16, 12 / 16, 1.0, 11 / 16]
+        ]
+    if facing == "north":
+        return [[5 / 16, 4 / 16, 10 / 16, 11 / 16, 12 / 16, 1.0]]
+    if facing == "south":
+        return [[5 / 16, 4 / 16, 0.0, 11 / 16, 12 / 16, 6 / 16]]
+    if facing == "west":
+        return [[10 / 16, 4 / 16, 5 / 16, 1.0, 12 / 16, 11 / 16]]
+    return [[0.0, 4 / 16, 5 / 16, 6 / 16, 12 / 16, 11 / 16]]
+
+
+TRIPWIRE_HOOK_KINDS = {"minecraft:trip_wire_hook"}
+
+
+def tripwire_hook_pick_shape(properties):
+    """`TripWireHookBlock.SHAPES = rotateHorizontal(boxZ(6, 0, 10, 10, 16))`:
+    the 6 px-wide hook with a 6 px reach from the wall, at every facing."""
+    properties = properties or {}
+    base = [5 / 16, 0.0, 10 / 16, 11 / 16, 10 / 16, 1.0]
+    return [_rotate_horizontal(base, properties.get("facing", "north"))]
+
+
 BUTTON_KINDS = {"minecraft:button"}
 
 
@@ -2196,6 +2332,20 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in BIG_DRIPLEAF_KINDS:
+        return big_dripleaf_pick_shape(properties)
+    if kind in TURTLE_EGG_KINDS:
+        return turtle_egg_pick_shape(properties)
+    if kind in LECTERN_KINDS:
+        return lectern_pick_shape(properties)
+    if kind in SEGMENT_KINDS:
+        return segment_pick_shape(kind, properties)
+    if kind in SMALL_DRIPLEAF_KINDS:
+        return small_dripleaf_pick_shape(properties)
+    if kind in LEVER_KINDS:
+        return lever_pick_shape(properties)
+    if kind in TRIPWIRE_HOOK_KINDS:
+        return tripwire_hook_pick_shape(properties)
     if kind in BUTTON_KINDS:
         return button_pick_shape(properties)
     if kind in CANDLE_KINDS:
@@ -2241,6 +2391,13 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in BIG_DRIPLEAF_KINDS
+        or kind in TURTLE_EGG_KINDS
+        or kind in LECTERN_KINDS
+        or kind in SEGMENT_KINDS
+        or kind in SMALL_DRIPLEAF_KINDS
+        or kind in LEVER_KINDS
+        or kind in TRIPWIRE_HOOK_KINDS
         or kind in BUTTON_KINDS
         or kind in CANDLE_KINDS
         or kind in RAIL_KINDS
