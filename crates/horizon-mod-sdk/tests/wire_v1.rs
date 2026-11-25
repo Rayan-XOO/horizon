@@ -160,16 +160,39 @@ extern "C" fn atlas(
             postcard::to_allocvec(&ids).unwrap()
         }
         wire::INVENTORY_READ => {
-            use horizon_mod_sdk::inventory::{Query, Slot, TooltipLine};
+            use horizon_mod_sdk::inventory::{Inventory, Menu, Query, Slot, Stack, TooltipLine};
             let query: Query = postcard::from_bytes(query).unwrap();
-            let lines = match query {
-                Query::Tooltip(Slot::Armor(0)) => vec![TooltipLine {
+            match query {
+                Query::Inventory => {
+                    let stack = Stack {
+                        id: "minecraft:diamond_pickaxe".into(),
+                        count: 1,
+                        damage: 5,
+                        max_damage: 1561,
+                        enchantments: vec![("minecraft:fortune".into(), 3)],
+                        stored_enchantments: Vec::new(),
+                    };
+                    postcard::to_allocvec(&Some(Inventory {
+                        slots: vec![Some(stack), None],
+                        armor: [None, None, None, None],
+                        offhand: None,
+                        selected_hotbar: 0,
+                    }))
+                    .unwrap()
+                }
+                Query::Menu => postcard::to_allocvec(&Some(Menu {
+                    kind: Some("minecraft:chest".into()),
+                    slots: vec![(0, None)],
+                    carried: None,
+                }))
+                .unwrap(),
+                Query::Tooltip(Slot::Armor(0)) => postcard::to_allocvec(&vec![TooltipLine {
                     text: "Diamond Helmet".into(),
                     argb: 0xff_ff_ff_ff,
-                }],
-                _ => Vec::new(),
-            };
-            postcard::to_allocvec(&lines).unwrap()
+                }])
+                .unwrap(),
+                Query::Tooltip(_) => postcard::to_allocvec(&Vec::<TooltipLine>::new()).unwrap(),
+            }
         }
         wire::EFFECTS_READ => postcard::to_allocvec(&vec![game::StatusEffect {
             id: "minecraft:speed".into(),
@@ -708,4 +731,27 @@ fn a_mod_can_read_a_slot_tooltip_and_current_effect_duration() {
     };
     let frame = request(Call::Frame(0.1), Input::default());
     assert!(!call_with(&HUD, &frame, wire::VERSION).panicked);
+}
+
+#[test]
+fn a_mod_can_read_player_and_container_slots_through_wire_v1() {
+    use horizon_mod_sdk::inventory;
+
+    const SLOTS: __host::Exports = __host::Exports {
+        frame: |_| {
+            let inv = inventory::get().expect("player inventory");
+            assert_eq!(inv.selected_hotbar, 0);
+            assert_eq!(inv.slots.len(), 2);
+            let held = inv.slots[0].as_ref().expect("held stack");
+            assert_eq!(held.id, "minecraft:diamond_pickaxe");
+            assert_eq!(held.damage, 5);
+            assert_eq!(held.enchantments, [("minecraft:fortune".into(), 3)]);
+            let menu = inventory::menu().expect("open container");
+            assert_eq!(menu.kind.as_deref(), Some("minecraft:chest"));
+            assert_eq!(menu.slots, [(0, None)]);
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    assert!(!call_with(&SLOTS, &frame, wire::VERSION).panicked);
 }
