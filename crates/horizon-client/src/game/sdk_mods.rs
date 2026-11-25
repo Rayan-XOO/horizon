@@ -382,6 +382,9 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             .as_ref()
             .map(|r| r.brand.clone())
             .unwrap_or_default(),
+        hud_visible: !game.ui.hide_gui,
+        debug_screen: game.debug,
+        tab_list_visible: game.tab_list.is_visible(),
     }
 }
 

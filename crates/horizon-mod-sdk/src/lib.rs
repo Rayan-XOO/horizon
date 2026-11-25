@@ -124,6 +124,18 @@ pub mod game {
     pub fn player_flying() -> bool {
         super::__host::with(|s| s.snapshot.flying)
     }
+    /// Whether the vanilla HUD is drawn (hotbar, health, chat, scoreboard, the
+    /// tab list and the rest): false while F1 hides it (`Options.hideGui`,
+    /// `Minecraft.options.hideGui`). A mod's own drawn layers and the debug
+    /// screen are separate; read them with their own calls.
+    pub fn hud_visible() -> bool {
+        super::__host::with(|s| s.snapshot.hud_visible)
+    }
+    /// Whether F3's debug screen is toggled on (`DebugScreenOverlay.showDebugScreen`,
+    /// the F3 key): false until F3 is pressed, then the last F3 leaves it.
+    pub fn debug_screen() -> bool {
+        super::__host::with(|s| s.snapshot.debug_screen)
+    }
     /// The player's round trip to the server, milliseconds, from the
     /// server's own keep-alive sampling (vanilla's `PlayerInfo` ping): the
     /// same number the F3 screen's ping line shows and the tab list draws.
@@ -543,6 +555,15 @@ pub mod net {
     /// Empty when the server set none or there is no server behind the player.
     pub fn tab_footer() -> String {
         super::__host::with(|s| s.snapshot.tab_footer.clone())
+    }
+
+    /// Whether the server's tab list (the player list `net::players` reads)
+    /// is up right now, the same test the HUD runs each frame
+    /// (`PlayerTabOverlay.setVisible`): the list key held, F1 not hiding the
+    /// HUD, and a single-player world with more than the local player (or a
+    /// `list`-slot sidebar). False on the title and with no world.
+    pub fn tab_list_visible() -> bool {
+        super::__host::with(|s| s.snapshot.tab_list_visible)
     }
 
     /// The server's brand string (the client's brand channel packet, the
@@ -1432,6 +1453,13 @@ pub mod __host {
         /// The server's brand string (`net::server_brand`), e.g. "vanilla"
         /// or "Paper", empty with no server behind the player.
         pub server_brand: String,
+        /// Whether the vanilla HUD is drawn (`game::hud_visible`), false when
+        /// F1 hides it (`Options.hideGui`).
+        pub hud_visible: bool,
+        /// Whether F3's debug screen is showing (`game::debug_screen`).
+        pub debug_screen: bool,
+        /// Whether the server tab list is up right now (`net::tab_list_visible`).
+        pub tab_list_visible: bool,
     }
 
     /// A keybind the mod registered.

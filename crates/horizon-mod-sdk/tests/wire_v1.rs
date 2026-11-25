@@ -278,6 +278,23 @@ const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        chat::show(&format!(
+            "{}|{}|{}",
+            game::hud_visible(),
+            game::debug_screen(),
+            net::tab_list_visible()
+        ));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -1119,6 +1136,53 @@ fn a_frame_reads_server_info_from_the_snapshot() {
     assert!(empty.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "none|||"
+    )));
+}
+
+#[test]
+fn a_frame_reads_hud_and_debug_visibility() {
+    let hidden = __host::Snapshot {
+        hud_visible: false,
+        debug_screen: true,
+        tab_list_visible: false,
+        ..__host::Snapshot::default()
+    };
+    let reply = call_with(
+        &HUD_VISIBILITY_EXPORTS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                snapshot: Some(hidden),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "false|true|false"
+    )));
+
+    let shown = __host::Snapshot {
+        hud_visible: true,
+        debug_screen: false,
+        tab_list_visible: true,
+        ..__host::Snapshot::default()
+    };
+    let reply = call_with(
+        &HUD_VISIBILITY_EXPORTS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                snapshot: Some(shown),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "true|false|true"
     )));
 }
 
