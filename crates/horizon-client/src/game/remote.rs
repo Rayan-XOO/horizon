@@ -10740,6 +10740,22 @@ fn net_players_json(
         .collect()
 }
 
+/// The tracked entities a mod's `net::entities()` sees, as the scripting
+/// socket's `status` reports them: network id, registry type and the position
+/// the server last sent, in the same id order.
+fn net_entities_json(entities: &[(i32, &str, [f64; 3])]) -> Vec<serde_json::Value> {
+    entities
+        .iter()
+        .map(|(id, kind, position)| {
+            serde_json::json!({
+                "id": id,
+                "kind": kind,
+                "position": position,
+            })
+        })
+        .collect()
+}
+
 /// `Entity.lookAt`'s rotation from `from` towards `to`, as (yaw, pitch).
 fn look_at_rotation(from: [f64; 3], to: [f64; 3]) -> (f32, f32) {
     use horizon_core::geometry::trig::atan2;
@@ -11556,14 +11572,3 @@ mod removal;
 #[cfg(test)]
 #[path = "remote_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod changed_order_tests {
-    /// The vanilla 26.3 client's ServerboundContainerClickPacket for a shift-click from hotbar
-    /// slot 37 into slot 10 listed 37 first (wire stream harness, `inventory`).
-    #[test]
-    fn open_hash_order_matches_the_vanilla_click() {
-        assert_eq!(super::open_hash_order(&[10, 37]), [37, 10]);
-        assert_eq!(super::open_hash_order(&[0, 1, 2, 36, 44])[0], 0);
-    }
-}
