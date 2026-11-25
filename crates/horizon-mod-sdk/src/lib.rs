@@ -939,7 +939,8 @@ pub mod atlas {
 /// Read assets from the current resource-pack stack (SDK 0.4, wire v2).
 pub mod resources {
     /// Reads `assets/<namespace>/<path>` under the winning pack, including
-    /// assets shipped by content mods. Call from a mod callback. Returns None
+    /// assets shipped by content mods and files in a prepared resource index.
+    /// Call from a mod callback. Returns None
     /// for an invalid or missing ID, a read error or a file larger than 16 MiB.
     pub fn read(id: &str) -> Option<Vec<u8>> {
         super::wire::lookup(super::wire::RESOURCE_READ, id).flatten()

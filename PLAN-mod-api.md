@@ -74,6 +74,11 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Для обновления SDK в портах нужен merge итоговых коммитов в master.
 
 
+- 25.11.2026: `resources::read/list` учитывают подготовленный `horizon-data.bin` и обычные файлы активного дерева.
+  Пять клиентских тестов проверяют чтение, перечисление, ограничения и приоритет выбранного пака.
+  Проверены workspace, Android arm64 (API 26), загрузка ABI 4 / wire v1 и упаковка демо.
+  Чтение ресурсов и версия SDK описаны в RU/EN и rustdocs, шаги обновления снимка приведены ниже.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
@@ -109,11 +114,11 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 ## Обновление снимка SDK для horizon-mods-port
 
-Выполнить после того, как набор хуков слит в master и тесты зелёные:
+Снимок для портов: ABI 5, SDK 0.4.0, wire v2. Выбирать один проверенный коммит `master` со всеми хуками P0.
 
-1. Скопировать `crates/horizon-native-abi` и `crates/horizon-mod-sdk` в `horizon-mods-port/.sdk/horizon`.
-2. Пересобрать пример мода и прогнать `tools/mod-smoke`.
-3. Только после этого перепортировать `java-ports/punchy` с настоящими анимациями руки и предмета.
+1. В исходном дереве Horizon на выбранном коммите запустить `cargo test -p horizon-native-abi -p horizon-mod-sdk --features horizon-native-abi/host,horizon-mod-sdk/host` и `python3 tools/mod_api_smoke.py`. Сохранить хеш коммита рядом со снимком.
+2. Из этого же коммита перенести `crates/horizon-native-abi` и `crates/horizon-mod-sdk` в соответствующие каталоги под `.sdk/horizon` в `horizon-mods-port`. Синхронизировать `src/` и зависимости манифестов. Для `horizon-native-abi` сохранить настройки локального Cargo workspace, откуда берутся edition, license и lints.
+3. Пересобрать пример и запустить `tools/mod-smoke` в репозитории портов на хосте. После проверки приступить к локальному порту `java-ports/punchy` с анимациями руки и предмета.
 
 ## Статус P0
 
@@ -123,8 +128,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - Имя сущности и частицы: хуки в SDK и хосте, частицы идут через клиентские ограничения.
 - Размер модели: render-only множитель через `sdk_visuals`, размеры и столкновения не меняются.
 - Цвет модели: render-only `0xAARRGGBB` для тела и слоёв через `sdk_visuals`, размеры и столкновения не меняются.
-- Снимок состояния: зона codex.
-- Чтение resource pack: зона codex.
+- Снимок состояния и удерживаемый ввод: ABI 5 / SDK 0.4 wire v2, проверены на хосте.
+- Чтение и перечисление ресурсов: проверены на активном паке и подготовленном индексе.
 - ABI 4 / wire v1: совместимость сохранена; сетевые варианты `Output` добавлены в конец, после `Carry`.
 - Документация: `docs/android-mods.md` (ru+en) описывает сетевые поверхности.
 
