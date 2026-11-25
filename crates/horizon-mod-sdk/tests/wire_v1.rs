@@ -42,6 +42,10 @@ const EXPORTS: __host::Exports = __host::Exports {
             render::Hand::Off,
             [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75],
         );
+        render::arm_pose(
+            render::Hand::Main,
+            [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.5],
+        );
     },
     command: |name, args| {
         note(format!("command:{name}:{args}"));
@@ -246,6 +250,54 @@ const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        chat::show(&net::server_address());
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
+const TITLES_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let t = net::titles();
+        let field = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
+        chat::show(&format!(
+            "{}|{}|{}",
+            field(&t.title),
+            field(&t.subtitle),
+            field(&t.action_bar)
+        ));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
+const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::boss_bars()
+            .iter()
+            .map(|b| format!("{}|{:.2}|{}|{}", b.name, b.progress, b.color, b.overlay))
+            .collect::<Vec<_>>()
+            .join(",");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -363,6 +415,30 @@ extern "C" fn atlas(
             ],
         }))
         .unwrap(),
+        wire::SERVER_ADDRESS_READ => {
+            postcard::to_allocvec(&"example.org:25565".to_string()).unwrap()
+        }
+        wire::TITLES_READ => postcard::to_allocvec(&net::Titles {
+            title: Some("Welcome".into()),
+            subtitle: None,
+            action_bar: Some("Ready".into()),
+        })
+        .unwrap(),
+        wire::BOSS_BARS_READ => postcard::to_allocvec(&vec![
+            net::BossBar {
+                name: "Ender Dragon".into(),
+                progress: 0.5,
+                color: "pink".into(),
+                overlay: "progress".into(),
+            },
+            net::BossBar {
+                name: "Raid".into(),
+                progress: 1.0,
+                color: "red".into(),
+                overlay: "notched_10".into(),
+            },
+        ])
+        .unwrap(),
         wire::HAND_STATE_READ => {
             use horizon_mod_sdk::input::{HandState, HandSwing, HandUse};
 
@@ -472,6 +548,10 @@ fn the_mod_answers_every_call_the_game_makes() {
             __host::Output::ItemPose {
                 hand: render::Hand::Off,
                 pose: [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75]
+            },
+            __host::Output::ArmPose {
+                hand: render::Hand::Main,
+                pose: [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.5]
             }
         ]
     );
@@ -534,6 +614,15 @@ fn a_frame_publishes_a_first_person_item_pose() {
     assert!(reply.out.contains(&__host::Output::ItemPose {
         hand: render::Hand::Off,
         pose: [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75]
+    }));
+}
+
+#[test]
+fn a_frame_publishes_a_first_person_arm_pose() {
+    let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
+    assert!(reply.out.contains(&__host::Output::ArmPose {
+        hand: render::Hand::Main,
+        pose: [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.5]
     }));
 }
 
@@ -867,6 +956,46 @@ fn a_frame_reads_server_info_from_the_snapshot() {
     assert!(empty.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "none|||"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_server_address() {
+    let reply = call_with(
+        &SERVER_ADDRESS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "example.org:25565"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_boss_bars() {
+    let reply = call_with(
+        &BOSS_BARS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "Ender Dragon|0.50|pink|progress,Raid|1.00|red|notched_10"
+    )));
+}
+
+#[test]
+fn a_frame_reads_title_subtitle_and_action_bar() {
+    let reply = call_with(
+        &TITLES_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Welcome|-|Ready"
     )));
 }
 

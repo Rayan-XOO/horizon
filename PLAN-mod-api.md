@@ -34,6 +34,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: добавлен `render::entity_tint`: цвет тела и слоёв модели одной сущности задаётся через `sdk_visuals` как `0xAARRGGBB`, `None` возвращает ванильные цвета. Вариант добавлен в конец `Output`, wire v1 и v2 совместимы. Тесты SDK, wire v1 и transform/color в `horizon-client-lib` зелёные. Документация обновлена.
 - 25.11.2026: добавлен `render::hand_visible(hand, bool)`: SDK-мод может убрать руку, пустую кисть, предмет и карту на кадр и вернуть их ванильный вид. Хост скрывает руку через отмену в `native_render_hand`, флаги сбрасываются каждый кадр, активный мод с `false` имеет приоритет. Вариант добавлен в конец `Output`, wire v1 не тронут. Тесты SDK и хоста зелёные, документация обновлена.
 
+- 25.11.2026: слиты lane-net, lane-qa и lane-codex (уже актуальны), `cargo check --workspace` зелёный.
+- 25.11.2026: SDK 0.4 получил `render::arm_pose(hand, pose)`: отдельная поза пустой руки и рук под картой поверх позы руки, предмет не двигается. Хост хранит позу на кадр и применяет её в `pose_view` после позы руки. Вариант добавлен в конец `Output`, wire v1 не тронут.
+- 25.11.2026: тест wire v1 проверяет позу руки в ответе, тест `pose_view` проверяет порядок сложения. RU/EN документация обновлена.
+
 ## Прогресс lane-codex (codex)
 
 - 25.11.2026: ABI 5 и SDK 0.4 (wire v2) публикуют снимок движений, поз, второй руки, силы атаки и удерживаемого ввода. Время после отдыха берётся из статистики сервера.
@@ -131,6 +135,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 2026-11-25 net: заголовок и подпись таб-листа в SDK. `net::tab_header()` и `net::tab_footer()` отдают текст `SetTabListHeader` (Bukkit `setPlayerListHeaderFooter`) плоской строкой; поля `tab_header`/`tab_footer` добавлены в конец `Snapshot` (`sdk_mods::snapshot` читает `game.tab_list`), пусто без сервера. Тест `tab_header_and_footer_read_the_snapshot`, SDK 24/24 host, clippy, public tree и smoke зелёные; docs ru+en.
 - 2026-11-25 net: бренд сервера в SDK. `net::server_brand()` отдаёт строку, которую сервер присылает каналом brand ("vanilla", "Paper", имя прокси); поле `server_brand` в конце `Snapshot`, берётся из `Remote.brand`, пусто без сервера. Тест `server_brand_reads_the_snapshot`, SDK host зелёный, `cargo check -p horizon-client --lib`, docs ru+en.
 - 2026-11-25 net: скоринг-сайдбар в SDK. `net::scoreboard()` отдаёт `net::Scoreboard` (название цели, заголовок, строки `name`/`score`) или `None`; новый lookup `SCOREBOARD_READ = 9`, хост строит из `game.score` тем же выбором цели/сортировкой/скрытием/лимитом 15 строк, что и HUD. Тест `a_frame_reads_the_sidebar_scoreboard`, SDK 20+25 host зелёные, clippy, `cargo check -p horizon-client --lib`, public tree, docs ru+en.
+- 2026-11-25 net: адрес сервера в SDK. `net::server_address()` отдаёт строку, к которой подключён игрок (`host` или `host:port`), новый lookup `SERVER_ADDRESS_READ = 10`, хост читает `Remote.session.address`; в одиночной игре и без сервера пусто. Тест `a_frame_reads_the_server_address`, SDK 26 host зелёные, clippy, `cargo check -p horizon-client --lib`, public tree, docs ru+en.
+- 2026-11-25 net: полосы боссов в SDK. `net::boss_bars()` отдаёт полосы, которые клиент показывает игроку по пакетам сервера, в порядке добавления: имя, прогресс 0..1, цвет и стиль строками; новый lookup `BOSS_BARS_READ = 11`, хост читает `boss_overlay.bars(now)`. Тест `a_frame_reads_the_boss_bars`, SDK 27 host зелёные, `cargo check -p horizon-client --lib`, docs ru+en.
+- 2026-11-25 net: заголовок, подзаголовок и action bar в SDK. `net::titles()` отдаёт то, что сейчас рисуется по пакетам сервера (`SetTitleText`, `SetSubtitleText`, `SetActionBarText`) обычным текстом, поле `None` по истечении времени; lookup `TITLES_READ = 12`, хост читает `self.titles`. Тест `a_frame_reads_title_subtitle_and_action_bar`, SDK 28 host зелёные, `cargo check -p horizon-client --lib`, docs ru+en.
 
 ## Обновление снимка SDK для horizon-mods-port
 

@@ -269,11 +269,10 @@ impl Game<'_> {
             );
             // No mod moved the hand (always so without one): no matrices to build.
             let pose = [x, y, z, pitch, yaw, roll, pose_scale];
-            let to_world = if pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
-                to_world
-            } else {
-                to_world * native_hooks::hand_pose_matrix(pose)
-            };
+            let to_world = pose_view(to_world, pose);
+            let mut arm_pose = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+            self.sdk_render_arm_pose(hand, &mut arm_pose);
+            let to_arm = pose_view(to_world, arm_pose);
             // The main hand on its arm, the off hand on the other one.
             let left = self.settings.main_hand_left != (hand == Hand::Off);
             // A Legacy sword held up hides the off hand's shield.
@@ -288,7 +287,7 @@ impl Game<'_> {
                     continue;
                 }
                 // renderPlayerArm
-                let m = to_world
+                let m = to_arm
                     * horizon_client::first_person::player_arm_pose(left, inverse_height, attack);
                 runs.push((out.len() as u32, 0));
                 self.first_person_arm(left, m, packed, &mut out);
@@ -304,7 +303,7 @@ impl Game<'_> {
                     runs.push((out.len() as u32, 0));
                     for (arm, pose) in map_arm_poses(hold, left, self.pitch, inverse_height, attack)
                     {
-                        self.first_person_arm(arm, to_world * pose, packed, &mut out);
+                        self.first_person_arm(arm, to_arm * pose, packed, &mut out);
                     }
                 }
                 runs.push((out.len() as u32, item_id));
@@ -600,6 +599,36 @@ pub(super) fn crumbling_sprite(
     sprites
         .get(crack_stage_names(sprites, improved_transparency)[0])
         .map_or([0.0; 4], |r| [r.u0, r.v0, r.u1 - r.u0, r.v1 - r.v0])
+}
+
+/// A first-person pose in hand view space, composed after the hand's own pose.
+fn pose_view(base: glam::Mat4, pose: [f32; 7]) -> glam::Mat4 {
+    if pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+        base
+    } else {
+        base * native_hooks::hand_pose_matrix(pose)
+    }
+}
+
+#[cfg(test)]
+mod pose_view_tests {
+    use super::*;
+
+    #[test]
+    fn an_arm_pose_composes_after_the_hand_pose() {
+        let base = glam::Mat4::from_translation(glam::Vec3::new(1.0, 0.0, 0.0));
+        let identity = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let hand = pose_view(base, identity);
+        let arm = pose_view(hand, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            hand.transform_point3(glam::Vec3::ZERO),
+            glam::Vec3::new(1.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            arm.transform_point3(glam::Vec3::ZERO),
+            glam::Vec3::new(2.0, 0.0, 0.0)
+        );
+    }
 }
 
 #[cfg(test)]

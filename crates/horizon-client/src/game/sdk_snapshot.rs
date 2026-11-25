@@ -159,4 +159,48 @@ impl Game<'_> {
             })
             .collect()
     }
+
+    /// `net::server_address`: the address this player connected to, as the
+    /// server list holds it. Empty on the single-player world, where the
+    /// server thread sets no address, and with no server behind the player.
+    pub(in crate::game) fn sdk_server_address(&self) -> String {
+        self.remote
+            .as_ref()
+            .map(|r| r.session.address.clone())
+            .unwrap_or_default()
+    }
+
+    /// `net::boss_bars`: the boss bars the client shows this player, in the
+    /// order the server added them, with the progress the HUD draws.
+    pub(in crate::game) fn sdk_boss_bars(&self) -> Vec<horizon_mod_sdk::net::BossBar> {
+        use horizon_client::bossbar::{COLORS, STYLES};
+        let now = horizon_client::boss_overlay::now_millis();
+        self.boss_overlay
+            .bars(now)
+            .into_iter()
+            .map(|bar| horizon_mod_sdk::net::BossBar {
+                name: bar.name.plain(),
+                progress: bar.progress,
+                color: COLORS.get(bar.color).copied().unwrap_or("white").to_owned(),
+                overlay: STYLES
+                    .get(bar.overlay)
+                    .copied()
+                    .unwrap_or("progress")
+                    .to_owned(),
+            })
+            .collect()
+    }
+
+    /// `net::titles`: the title, subtitle and action bar the client draws
+    /// this player now, dropping the ones whose time has run out.
+    pub(in crate::game) fn sdk_titles(&self) -> horizon_mod_sdk::net::Titles {
+        let shown = |text: &Option<horizon_client::text::Text>, time: i32| {
+            (time > 0).then(|| text.as_ref().map(|t| t.plain())).flatten()
+        };
+        horizon_mod_sdk::net::Titles {
+            title: shown(&self.titles.title, self.titles.time),
+            subtitle: shown(&self.titles.subtitle, self.titles.time),
+            action_bar: shown(&self.titles.overlay, self.titles.overlay_time),
+        }
+    }
 }
