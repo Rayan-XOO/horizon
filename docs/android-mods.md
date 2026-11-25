@@ -207,9 +207,8 @@ world you should see "Hello Android" top left; type `/hello` in chat.
 
 Same as listed above: `tick`/`hud`/`key`/`command` callbacks; `log`, `chat`, `hud_line`, `data_dir`;
 player state. ABI 4: SDK mods (`crates/horizon-mod-sdk`), whose `.hnmod` carries their own shaders, sounds, items,
-models, textures, screens, HUD, camera shake and direct world edits; see `mods/orbital-laser`.
-SDK 0.3 (wire 1, ABI 4 unchanged: older mods still load and run) adds the network surfaces a HUD or chat mod uses: `game::latency()` (the player's ping in ms, the tab list's and F3's number, none until the server samples it), `chat::tell(target, text)` (a line as the player: a `/` command runs, a target sends it to that player alone), `chat::client(text)` (a line only in their own chat), `net::available()` and `net::send(channel, data)` (Horizon mod messages to the server mods), `net::send_raw(channel, data)` (a plain plugin channel packet on any server), and `clipboard::get()`/`clipboard::set(text)` (the system clipboard, as the player's Ctrl+V sees it).
-SDK 0.3 adds first-person poses: `render::hand_pose(Hand::Main` or `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) moves that hand, its empty
+models, textures, screens, HUD, camera shake and direct world edits; see `mods/orbital-laser`. SDK 0.3 adds first-person
+poses: `render::hand_pose(Hand::Main` or `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) moves that hand, its empty
 arm and the item it holds, while `render::item_pose(...)` moves only the item on top of the hand pose. Coordinates are
 in blocks, angles in degrees, scale is a factor. Set the pose every frame from `Mod::frame`; a frame without a call goes
 back to vanilla. Values outside the game's bounds become the identity. SDK 0.4 adds
@@ -233,6 +232,7 @@ Size, hitboxes and server state stay unchanged. SDK 0.3 also adds a second pass:
 `render::set_hand_post` with `set_hand_post_params`, `set_hand_post_data` and `clear_hand_post`. It draws after the hand
 and held item, before entity outlines, post effects and the HUD. The usual `render::set_post` draws after the world and
 before the hand. The order is fixed: world, first pass, hand, second pass, outlines, post effects, HUD.
+SDK 0.3 (wire 1 in the C call, ABI 4 unchanged: older mods still load and run) adds the network surfaces a HUD or chat mod uses: `game::latency()` (the player's ping in ms, the tab list's and F3's number, none until the server samples it), `chat::tell(target, text)` (a line as the player: a `/` command runs, a target sends it to that player alone), `chat::client(text)` (a line only in their own chat), `net::available()` and `net::send(channel, data)` (Horizon mod messages to the server mods), `net::send_raw(channel, data)` (a plain plugin channel packet on any server), and `clipboard::get()`/`clipboard::set(text)` (the system clipboard, as the player's Ctrl+V sees it).
 
 ABI 5 appends `player_flags`, `time_since_rest` and `attack_strength` to `State`. Flag bits are defined in
 `horizon_native_abi::player_flags`. An unavailable rest timer is `u32::MAX`.

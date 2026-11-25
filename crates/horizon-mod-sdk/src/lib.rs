@@ -4,8 +4,13 @@
 //! snapshot the game gave before the call, or keeps state, or queues an `Output`. The game's glue drives it through
 //! `__host`. The WebAssembly sandbox's per-call caps are left out; value clamps stay.
 //!
-//! SDK 0.4 uses wire v2 for the player state and held input. Its host also loads wire v1 mods.
+//! SDK 0.3 adds the network surfaces a HUD or a chat mod uses (ABI 4 stays: the `.hnmod`
+//! loads the same): `game::latency`, `chat::tell` and `chat::client`, the `net` payload
+//! packets (`net::send`, `net::send_raw`) and `clipboard`.
+//! SDK 0.4 moves the player state and held input to wire v2; its host also loads wire v1 mods.
 //! See [`wire::VERSION`] for the transport version and [`game::player_state`] for the snapshot.
+//! New `Output` ends go after `Carry`, so the wire-1 variant numbers hold; raise
+//! [`wire::VERSION`] only when existing `Request` or `Reply` fields change.
 #![allow(dead_code, clippy::all)]
 
 
@@ -1747,6 +1752,7 @@ mod tests {
                 if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
         ));
     }
+
     fn state<T>(f: impl FnOnce(&mut __host::State) -> T) -> T {
         __host::with(f)
     }
