@@ -9,6 +9,11 @@
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O), native/mixins/orbital/glue.rs: the
 //! Stink-O/horizon fork's game/mods.rs host, made generic over any number of mods behind the C boundary.
+#[path = "sdk_resources.rs"]
+mod resources;
+#[path = "sdk_snapshot.rs"]
+mod snapshot;
+
 use super::Game;
 use super::native_claimed_items::{NativeHeldItem, NativeHit, NativeModEvent};
 use super::native_hooks::NativeShake;
@@ -20,7 +25,7 @@ use horizon_client::mesher::TintSource;
 use horizon_client::particles::ParticleOptions;
 use horizon_client::text::{self, Text};
 use horizon_mod_sdk::host::SdkLib;
-use horizon_mod_sdk::wire::{Call, Input, Reply, Request};
+use horizon_mod_sdk::wire::{self, Call, Input, Reply, Request};
 use horizon_mod_sdk::{__host as host, Registration, atlas, game as g, hud, input, ui, world};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -297,8 +302,11 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             z: p.z,
             yaw: p.yaw,
             pitch: p.pitch,
-            health: 20.0,
-            food: 20,
+            health: game.player.as_ref().map_or(0.0, |p| p.health.health()),
+            food: game
+                .player
+                .as_ref()
+                .map_or(0, |p| p.health.food.food.max(0) as u32),
             dimension: p.dimension.to_owned(),
         }),
         clock: game.native_clock().map(|c| g::Clock {
@@ -377,6 +385,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         let mut all = events;
         all.append(&mut input.events);
         input.events = all;
+        if !frame && m.lib.version() >= 2 {
+            input.player_state = game.sdk_player_state();
+            input.held_keys = game.sdk_held_keys();
+        }
         input.snapshot = snap;
         input.cursor = Some(cursor);
         input.post_have = (
@@ -396,18 +408,24 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         .map_or(u32::MAX, |r| r.sprite_split());
     let version = game.native_block_sprites_version();
     let context = game.pack.context.clone();
-    let lookup = move |kind: u32, names: &[u8]| -> Vec<u8> {
-        let names: Vec<String> = postcard::from_bytes(names).unwrap_or_default();
+    let root = &game.options.resources;
+    let lookup = |kind: u32, query: &[u8]| -> Vec<u8> {
+        if matches!(kind, wire::RESOURCE_READ | wire::RESOURCE_LIST) {
+            return resources::lookup(root, kind, query);
+        }
+        let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();
         let names = &names[..names.len().min(4096)];
         let l = Lookup::new(&context, split);
         if kind == 0 {
             let out: Vec<Option<atlas::BlockFaces>> =
                 names.iter().map(|n| l.block(n).map(block_faces)).collect();
             postcard::to_allocvec(&out).unwrap_or_default()
-        } else {
+        } else if kind == 1 {
             let out: Vec<Option<atlas::Sprite>> =
                 names.iter().map(|n| l.texture(n).map(sprite)).collect();
             postcard::to_allocvec(&out).unwrap_or_default()
+        } else {
+            Vec::new()
         }
     };
     let Some(reply) = lib.call(&req, version, &lookup) else {
@@ -1691,10 +1709,12 @@ impl Game<'_> {
         if !self.native_window() {
             return;
         }
+        let mut wants_stats = false;
         for id in ids() {
             if !running(self, &id) {
                 continue;
             }
+            wants_stats |= with_mod(&id, |m| m.lib.version() >= 2).unwrap_or(false);
             horizon_client::sdk_carry::untaken();
             let Some(ticks) = with_mod(&id, |m| {
                 if !m.registration.tick {
@@ -1710,6 +1730,9 @@ impl Game<'_> {
             };
             call(self, &id, Call::Tick(ticks));
             flush_work(self, &id);
+        }
+        if wants_stats || self.prebuilt_wants_stats() {
+            self.mod_refresh_stats();
         }
     }
 

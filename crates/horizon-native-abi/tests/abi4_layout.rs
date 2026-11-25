@@ -1,12 +1,12 @@
 //! The C layout and version prebuilt ABI 4 mods were built against. A field
-//! added in the middle, removed or a version bump makes an old library unsafe
-//! to call, so the offsets are pinned here on 64-bit targets.
+//! added in the middle or removed makes an old library unsafe to call. ABI 5
+//! appends to State, so the original offsets are pinned on 64-bit targets.
 #![cfg(target_pointer_width = "64")]
 use horizon_native_abi::{ABI, Host, ModTable, State, Str};
 
 #[test]
 fn abi_4_structs_keep_their_original_layout() {
-    assert_eq!(ABI, 4);
+    assert_eq!(ABI, 5);
 
     assert_eq!(std::mem::size_of::<Str>(), 16);
     assert_eq!(std::mem::offset_of!(Str, ptr), 0);
@@ -22,7 +22,10 @@ fn abi_4_structs_keep_their_original_layout() {
     assert_eq!(std::mem::offset_of!(Host, set_option), 56);
     assert_eq!(std::mem::offset_of!(Host, run_command), 64);
 
-    assert_eq!(std::mem::size_of::<State>(), 96);
+    assert_eq!(std::mem::size_of::<State>(), 112);
+    assert_eq!(std::mem::offset_of!(State, player_flags), 96);
+    assert_eq!(std::mem::offset_of!(State, time_since_rest), 100);
+    assert_eq!(std::mem::offset_of!(State, attack_strength), 104);
     assert_eq!(std::mem::offset_of!(State, in_world), 0);
     assert_eq!(std::mem::offset_of!(State, playing), 1);
     assert_eq!(std::mem::offset_of!(State, x), 8);

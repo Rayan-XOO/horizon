@@ -6,7 +6,7 @@
 
 ### Что можно и что нельзя
 
-Обычный `.hnmod` с ПК — это **исходники**: патчи horizon-mixins, которые лаунчер вшивает в исходный код игры и
+Обычный `.hnmod` с ПК - это **исходники**: патчи horizon-mixins, которые лаунчер вшивает в исходный код игры и
 компилирует. На телефоне компилятора нет, поэтому **такой мод на Android не запустится**. На Android работают
 только моды с **готовой библиотекой** (`.so`) под `aarch64-linux-android`, написанные на небольшом C ABI
 `horizon-native-abi`. Один `.hnmod` может содержать и исходники для ПК, и библиотеку для Android.
@@ -63,7 +63,7 @@ panic = "unwind"
 }
 ```
 
-`id` — латиница, цифры и `_`. Поле `binaries` заполнит сборщик сам.
+`id` - латиница, цифры и `_`. Поле `binaries` заполнит сборщик сам.
 
 ### Шаг 4. Код
 
@@ -116,21 +116,21 @@ cargo horizon-mod android --lib libmine.so         # упаковать .so, с�
 - Откройте или «Поделитесь» файлом `.hnmod` с Horizon, или **Профиль → Установить мод**; либо
 - скопируйте файл в `Android/data/dev.horizonlab.horizon/files/mods/`.
 
-Перезапустите игру. **Настройки → Моды** — список модов, там же включение/выключение. Если у мода нет
+Перезапустите игру. **Настройки → Моды** - список модов, там же включение/выключение. Если у мода нет
 Android-библиотеки, там будет написано почему он не работает. Проверка: зайдите в мир, вверху слева появится
 «Hello Android», в чате `/hello`.
 
-### Доступный API (ABI версии 1)
+### Доступный API (ABI 5 и SDK 0.4)
 
 - Колбэки мода: `tick` (каждый тик клиента), `hud` (каждый кадр HUD, не при F1), `key` (клавиша/кнопка мыши по
   ванильному имени, напр. `key.keyboard.h`), `command` (команда чата без `/`; вернуть `true`, если обработана).
 - `Host`: `log`, `chat` (строка в чат), `hud_line(text, rgb)` (строка в блоке мода слева сверху, только в
   `hud`), `data_dir()` (своя папка мода для файлов).
 - `State`: `in_world`, `playing`, `x`, `y`, `z`, `yaw`, `pitch`, `ticks`.
-- ABI 2: `Host::set_option(key, value)` — опции игры, которыми управляет мод, пока он включён: `entity_culling` (`off`, `sync`, `async`; действует, пока своя настройка игрока выключена) и `hide_occluded_name_tags` (`true`/`false`). Пример — `mods/entity-culling`.
-- ABI 3: `Host::run_command(cmd)` — команда от имени игрока (на сервере отправляется как набранная), и в `State`: `aim_hit`/`aim_block`/`aim_point` (блок по взгляду до 200 блоков), `min_y`, `dimension`.
-- ABI 4: **SDK-моды** (`crates/horizon-mod-sdk`). Мод на полном SDK Horizon (`input`, `ui`, `render`, `world`, `atlas`, `hud`, `storage`) собирается как `.so` и экспортирует `horizon_sdk_entry` (это делает `horizon_mod_sdk::export_mod!`). Всё своё мод несёт в `.hnmod`: свои шейдеры (WGSL post pass с параметрами и данными, рисуется поверх мира, читает цвет, глубину, камеру и текстуры блоков), звуки, предметы, модели, текстуры и язык (`horizon-mod.toml`, `assets/`, `data/` в том же файле), свой экран (квады, спрайты, предметы, текст, клики и ввод), HUD-панель, тряску камеры, клавиши, толчок/перенос игрока и правку мира напрямую (`world.edit-blocks`, высоты, чтение колонок). Игре для нового мода ничего менять не нужно. Пример — `mods/orbital-laser` (оригинальный Orbital Laser 0.5.10, собранный из исходников без изменений). Работа с миром идёт через сервер одиночной игры и требует уровня оператора 4 (читы включены).
-- SDK 0.3 (wire 1, ABI 4 прежний: старые `.hnmod` грузятся и работают как раньше) добавляет сетевые возможности для HUD и чат-модов. `game::latency()` отдаёт пинг игрока до сервера в мс (как строка ping в F3 и Tab), пока сервер не пришлёт свою пробу значения нет; `chat::tell(target, text)` пишет от имени игрока (строка с `/` выполняется как команда, `target` шлёт то же одному игроку через `/tell`), `chat::client(text)` добавляет строку только в собственный чат; `net::available()` сообщает, принимает ли сервер сообщения mod-ов, `net::send(channel, data)` шлёт их серверной половине через `horizon:mod_net`, `net::send_raw(channel, data)` шлёт обычный plugin channel пакет любому серверу; `clipboard::get()` читает текст, скопированный игрой, `clipboard::set(text)` копирует свой (как Ctrl+C). Порядок полей `Request`/`Reply` только дополнялся, поэтому моды, собранные под wire 1, продолжают работать.
+- ABI 2: `Host::set_option(key, value)` - опции игры, которыми управляет мод, пока он включён: `entity_culling` (`off`, `sync`, `async`; действует, пока своя настройка игрока выключена) и `hide_occluded_name_tags` (`true`/`false`). Пример - `mods/entity-culling`.
+- ABI 3: `Host::run_command(cmd)` - команда от имени игрока (на сервере отправляется как набранная), и в `State`: `aim_hit`/`aim_block`/`aim_point` (блок по взгляду до 200 блоков), `min_y`, `dimension`.
+- ABI 4: **SDK-моды** (`crates/horizon-mod-sdk`). Мод на полном SDK Horizon (`input`, `ui`, `render`, `world`, `atlas`, `hud`, `storage`) собирается как `.so` и экспортирует `horizon_sdk_entry` (это делает `horizon_mod_sdk::export_mod!`). Всё своё мод несёт в `.hnmod`: свои шейдеры (WGSL post pass с параметрами и данными, рисуется поверх мира, читает цвет, глубину, камеру и текстуры блоков), звуки, предметы, модели, текстуры и язык (`horizon-mod.toml`, `assets/`, `data/` в том же файле), свой экран (квады, спрайты, предметы, текст, клики и ввод), HUD-панель, тряску камеры, клавиши, толчок/перенос игрока и правку мира напрямую (`world.edit-blocks`, высоты, чтение колонок). Игре для нового мода ничего менять не нужно. Пример - `mods/orbital-laser` (оригинальный Orbital Laser 0.5.10, собранный из исходников без изменений). Работа с миром идёт через сервер одиночной игры и требует уровня оператора 4 (читы включены).
+- SDK 0.3 (wire 1, ABI 4 прежний: старые `.hnmod` грузятся и работают как раньше) добавляет сетевые возможности для HUD и чат-модов. `game::latency()` отдаёт пинг игрока до сервера в мс (как строка ping в F3 и Tab), пока сервер не пришлёт свою пробу значения нет; `chat::tell(target, text)` пишет от имени игрока (строка с `/` выполняется как команда, `target` шлёт то же одному игроку через `/tell`), `chat::client(text)` добавляет строку только в собственный чат; `net::available()` сообщает, принимает ли сервер сообщения mod-ов, `net::send(channel, data)` шлёт их серверной половине через `horizon:mod_net`, `net::send_raw(channel, data)` шлёт обычный plugin channel пакет любому серверу; `clipboard::get()` читает текст, скопированный игрой, `clipboard::set(text)` копирует свой (как Ctrl+C).
 
 - SDK 0.3 добавляет позы от первого лица: `render::hand_pose(Hand::Main` или `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) двигает руку, пустую кисть и предмет в этой руке, а `render::item_pose(...)` двигает только предмет поверх позы руки. Координаты в блоках, углы в градусах, масштаб множителем. Позу нужно задавать каждый кадр из `Mod::frame`; кадр без вызова возвращает ванильную позу. Значения вне допустимого диапазона заменяются исходными. Старые моды ABI 4 / wire v1 работают без изменений.
 
@@ -138,13 +138,17 @@ Android-библиотеки, там будет написано почему о
 - SDK 0.3 добавляет метки на мире на кадр: `render::block_highlight(pos, argb, width)` рисует контур одного блока по форме его выделения, ширина ограничена 0.5..4 пикселя; `render::light_marker(pos, block, sky)` показывает числа block light и sky light у блока рядом с теми, что рисует F3. Значения света больше 15 уменьшаются до 15, вызов без обоих чисел ничего не рисует. Метки нужно задавать каждый кадр из `Mod::frame`; на один мод действует предел 64 контура и 64 числа света за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.3 добавляет имя сущности и частицы на кадр: `render::name_tag(id, Some(visible), Some(text))` показывает или скрывает табличку и меняет её текст, вызов с обоими `None` ничего не меняет, текст обрезается до 256 символов. `render::particle("mymod:spark", at, velocity)` создаёт одну частицу из `assets/mymod/particles/spark.json` внутри `.hnmod`; имя имеет вид `namespace:path` и не длиннее 128 байт, координаты и скорость должны быть конечными. На мод не более 32 частиц за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.3 добавляет второй проход: `render::set_hand_post` вместе с `set_hand_post_params`, `set_hand_post_data` и `clear_hand_post`. Он рисуется после руки и предмета, до контуров сущностей, пост-эффектов и HUD. Обычный `render::set_post` рисуется после мира, до руки. Порядок проходов фиксирован: мир, первый проход, рука, второй проход, контуры, пост-эффекты, HUD.
+- ABI 5 добавляет в конец `State` поля `player_flags`, `time_since_rest` и `attack_strength`. Биты определены в `horizon_native_abi::player_flags`. Для неизвестного времени используется `u32::MAX`.
+- SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться.
+- `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
+
 
 ### Ограничения
 
-- ПК-моды из одних исходников (`.hnmod` с mixins) на Android **не работают** — нужна собранная `.so`.
-- Нет хуков мира, блоков, предметов, сервера — только HUD, клавиши, чат и позиция игрока.
+- ПК-моды из одних исходников (`.hnmod` с mixins) на Android **не работают** - нужна собранная `.so`.
+- Нет хуков мира, блоков, предметов, сервера - только HUD, клавиши, чат и позиция игрока.
 - Только arm64 (`aarch64-linux-android`).
-- Моды — нативный код без песочницы с правами игры. Ставьте только то, чему доверяете.
+- Моды - нативный код без песочницы с правами игры. Ставьте только то, чему доверяете.
 
 ## English
 
@@ -178,7 +182,7 @@ Next to `Cargo.toml`, as in the Russian section: `schema`, `id` (letters, digits
 
 ### Step 4. Code
 
-Implement `NativeMod` and call `export_mod!` — see the example above (`mods/hello-android`). Every method but
+Implement `NativeMod` and call `export_mod!` - see the example above (`mods/hello-android`). Every method but
 `new` is optional; a panic stays inside the mod.
 
 ### Step 5. Build
@@ -214,6 +218,21 @@ and each mod is capped at 32 particles a frame. SDK 0.3 also adds a second pass:
 `render::set_hand_post` with `set_hand_post_params`, `set_hand_post_data` and `clear_hand_post`. It draws after the hand
 and held item, before entity outlines, post effects and the HUD. The usual `render::set_post` draws after the world and
 before the hand. The order is fixed: world, first pass, hand, second pass, outlines, post effects, HUD.
+
+ABI 5 appends `player_flags`, `time_since_rest` and `attack_strength` to `State`. Flag bits are defined in
+`horizon_native_abi::player_flags`. An unavailable rest timer is `u32::MAX`.
+
+SDK 0.4 (wire v2) adds `game::player_state()`. It reports swimming, sleeping, water contact, falling, elytra
+flight, sneaking, sprinting, crawling, riding, left and right boat paddles and the offhand stack. The rest
+timer is in game ticks and becomes available once the client receives statistics. Attack strength is in
+0..=1. Frame callbacks read the latest tick snapshot. `input::key_held("key.mouse.left")` reports a held
+button, including touch attack. Keyboard names use the same form as `key.keyboard.space`.
+
+`resources::read("mymod:animations/player.animation.json")` reads up to 16 MiB from the active pack stack.
+The stack includes enabled mods' `assets/` and resolves replacements from selected and server packs.
+`resources::list("mymod", "animations")` returns up to 4096 sorted IDs recursively. An empty directory lists
+the whole namespace. Read resources from a mod callback and refresh cached assets when `resources::version()` changes.
+
 Older ABI 4 / wire v1 mods keep working.
 No world/block/item/server hooks for plain ABI mods, arm64 only, source-only desktop `.hnmod` files don't run,
 and mods are unsandboxed native code - install only mods you trust.
@@ -245,7 +264,7 @@ A path is always `bin/<target>/<file>`. A bundle may hold both its mixins (for t
 libraries (for Android); a bundle with libraries only needs no `horizon-mixin.toml`. The PC game ignores
 `binaries`.
 
-## The ABI (`horizon-native-abi`, version 1)
+## The ABI (`horizon-native-abi`, version 5)
 
 The library exports `horizon_mod_entry(&mut Host) -> *const ModTable`. Every type is `#[repr(C)]`.
 
@@ -255,8 +274,8 @@ The library exports `horizon_mod_entry(&mut Host) -> *const ModTable`. Every typ
 - `Host`: `log`, `chat` (a line in chat), `hud_line` (a line of the mod's box in the top left corner, inside
   `hud` only), `data_dir` (the mod's own folder, `horizon-mods/.horizon-mod-data/<id>/`).
 - `State`: in a world, playing, the player's position, yaw and pitch, the tick count.
-- ABI 2: `Host::set_option(key, value)` — game options a mod drives while it is on: `entity_culling` (`off`, `sync`, `async`; applies while the player's own setting is off) and `hide_occluded_name_tags` (`true`/`false`). See `mods/entity-culling`.
-- ABI 3: `Host::run_command(cmd)` — a command as the player (sent like a typed one on a server), and in `State`: `aim_hit`/`aim_block`/`aim_point` (the block in view within 200 blocks), `min_y`, `dimension`. See `mods/orbital-laser`.
+- ABI 2: `Host::set_option(key, value)` - game options a mod drives while it is on: `entity_culling` (`off`, `sync`, `async`; applies while the player's own setting is off) and `hide_occluded_name_tags` (`true`/`false`). See `mods/entity-culling`.
+- ABI 3: `Host::run_command(cmd)` - a command as the player (sent like a typed one on a server), and in `State`: `aim_hit`/`aim_block`/`aim_point` (the block in view within 200 blocks), `min_y`, `dimension`. See `mods/orbital-laser`.
 
 In Rust, implement `horizon_native_abi::NativeMod` and call `export_mod!(MyMod)`; panics stay in the mod. The
 ABI only grows at the end of its structs; the game opens a mod made for its ABI version or an older one.
