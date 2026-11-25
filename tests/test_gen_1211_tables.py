@@ -40,6 +40,18 @@ class BlockTagBundleTests(unittest.TestCase):
                 ["minecraft:end_stone"],
             )
 
+    def test_seagrass_excludes_magma_from_its_native_support(self):
+        with tempfile.TemporaryDirectory() as directory:
+            blocks = {"minecraft:magma_block": {}, "minecraft:stone": {}}
+            kinds = dict.fromkeys(blocks, "minecraft:block")
+            full = dict.fromkeys(blocks, True)
+            tags = tables.block_tag_bundle(Path(directory), blocks, kinds, full)
+
+        self.assertEqual(
+            json.loads(tags["minecraft:cannot_support_seagrass"])["values"],
+            ["minecraft:magma_block"],
+        )
+
     def test_bamboo_uses_the_legacy_planting_and_podzol_tags(self):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory)
@@ -244,6 +256,30 @@ class FeatureBundleTests(unittest.TestCase):
         # StateFacts reads the AIR bit from the behaviour row for world-surface heights.
         self.assertEqual(tables.behaviour_state(False, False, {}, air=True), [0, 2])
         self.assertEqual(tables.behaviour_state(False, False, {}, air=False), [0, 0])
+
+    def test_seagrass_live_survival_receives_its_base_classes_and_fluid(self):
+        self.assertEqual(
+            tables.TYPE_CLASSES["minecraft:seagrass"],
+            ["SeagrassBlock", "VegetationBlock", "Block"],
+        )
+        self.assertEqual(
+            tables.TYPE_CLASSES["minecraft:tall_seagrass"],
+            ["TallSeagrassBlock", "DoublePlantBlock", "VegetationBlock", "Block"],
+        )
+        for name, properties, expected in (
+            ("water", {"level": "0"}, [2, 8, False]),
+            ("water", {"level": "3"}, [1, 5, False]),
+            ("water", {"level": "8"}, [1, 8, True]),
+            ("tall_seagrass", {"half": "lower"}, [2, 8, False]),
+            ("tall_seagrass", {"half": "upper"}, [2, 8, False]),
+            ("seagrass", {}, [2, 8, False]),
+        ):
+            with self.subTest(name=name, properties=properties):
+                fluid = tables.seagrass_fluid_state(f"minecraft:{name}", properties)
+                self.assertEqual(
+                    tables.behaviour_state(False, name != "water", {}, air=False, fluid=fluid)[2:5],
+                    expected,
+                )
 
     def test_interactive_block_types_use_level_dispatch_classes(self):
         expected_classes = {

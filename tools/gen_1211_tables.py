@@ -37,14 +37,28 @@ import struct
 from pathlib import Path
 
 
-def behaviour_state(is_full, solid, physics, *, air):
+def behaviour_state(is_full, solid, physics, *, air, fluid=None):
     flags = int(solid) | (int(air) << 1)
     row = [63 if is_full else 0, flags]
+    if fluid is not None or "signal_source" in physics:
+        row.extend(fluid or (0, 0, False))
     if "signal_source" in physics:
         if physics["signal_source"]:
             row[1] |= 1 << 3
-        row.extend([0, 0, False, physics["weak"], physics["strong"]])
+        row.extend([physics["weak"], physics["strong"]])
     return row
+
+
+def seagrass_fluid_state(name, properties):
+    # Fluid IDs in registry order are flowing_water = 1 and water = 2.
+    if name in ("minecraft:seagrass", "minecraft:tall_seagrass"):
+        return 2, 8, False
+    if name == "minecraft:water":
+        level = int(properties["level"])
+        if level == 0:
+            return 2, 8, False
+        return 1, 8 if level >= 8 else 8 - level, level >= 8
+    return None
 
 
 def state_emission(kind, name, properties):
@@ -877,8 +891,8 @@ TYPE_CLASSES = {
     "minecraft:hopper": ["HopperBlock", "Block"],
     "minecraft:kelp": ["KelpBlock", "Block"],
     "minecraft:kelp_plant": ["KelpPlantBlock", "Block"],
-    "minecraft:seagrass": ["SeagrassBlock", "Block"],
-    "minecraft:tall_seagrass": ["TallSeagrassBlock", "Block"],
+    "minecraft:seagrass": ["SeagrassBlock", "VegetationBlock", "Block"],
+    "minecraft:tall_seagrass": ["TallSeagrassBlock", "DoublePlantBlock", "VegetationBlock", "Block"],
     "minecraft:lectern": ["LecternBlock", "Block"],
     "minecraft:lily_pad": ["LilyPadBlock", "Block"],
     "minecraft:waterlily": ["LilyPadBlock", "Block"],
@@ -2586,6 +2600,9 @@ def block_tag_bundle(data, blocks, kinds, full):
     if "minecraft:end_stone" in blocks:
         for name in ("supports_chorus_plant", "supports_chorus_flower"):
             tags.setdefault(f"minecraft:{name}", tag_text(["minecraft:end_stone"]))
+    # Both seagrass classes exclude MAGMA_BLOCK directly in 1.21.11.
+    if "minecraft:magma_block" in blocks:
+        tags.setdefault("minecraft:cannot_support_seagrass", tag_text(["minecraft:magma_block"]))
     tags["minecraft:blocks_motion"] = tag_text(motion)
     tags["minecraft:blocks_motion_no_leaves"] = tag_text(no_leaves)
     # Ocean-floor heightmaps use blocksMotion. Motion-blocking heightmaps
@@ -2785,9 +2802,10 @@ def main():
                 "map_color": preserved_colors[state_id],
             }
         )
-        behaviour_states.append(
-            behaviour_state(is_full, not (air or liquid), block_physics.get(name, {}), air=air)
-        )
+        behaviour_states.append(behaviour_state(
+            is_full, not (air or liquid), block_physics.get(name, {}),
+            air=air, fluid=seagrass_fluid_state(name, properties),
+        ))
 
     gameplay = {"states": facts}
     with (root / "gameplay-facts.json").open("w", encoding="utf-8") as stream:

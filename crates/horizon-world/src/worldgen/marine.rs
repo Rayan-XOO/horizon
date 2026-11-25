@@ -183,7 +183,7 @@ impl SeagrassFeature {
         let dx = random.next_int_bound(8).map_err(rng)? - random.next_int_bound(8).map_err(rng)?;
         let dz = random.next_int_bound(8).map_err(rng)? - random.next_int_bound(8).map_err(rng)?;
         let floor = world
-            .height(HeightmapType::OceanFloorWg, origin[0] + dx, origin[2] + dz)
+            .height(HeightmapType::OceanFloor, origin[0] + dx, origin[2] + dz)
             .map_err(query)?;
         let pos = [origin[0] + dx, floor, origin[2] + dz];
         if !self.blocks.is_water(read(world, pos)?) {
@@ -239,7 +239,7 @@ impl KelpFeature {
         origin: [i32; 3],
     ) -> TreeResult<bool, W::Error> {
         let y = world
-            .height(HeightmapType::OceanFloorWg, origin[0], origin[2])
+            .height(HeightmapType::OceanFloor, origin[0], origin[2])
             .map_err(query)?;
         let mut pos = [origin[0], y, origin[2]];
         if !self.blocks.is_water(read(world, pos)?) {
@@ -329,7 +329,7 @@ impl SeaPickleFeature {
             let dz =
                 random.next_int_bound(8).map_err(rng)? - random.next_int_bound(8).map_err(rng)?;
             let floor = world
-                .height(HeightmapType::OceanFloorWg, origin[0] + dx, origin[2] + dz)
+                .height(HeightmapType::OceanFloor, origin[0] + dx, origin[2] + dz)
                 .map_err(query)?;
             let pos = [origin[0] + dx, floor, origin[2] + dz];
             let count = random.next_int_bound(4).map_err(rng)? + 1;
@@ -905,8 +905,17 @@ mod tests {
         fn min_y(&mut self) -> Result<i32, PlacementQueryError> {
             Ok(-64)
         }
-        fn height(&mut self, _: HeightmapType, _: i32, _: i32) -> Result<i32, PlacementQueryError> {
-            Ok(self.floor)
+        fn height(
+            &mut self,
+            kind: HeightmapType,
+            _: i32,
+            _: i32,
+        ) -> Result<i32, PlacementQueryError> {
+            Ok(match kind {
+                HeightmapType::OceanFloor => self.floor,
+                HeightmapType::OceanFloorWg => self.floor - 1,
+                _ => unreachable!("marine feature queried {kind:?}"),
+            })
         }
         // Survive over water: the target column is water down to the sea floor.
         fn block_survives(
@@ -966,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn seagrass_with_full_probability_places_a_tall_pair_on_a_water_column() {
+    fn seagrass_uses_the_updated_ocean_floor_for_both_halves() {
         let registry = registry();
         let blocks = std::sync::Arc::new(
             MarineBlocks::from_bindings::<std::convert::Infallible>(&bindings(&registry)).unwrap(),
@@ -977,19 +986,14 @@ mod tests {
         };
         let mut world = World::all_water(60, blocks.water);
         let mut random = LegacyRandom::new(7);
-        // Replicate the vanilla draw order on a twin stream to find the target
-        // column, then confirm the feature wrote the tall pair there.
-        let mut twin = LegacyRandom::new(7);
-        let dx = twin.next_int_bound(8).unwrap() - twin.next_int_bound(8).unwrap();
-        let dz = twin.next_int_bound(8).unwrap() - twin.next_int_bound(8).unwrap();
-        assert!(twin.next_double() < 1.0);
-
-        assert!(feature.place(&mut world, &mut random, [0, 60, 0]).unwrap());
-        let lower = [dx, 60, dz];
-        let upper = [dx, 61, dz];
+        // Java 1.21.11 with OCEAN_FLOOR at 60 and OCEAN_FLOOR_WG at 59.
+        assert!(feature.place(&mut world, &mut random, [0, 64, 0]).unwrap());
+        let lower = [0, 60, 5];
+        let upper = [0, 61, 5];
         assert_eq!(world.blocks.get(&lower), Some(&blocks.tall_seagrass_lower));
         assert_eq!(world.blocks.get(&upper), Some(&blocks.tall_seagrass_upper));
         assert_eq!(world.writes, vec![lower, upper]);
+        assert_eq!(random.next_long(), -1_894_902_459_288_369_262);
     }
 
     #[test]
