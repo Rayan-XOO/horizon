@@ -2463,5 +2463,18 @@ class DragonEggAndPowderSnowPickShapeTests(unittest.TestCase):
         )
 
 
+class FrogspawnPickShapeTests(unittest.TestCase):
+    def test_frogspawn_picks_as_the_one_and_a_half_pixel_base(self):
+        expected = [[0.0, 0.0, 0.0, 1.0, 1.5 / 16, 1.0]]
+        model = [[0.0, 0.015625, 0.0, 1.0, 0.015625, 1.0]]
+        self.assertEqual(tables.frogspawn_pick_shape(), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:frogspawn", {}, False, model, "minecraft:frogspawn"
+            ),
+            expected,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

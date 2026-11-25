@@ -5854,3 +5854,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: `DragonEggBlock.SHAPE = Block.column(14,0,16)`, `PowderSnowBlock` не переопределяет `getShape` (единичный куб); модели дают сужающееся яйцо и тонкие грани снега, а контур должен быть сплошным.
 - `gen_1211_tables.py`: `DRAGON_EGG_KINDS`/`dragon_egg_pick_shape` и `POWDER_SNOW_KINDS`/`powder_snow_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 2 состояния, `block-physics.json` не тронут.
 - Собственный grid-зонд: 114 расхождений (было 116, −2); счёт основного зонда из плана: 136 → 134. Тесты `tests.test_gen_1211_tables` 146/146 (новый `DragonEggAndPowderSnowPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет. Остаток — в основном формы с `getOffset(BlockPos.ZERO)`, статической таблицей не описываются.
+
+## Прогон main 114 (25.11.2026, 7.2/7.3 — контур икры лягушки)
+- Java-зонд 1.21.11: `FrogspawnBlock.SHAPE = Block.column(16,0,1.5)` (0.09375 по высоте); модель рисует тонкую площадку на 0.015625, но контур — сплошное основание.
+- `gen_1211_tables.py`: `FROGSPAWN_KINDS`/`frogspawn_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 1 состояние, `block-physics.json` не тронут.
+- Собственный grid-зонд: 113 расхождений (было 114, −1); счёт основного зонда из плана: 134 → 133. Тесты `tests.test_gen_1211_tables` 147/147 (новый `FrogspawnPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет. Остальные 113 — позиционные формы (`getOffset(BlockPos.ZERO)`) и их нельзя починить статической таблицей.

@@ -2360,6 +2360,13 @@ def flower_pot_pick_shape():
 
 DRAGON_EGG_KINDS = {"minecraft:dragon_egg"}
 POWDER_SNOW_KINDS = {"minecraft:powder_snow"}
+FROGSPAWN_KINDS = {"minecraft:frogspawn"}
+
+
+def frogspawn_pick_shape():
+    """`FrogspawnBlock.SHAPE = Block.column(16, 0, 1.5)`; the drawn eggs do
+    not raise the pick ray."""
+    return column_box(16, 0, 1.5)
 
 
 def dragon_egg_pick_shape():
@@ -2534,6 +2541,8 @@ def special_pick_shape(kind, name, properties):
         return dragon_egg_pick_shape()
     if kind in POWDER_SNOW_KINDS:
         return powder_snow_pick_shape()
+    if kind in FROGSPAWN_KINDS:
+        return frogspawn_pick_shape()
     return class_pick_shape(name, properties)
 
 
@@ -2583,6 +2592,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in CAULDRON_KINDS
         or kind in DRAGON_EGG_KINDS
         or kind in POWDER_SNOW_KINDS
+        or kind in FROGSPAWN_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
