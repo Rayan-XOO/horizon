@@ -5830,3 +5830,38 @@ esources loaded in 2.2s; 29671
 - Полный `cargo test --workspace --offline -j 6`: 252 цели, 10522 passed, 0 failed; `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — 1110, OK (skipped=8) (`.local/qa-r61-workspace.log`, `.local/qa-r61-python.log`).
 - По константам `ClientboundAnimatePacket` 26.3 (WAKE_UP 0, CRITICAL 1, MAGIC 2) и 1.21.11 (2, 4, 5) добавлен тест `non_swing_animate_actions_keep_774_numbers_in_both_directions`: не-swing-действия и неизвестное 7 проходят в обе стороны через полный dispatch, 1/1.
 - Игровые процессы не запускались, порты не трогались. «ВСЁ ГОТОВО» не пишу.
+
+## Прогон main 108 (25.11.2026, 7.2/7.3 — контур горшков с растениями)
+- Java-зонд 1.21.11: `FlowerPotBlock.getShape` = `SHAPE = Block.column(6,0,6)` у всех 38 блоков (1 `flower_pot` + 37 `potted_*`, все с `definition.type = minecraft:flower_pot`); модель давала 5 отдельных стенок и дно, из-за чего контур был шире и выше ванильного.
+- `gen_1211_tables.py`: `is_flower_pot`/`flower_pot_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет ровно 38 состояний, `block-physics.json` не тронут.
+- Собственный grid-зонд: 139 расхождений (было 177, −38); счёт основного зонда из плана: 197 → 159. Тесты `tests.test_gen_1211_tables` 141/141 (новый `FlowerPotPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 109 (25.11.2026, 7.2/7.3 — контур лампового стержня)
+- Java-зонд 1.21.11: `RodBlock.getShape` = `rotateAllAxis(Block.cube(4,4,16))` по оси `FACING`: один 4×4×16 стержень на все 6 направлений; модель давала тонкий стержень с колпачком.
+- `gen_1211_tables.py`: `END_ROD_KINDS`/`end_rod_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 6 состояний `minecraft:end_rod`, `block-physics.json` не тронут.
+- Собственный grid-зонд: 133 расхождения (было 139, −6); счёт основного зонда из плана: 159 → 153. Тесты `tests.test_gen_1211_tables` 142/142 (новый `EndRodPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 110 (25.11.2026, 7.2/7.3 — контур цветка хоруса)
+- Java-зонд 1.21.11: `ChorusFlowerBlock` переопределяет только `getBlockSupportShape` (`column(14,0,15)`), а `getShape` остаётся единичным кубом для всех 6 возрастов; модель давала полую оболочку.
+- `gen_1211_tables.py`: `CHORUS_FLOWER_KINDS`/`chorus_flower_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 6 состояний, `block-physics.json` не тронут.
+- Собственный grid-зонд: 127 расхождений (было 133, −6); счёт основного зонда из плана: 153 → 147. Тесты `tests.test_gen_1211_tables` 143/143 (новый `ChorusFlowerPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 111 (25.11.2026, 7.2/7.3 — контур настенного точила)
+- Java-зонд 1.21.11: `GrindstoneBlock.getShape` строится через `rotateAttachFace`; у настенных состояний модель смотрит на противоположную от `FACING` сторону, поэтому ванильный контур — зеркало модели по оси, перпендикулярной стене (по Z для north/south, по X для east/west). Пол и потолок совпадают с моделью.
+- `gen_1211_tables.py`: `GRINDSTONE_KINDS`/`grindstone_pick_shape`, вызов в начале `outline_for_state`; регенерация меняет 4 состояния `face=wall`, `block-physics.json` не тронут.
+- Собственный grid-зонд: 123 расхождения (было 127, −4); счёт основного зонда из плана: 147 → 143. Тесты `tests.test_gen_1211_tables` 144/144 (новый `GrindstonePickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 112 (25.11.2026, 7.2/7.3 — контур наполненных котлов)
+- Java-зонд 1.21.11: `AbstractCauldronBlock.getShape` возвращает один и тот же `SHAPE` для `cauldron`, `lava_cauldron` и обоих `layered_cauldron` на всех уровнях; жидкость есть только в модели и в `getEntityInsideCollisionShape`.
+- `gen_1211_tables.py`: `CAULDRON_KINDS`/`cauldron_pick_shape` с каноническими 15 блоками `SHAPE`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 7 расхождений (3 `water_cauldron`, 3 `powder_snow_cauldron`, 1 `lava_cauldron`), `block-physics.json` не тронут.
+- Собственный grid-зонд: 116 расхождений (было 123, −7); счёт основного зонда из плана: 143 → 136. Тесты `tests.test_gen_1211_tables` 145/145 (новый `CauldronPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 113 (25.11.2026, 7.2/7.3 — яйцо дракона и порошковый снег)
+- Java-зонд 1.21.11: `DragonEggBlock.SHAPE = Block.column(14,0,16)`, `PowderSnowBlock` не переопределяет `getShape` (единичный куб); модели дают сужающееся яйцо и тонкие грани снега, а контур должен быть сплошным.
+- `gen_1211_tables.py`: `DRAGON_EGG_KINDS`/`dragon_egg_pick_shape` и `POWDER_SNOW_KINDS`/`powder_snow_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 2 состояния, `block-physics.json` не тронут.
+- Собственный grid-зонд: 114 расхождений (было 116, −2); счёт основного зонда из плана: 136 → 134. Тесты `tests.test_gen_1211_tables` 146/146 (новый `DragonEggAndPowderSnowPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет. Остаток — в основном формы с `getOffset(BlockPos.ZERO)`, статической таблицей не описываются.
+
+## Прогон main 114 (25.11.2026, 7.2/7.3 — контур икры лягушки)
+- Java-зонд 1.21.11: `FrogspawnBlock.SHAPE = Block.column(16,0,1.5)` (0.09375 по высоте); модель рисует тонкую площадку на 0.015625, но контур — сплошное основание.
+- `gen_1211_tables.py`: `FROGSPAWN_KINDS`/`frogspawn_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 1 состояние, `block-physics.json` не тронут.
+- Собственный grid-зонд: 113 расхождений (было 114, −1); счёт основного зонда из плана: 134 → 133. Тесты `tests.test_gen_1211_tables` 147/147 (новый `FrogspawnPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет. Остальные 113 — позиционные формы (`getOffset(BlockPos.ZERO)`) и их нельзя починить статической таблицей.

@@ -2347,6 +2347,106 @@ def sculk_shrieker_pick_shape(properties):
     return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
 
 
+def is_flower_pot(kind):
+    """Every `potted_*` block is registered as a `FlowerPotBlock` in 1.21.11."""
+    return kind == "minecraft:flower_pot" or kind.startswith("minecraft:potted_")
+
+
+def flower_pot_pick_shape():
+    """`FlowerPotBlock.SHAPE = Block.column(6.0, 0.0, 6.0)`; the plant drawn
+    inside a pot is part of the model, not of `getShape`."""
+    return column_box(6, 0, 6)
+
+
+DRAGON_EGG_KINDS = {"minecraft:dragon_egg"}
+POWDER_SNOW_KINDS = {"minecraft:powder_snow"}
+FROGSPAWN_KINDS = {"minecraft:frogspawn"}
+
+
+def frogspawn_pick_shape():
+    """`FrogspawnBlock.SHAPE = Block.column(16, 0, 1.5)`; the drawn eggs do
+    not raise the pick ray."""
+    return column_box(16, 0, 1.5)
+
+
+def dragon_egg_pick_shape():
+    """`DragonEggBlock.SHAPE = Block.column(14, 0, 16)`; the model's tapered
+    segments are only the drawn egg."""
+    return column_box(14, 0, 16)
+
+
+def powder_snow_pick_shape():
+    """`PowderSnowBlock` leaves `getShape` at the default unit cube; neither
+    the thin model faces nor the 0.9-high falling collision shape apply."""
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
+CAULDRON_KINDS = {
+    "minecraft:cauldron",
+    "minecraft:layered_cauldron",
+    "minecraft:lava_cauldron",
+}
+
+_CAULDRON_SHAPE = [
+    [0.0, 0.0, 0.0, 0.125, 1.0, 0.25],
+    [0.0, 0.0, 0.75, 0.125, 1.0, 1.0],
+    [0.125, 0.0, 0.0, 0.25, 1.0, 0.125],
+    [0.125, 0.0, 0.875, 0.25, 1.0, 1.0],
+    [0.75, 0.0, 0.0, 1.0, 1.0, 0.125],
+    [0.75, 0.0, 0.875, 1.0, 1.0, 1.0],
+    [0.875, 0.0, 0.125, 1.0, 1.0, 0.25],
+    [0.875, 0.0, 0.75, 1.0, 1.0, 0.875],
+    [0.0, 0.1875, 0.25, 1.0, 0.25, 0.75],
+    [0.125, 0.1875, 0.125, 0.875, 0.25, 0.25],
+    [0.125, 0.1875, 0.75, 0.875, 0.25, 0.875],
+    [0.25, 0.1875, 0.0, 0.75, 1.0, 0.125],
+    [0.25, 0.1875, 0.875, 0.75, 1.0, 1.0],
+    [0.0, 0.25, 0.25, 0.125, 1.0, 0.75],
+    [0.875, 0.25, 0.25, 1.0, 1.0, 0.75],
+]
+
+
+def cauldron_pick_shape():
+    """`AbstractCauldronBlock.getShape` is the same `SHAPE` for all levels;
+    the contents only appear in the model and in the entity-inside shape."""
+    return [list(box) for box in _CAULDRON_SHAPE]
+
+
+GRINDSTONE_KINDS = {"minecraft:grindstone"}
+
+
+def grindstone_pick_shape(properties, block_boxes):
+    """`GrindstoneBlock.getShape` is built by `rotateAttachFace`. For a wall
+    mounting the model faces the opposite of `FACING`, so the boxes are
+    mirrored across the axis perpendicular to that wall."""
+    props = properties or {}
+    if props.get("face") != "wall":
+        return block_boxes
+    if props.get("facing", "north") in ("north", "south"):
+        return [[b[0], b[1], 1.0 - b[5], b[3], b[4], 1.0 - b[2]] for b in block_boxes]
+    return [[1.0 - b[3], b[1], b[2], 1.0 - b[0], b[4], b[5]] for b in block_boxes]
+
+
+CHORUS_FLOWER_KINDS = {"minecraft:chorus_flower"}
+
+
+def chorus_flower_pick_shape():
+    """`ChorusFlowerBlock` overrides only `getBlockSupportShape` with
+    `column(14, 0, 15)`; `getShape` stays the default unit cube."""
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
+END_ROD_KINDS = {"minecraft:end_rod"}
+
+
+def end_rod_pick_shape(properties):
+    """`RodBlock.getShape`: `rotateAllAxis(Block.cube(4, 4, 16))` keyed by the
+    `FACING` axis, a single 4x4 rod instead of the model's cap and thin stem."""
+    facing = (properties or {}).get("facing", "up")
+    rod = [6.0 / 16, 6.0 / 16, 0.0, 10.0 / 16, 10.0 / 16, 1.0]
+    return [_rotate_all(rod, facing)]
+
+
 PISTON_KINDS = {"minecraft:piston_base", "minecraft:piston_head"}
 
 
@@ -2429,6 +2529,20 @@ def special_pick_shape(kind, name, properties):
         return piston_pick_shape(kind, properties)
     if kind in SCULK_SHRIEKER_KINDS:
         return sculk_shrieker_pick_shape(properties)
+    if is_flower_pot(kind):
+        return flower_pot_pick_shape()
+    if kind in END_ROD_KINDS:
+        return end_rod_pick_shape(properties)
+    if kind in CHORUS_FLOWER_KINDS:
+        return chorus_flower_pick_shape()
+    if kind in CAULDRON_KINDS:
+        return cauldron_pick_shape()
+    if kind in DRAGON_EGG_KINDS:
+        return dragon_egg_pick_shape()
+    if kind in POWDER_SNOW_KINDS:
+        return powder_snow_pick_shape()
+    if kind in FROGSPAWN_KINDS:
+        return frogspawn_pick_shape()
     return class_pick_shape(name, properties)
 
 
@@ -2439,6 +2553,8 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
     their `getShape` through `unit_shape_get_shape`, so the drawn model never
     decides their outline. A rotated cross has no box; its class shape does."""
+    if kind in GRINDSTONE_KINDS:
+        return grindstone_pick_shape(properties, block_boxes)
     if (
         kind == "minecraft:wall"
         or kind == "minecraft:fence_gate"
@@ -2470,6 +2586,13 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in CROP_KINDS
         or kind in PISTON_KINDS
         or kind in SCULK_SHRIEKER_KINDS
+        or is_flower_pot(kind)
+        or kind in END_ROD_KINDS
+        or kind in CHORUS_FLOWER_KINDS
+        or kind in CAULDRON_KINDS
+        or kind in DRAGON_EGG_KINDS
+        or kind in POWDER_SNOW_KINDS
+        or kind in FROGSPAWN_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
