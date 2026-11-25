@@ -2023,6 +2023,13 @@ impl Mesher<'_> {
                     let connected = &self.render.connected;
                     let start = [out.solid.len(), out.translucent.len()];
                     for model in &models {
+                        // A part whose slot names a sprite no pack has (`piston_inner`
+                        // of a `piston_base`) is `TextureSlots.getSprite`'s missing
+                        // sprite, which draws nothing; vanilla covers it with the
+                        // block behind, not the magenta pattern.
+                        if model.faces_hidden {
+                            continue;
+                        }
                         for face in &model.faces {
                             if face.quad.cull.is_some_and(|d| !visible[d as usize]) {
                                 continue;

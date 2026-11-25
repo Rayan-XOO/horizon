@@ -1227,6 +1227,12 @@ esources loaded in 2.2s; 29671
   камня — это перестройка дерева, не факты; внутри сундука sky `0`. Отдельный баг теней замечен: колонна
   вне чанка спавна (far chunk) от `setblock` не темнеет, в 26.3 не проверял — зона mesh/light.
 
+## Прогон main 75 (25.11.2026, 7.3 — missing-текстура у выдвинутого поршня)
+- Слияния `lane-net`/`lane-qa`/`lane-codex` — уже предки `master`; дерево чистое; коммит локальный, автор Rayan-XOO.
+- 7.3: `piston_base` заполняет слот `inside` текстурой `piston_inner`, а модель, которая рисует поршень (`piston_extended`), этому слоту ни одной грани не даёт — файла `piston_inner.png` в jar нет. Ванильная `TextureSlots.getSprite` отдаёт на такой слот `MissingTextureAtlasSprite`, который не рисует; Horizon же рисовал magenta-шаблон missing-текстуры на всех выдвинутых поршнях (`piston_base` используется и обычным, и липким).
+- `Sprites` запоминает спрайты без файла (`missing_geometry`), `BakedModel::faces_hidden` помечает модель, у которой хоть одна грань нарисована таким спрайтом, и мешер её пропускает — за поршнем виден блок. Частица берётся из `#particle` (`piston_side`), как и раньше.
+- Проверка: `faces_hidden_tests::a_face_drawn_by_a_sprite_with_no_file_hides_the_model` 1/1 (дерево `tests/data/sprite_tree`: есть `piston_bottom.png`, нет `piston_inner.png`); окно 1.21.11 `--test-terrain` (`--offscreen`), выдвинутый `piston` во весь кадр: 0 magenta-пикселей из 518400, в центре камеры сторона головки поршня (230 цветов кадра), не шаблон. Скрипт `.local/main-r75-piston.py` (не в git).
+
 ## Прогресс net
 
 - Прогон 109 (8.1/8.3: клик 774-гостя по контейнеру хоста). Слияния master `fd4fee0` и lane-qa `195ba77` — fast-forward, lane-codex — предок, конфликтов нет. Пробел: серверная половина «гость играет» проверяла блоки/мобов/чат, но клик по открытому сундуку покрывался только пакетом, собранным в-layout хоста. Добавлен `lan_bot::a_1_21_11_guest_shift_clicks_a_chest_slot_the_host_applies`: 774-гость читает `state` из присланного `ContainerSetContent`, шлёт shift-клик слот 0 в своём формате, хост видит тот же `(slot, button, input) = (0,0,1)`, забирает 5 алмазов в последний слот хотбара и шлёт гостю исправленные слоты. `lan_bot` 26/26 зелёные.
