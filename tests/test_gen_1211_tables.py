@@ -1690,6 +1690,24 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class LeverPickShapeTests(unittest.TestCase):
+    def test_a_lever_base_is_six_pixels_deep_on_every_face(self):
+        self.assertEqual(
+            tables.lever_pick_shape({"face": "floor", "facing": "north"}),
+            [[5 / 16, 0.0, 4 / 16, 11 / 16, 6 / 16, 12 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:lever",
+                {"face": "wall", "facing": "west", "powered": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:lever",
+            ),
+            [[10 / 16, 4 / 16, 5 / 16, 1.0, 12 / 16, 11 / 16]],
+        )
+
+
 class TripwireHookPickShapeTests(unittest.TestCase):
     def test_a_hook_reaches_six_pixels_from_its_wall(self):
         self.assertEqual(

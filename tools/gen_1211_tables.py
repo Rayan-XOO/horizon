@@ -1943,6 +1943,38 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+LEVER_KINDS = {"minecraft:lever"}
+
+
+def lever_pick_shape(properties):
+    """`LeverBlock.makeShapes` = `rotateAttachFace(boxZ(6, 8, 10, 16))`: a
+    6 px base with a 6 px reach out of its floor, ceiling or wall. The drawn
+    handle is thinner; `powered` does not change the pick box."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    face = str(properties.get("face", "wall")).upper()
+    horizontal = facing in ("north", "south")
+    if face == "FLOOR":
+        return [
+            [5 / 16, 0.0, 4 / 16, 11 / 16, 6 / 16, 12 / 16]
+            if horizontal
+            else [4 / 16, 0.0, 5 / 16, 12 / 16, 6 / 16, 11 / 16]
+        ]
+    if face == "CEILING":
+        return [
+            [5 / 16, 10 / 16, 4 / 16, 11 / 16, 1.0, 12 / 16]
+            if horizontal
+            else [4 / 16, 10 / 16, 5 / 16, 12 / 16, 1.0, 11 / 16]
+        ]
+    if facing == "north":
+        return [[5 / 16, 4 / 16, 10 / 16, 11 / 16, 12 / 16, 1.0]]
+    if facing == "south":
+        return [[5 / 16, 4 / 16, 0.0, 11 / 16, 12 / 16, 6 / 16]]
+    if facing == "west":
+        return [[10 / 16, 4 / 16, 5 / 16, 1.0, 12 / 16, 11 / 16]]
+    return [[0.0, 4 / 16, 5 / 16, 6 / 16, 12 / 16, 11 / 16]]
+
+
 TRIPWIRE_HOOK_KINDS = {"minecraft:trip_wire_hook"}
 
 
@@ -2207,6 +2239,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in LEVER_KINDS:
+        return lever_pick_shape(properties)
     if kind in TRIPWIRE_HOOK_KINDS:
         return tripwire_hook_pick_shape(properties)
     if kind in BUTTON_KINDS:
@@ -2254,6 +2288,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in LEVER_KINDS
         or kind in TRIPWIRE_HOOK_KINDS
         or kind in BUTTON_KINDS
         or kind in CANDLE_KINDS

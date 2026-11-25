@@ -5747,3 +5747,9 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 16 состояний `tripwire_hook` `TripWireHookBlock.SHAPES = rotateHorizontal(boxZ(6,0,10,10,16))` — крючок 6/16 в ширину и на 6/16 от стены, а модель давала тонкий крючок с гвоздиком.
 - `gen_1211_tables.py`: `tripwire_hook_pick_shape` для типа `minecraft:trip_wire_hook` (в данных именно так, с подчёркиванием), подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 405 (было 421, −16), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 128/128 (новый `TripwireHookPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 98 (25.11.2026, 7.2/7.3 — контур рычага)
+- Java-зонд 1.21.11: у 24 состояний `lever` `makeShapes` = `rotateAttachFace(boxZ(6,8,10,16))` — основание 6/16 с вылетом 6/16 от пола, потолка или стены; нажатие ручки контур не меняет, а модель давала тонкую ручку.
+- `gen_1211_tables.py`: `lever_pick_shape` для типа `minecraft:lever` по `face`/`facing`, подключён в `special_pick_shape` и `outline_for_state`. Все 24 состояния сверены с зондом; регенерация 1.21.11: 381 (было 405, −24), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 129/129 (новый `LeverPickShapeTests`) после регенерации; 26.3 не задет.
+- Заметка: `pointed_dripstone` (20) и `mangrove_propagule` (40) в зонде сдвинуты `getOffset(BlockPos.ZERO)`; статическая таблица не знает позиции, поэтому не меняется.
