@@ -103,6 +103,19 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        hud::hide_layer(hud::VanillaLayer::ScoreboardSidebar);
+        hud::show_layer(hud::VanillaLayer::BossOverlay);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -748,6 +761,23 @@ fn a_frame_can_hide_one_hand_and_show_the_other() {
     }));
     assert!(reply.out.contains(&__host::Output::HandVisible {
         hand: render::Hand::Off,
+        visible: true,
+    }));
+}
+
+#[test]
+fn a_v1_frame_can_hide_a_vanilla_hud_layer_and_show_another() {
+    let reply = call_with(
+        &LAYER_VISIBLE_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::HudLayerVisible {
+        layer: "minecraft:scoreboard_sidebar".to_owned(),
+        visible: false,
+    }));
+    assert!(reply.out.contains(&__host::Output::HudLayerVisible {
+        layer: "minecraft:boss_overlay".to_owned(),
         visible: true,
     }));
 }

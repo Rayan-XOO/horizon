@@ -99,6 +99,8 @@ pub(super) struct SdkMod {
     particles: Vec<SdkParticle>,
     render_scales: BTreeMap<u32, f32>,
     entity_tints: BTreeMap<u32, u32>,
+    /// Vanilla HUD layers hidden or shown this frame, by `gui_layer` id.
+    hidden_layers: BTreeMap<String, bool>,
     // input waiting for its next call
     pending: Input,
     camera: camera::Overrides,
@@ -197,6 +199,7 @@ pub(super) fn open(
             particles: Vec::new(),
             render_scales: BTreeMap::new(),
             entity_tints: BTreeMap::new(),
+            hidden_layers: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
             overlays: overlays::Overlays::default(),
@@ -222,6 +225,12 @@ fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
 /// A running mod that hides a hand wins; mods that are not running have no say.
 fn hand_shown(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
     asks.into_iter().all(|ask| ask != Some(false))
+}
+
+/// A layer is hidden when some running mod asked to hide it (`Some(false)`);
+/// `None` (a mod that didn't ask) and `Some(true)` (a mod that shows it) do not.
+fn layer_hidden(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
+    asks.into_iter().any(|ask| ask == Some(false))
 }
 
 /// Add one mod's pose to what other mods already asked for, keeping the hand's bounds.
@@ -710,6 +719,13 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::HandVisible { hand, visible } => {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.hand_visible[i] = visible);
+            }
+            host::Output::HudLayerVisible { layer, visible } => {
+                with_mod(id, |m| {
+                    if m.hidden_layers.len() < 32 || m.hidden_layers.contains_key(&layer) {
+                        m.hidden_layers.insert(layer, visible);
+                    }
+                });
             }
             host::Output::EntityOutline { entity_id, color } => {
                 with_mod(id, |m| {
@@ -1706,6 +1722,22 @@ impl Game<'_> {
         }))
     }
 
+    /// `hud.hide_layer`: whether SDK mods hide one vanilla HUD layer this frame.
+    /// A running mod that hides it wins; mods that are not running have no say.
+    pub(super) fn sdk_layer_hidden(&self, layer: &str) -> bool {
+        if !self.native_window() {
+            return false;
+        }
+        layer_hidden(ids().into_iter().map(|id| {
+            with_mod(&id, |m| {
+                (m.started == Some(true))
+                    .then(|| m.hidden_layers.get(layer).copied())
+                    .flatten()
+            })
+            .flatten()
+        }))
+    }
+
     /// `native_entity_outline`: SDK mods' glow override for one entity.
     pub(super) fn sdk_entity_outline(&self, entity_id: u32, outline: &mut Option<u32>) {
         if !self.native_window() {
@@ -2097,6 +2129,7 @@ impl Game<'_> {
                 m.particles.clear();
                 m.render_scales.clear();
                 m.entity_tints.clear();
+                m.hidden_layers.clear();
             });
         }
         for id in ids() {
@@ -2400,7 +2433,7 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_pose, hand_shown};
+    use super::{add_pose, hand_shown, layer_hidden};
 
     #[test]
     fn one_running_mod_hides_a_hand_and_an_inactive_one_does_not() {
@@ -2409,6 +2442,15 @@ mod tests {
         assert!(!hand_shown([Some(true), Some(false)]));
         assert!(!hand_shown([Some(true), None, Some(false), Some(true)]));
         assert!(hand_shown([Some(true), None, Some(true)]));
+    }
+
+    #[test]
+    fn a_layer_is_hidden_when_a_running_mod_hides_it() {
+        assert!(!layer_hidden([]));
+        assert!(!layer_hidden([Some(true), None]));
+        assert!(layer_hidden([Some(false)]));
+        assert!(layer_hidden([Some(true), Some(false)]));
+        assert!(!layer_hidden([Some(true), Some(true)]));
     }
 
     #[test]

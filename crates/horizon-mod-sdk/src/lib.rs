@@ -303,6 +303,70 @@ pub mod hud {
     pub fn clear() {
         super::__host::with(|s| s.panel = None);
     }
+
+    /// One vanilla HUD layer a mod may hide for a frame, by its vanilla
+    /// layer id (the same ids the game's `Gui` layers carry). Only these
+    /// draw through the mod-visible path; other layers are ignored.
+    #[derive(
+        serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+    )]
+    pub enum VanillaLayer {
+        /// The boss bar column (`BossHealthOverlay`).
+        BossOverlay,
+        /// The chat and its input line (`ChatComponent`).
+        Chat,
+        /// The crosshair (`Gui.renderCrosshair`).
+        Crosshair,
+        /// Status effect icons (`Gui.renderEffects`).
+        Effects,
+        /// The hotbar and its selection (`Gui.renderItemHotbar`).
+        Hotbar,
+        /// The health, armor, food and air rows (`Gui.renderPlayerHealth`).
+        PlayerHealth,
+        /// The sidebar objective (`Gui.renderScoreboardSidebar`).
+        ScoreboardSidebar,
+        /// The server tab list (`PlayerTabOverlay`).
+        TabList,
+        /// The title and subtitle (`Gui.renderTitle`).
+        Title,
+    }
+
+    impl VanillaLayer {
+        /// The vanilla layer id this maps to (the game's `gui_layer` name).
+        pub fn id(self) -> &'static str {
+            match self {
+                VanillaLayer::BossOverlay => "minecraft:boss_overlay",
+                VanillaLayer::Chat => "minecraft:chat",
+                VanillaLayer::Crosshair => "minecraft:crosshair",
+                VanillaLayer::Effects => "minecraft:effects",
+                VanillaLayer::Hotbar => "minecraft:hotbar",
+                VanillaLayer::PlayerHealth => "minecraft:player_health",
+                VanillaLayer::ScoreboardSidebar => "minecraft:scoreboard_sidebar",
+                VanillaLayer::TabList => "minecraft:tab_list",
+                VanillaLayer::Title => "minecraft:title",
+            }
+        }
+    }
+
+    /// Hide one vanilla HUD layer for this frame, so a mod can draw its own
+    /// bars, list or chat in its place. Call every frame from `Mod::frame`;
+    /// a frame without a call lets the game draw the layer again. A running
+    /// mod that hides a layer has the last word over one that shows it.
+    pub fn hide_layer(layer: VanillaLayer) {
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::HudLayerVisible { layer: layer.id().to_owned(), visible: false })
+        });
+    }
+
+    /// Keep one vanilla HUD layer drawn for this frame (the default). Lets a
+    /// mod turn a layer back on after hiding it, within the same frame.
+    pub fn show_layer(layer: VanillaLayer) {
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::HudLayerVisible { layer: layer.id().to_owned(), visible: true })
+        });
+    }
 }
 
 /// The system clipboard (`KeyboardHandler.getClipboard`/`setClipboard`), as
@@ -1557,6 +1621,9 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
+        /// `hud.hide_layer`/`hud.show_layer`: whether one vanilla HUD layer
+        /// (by its `gui_layer` id) is drawn this frame.
+        HudLayerVisible { layer: String, visible: bool },
     }
 
     #[derive(Default)]
