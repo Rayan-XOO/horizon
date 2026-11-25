@@ -73,6 +73,44 @@ fn in_range(v: i32, (lo, hi): IntRange) -> bool {
     lo.is_none_or(|l| v >= l) && hi.is_none_or(|h| v <= h)
 }
 
+fn sdk_sidebar_rows(
+    board: &Scoreboard,
+    objective: &sb::Objective,
+) -> horizon_mod_sdk::net::Scoreboard {
+    use horizon_client::scoreboard::NumberFormat;
+    let format = objective.format_or_default(NumberFormat::sidebar_default());
+    let mut entries: Vec<_> = board
+        .list_scores(&objective.name)
+        .into_iter()
+        .filter(|e| !e.is_hidden())
+        .collect();
+    entries.sort_by(|a, b| {
+        b.value
+            .cmp(&a.value)
+            .then_with(|| hud_overlays::compare_ignore_case(&a.owner, &b.owner))
+    });
+    entries.truncate(15);
+    let rows = entries
+        .into_iter()
+        .map(|e| {
+            let name = match board.players_team(&e.owner) {
+                Some(team) => team.formatted_name(e.owner_name()),
+                None => e.owner_name(),
+            }
+            .plain();
+            horizon_mod_sdk::net::SidebarRow {
+                name,
+                score: e.format_value(&format).plain(),
+            }
+        })
+        .collect();
+    horizon_mod_sdk::net::Scoreboard {
+        objective: objective.name.clone(),
+        title: objective.display_text().plain(),
+        rows,
+    }
+}
+
 /// `TamableAnimal.getTeam`: a pet's own team, else, when it is tamed, its root
 /// owner's, else none. An untamed pet has no owner to take one from.
 fn pet_team<'a>(board: &'a Scoreboard, own: &str, owner: Option<&str>) -> Option<&'a sb::Team> {
@@ -815,43 +853,10 @@ impl Game<'_> {
     /// `net::scoreboard`: the sidebar the HUD shows, as plain text rows for
     /// an SDK mod. Same objective choice, order, hidden-holder skip and
     /// 15-row cap as [`Self::draw_scoreboard`].
-    pub(in crate::game) fn sdk_scoreboard(
-        &self,
-    ) -> Option<horizon_mod_sdk::net::Scoreboard> {
+    pub(in crate::game) fn sdk_scoreboard(&self) -> Option<horizon_mod_sdk::net::Scoreboard> {
         let board = &self.score.board;
         let objective = self.sidebar_objective()?;
-        use horizon_client::scoreboard::NumberFormat;
-        let format = objective.format_or_default(NumberFormat::sidebar_default());
-        let mut entries: Vec<_> = board
-            .list_scores(&objective.name)
-            .into_iter()
-            .filter(|e| !e.is_hidden())
-            .collect();
-        entries.sort_by(|a, b| {
-            b.value
-                .cmp(&a.value)
-                .then_with(|| hud_overlays::compare_ignore_case(&a.owner, &b.owner))
-        });
-        entries.truncate(15);
-        let rows = entries
-            .into_iter()
-            .map(|e| {
-                let name = match board.players_team(&e.owner) {
-                    Some(team) => team.formatted_name(e.owner_name()),
-                    None => e.owner_name(),
-                }
-                .plain();
-                horizon_mod_sdk::net::SidebarRow {
-                    name,
-                    score: e.format_value(&format).plain(),
-                }
-            })
-            .collect();
-        Some(horizon_mod_sdk::net::Scoreboard {
-            objective: objective.name.clone(),
-            title: objective.display_text().plain(),
-            rows,
-        })
+        Some(sdk_sidebar_rows(board, objective))
     }
 
     /// `Hud.extractScoreboardSidebar` / `displayScoreboardSidebar`.
@@ -1284,6 +1289,53 @@ mod team_tests {
             rec.changed_scores(20, -5, 0, 0, 0),
             vec![(sb::CRITERIA_AIR, -5)]
         );
+    }
+}
+
+#[cfg(test)]
+mod sdk_sidebar_tests {
+    use super::*;
+    use horizon_client::scoreboard::{NumberFormat, RenderType};
+
+    #[test]
+    fn sdk_sidebar_uses_the_hud_order_and_limits_rows() {
+        let mut board = Scoreboard::default();
+        assert!(board.add_objective(
+            "kills",
+            sb::CRITERIA_DUMMY,
+            literal("Kills"),
+            RenderType::Integer,
+            false,
+            Some(NumberFormat::Fixed(literal("pts"))),
+        ));
+        board.set_display_objective(sb::SLOT_SIDEBAR, Some("kills"));
+        board.set("#hidden", "kills", 999);
+        for i in 1..=18 {
+            board.set(&format!("p{i:02}"), "kills", i);
+        }
+        board.set("Alice", "kills", 100);
+        board.add_team("red").color = Some("red".into());
+        board.add_to_team("Alice", "red");
+        let red = board.team_mut("red").unwrap();
+        red.prefix = literal("[");
+        red.suffix = literal("]");
+
+        let objective = board.objective("kills").unwrap();
+        let sdk = sdk_sidebar_rows(&board, objective);
+        assert_eq!(sdk.objective, "kills");
+        assert_eq!(sdk.title, "Kills");
+        assert_eq!(sdk.rows.len(), 15);
+        assert_eq!(
+            sdk.rows[0],
+            horizon_mod_sdk::net::SidebarRow {
+                name: "[Alice]".into(),
+                score: "pts".into(),
+            }
+        );
+        assert_eq!(sdk.rows[1].name, "p18");
+        assert_eq!(sdk.rows[14].name, "p05");
+        assert!(sdk.rows.iter().all(|r| r.score == "pts"));
+        assert!(!sdk.rows.iter().any(|r| r.name.contains("hidden")));
     }
 }
 
