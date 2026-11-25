@@ -39,6 +39,25 @@ impl Native774 {
                 .encode(),
             ));
         }
+        // 774 names the spectator's pick after the entity's UUID; the host reads
+        // the pinned packet with a VarInt entity id. The generic id table picks
+        // `SPECTATOR_ACTION` for wire 61, but its payload is not what the host reads.
+        if state == State::Play && wire == nids::play::serverbound::TELEPORT_TO_ENTITY {
+            let uuid = Reader::new(payload).uuid()?;
+            self.server_place.lock().unwrap().interact_at = None;
+            let target = self
+                .uuids
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|(&entity, &known)| (known == uuid).then_some(entity));
+            return Ok(target.map(|target| {
+                play::Serverbound::SpectatorAction(play::SpectatorAction {
+                    target: Some(target),
+                })
+                .encode()
+            }));
+        }
         let Some(id) = VERSION.serverbound_id_up(state, wire) else {
             return Ok(None);
         };

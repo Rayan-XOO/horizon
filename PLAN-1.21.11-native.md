@@ -1235,6 +1235,9 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 117 (8.1/8.3: выбор сущности ванильным 774-гостем). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
+  Гость 774 шлёт `teleport_to_entity` с UUID, а общая таблица id переводила его в пинный `spectator_action`, не меняя тело: хост читал 16 байт как optional VarInt и не видел цель. Теперь серверная половина 774 запоминает UUID из `add_entity` хоста и переводит выбор в `SpectatorAction` с entity id; при удалении сущности запись убирается.
+  Тест `a_774_guest_spectator_pick_reaches_the_host_with_the_tracked_entity` был красным (`15 extra bytes`), после правки `horizon-protocol` 532 passed, 1 ignored, Clippy по креиту зелёный.
 - Прогон 116 (протокол 774: кастомный клик и зритель в нативном профиле). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
   Пинный `custom_click_action` (id 68) в таблице 774 был `None`, поэтому пакет молча дропался; 774 знает его как id 65 с тем же телом.
   Нативный профиль идёт мимо адаптера: `Native774` теперь запоминает UUID из принятых `add_entity` и переводит `spectator_action` в `teleport_to_entity` с UUID, а не в `swing`.
