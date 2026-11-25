@@ -477,6 +477,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::BOSS_BARS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_boss_bars()).unwrap_or_default();
             }
+            wire::TITLES_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_titles()).unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();

@@ -190,4 +190,17 @@ impl Game<'_> {
             })
             .collect()
     }
+
+    /// `net::titles`: the title, subtitle and action bar the client draws
+    /// this player now, dropping the ones whose time has run out.
+    pub(in crate::game) fn sdk_titles(&self) -> horizon_mod_sdk::net::Titles {
+        let shown = |text: &Option<horizon_client::text::Text>, time: i32| {
+            (time > 0).then(|| text.as_ref().map(|t| t.plain())).flatten()
+        };
+        horizon_mod_sdk::net::Titles {
+            title: shown(&self.titles.title, self.titles.time),
+            subtitle: shown(&self.titles.subtitle, self.titles.time),
+            action_bar: shown(&self.titles.overlay, self.titles.overlay_time),
+        }
+    }
 }
