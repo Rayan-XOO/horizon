@@ -45,3 +45,5 @@ keystore.properties
 .horizon-keys/
 /mods/hello-android/target/
 /mods/hello-android/Cargo.lock
+/mods/first-person-demo/target/
+/mods/first-person-demo/Cargo.lock

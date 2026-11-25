@@ -1689,8 +1689,8 @@ impl GameLevel<'_> {
 #[path = "native_camera_pose.rs"]
 mod camera_pose;
 pub use camera_pose::NativeShake;
-pub(super) use camera_pose::{clamp_pose, hand_pose_matrix};
 use camera_pose::{bounded_shake, posed_camera, shake_pose};
+pub(super) use camera_pose::{clamp_pose, hand_pose_matrix};
 
 /// The mod screen open on this client: the block it is for, the key its
 /// slots are under, the window id of its menu, the menu's data slots as
@@ -2749,10 +2749,8 @@ impl Game<'_> {
     }
     /// Whether an entity the client draws has the glowing outline, and in which
     /// colour (`Entity.isCurrentlyGlowing` and `getTeamColor`, what Fabric's and
-    /// NeoForge's glowing and team colour overrides change). `outline` comes
-    /// in as vanilla's answer: `Some(0xRRGGBB)`, the team's colour or white,
-    /// when the entity glows, None when it doesn't. Set `Some` to make any
-    /// entity glow in that colour, None to take its outline away. It changes
+    /// NeoForge's glowing and team colour overrides change). `outline` comes in as vanilla's answer: `Some(0xRRGGBB)`, the team's colour or white,
+    /// when the entity glows, None when it doesn't. Set `Some` to make any entity glow in that colour, None to take its outline away. It changes
     /// only what this client draws: the entity's `Glowing` flag, what the
     /// server and other players see, stays. Asked each frame for every mob,
     /// player (yourself in third person), dropped item and projectile drawn.
@@ -2825,11 +2823,7 @@ impl Game<'_> {
             roll,
             scale,
         );
-        let mut values = [*x, *y, *z, *pitch, *yaw, *roll, *scale];
-        self.sdk_render_hand_pose(hand, &mut values);
-        (*x, *y, *z, *pitch, *yaw, *roll, *scale) = (
-            values[0], values[1], values[2], values[3], values[4], values[5], values[6],
-        );
+        self.sdk_render_hand_pose(hand, (x, y, z, pitch, yaw, roll, scale));
     }
 
     /// Before a visible item frame's item or map is drawn. Cancel hides the item, not the frame.

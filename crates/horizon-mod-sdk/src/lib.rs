@@ -4,10 +4,11 @@
 //! snapshot the game gave before the call, or keeps state, or queues an `Output`. The game's glue drives it through
 //! `__host`. The WebAssembly sandbox's per-call caps are left out; value clamps stay.
 //!
-//! Wire version 2 (SDK 0.3) adds the network surfaces a HUD or a chat mod uses (ABI 4 stays:
-//! the `.hnmod` loads the same): `game::latency`, `chat::tell` and `chat::client`, and `net` for
-//! custom payload packets (`net::send`, `net::send_raw`). Older wire-1 mods load and run as before;
-//! raise [`wire::VERSION`] and list what changed when `Request` or `Reply` grow.
+//! SDK 0.3 adds the network surfaces a HUD or a chat mod uses (ABI 4 and wire 1 stay: the
+//! `.hnmod` loads the same and `wire::VERSION` did not grow): `game::latency`, `chat::tell` and
+//! `chat::client`, the `net` payload packets (`net::send`, `net::send_raw`) and `clipboard`.
+//! New `Output` ends go after `Carry`, so the wire-1 variant numbers hold; raise
+//! [`wire::VERSION`] only when existing `Request` or `Reply` fields change.
 #![allow(dead_code, clippy::all)]
 
 
@@ -1249,8 +1250,96 @@ pub mod host {
 }
 
 #[cfg(test)]
-mod wire_tests {
-    use super::*;
+mod tests {
+    use super::{__host, chat, clipboard, game, net, render, Server};
+
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+    enum V1Output {
+        Chat { name: String, text: String },
+        Screen { open: bool },
+        Commands { commands: Vec<String> },
+        Edit { edit: u32 },
+        Surface { tag: u32 },
+        Columns { tag: u32 },
+        Keys,
+        Sound { event: String },
+        Shake { strength: f32, seconds: f32 },
+        Push { velocity: [f32; 3] },
+        Carry { delta: [f32; 3], turn: f32 },
+    }
+
+    #[test]
+    fn appended_outputs_leave_the_v1_variant_numbers_alone() {
+        let old = V1Output::Carry { delta: [1.0, 2.0, 3.0], turn: 4.0 };
+        let bytes = postcard::to_allocvec(&old).unwrap();
+        let decoded: __host::Output = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            decoded,
+            __host::Output::Carry { delta: [1.0, 2.0, 3.0], turn: 4.0 }
+        );
+        let bytes = postcard::to_allocvec(&decoded).unwrap();
+        assert_eq!(postcard::from_bytes::<V1Output>(&bytes).unwrap(), old);
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct V1Input {
+        snapshot: Option<super::__host::Snapshot>,
+        events: Vec<super::input::Event>,
+        typed: Vec<super::input::Typed>,
+        cursor: Option<Option<super::ui::Point>>,
+        surface: Vec<super::world::SurfaceHeights>,
+        columns: Vec<super::world::ColumnBlocks>,
+        screen_closed: bool,
+        post_have: (u64, u64),
+    }
+
+    #[test]
+    fn entity_outline_is_an_appended_output() {
+        __host::with(|s| s.out.clear());
+        render::entity_outline(42, Some(0xff0000));
+        render::entity_outline(43, None);
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::EntityOutline { entity_id: 42, color: Some(0xff0000) },
+                __host::Output::EntityOutline { entity_id: 43, color: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_v1_mod_decodes_an_input_with_the_appended_field() {
+        let mut input = super::wire::Input::default();
+        input.hand_post_have = (7, 9);
+        let bytes = postcard::to_allocvec(&input).unwrap();
+        let old: V1Input = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(old.post_have, (0, 0));
+    }
+
+    #[test]
+    fn hand_pose_replaces_values_the_game_would_reject() {
+        __host::with(|s| s.out.clear());
+        render::hand_pose(
+            render::Hand::Main,
+            [f32::NAN, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0],
+        );
+        render::item_pose(
+            render::Hand::Off,
+            [0.0, f32::INFINITY, 0.0, 0.0, 0.0, 0.0, f32::NAN],
+        );
+        let out = __host::with(|s| s.out.clone());
+        assert!(matches!(
+            &out[0],
+            __host::Output::HandPose { hand: render::Hand::Main, pose }
+                if *pose == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 1.0]
+        ));
+        assert!(matches!(
+            &out[1],
+            __host::Output::ItemPose { hand: render::Hand::Off, pose }
+                if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        ));
+    }
 
     fn state<T>(f: impl FnOnce(&mut __host::State) -> T) -> T {
         __host::with(f)
@@ -1357,95 +1446,5 @@ mod wire_tests {
         state(|s| s.snapshot.server = Server::Integrated);
         assert!(!chat::tell(Some(""), "hi"));
         assert!(state(|s| s.out.is_empty()));
-    }
-
-    /// The variant numbers wire-1 mods know: the first twelve `Output`s.
-    /// New ends go after these, never between them.
-    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
-    enum V1Output {
-        Chat { name: String, text: String },
-        Screen { open: bool },
-        Commands { commands: Vec<String> },
-        Edit { edit: u32 },
-        Surface { tag: u32 },
-        Columns { tag: u32 },
-        Keys,
-        Sound { event: String },
-        Shake { strength: f32, seconds: f32 },
-        Push { velocity: [f32; 3] },
-        Carry { delta: [f32; 3], turn: f32 },
-    }
-
-    #[test]
-    fn appended_outputs_leave_the_v1_variant_numbers_alone() {
-        let old = V1Output::Carry { delta: [1.0, 2.0, 3.0], turn: 4.0 };
-        let bytes = postcard::to_allocvec(&old).unwrap();
-        let decoded: __host::Output = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(
-            decoded,
-            __host::Output::Carry { delta: [1.0, 2.0, 3.0], turn: 4.0 }
-        );
-        let bytes = postcard::to_allocvec(&decoded).unwrap();
-        assert_eq!(postcard::from_bytes::<V1Output>(&bytes).unwrap(), old);
-    }
-
-    #[derive(serde::Serialize, serde::Deserialize)]
-    struct V1Input {
-        snapshot: Option<super::__host::Snapshot>,
-        events: Vec<super::input::Event>,
-        typed: Vec<super::input::Typed>,
-        cursor: Option<Option<super::ui::Point>>,
-        surface: Vec<super::world::SurfaceHeights>,
-        columns: Vec<super::world::ColumnBlocks>,
-        screen_closed: bool,
-        post_have: (u64, u64),
-    }
-
-    #[test]
-    fn entity_outline_is_an_appended_output() {
-        __host::with(|s| s.out.clear());
-        render::entity_outline(42, Some(0xff0000));
-        render::entity_outline(43, None);
-        let out = __host::with(|s| s.out.clone());
-        assert_eq!(
-            out,
-            vec![
-                __host::Output::EntityOutline { entity_id: 42, color: Some(0xff0000) },
-                __host::Output::EntityOutline { entity_id: 43, color: None },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_v1_mod_decodes_an_input_with_the_appended_field() {
-        let mut input = super::wire::Input::default();
-        input.hand_post_have = (7, 9);
-        let bytes = postcard::to_allocvec(&input).unwrap();
-        let old: V1Input = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(old.post_have, (0, 0));
-    }
-
-    #[test]
-    fn hand_pose_replaces_values_the_game_would_reject() {
-        __host::with(|s| s.out.clear());
-        render::hand_pose(
-            render::Hand::Main,
-            [f32::NAN, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0],
-        );
-        render::item_pose(
-            render::Hand::Off,
-            [0.0, f32::INFINITY, 0.0, 0.0, 0.0, 0.0, f32::NAN],
-        );
-        let out = __host::with(|s| s.out.clone());
-        assert!(matches!(
-            &out[0],
-            __host::Output::HandPose { hand: render::Hand::Main, pose }
-                if *pose == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 1.0]
-        ));
-        assert!(matches!(
-            &out[1],
-            __host::Output::ItemPose { hand: render::Hand::Off, pose }
-                if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-        ));
     }
 }

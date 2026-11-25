@@ -1,0 +1,426 @@
+//! Host-side smoke for a wire v1 mod: the same C call the game makes, with
+//! postcard bytes in and out and no phone or game binary involved.
+use horizon_mod_sdk::{
+    __host, Registration, Server, chat, clipboard, game, hud, net, render,
+    wire::{self, Call, Input, Request, SdkCall},
+};
+use std::{cell::RefCell, ffi::c_void};
+
+thread_local! {
+    static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn note(s: impl Into<String>) {
+    CALLS.with(|c| c.borrow_mut().push(s.into()));
+}
+
+const EXPORTS: __host::Exports = __host::Exports {
+    init: || {
+        note("init");
+        horizon_mod_sdk::info("v1 init");
+        Ok(Registration::new().on_tick().on_frame().command("wave"))
+    },
+    tick: |tick| {
+        note(format!("tick:{tick}"));
+        let p = game::get_player().unwrap();
+        hud::set_panel(
+            hud::Corner::TopLeft,
+            &[hud::Line {
+                text: format!("{:.1}", p.x),
+                color: 0x33_44_55,
+            }],
+        );
+    },
+    frame: |seconds| {
+        note(format!("frame:{seconds:.1}"));
+        chat::show("frame ran");
+        render::hand_pose(
+            render::Hand::Main,
+            [0.5, -0.25, 0.125, 12.0, -24.0, 36.0, 1.25],
+        );
+        render::item_pose(
+            render::Hand::Off,
+            [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75],
+        );
+    },
+    command: |name, args| {
+        note(format!("command:{name}:{args}"));
+        Ok(Some(format!("{name} {args}")))
+    },
+    chat: |text| note(format!("chat:{text}")),
+};
+
+const AFTER_HAND_SOURCE: &str = "fn tint() {}";
+
+const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        let mut params = [0.0; __host::POST_PARAMS];
+        params[0] = 0.25;
+        params[1] = 0.75;
+        render::set_hand_post(AFTER_HAND_SOURCE);
+        render::set_hand_post_params(&params);
+        render::set_hand_post_data(&[7, 9]);
+        render::entity_outline(12, Some(0x22_33_44));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
+const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| render::clear_hand_post(),
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
+const NET_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(chat::tell(None, "hi"));
+        assert!(net::send("cells:state", &[1]));
+        assert!(net::send_raw("my:channel", &[2]));
+        clipboard::set("copy");
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
+extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
+    // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
+    unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
+}
+
+extern "C" fn atlas(
+    _ctx: *mut c_void,
+    _kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    const NONE: [u8; 1] = [0];
+    reply(reply_ctx, NONE.as_ptr(), NONE.len());
+}
+
+fn call_with(exports: &__host::Exports, req: &Request, version: u32) -> wire::Reply {
+    let bytes = postcard::to_allocvec(req).unwrap();
+    let mut out = Vec::new();
+    let call = SdkCall {
+        version,
+        req: bytes.as_ptr(),
+        len: bytes.len(),
+        reply: take,
+        reply_ctx: (&raw mut out).cast(),
+        atlas,
+        atlas_ctx: std::ptr::null_mut(),
+        atlas_version: 0,
+    };
+    wire::serve(exports, &call);
+    postcard::from_bytes(&out).unwrap()
+}
+
+fn call(req: &Request, version: u32) -> wire::Reply {
+    call_with(&EXPORTS, req, version)
+}
+
+fn request(call: Call, input: Input) -> Request {
+    Request { call, input }
+}
+
+#[test]
+fn a_v1_mod_answers_every_call_the_game_makes() {
+    assert_eq!(wire::VERSION, 1);
+    CALLS.with(|c| c.borrow_mut().clear());
+
+    let init = call(
+        &request(
+            Call::Init {
+                id: "demo".into(),
+                name: "Demo".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert_eq!(
+        init.init,
+        Some(Ok(Registration::new().on_tick().on_frame().command("wave")))
+    );
+    assert!(init.logs.iter().any(|(_, line)| line == "v1 init"));
+
+    let snapshot = __host::Snapshot {
+        player: Some(game::Player {
+            x: 1.5,
+            ..game::Player::default()
+        }),
+        ..__host::Snapshot::default()
+    };
+    let tick = call(
+        &request(
+            Call::Tick(17),
+            Input {
+                snapshot: Some(snapshot),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    let (corner, lines) = tick.panel.unwrap();
+    assert_eq!(corner, hud::Corner::TopLeft);
+    assert_eq!(lines[0].text, "1.5");
+    assert_eq!(lines[0].color, 0x33_44_55);
+
+    let frame = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
+    assert_eq!(
+        frame.out,
+        [
+            __host::Output::Chat {
+                name: "Demo".into(),
+                text: "frame ran".into()
+            },
+            __host::Output::HandPose {
+                hand: render::Hand::Main,
+                pose: [0.5, -0.25, 0.125, 12.0, -24.0, 36.0, 1.25]
+            },
+            __host::Output::ItemPose {
+                hand: render::Hand::Off,
+                pose: [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75]
+            }
+        ]
+    );
+
+    let command = call(
+        &request(
+            Call::Command {
+                name: "wave".into(),
+                args: "now".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert_eq!(command.command, Some(Ok(Some("wave now".into()))));
+
+    call(
+        &request(Call::Chat("hi".into()), Input::default()),
+        wire::VERSION,
+    );
+    call(&request(Call::Sync, Input::default()), wire::VERSION);
+
+    assert_eq!(
+        CALLS.with(|c| c.borrow().clone()),
+        [
+            "init",
+            "tick:17",
+            "frame:0.2",
+            "command:wave:now",
+            "chat:hi",
+        ]
+    );
+}
+
+#[allow(dead_code)]
+#[derive(serde::Deserialize)]
+struct V1Input {
+    snapshot: Option<serde::de::IgnoredAny>,
+    events: Vec<serde::de::IgnoredAny>,
+    typed: Vec<serde::de::IgnoredAny>,
+    cursor: Option<Option<serde::de::IgnoredAny>>,
+    surface: Vec<serde::de::IgnoredAny>,
+    columns: Vec<serde::de::IgnoredAny>,
+    screen_closed: bool,
+    post_have: (u64, u64),
+}
+
+#[test]
+fn a_v1_frame_publishes_a_first_person_hand_pose() {
+    let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
+    assert!(reply.out.contains(&__host::Output::HandPose {
+        hand: render::Hand::Main,
+        pose: [0.5, -0.25, 0.125, 12.0, -24.0, 36.0, 1.25]
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_a_first_person_item_pose() {
+    let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
+    assert!(reply.out.contains(&__host::Output::ItemPose {
+        hand: render::Hand::Off,
+        pose: [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75]
+    }));
+}
+
+#[test]
+fn a_v1_request_keeps_its_original_byte_prefix() {
+    const SYNC_V1: &[u8] = &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let bytes = postcard::to_allocvec(&request(Call::Sync, Input::default())).unwrap();
+    assert!(bytes.starts_with(SYNC_V1), "{bytes:?}");
+}
+
+#[test]
+fn a_v1_mod_decodes_an_input_with_the_appended_field() {
+    let bytes = postcard::to_allocvec(&Input::default()).unwrap();
+    let old: V1Input = postcard::from_bytes(&bytes).unwrap();
+    assert!(!old.screen_closed);
+    assert_eq!(old.post_have, (0, 0));
+}
+
+#[test]
+fn a_call_from_another_wire_version_never_runs_the_mod() {
+    CALLS.with(|c| c.borrow_mut().clear());
+    let reply = call(&request(Call::Tick(1), Input::default()), wire::VERSION + 1);
+    assert!(reply.panicked);
+    assert!(CALLS.with(|c| c.borrow().is_empty()));
+}
+
+fn hand_post(reply: &wire::Reply) -> &__host::Output {
+    reply
+        .out
+        .iter()
+        .find(|o| matches!(o, __host::Output::HandPost { .. }))
+        .expect("a hand post")
+}
+
+#[test]
+fn a_v1_frame_publishes_the_after_hand_pass_and_outline() {
+    __host::with(|s| {
+        s.hand_post_source = None;
+        s.hand_post_params = None;
+        s.hand_post_data = None;
+    });
+    let init = call_with(
+        &AFTER_HAND_EXPORTS,
+        &request(
+            Call::Init {
+                id: "after-hand".into(),
+                name: "After hand".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert_eq!(init.init, Some(Ok(Registration::new().on_frame())));
+
+    let first = call_with(
+        &AFTER_HAND_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::HandPost {
+        hash,
+        source,
+        params,
+        data_version,
+        data,
+        no_data,
+        clear,
+    } = hand_post(&first)
+    else {
+        panic!("a hand post");
+    };
+    assert_eq!(source.as_deref(), Some(AFTER_HAND_SOURCE));
+    let params = params.as_ref().unwrap();
+    assert_eq!(params[0], 0.25);
+    assert_eq!(params[1], 0.75);
+    assert_eq!(data.as_deref(), Some(&[7, 9][..]));
+    assert_eq!(*data_version, 1);
+    assert!(!no_data && !clear);
+    assert!(first.out.contains(&__host::Output::EntityOutline {
+        entity_id: 12,
+        color: Some(0x22_33_44),
+    }));
+
+    let again = call_with(
+        &AFTER_HAND_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                hand_post_have: (*hash, *data_version),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    let __host::Output::HandPost {
+        source,
+        data,
+        clear,
+        ..
+    } = hand_post(&again)
+    else {
+        panic!("a hand post");
+    };
+    assert!(source.is_none());
+    assert!(data.is_none());
+    assert!(!clear);
+}
+
+#[test]
+fn a_v1_frame_can_take_the_after_hand_pass_away() {
+    __host::with(|s| {
+        s.hand_post_source = None;
+        s.hand_post_params = None;
+        s.hand_post_data = None;
+    });
+    call_with(
+        &CLEAR_HAND_EXPORTS,
+        &request(
+            Call::Init {
+                id: "clear-hand".into(),
+                name: "Clear hand".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    let reply = call_with(
+        &CLEAR_HAND_EXPORTS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                hand_post_have: (3, 4),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    let __host::Output::HandPost { clear, .. } = hand_post(&reply) else {
+        panic!("a hand post");
+    };
+    assert!(clear);
+}
+
+#[test]
+fn a_v1_frame_publishes_network_and_clipboard_requests() {
+    __host::with(|s| {
+        s.snapshot.server = Server::Integrated;
+        s.snapshot.mod_net = true;
+    });
+    let reply = call_with(
+        &NET_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::Tell {
+        target: None,
+        text: "hi".into(),
+    }));
+    assert!(reply.out.contains(&__host::Output::ModNet {
+        channel: "cells:state".into(),
+        data: vec![1],
+    }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "my:channel".into(),
+        data: vec![2],
+    }));
+    assert!(reply.out.contains(&__host::Output::Clipboard {
+        text: "copy".into(),
+    }));
+}

@@ -1,0 +1,22 @@
+[package]
+name = "first-person-demo"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "A small MIT first-person animation demo for the prebuilt mod SDK"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+horizon-mod-sdk = { path = "../../crates/horizon-mod-sdk" }
+
+[dev-dependencies]
+postcard = { version = "1", features = ["alloc"] }
+
+[profile.release]
+strip = true
+panic = "unwind"
+
+[workspace]

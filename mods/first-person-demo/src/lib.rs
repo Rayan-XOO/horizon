@@ -1,0 +1,231 @@
+use horizon_mod_sdk::{Mod, Registration, export_mod, hud, input, log, render};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Idle,
+    Swing,
+    Inspect,
+    Wave,
+}
+
+impl Action {
+    pub fn duration(self) -> f32 {
+        match self {
+            Self::Idle => 0.0,
+            Self::Swing => 0.36,
+            Self::Inspect => 1.1,
+            Self::Wave => 0.8,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Swing => "swing",
+            Self::Inspect => "inspect",
+            Self::Wave => "wave",
+        }
+    }
+
+    pub fn from_arg(arg: &str) -> Option<Self> {
+        match arg {
+            "idle" => Some(Self::Idle),
+            "swing" => Some(Self::Swing),
+            "inspect" => Some(Self::Inspect),
+            "wave" => Some(Self::Wave),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BonePose {
+    pub rotation: [f32; 3],
+    pub translation: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewPose {
+    pub arm: BonePose,
+    pub item: BonePose,
+}
+
+fn ease(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
+}
+
+pub fn pose_for(action: Action, t: f32) -> ViewPose {
+    let t = t.max(0.0);
+    match action {
+        Action::Idle => {
+            let b = (t * 3.2).sin() * 1.5;
+            ViewPose {
+                arm: BonePose {
+                    rotation: [-8.0 + b, 0.0, 0.0],
+                    translation: [0.0; 3],
+                },
+                item: BonePose {
+                    rotation: [b * 0.5, 0.0, 0.0],
+                    translation: [0.0, b * 0.002, 0.0],
+                },
+            }
+        }
+        Action::Swing => {
+            let phase = (t / Action::Swing.duration()).min(1.0);
+            let s = (std::f32::consts::PI * phase).sin();
+            ViewPose {
+                arm: BonePose {
+                    rotation: [-10.0 - 62.0 * s, 16.0 * s, -6.0 * s],
+                    translation: [0.0, -0.05 * s, -0.08 * s],
+                },
+                item: BonePose {
+                    rotation: [-38.0 * s, 0.0, 12.0 * s],
+                    translation: [0.0, -0.02 * s, -0.10 * s],
+                },
+            }
+        }
+        Action::Inspect => {
+            let phase = (t / Action::Inspect.duration()).min(1.0);
+            let w = if phase < 0.25 {
+                ease(phase / 0.25)
+            } else if phase < 0.75 {
+                1.0
+            } else {
+                ease((1.0 - phase) / 0.25)
+            };
+            ViewPose {
+                arm: BonePose {
+                    rotation: [-10.0 - 30.0 * w, 28.0 * w, 8.0 * w],
+                    translation: [0.0, 0.02 * w, 0.0],
+                },
+                item: BonePose {
+                    rotation: [-12.0 - 55.0 * w, 0.0, 70.0 * w],
+                    translation: [0.0, 0.09 * w, -0.03 * w],
+                },
+            }
+        }
+        Action::Wave => {
+            let p = t * std::f32::consts::TAU / Action::Wave.duration();
+            let s = p.sin();
+            let c = (p + 0.6).sin();
+            ViewPose {
+                arm: BonePose {
+                    rotation: [-28.0, 10.0 * c, 45.0 * s],
+                    translation: [0.0, 0.03 * s, 0.0],
+                },
+                item: BonePose {
+                    rotation: [0.0, 0.0, 30.0 * s],
+                    translation: [0.0, 0.02 * s, 0.0],
+                },
+            }
+        }
+    }
+}
+
+std::thread_local! {
+    static POSE: std::cell::RefCell<Option<ViewPose>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn current_pose() -> Option<ViewPose> {
+    POSE.with(|p| *p.borrow())
+}
+
+fn pose_array(bone: BonePose) -> render::Pose {
+    [
+        bone.translation[0],
+        bone.translation[1],
+        bone.translation[2],
+        bone.rotation[0],
+        bone.rotation[1],
+        bone.rotation[2],
+        1.0,
+    ]
+}
+
+struct FirstPersonDemo {
+    action: Action,
+    action_time: f32,
+    held: String,
+}
+
+impl FirstPersonDemo {
+    fn set_action(&mut self, action: Action) {
+        self.action = action;
+        self.action_time = 0.0;
+    }
+
+    fn cycle(&mut self) {
+        let next = match self.action {
+            Action::Idle => Action::Swing,
+            Action::Swing => Action::Inspect,
+            Action::Inspect => Action::Wave,
+            Action::Wave => Action::Idle,
+        };
+        self.set_action(next);
+    }
+}
+
+impl Mod for FirstPersonDemo {
+    fn init() -> Result<(Self, Registration), String> {
+        input::register_key("fp_action", "First-person action", "key.keyboard.v");
+        log::write(log::Level::Info, "first-person demo ready");
+        Ok((
+            Self {
+                action: Action::Idle,
+                action_time: 0.0,
+                held: String::new(),
+            },
+            Registration::new().command("fp").on_tick().on_frame(),
+        ))
+    }
+
+    fn tick(&mut self, _tick: u64) {
+        self.held = input::held().map(|item| item.id).unwrap_or_default();
+        for event in input::poll() {
+            if let input::Event::KeyDown(name) = event
+                && name == "fp_action"
+            {
+                self.cycle();
+            }
+        }
+    }
+
+    fn frame(&mut self, seconds: f32) {
+        let dt = seconds.clamp(0.0, 0.25);
+        self.action_time += dt;
+        if self.action != Action::Idle && self.action_time >= self.action.duration() {
+            self.set_action(Action::Idle);
+        }
+        let pose = pose_for(self.action, self.action_time);
+        POSE.with(|p| *p.borrow_mut() = Some(pose));
+        render::hand_pose(render::Hand::Main, pose_array(pose.arm));
+        render::item_pose(render::Hand::Main, pose_array(pose.item));
+        hud::set_panel(
+            hud::Corner::TopLeft,
+            &[hud::Line {
+                text: format!(
+                    "{} {:.0} {:.0} {}",
+                    self.action.label(),
+                    pose.arm.rotation[0],
+                    pose.item.rotation[2],
+                    self.held
+                ),
+                color: 0x66_DD_FF,
+            }],
+        );
+    }
+
+    fn command(&mut self, name: &str, args: &str) -> Result<Option<String>, String> {
+        if name != "fp" {
+            return Err("unknown command".into());
+        }
+        let Some(action) = Action::from_arg(args.trim()) else {
+            return Err("use idle, swing, inspect or wave".into());
+        };
+        self.set_action(action);
+        Ok(Some(format!("view model: {}", self.action.label())))
+    }
+}
+
+export_mod!(FirstPersonDemo);
