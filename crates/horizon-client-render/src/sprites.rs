@@ -115,6 +115,12 @@ pub struct Sprites {
     /// Each layer's frames at the texture's own resolution (square), and the
     /// frame shown first.
     native: Vec<(u32, Arc<Vec<Vec<u8>>>, usize)>,
+    /// Sprites whose file the texture tree does not have, by name
+    /// ([`Self::missing_geometry`]).
+    missing_sprites: std::collections::BTreeSet<String>,
+    /// Every texture the loaded packs list, sorted, read once on the first
+    /// sprite that does not load (the missing-texture check).
+    textures: Option<Vec<String>>,
     /// Each layer's LabPBR maps (`_n` normals, `_s` specular) beside its texture: their
     /// frames at their own resolution (square).
     pbr: Vec<[Option<(u32, Vec<Vec<u8>>)>; 2]>,
@@ -358,9 +364,11 @@ impl Sprites {
             None => self.load(root, name),
         }
     }
-    /// The layer of a texture, added on first use. A texture that is missing
-    /// or does not load (a resource pack's filter or a broken file) becomes
-    /// vanilla's missing texture, as in a stitched atlas.
+    /// The layer of a texture, added on first use. A file no pack has
+    /// (`TextureSlots.getSprite`'s missing sprite) draws nothing: its name goes
+    /// to [`Self::missing_sprites`] so the models drawing it are dropped. A
+    /// layer that is there but does not read still becomes vanilla's missing
+    /// texture, as in a stitched atlas.
     pub fn insert(&mut self, root: &Path, name: &str) -> Result<u32> {
         if let Some(layer) = self.layers.get(name) {
             return Ok(*layer);
@@ -372,6 +380,18 @@ impl Sprites {
                 // missing texture on purpose (block/air.json's particle), #853.
                 if name != "minecraft:missingno" {
                     log::warn!("Horizon: using the missing texture for {name}: {e}");
+                }
+                let absent = match &self.textures {
+                    Some(textures) => texture_file_is_absent(textures, name),
+                    None => {
+                        let textures = crate::atlas_sources::list_textures(root);
+                        let absent = texture_file_is_absent(&textures, name);
+                        self.textures = Some(textures);
+                        absent
+                    }
+                };
+                if absent {
+                    self.missing_sprites.insert(name.to_owned());
                 }
                 // MissingTextureAtlasSprite.generateMissingImage: 16x16,
                 // magenta and black quarters.
@@ -841,6 +861,27 @@ fn pbr_map(
         .collect();
     Some((output_side, frames))
 }
+impl Sprites {
+    /// Whether no loaded pack had a file for the sprite `name`: the slot gave a
+    /// texture the models name but the texture trees never had. The native
+    /// `TextureSlots.getSprite` answers it with the missing sprite, which
+    /// renders nothing, unlike a file that is there but does not read. Models
+    /// that draw it are left out (`BakedModel::faces_hidden`).
+    pub fn missing_geometry(&self, name: &str) -> bool {
+        self.missing_sprites.contains(name)
+    }
+}
+
+/// A `horizon_cit:` name (a Custom Item Textures file outside `textures/`) and
+/// a name without a namespace are not put through the atlas path, so they are
+/// reported as present here.
+fn texture_file_is_absent(textures: &[String], name: &str) -> bool {
+    if name.starts_with("horizon_cit:") || !name.contains(':') {
+        return false;
+    }
+    textures.binary_search_by(|x| x.as_str().cmp(name)).is_err()
+}
+
 /// SpriteContents: the `.mcmeta` `texture` section (TextureMetadataSection's
 /// mipmap strategy and alpha cutoff bias).
 fn texture_section(

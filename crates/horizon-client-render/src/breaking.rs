@@ -134,6 +134,7 @@ mod tests {
             ambient_occlusion: true,
             particle: None,
             cube: None,
+            faces_hidden: false,
             faces: vec![BakedFace::new(
                 ModelQuad {
                     positions: [
@@ -251,8 +252,19 @@ mod tests {
         let mut culled = Vec::new();
         let mut visible = [true; 6];
         visible[Direction::Up as usize] = false;
-        geometry_culled(&model, glam::Vec3::ZERO, false, [0.0; 2], &visible, &mut culled);
-        assert_eq!(culled.len(), 8, "the hidden up group drops, the unculled face stays");
+        geometry_culled(
+            &model,
+            glam::Vec3::ZERO,
+            false,
+            [0.0; 2],
+            &visible,
+            &mut culled,
+        );
+        assert_eq!(
+            culled.len(),
+            8,
+            "the hidden up group drops, the unculled face stays"
+        );
     }
 
     #[test]

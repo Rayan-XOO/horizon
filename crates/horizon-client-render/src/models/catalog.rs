@@ -131,6 +131,12 @@ pub struct BakedModel {
     pub particle: Option<u32>,
     pub faces: Vec<BakedFace>,
     pub cube: Option<[super::cube::CubeStyle; 6]>,
+    /// The model named a texture with no file: `TextureSlots.getSprite` answers
+    /// `MissingTextureAtlasSprite`, which draws nothing, so these faces are
+    /// dropped rather than shown as the magenta missing pattern. A blockstate's
+    /// `{particle}` stub sends its drawn faces through a child model, so the
+    /// particles still come from [`Self::particle`].
+    pub faces_hidden: bool,
 }
 type VariantKey = (String, [u8; 3], bool);
 /// Empty by default: no state has a model (a dedicated server, which draws
@@ -175,7 +181,16 @@ fn bake_resolved(
         .material("particle")?
         .map(|material| sprites.insert(root, &material.sprite))
         .transpose()?;
-    let faces: Vec<BakedFace> = bake_block_model(model, BlockModelTransform::new(turns, lock))?
+    let quads = bake_block_model(model, BlockModelTransform::new(turns, lock))?;
+    // `TextureSlots.getSprite` of a slot no texture reaches, like the
+    // `piston_inner` a `piston_base` fills but never gives a value:
+    // 1.21.11 drew it as the magenta missing texture, which showed instead of
+    // the block behind a through-piston.
+    let faces_hidden = quads.iter().any(|quad| {
+        quad.material.sprite == "minecraft:missingno"
+            || sprites.missing_geometry(&quad.material.sprite)
+    });
+    let faces: Vec<BakedFace> = quads
         .into_iter()
         .map(|quad| {
             let layer = sprites.insert(root, &quad.material.sprite)?;
@@ -198,6 +213,7 @@ fn bake_resolved(
         particle,
         faces,
         cube,
+        faces_hidden,
     })
 }
 /// The definitions a blockstate file holds, bottom first: the layers of a
@@ -504,16 +520,25 @@ impl StateModels {
             .iter()
             .map(|(name, ..)| library.resolve(name))
             .collect();
-        // Every texture the models name, decoded side by side before the bake adds them one
-        // by one in its own order.
-        sprites.prefetch(
-            root,
-            resolved
-                .iter()
-                .flatten()
-                .flat_map(|model| model.textures.values())
-                .map(|material| material.sprite.as_str()),
-        );
+        let named = resolved
+            .iter()
+            .flatten()
+            .flat_map(|model| model.textures.values())
+            .map(|material| material.sprite.clone())
+            .collect::<BTreeSet<_>>();
+        // A texture a model names, found to have no file, would hide that model
+        // (`BakedModel::faces_hidden`). Only then add every texture now; a slot
+        // no loaded model fills (`piston_inner`) resolves as missing on the bake
+        // anyway, so the other blocks keep the prefetch's decoding path here.
+        if named
+            .iter()
+            .any(|name| *name == "minecraft:missingno" || sprites.missing_geometry(name))
+        {
+            sprites.prefetch(root, named.iter().map(String::as_str));
+            for name in &named {
+                sprites.insert(root, name)?;
+            }
+        }
         let mut baked = Vec::with_capacity(variants.len());
         let mut index = BTreeMap::new();
         for ((name, turns, lock), model) in variants.into_iter().zip(resolved) {
@@ -766,10 +791,14 @@ mod tests {
                 // A baked face whose sprite is absent from the atlas draws
                 // vanilla's missing texture (a "block without a texture").
                 Ok(models) => {
-                    if models.iter().flat_map(|(_, model)| &model.faces).any(|face| {
-                        let sprite = &face.quad.material.sprite;
-                        sprite == "minecraft:missingno" || !sprites.layers.contains_key(sprite)
-                    }) {
+                    if models
+                        .iter()
+                        .flat_map(|(_, model)| &model.faces)
+                        .any(|face| {
+                            let sprite = &face.quad.material.sprite;
+                            sprite == "minecraft:missingno" || !sprites.layers.contains_key(sprite)
+                        })
+                    {
                         untextured.push(format!("{}", state.name));
                     }
                 }
@@ -905,6 +934,7 @@ mod tests {
             particle: None,
             faces: Vec::new(),
             cube: None,
+            faces_hidden: false,
         };
         models.baked.push((variant([0, 90, 0]), empty()));
         models.baked.push((variant([0; 3]), empty()));
@@ -919,6 +949,60 @@ mod tests {
         assert_eq!(models.baked.len(), 2);
         assert_eq!(models.standalone.get("lanef:block/shared"), Some(&1));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod faces_hidden_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    // A model part that names a texture no pack ships: the sprite has no file,
+    // `TextureSlots.getSprite` gives the missing sprite (it draws nothing), and
+    // the block should show what is behind instead of a magenta pattern. This
+    // is what a piston's `piston_inner` slot is: given by `piston_base`, never
+    // drawn by the model that draws the piston (`piston_extended`).
+    fn probe_model(texture: &str) -> Arc<horizon_assets::model::CuboidModel> {
+        let json = serde_json::json!({
+            "textures": {"face": texture, "particle": texture},
+            "elements": [{
+                "from": [0, 0, 4], "to": [16, 16, 16],
+                "faces": {"north": {"texture": "#face"}}
+            }]
+        });
+        Arc::new(horizon_assets::model::CuboidModel::from_json(&json.to_string()).unwrap())
+    }
+
+    fn resolve(name: &str, texture: &str) -> horizon_assets::resolve::ResolvedCuboidModel {
+        let mut models = BTreeMap::new();
+        models.insert(name.to_owned(), probe_model(texture));
+        horizon_assets::resolve::ModelLibrary::from_shared(models)
+            .unwrap()
+            .resolve(name)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_face_drawn_by_a_sprite_with_no_file_hides_the_model() {
+        // The tree holds `piston_bottom.png` and no `piston_inner.png`.
+        let root =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/sprite_tree");
+        let present = resolve("lanef:block/present", "minecraft:block/piston_bottom");
+        let absent = resolve("lanef:block/absent", "minecraft:block/piston_inner");
+        let present =
+            bake_resolved(&root, &mut Sprites::default(), &present, [0; 3], false).unwrap();
+        let mut sprites = Sprites::default();
+        let absent = bake_resolved(&root, &mut sprites, &absent, [0; 3], false).unwrap();
+        assert!(
+            sprites.missing_geometry("minecraft:block/piston_inner"),
+            "the slot's file is not in the tree"
+        );
+        assert!(
+            absent.faces_hidden,
+            "the absent sprite's face hides the model"
+        );
+        assert!(!present.faces_hidden, "a sprite with a file draws its face");
+        assert_eq!(present.faces.len(), 1);
     }
 }
 
