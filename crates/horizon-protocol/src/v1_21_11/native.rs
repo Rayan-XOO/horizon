@@ -1280,9 +1280,14 @@ fn position_sync_to_client(payload: &[u8]) -> Result<Vec<u8>> {
 
 /// A pinned `LEVEL_PARTICLES` (particle first, a speed per axis, a VarInt count)
 /// as 1.21.11 lays it out: flags, position, spread, one max speed, an Int count,
-/// then the particle.
+/// then the particle. The host can give each axis its own speed; the client has
+/// one, so the largest absolute component is the one that carries the spread.
 fn particles_to_client(payload: &[u8]) -> Result<Vec<u8>> {
     let p = play::LevelParticles::read(&mut Reader::new(payload))?;
+    let speed = p
+        .max_speed
+        .into_iter()
+        .fold(0.0f32, |a, v| if v.abs() > a.abs() { v } else { a });
     let mut w = Writer::new();
     w.bool(p.override_limiter);
     w.bool(p.always_show);
@@ -1292,7 +1297,7 @@ fn particles_to_client(payload: &[u8]) -> Result<Vec<u8>> {
     for v in p.dist {
         w.f32(v);
     }
-    w.f32(p.max_speed[0]);
+    w.f32(speed);
     w.i32(p.count);
     let _write = native_write();
     crate::entity_data::Particle::write(&p.particle, &mut w);
@@ -1827,6 +1832,43 @@ mod tests {
         }
         assert_eq!(r.i32().unwrap(), 1);
         // Actual particle registries: explosion is 30 pinned and 23 in 1.21.11.
+        assert_eq!(r.varint().unwrap(), 23);
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn a_served_particle_speed_uses_the_largest_axis() {
+        let packet = play::Clientbound::LevelParticles(play::LevelParticles {
+            particle: crate::entity_data::Particle { id: 30, data: None },
+            override_limiter: false,
+            always_show: false,
+            pos: [1.0, 2.0, 3.0],
+            dist: [0.25, 0.5, 0.75],
+            max_speed: [1.0, 3.0, -2.0],
+            count: 2,
+            randomization: 0,
+        })
+        .encode();
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::LEVEL_PARTICLES
+        );
+        assert!(!r.bool().unwrap());
+        assert!(!r.bool().unwrap());
+        assert_eq!(
+            [r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()],
+            [1.0, 2.0, 3.0]
+        );
+        assert_eq!(
+            [r.f32().unwrap(), r.f32().unwrap(), r.f32().unwrap()],
+            [0.25, 0.5, 0.75]
+        );
+        assert_eq!(r.f32().unwrap(), 3.0);
+        assert_eq!(r.i32().unwrap(), 2);
         assert_eq!(r.varint().unwrap(), 23);
         assert_eq!(r.remaining(), 0);
     }
