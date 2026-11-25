@@ -1943,6 +1943,24 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+LIGHTNING_ROD_KINDS = {
+    "minecraft:lightning_rod",
+    "minecraft:weathering_lightning_rod",
+}
+
+
+def lightning_rod_pick_shape(properties):
+    """`RodBlock.getShape`: a 4 px rod along the facing's axis, from the
+    weathering and waxed lightning rods. The drawn spike is not the pick box."""
+    properties = properties or {}
+    facing = properties.get("facing", "up")
+    if facing in ("east", "west"):
+        return [[0.0, 6 / 16, 6 / 16, 1.0, 10 / 16, 10 / 16]]
+    if facing in ("north", "south"):
+        return [[6 / 16, 6 / 16, 0.0, 10 / 16, 10 / 16, 1.0]]
+    return [[6 / 16, 0.0, 6 / 16, 10 / 16, 1.0, 10 / 16]]
+
+
 FENCE_KINDS = {"minecraft:fence"}
 
 
@@ -2114,6 +2132,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in LIGHTNING_ROD_KINDS:
+        return lightning_rod_pick_shape(properties)
     if kind in FENCE_KINDS:
         return fence_pick_shape(properties)
     if kind in BELL_KINDS:
@@ -2151,6 +2171,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in LIGHTNING_ROD_KINDS
         or kind in FENCE_KINDS
         or kind in BELL_KINDS
         or kind in CAMPFIRE_KINDS

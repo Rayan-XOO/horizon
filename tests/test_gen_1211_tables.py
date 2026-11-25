@@ -1663,6 +1663,27 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class LightningRodPickShapeTests(unittest.TestCase):
+    def test_a_rod_is_four_pixels_wide_along_its_facing_axis(self):
+        cases = {
+            "up": [[6 / 16, 0.0, 6 / 16, 10 / 16, 1.0, 10 / 16]],
+            "east": [[0.0, 6 / 16, 6 / 16, 1.0, 10 / 16, 10 / 16]],
+            "north": [[6 / 16, 6 / 16, 0.0, 10 / 16, 10 / 16, 1.0]],
+        }
+        for facing, plate in cases.items():
+            with self.subTest(facing=facing):
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:weathering_lightning_rod",
+                        {"facing": facing},
+                        False,
+                        [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                        "minecraft:lightning_rod",
+                    ),
+                    plate,
+                )
+
+
 class FencePickShapeTests(unittest.TestCase):
     def test_a_fence_picks_its_post_and_full_height_arms(self):
         post = [[6 / 16, 0.0, 6 / 16, 10 / 16, 1.0, 10 / 16]]
