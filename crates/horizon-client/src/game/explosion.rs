@@ -144,7 +144,11 @@ pub(super) fn blast_spares_decorations(
 
 /// How far the blast's `center` is from `p`.
 fn blast_distance(center: [f64; 3], p: [f64; 3]) -> f64 {
-    ((p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2) + (p[2] - center[2]).powi(2)).sqrt()
+    blast_distance_squared(center, p).sqrt()
+}
+
+fn blast_distance_squared(center: [f64; 3], p: [f64; 3]) -> f64 {
+    (p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2) + (p[2] - center[2]).powi(2)
 }
 
 /// The unit vector from `center` to `origin`, 0 when they coincide.
@@ -675,13 +679,18 @@ impl Game<'_> {
         entity: &E,
         center: [f64; 3],
         diameter: f64,
+        distance_limit_squared: f64,
         blast: &Blast,
     ) -> Option<Hit> {
         if entity.ignores_explosion(blast) || !entity.pushed_by_explosion() {
             return None;
         }
         let feet = entity.position();
-        let dist = blast_distance(center, [feet.x, feet.y, feet.z]) / diameter;
+        let distance_squared = blast_distance_squared(center, [feet.x, feet.y, feet.z]);
+        if distance_squared > distance_limit_squared {
+            return None;
+        }
+        let dist = distance_squared.sqrt() / diameter;
         if dist > 1.0 {
             return None;
         }
@@ -715,6 +724,9 @@ impl Game<'_> {
         }
         self.explosion_hits_special(center, radius, blocks);
         let diameter = f64::from(radius * 2.0);
+        // Reject far-away entities without a square root or division. Keep
+        // the rounded distance check as the authority at the blast radius.
+        let distance_limit_squared = diameter.next_up().powi(2).next_up();
         let damage = |dist: f64, exposure: f32| {
             let pow = (1.0 - dist) * f64::from(exposure);
             ((pow * pow + pow) / 2.0 * 7.0 * diameter + 1.0) as f32
@@ -829,7 +841,8 @@ impl Game<'_> {
         let mut destroyed_contents = Vec::new();
         // The entities in reach, less those a mod spares (`native_explosion_entities`); no list
         // without native mods, which are the only ones to spare any.
-        let spared: std::collections::HashSet<u32> = if horizon_client::mod_api::mods().is_empty() {
+        let has_mods = !horizon_client::mod_api::mods().is_empty();
+        let spared: std::collections::HashSet<u32> = if !has_mods {
             Default::default()
         } else {
             let reach: Vec<u32> = self
@@ -855,8 +868,10 @@ impl Game<'_> {
             };
             let spare =
                 !spared.is_empty() && spared.contains(&with_entity!(self, handle, e => e.id()));
-            let hit = with_entity!(self, handle, e => self.blast_hit(e, center, diameter, &blast))
-                .filter(|_| !spare);
+            let hit = with_entity!(self, handle, e => {
+                self.blast_hit(e, center, diameter, distance_limit_squared, &blast)
+            })
+            .filter(|_| !spare);
             let mut destroyed = false;
             if let Some(Hit {
                 dist,
@@ -975,15 +990,19 @@ impl Game<'_> {
                     // `hurtServer` does nothing to the rest.
                     _ => {}
                 }
-                let mut velocity = [push.x, push.y, push.z];
-                self.native_explosion_knockback(
-                    self.dim.id(),
-                    center,
-                    blocks,
-                    Some(entity),
-                    &mut velocity,
-                );
-                let push = Vec3::new(velocity[0], velocity[1], velocity[2]);
+                let push = if has_mods {
+                    let mut velocity = [push.x, push.y, push.z];
+                    self.native_explosion_knockback(
+                        self.dim.id(),
+                        center,
+                        blocks,
+                        Some(entity),
+                        &mut velocity,
+                    );
+                    Vec3::new(velocity[0], velocity[1], velocity[2])
+                } else {
+                    push
+                };
                 match handle {
                     EntityHandle::Item(_) | EntityHandle::Orb(_) if destroyed => {}
                     EntityHandle::Cart(_) => {
@@ -1810,6 +1829,30 @@ mod tests {
         assert!(blast_reaches(center, 8.0, [8.5, 64.0, 0.5]));
         assert!(blast_reaches(center, 8.0, [-3.5, 68.0, 4.5]));
         assert!(!blast_reaches(center, 8.0, [8.6, 64.0, 0.5]));
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn explosion_hurts_an_item_at_the_radius_but_spares_one_just_outside() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        let center = [0.5, 80.0, 0.5];
+        for x in [8.5, 8.5_f64.next_up()] {
+            game.spawn_item(
+                ItemStack::new("minecraft:dirt", 1),
+                [x, 80.0, 0.5],
+                [0.0; 3],
+                0,
+            );
+        }
+        game.explosion_hurt_entities(
+            center,
+            4.0,
+            "minecraft:explosion",
+            BlockInteraction::Destroy,
+            &[],
+        );
+        assert_eq!(game.dropped[0].health, 4);
+        assert_eq!(game.dropped[1].health, 5);
     }
 
     /// A zombie's type with only what a hurt and a push read.
