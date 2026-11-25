@@ -139,6 +139,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Прошли проверка workspace, клиентский тест на ресурсах 26.3, тесты ABI/SDK, Android arm64 API 26 и smoke демо `.hnmod`.
   Загрузились готовая библиотека ABI 4 и две библиотеки wire v1.
 
+- 26.11.2026: удалён дубль `net_entities_json` после слияния веток.
+  `status.net.entities` использует перенесённый в отдельный файл форматтер.
+  `cargo check --workspace --offline` проходит.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
