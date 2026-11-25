@@ -1235,6 +1235,10 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 116 (протокол 774: кастомный клик и зритель в нативном профиле). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
+  Пинный `custom_click_action` (id 68) в таблице 774 был `None`, поэтому пакет молча дропался; 774 знает его как id 65 с тем же телом.
+  Нативный профиль идёт мимо адаптера: `Native774` теперь запоминает UUID из принятых `add_entity` и переводит `spectator_action` в `teleport_to_entity` с UUID, а не в `swing`.
+  Тесты `a_custom_click_action_uses_the_1_21_11_play_id` и `a_spectator_action_sends_the_tracked_entitys_uuid` были красными до правки; `horizon-protocol` 528 passed, 1 ignored, Clippy по креиту зелёный.
 - Прогон 115 (протокол 774: выбор сущности зрителем). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
   При входе Horizon-клиента на сервер 1.21.11 пинный `spectator_action` уходил по таблице как старый `swing` (id 60), а старый сервер ждал `teleport_to_entity` (id 61) с UUID; любой клик зрителя по сущности читался как размах руки.
   Теперь UUID берётся из уже отслеженных `add_entity`, пакет пишется как `teleport_to_entity`, для неизвестной сущности ничего не шлётся; ветка 26.1 с её `spectate_entity` не тронута.

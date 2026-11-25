@@ -66,6 +66,7 @@ pub struct Native774 {
     authenticates: AtomicBool,
     /// Entity types (pinned ids) by network id, for entity data laid out by type.
     kinds: Mutex<HashMap<i32, i32>>,
+    uuids: Mutex<HashMap<i32, u128>>,
     /// Packets the translation made, for the client to read after the current one.
     incoming: Mutex<VecDeque<(i32, Vec<u8>)>>,
     /// Packet bodies to send right after the one being sent.
@@ -89,6 +90,7 @@ impl Native774 {
             writing: AtomicU8::new(to_u8(State::Handshake)),
             authenticates: AtomicBool::new(false),
             kinds: Mutex::new(HashMap::new()),
+            uuids: Mutex::new(HashMap::new()),
             incoming: Mutex::new(VecDeque::new()),
             outgoing: Mutex::new(Vec::new()),
             server: AtomicBool::new(false),
@@ -407,8 +409,9 @@ impl Native774 {
             (State::Play, cb::ADD_ENTITY) => {
                 let mut r = Reader::new(payload);
                 let entity = r.varint()?;
-                r.uuid()?;
+                let uuid = r.uuid()?;
                 let kind = r.varint()?;
+                self.uuids.lock().unwrap().insert(entity, uuid);
                 if let Some(ids) = VERSION.ids()
                     && let Some(kind) = ids.entity_type.up(kind)
                 {
@@ -420,8 +423,11 @@ impl Native774 {
                 let mut r = Reader::new(payload);
                 let n = r.count(r.remaining())?;
                 let mut kinds = self.kinds.lock().unwrap();
+                let mut uuids = self.uuids.lock().unwrap();
                 for _ in 0..n {
-                    kinds.remove(&r.varint()?);
+                    let entity = r.varint()?;
+                    kinds.remove(&entity);
+                    uuids.remove(&entity);
                 }
                 payload.to_vec()
             }
@@ -571,6 +577,21 @@ impl Native774 {
                     return Ok(None);
                 };
                 Some((old, body))
+            }
+            (State::Play, ids::play::serverbound::SPECTATOR_ACTION) => {
+                let Some(target) = <crate::buf::OptVarInt>::read(&mut Reader::new(payload))? else {
+                    return Ok(None);
+                };
+                let uuid = {
+                    let uuids = self.uuids.lock().unwrap();
+                    uuids.get(&target).copied()
+                };
+                let Some(uuid) = uuid else {
+                    return Ok(None);
+                };
+                let mut w = Writer::new();
+                w.uuid(uuid);
+                Some((nids::play::serverbound::TELEPORT_TO_ENTITY, w.data))
             }
             _ => None,
         };
@@ -2480,6 +2501,50 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(out, vec![nids::play::serverbound::SWING as u8, 0]);
+    }
+
+    #[test]
+    fn a_custom_click_action_uses_the_1_21_11_play_id() {
+        let n = Native774::new();
+        n.set_writing(State::Play);
+        let payload = b"click";
+        let out = n
+            .serverbound(&body(ids::play::serverbound::CUSTOM_CLICK_ACTION, payload))
+            .unwrap()
+            .expect("custom_click_action has a 1.21.11 play id");
+        let mut r = Reader::new(&out);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::serverbound::CUSTOM_CLICK_ACTION
+        );
+        assert_eq!(r.rest(), payload);
+    }
+
+    #[test]
+    fn a_spectator_action_sends_the_tracked_entitys_uuid() {
+        let n = Native774::new();
+        n.set_reading(State::Play);
+        n.set_writing(State::Play);
+        let uuid = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10;
+        let mut added = Writer::new();
+        added.varint(7);
+        added.uuid(uuid);
+        added.varint(0);
+        n.clientbound(nids::play::clientbound::ADD_ENTITY, &added.data)
+            .unwrap();
+
+        let mut pick = Writer::new();
+        crate::buf::OptVarInt::write(&Some(7), &mut pick);
+        let out = n
+            .serverbound(&body(ids::play::serverbound::SPECTATOR_ACTION, &pick.data))
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&out);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::serverbound::TELEPORT_TO_ENTITY
+        );
+        assert_eq!(r.uuid().unwrap(), uuid);
     }
 
     #[test]
