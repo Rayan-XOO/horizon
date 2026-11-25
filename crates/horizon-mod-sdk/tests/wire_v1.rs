@@ -1,7 +1,7 @@
 //! Host-side smoke for a wire v1 mod: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
-    __host, Registration, chat, game, hud, render,
+    __host, Registration, Server, chat, clipboard, game, hud, net, render,
     wire::{self, Call, Input, Request, SdkCall},
 };
 use std::{cell::RefCell, ffi::c_void};
@@ -50,6 +50,45 @@ const EXPORTS: __host::Exports = __host::Exports {
     chat: |text| note(format!("chat:{text}")),
 };
 
+const AFTER_HAND_SOURCE: &str = "fn tint() {}";
+
+const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        let mut params = [0.0; __host::POST_PARAMS];
+        params[0] = 0.25;
+        params[1] = 0.75;
+        render::set_hand_post(AFTER_HAND_SOURCE);
+        render::set_hand_post_params(&params);
+        render::set_hand_post_data(&[7, 9]);
+        render::entity_outline(12, Some(0x22_33_44));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
+const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| render::clear_hand_post(),
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
+const NET_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(chat::tell(None, "hi"));
+        assert!(net::send("cells:state", &[1]));
+        assert!(net::send_raw("my:channel", &[2]));
+        clipboard::set("copy");
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -67,7 +106,7 @@ extern "C" fn atlas(
     reply(reply_ctx, NONE.as_ptr(), NONE.len());
 }
 
-fn call(req: &Request, version: u32) -> wire::Reply {
+fn call_with(exports: &__host::Exports, req: &Request, version: u32) -> wire::Reply {
     let bytes = postcard::to_allocvec(req).unwrap();
     let mut out = Vec::new();
     let call = SdkCall {
@@ -80,8 +119,12 @@ fn call(req: &Request, version: u32) -> wire::Reply {
         atlas_ctx: std::ptr::null_mut(),
         atlas_version: 0,
     };
-    wire::serve(&EXPORTS, &call);
+    wire::serve(exports, &call);
     postcard::from_bytes(&out).unwrap()
+}
+
+fn call(req: &Request, version: u32) -> wire::Reply {
+    call_with(&EXPORTS, req, version)
 }
 
 fn request(call: Call, input: Input) -> Request {
@@ -233,4 +276,148 @@ fn a_call_from_another_wire_version_never_runs_the_mod() {
     let reply = call(&request(Call::Tick(1), Input::default()), wire::VERSION + 1);
     assert!(reply.panicked);
     assert!(CALLS.with(|c| c.borrow().is_empty()));
+}
+
+fn hand_post(reply: &wire::Reply) -> &__host::Output {
+    reply
+        .out
+        .iter()
+        .find(|o| matches!(o, __host::Output::HandPost { .. }))
+        .expect("a hand post")
+}
+
+#[test]
+fn a_v1_frame_publishes_the_after_hand_pass_and_outline() {
+    __host::with(|s| {
+        s.hand_post_source = None;
+        s.hand_post_params = None;
+        s.hand_post_data = None;
+    });
+    let init = call_with(
+        &AFTER_HAND_EXPORTS,
+        &request(
+            Call::Init {
+                id: "after-hand".into(),
+                name: "After hand".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert_eq!(init.init, Some(Ok(Registration::new().on_frame())));
+
+    let first = call_with(
+        &AFTER_HAND_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::HandPost {
+        hash,
+        source,
+        params,
+        data_version,
+        data,
+        no_data,
+        clear,
+    } = hand_post(&first)
+    else {
+        panic!("a hand post");
+    };
+    assert_eq!(source.as_deref(), Some(AFTER_HAND_SOURCE));
+    let params = params.as_ref().unwrap();
+    assert_eq!(params[0], 0.25);
+    assert_eq!(params[1], 0.75);
+    assert_eq!(data.as_deref(), Some(&[7, 9][..]));
+    assert_eq!(*data_version, 1);
+    assert!(!no_data && !clear);
+    assert!(first.out.contains(&__host::Output::EntityOutline {
+        entity_id: 12,
+        color: Some(0x22_33_44),
+    }));
+
+    let again = call_with(
+        &AFTER_HAND_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                hand_post_have: (*hash, *data_version),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    let __host::Output::HandPost {
+        source, data, clear, ..
+    } = hand_post(&again)
+    else {
+        panic!("a hand post");
+    };
+    assert!(source.is_none());
+    assert!(data.is_none());
+    assert!(!clear);
+}
+
+#[test]
+fn a_v1_frame_can_take_the_after_hand_pass_away() {
+    __host::with(|s| {
+        s.hand_post_source = None;
+        s.hand_post_params = None;
+        s.hand_post_data = None;
+    });
+    call_with(
+        &CLEAR_HAND_EXPORTS,
+        &request(
+            Call::Init {
+                id: "clear-hand".into(),
+                name: "Clear hand".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    let reply = call_with(
+        &CLEAR_HAND_EXPORTS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                hand_post_have: (3, 4),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    let __host::Output::HandPost { clear, .. } = hand_post(&reply) else {
+        panic!("a hand post");
+    };
+    assert!(clear);
+}
+
+#[test]
+fn a_v1_frame_publishes_network_and_clipboard_requests() {
+    __host::with(|s| {
+        s.snapshot.server = Server::Integrated;
+        s.snapshot.mod_net = true;
+    });
+    let reply = call_with(
+        &NET_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::Tell {
+        target: None,
+        text: "hi".into(),
+    }));
+    assert!(reply.out.contains(&__host::Output::ModNet {
+        channel: "cells:state".into(),
+        data: vec![1],
+    }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "my:channel".into(),
+        data: vec![2],
+    }));
+    assert!(reply.out.contains(&__host::Output::Clipboard {
+        text: "copy".into(),
+    }));
 }
