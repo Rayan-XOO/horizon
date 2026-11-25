@@ -626,6 +626,24 @@ pub mod net {
         pub action_bar: Option<String>,
     }
 
+    /// One block the client has loaded, named from its block state (every
+    /// state of a block keeps the block's name). Its properties are not
+    /// given; the name is what `world.raycast` and `atlas` use.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
+    pub struct Block {
+        /// `minecraft:stone`, `minecraft:oak_stairs` and the like.
+        pub id: String,
+        /// The block state the client holds there.
+        pub state: u32,
+    }
+
+    /// The block at one position of the loaded world, `None` outside the
+    /// loaded chunks (the distant terrain included) or in another dimension.
+    /// Read in any callback.
+    pub fn block_id(x: i32, y: i32, z: i32) -> Option<Block> {
+        super::wire::lookup(super::wire::BLOCK_READ, &(x, y, z)).flatten()
+    }
+
     /// What the server is showing as the title, subtitle and action bar right
     /// now, as plain text. Read in any callback.
     pub fn titles() -> Titles {
@@ -1534,13 +1552,16 @@ pub mod wire {
     pub const BOSS_BARS_READ: u32 = 11;
     #[doc(hidden)]
     pub const TITLES_READ: u32 = 12;
+    #[doc(hidden)]
+    pub const BLOCK_READ: u32 = 13;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
     /// read and list resources. Kinds 4 through 9 read camera, inventory,
     /// effects, the server player list, hand animation state and the sidebar
     /// scoreboard, kind 10 the server address, kind 11 the boss bars shown,
-    /// kind 12 the title, subtitle and action bar.
+    /// kind 12 the title, subtitle and action bar, kind 13 one block of the
+    /// loaded world.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 

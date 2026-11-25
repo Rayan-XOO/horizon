@@ -279,6 +279,22 @@ const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const BLOCK_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let at = |pos: (i32, i32, i32)| match net::block_id(pos.0, pos.1, pos.2) {
+            Some(b) => format!("{}#{}", b.id, b.state),
+            None => "air".into(),
+        };
+        chat::show(&format!("{}|{}", at((10, 64, -3)), at((0, 0, 0))));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -308,6 +324,14 @@ extern "C" fn atlas(
                 Vec::new()
             };
             postcard::to_allocvec(&ids).unwrap()
+        }
+        wire::BLOCK_READ => {
+            let pos: (i32, i32, i32) = postcard::from_bytes(query).unwrap();
+            let block = (pos == (10, 64, -3)).then_some(net::Block {
+                id: "minecraft:stone".into(),
+                state: 1,
+            });
+            postcard::to_allocvec(&block).unwrap()
         }
         wire::CAMERA_READ => postcard::to_allocvec(&Some(camera::State {
             position: [1.0, 2.0, 3.0],
@@ -922,6 +946,19 @@ fn a_frame_reads_the_boss_bars() {
         o,
         __host::Output::Chat { text, .. }
             if text == "Ender Dragon|0.50|pink|progress,Raid|1.00|red|notched_10"
+    )));
+}
+
+#[test]
+fn a_frame_reads_blocks_of_the_loaded_world() {
+    let reply = call_with(
+        &BLOCK_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "minecraft:stone#1|air"
     )));
 }
 
