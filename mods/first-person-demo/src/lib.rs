@@ -47,6 +47,7 @@ pub struct BonePose {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ViewPose {
     pub arm: BonePose,
+    pub empty_arm: BonePose,
     pub item: BonePose,
 }
 
@@ -65,6 +66,10 @@ pub fn pose_for(action: Action, t: f32) -> ViewPose {
                     rotation: [-8.0 + b, 0.0, 0.0],
                     translation: [0.0; 3],
                 },
+                empty_arm: BonePose {
+                    rotation: [-8.0 + b * 0.75, 0.0, 0.0],
+                    translation: [0.0; 3],
+                },
                 item: BonePose {
                     rotation: [b * 0.5, 0.0, 0.0],
                     translation: [0.0, b * 0.002, 0.0],
@@ -78,6 +83,10 @@ pub fn pose_for(action: Action, t: f32) -> ViewPose {
                 arm: BonePose {
                     rotation: [-10.0 - 62.0 * s, 16.0 * s, -6.0 * s],
                     translation: [0.0, -0.05 * s, -0.08 * s],
+                },
+                empty_arm: BonePose {
+                    rotation: [-10.0 - 62.0 * s, 12.0 * s, -4.0 * s],
+                    translation: [0.0, -0.04 * s, -0.06 * s],
                 },
                 item: BonePose {
                     rotation: [-38.0 * s, 0.0, 12.0 * s],
@@ -99,6 +108,10 @@ pub fn pose_for(action: Action, t: f32) -> ViewPose {
                     rotation: [-10.0 - 30.0 * w, 28.0 * w, 8.0 * w],
                     translation: [0.0, 0.02 * w, 0.0],
                 },
+                empty_arm: BonePose {
+                    rotation: [-10.0 - 16.0 * w, 8.0 * w, 4.0 * w],
+                    translation: [0.0; 3],
+                },
                 item: BonePose {
                     rotation: [-12.0 - 55.0 * w, 0.0, 70.0 * w],
                     translation: [0.0, 0.09 * w, -0.03 * w],
@@ -113,6 +126,10 @@ pub fn pose_for(action: Action, t: f32) -> ViewPose {
                 arm: BonePose {
                     rotation: [-28.0, 10.0 * c, 45.0 * s],
                     translation: [0.0, 0.03 * s, 0.0],
+                },
+                empty_arm: BonePose {
+                    rotation: [-28.0, 6.0 * c, 45.0 * s],
+                    translation: [0.0, 0.02 * s, 0.0],
                 },
                 item: BonePose {
                     rotation: [0.0, 0.0, 30.0 * s],
@@ -200,6 +217,7 @@ impl Mod for FirstPersonDemo {
         let pose = pose_for(self.action, self.action_time);
         POSE.with(|p| *p.borrow_mut() = Some(pose));
         render::hand_pose(render::Hand::Main, pose_array(pose.arm));
+        render::arm_pose(render::Hand::Main, pose_array(pose.empty_arm));
         render::item_pose(render::Hand::Main, pose_array(pose.item));
         hud::set_panel(
             hud::Corner::TopLeft,
