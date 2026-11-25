@@ -5717,3 +5717,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 192 состояний восьми громоотводов (обычный/выветренный/окисленный/вощёный) `RodBlock.getShape` — стержень 4/16 вдоль оси `facing`, а модель давала тонкую иглу, курсор и крошка ломания промахивались.
 - `gen_1211_tables.py`: `lightning_rod_pick_shape` для типов `minecraft:lightning_rod` и `minecraft:weathering_lightning_rod` по трём осям, подключён в `special_pick_shape` и `outline_for_state`. Все 192 состояния сверены с зондом; регенерация 1.21.11: 1101 (было 1293, −192), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 122/122 (новый `LightningRodPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 92 (25.11.2026, 7.2/7.3 — контур рельсов)
+- Java-зонд 1.21.11: у 92 состояний четырёх рельсов (`rail`, `powered_rail`, `detector_rail`, `activator_rail`) `getShape` — плита 2/16, для `ascending_*` 8/16, а модель давала тонкие шпалы, курсор и крошка ломания цеплялись за них.
+- `gen_1211_tables.py`: `rail_pick_shape` для типов `minecraft:rail`/`powered_rail`/`detector_rail` по `column_box(16,0,2|8)`, подключён в `special_pick_shape` и `outline_for_state`. Все 92 состояния сверены с зондом; регенерация 1.21.11: 1009 (было 1101, −92), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 123/123 (новый `RailPickShapeTests`) после регенерации; 26.3 не задет.

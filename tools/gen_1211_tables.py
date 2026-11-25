@@ -1943,6 +1943,22 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+RAIL_KINDS = {
+    "minecraft:rail",
+    "minecraft:powered_rail",
+    "minecraft:detector_rail",
+}
+
+
+def rail_pick_shape(properties):
+    """`RailBlock.getShape`: a 2 px plate, 8 px for an ascending rail. The
+    drawn ties and rails are too thin to serve as the pick box."""
+    properties = properties or {}
+    if str(properties.get("shape", "")).startswith("ascending_"):
+        return column_box(16, 0, 8)
+    return column_box(16, 0, 2)
+
+
 LIGHTNING_ROD_KINDS = {
     "minecraft:lightning_rod",
     "minecraft:weathering_lightning_rod",
@@ -2132,6 +2148,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in RAIL_KINDS:
+        return rail_pick_shape(properties)
     if kind in LIGHTNING_ROD_KINDS:
         return lightning_rod_pick_shape(properties)
     if kind in FENCE_KINDS:
@@ -2171,6 +2189,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in RAIL_KINDS
         or kind in LIGHTNING_ROD_KINDS
         or kind in FENCE_KINDS
         or kind in BELL_KINDS

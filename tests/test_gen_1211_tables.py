@@ -1663,6 +1663,28 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class RailPickShapeTests(unittest.TestCase):
+    def test_an_ascending_rail_picks_the_taller_plate(self):
+        self.assertEqual(
+            tables.rail_pick_shape({"shape": "north_south"}),
+            [[0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.rail_pick_shape({"shape": "ascending_east"}),
+            [[0.0, 0.0, 0.0, 1.0, 8 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:powered_rail",
+                {"shape": "ascending_north"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:powered_rail",
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 8 / 16, 1.0]],
+        )
+
+
 class LightningRodPickShapeTests(unittest.TestCase):
     def test_a_rod_is_four_pixels_wide_along_its_facing_axis(self):
         cases = {
