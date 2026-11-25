@@ -539,6 +539,7 @@ extern "C" fn atlas(
                 }])
                 .unwrap(),
                 Query::Tooltip(_) => postcard::to_allocvec(&Vec::<TooltipLine>::new()).unwrap(),
+                Query::StyledTooltip(_) => Vec::new(),
                 Query::Components(slot) => {
                     let patch = match slot {
                         Slot::Carried => Some(r#"{"minecraft:custom_data":{quest:7}}"#),
@@ -1812,6 +1813,7 @@ fn a_mod_can_read_stack_local_components() {
             );
             assert_eq!(inventory::components(Slot::Inventory(0)).as_deref(), Some("{}"));
             assert_eq!(inventory::components(Slot::Offhand), None);
+            assert!(inventory::styled_tooltip(Slot::Offhand).is_empty());
         },
         ..EXPORTS
     };
