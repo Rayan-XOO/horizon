@@ -1943,6 +1943,17 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+TRIPWIRE_HOOK_KINDS = {"minecraft:trip_wire_hook"}
+
+
+def tripwire_hook_pick_shape(properties):
+    """`TripWireHookBlock.SHAPES = rotateHorizontal(boxZ(6, 0, 10, 10, 16))`:
+    the 6 px-wide hook with a 6 px reach from the wall, at every facing."""
+    properties = properties or {}
+    base = [5 / 16, 0.0, 10 / 16, 11 / 16, 10 / 16, 1.0]
+    return [_rotate_horizontal(base, properties.get("facing", "north"))]
+
+
 BUTTON_KINDS = {"minecraft:button"}
 
 
@@ -2196,6 +2207,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in TRIPWIRE_HOOK_KINDS:
+        return tripwire_hook_pick_shape(properties)
     if kind in BUTTON_KINDS:
         return button_pick_shape(properties)
     if kind in CANDLE_KINDS:
@@ -2241,6 +2254,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in TRIPWIRE_HOOK_KINDS
         or kind in BUTTON_KINDS
         or kind in CANDLE_KINDS
         or kind in RAIL_KINDS

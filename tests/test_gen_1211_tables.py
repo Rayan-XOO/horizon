@@ -1690,6 +1690,24 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class TripwireHookPickShapeTests(unittest.TestCase):
+    def test_a_hook_reaches_six_pixels_from_its_wall(self):
+        self.assertEqual(
+            tables.tripwire_hook_pick_shape({"facing": "north"}),
+            [[5 / 16, 0.0, 10 / 16, 11 / 16, 10 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:trip_wire_hook",
+                {"facing": "west", "attached": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:tripwire_hook",
+            ),
+            [[10 / 16, 0.0, 5 / 16, 1.0, 10 / 16, 11 / 16]],
+        )
+
+
 class ButtonPickShapeTests(unittest.TestCase):
     def test_a_button_reaches_two_pixels_out_of_its_face(self):
         self.assertEqual(

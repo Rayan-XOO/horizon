@@ -5742,3 +5742,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у всех 16 состояний `comparator` `DiodeBlock.SHAPE = Block.column(16,0,2)`, как у репитера; модель с торчащими факелами давала неправильный курсор и крошку ломания.
 - `gen_1211_tables.py`: тип `minecraft:comparator` добавлен в `DIODE_KINDS`, уже подключённый к `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 421 (было 437, −16), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 127/127 (новый `test_a_comparator_shares_the_diode_plate`) после регенерации; 26.3 не задет.
+
+## Прогон main 97 (25.11.2026, 7.2/7.3 — контур крючка проволоки-ловушки)
+- Java-зонд 1.21.11: у 16 состояний `tripwire_hook` `TripWireHookBlock.SHAPES = rotateHorizontal(boxZ(6,0,10,10,16))` — крючок 6/16 в ширину и на 6/16 от стены, а модель давала тонкий крючок с гвоздиком.
+- `gen_1211_tables.py`: `tripwire_hook_pick_shape` для типа `minecraft:trip_wire_hook` (в данных именно так, с подчёркиванием), подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 405 (было 421, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 128/128 (новый `TripwireHookPickShapeTests`) после регенерации; 26.3 не задет.
