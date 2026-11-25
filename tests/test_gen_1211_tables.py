@@ -1663,6 +1663,24 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class CampfirePickShapeTests(unittest.TestCase):
+    def test_every_campfire_variant_picks_the_low_plate(self):
+        plate = [[0.0, 0.0, 0.0, 1.0, 7 / 16, 1.0]]
+        for kind in ("minecraft:campfire", "minecraft:soul_campfire"):
+            for properties in ({"lit": "false"}, {"lit": "true", "waterlogged": "true"}):
+                with self.subTest(kind=kind, properties=properties):
+                    self.assertEqual(
+                        tables.outline_for_state(
+                            "minecraft:campfire",
+                            properties,
+                            False,
+                            [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                            kind,
+                        ),
+                        plate,
+                    )
+
+
 class ScaffoldingPickShapeTests(unittest.TestCase):
     def test_a_stable_scaffold_picks_its_top_plate_and_corner_posts(self):
         top = [0.0, 14 / 16, 0.0, 1.0, 1.0, 1.0]

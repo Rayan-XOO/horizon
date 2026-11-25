@@ -5697,3 +5697,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 32 состояний `scaffolding` `getShape` без предмета в руке — верхняя плита 14/16..1 и четыре угловых столбика 2/16, при `bottom=true` плюс нижняя плита 0..2/16; модель давала тонкие палочки решётки, курсор и крошка ломания проваливались.
 - `gen_1211_tables.py`: `scaffolding_pick_shape` по `column_box`/`_rotate_horizontal` для типа `minecraft:scaffolding`, подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1779 (было 1811, −32), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 118/118 (новый `ScaffoldingPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 88 (25.11.2026, 7.2/7.3 — контур костров)
+- Java-зонд 1.21.11: у всех 64 состояний `campfire` и `soul_campfire` `CampfireBlock.SHAPE = Block.column(16,0,7)` независимо от `lit`, `signal_fire` и `waterlogged`, а модель давала тонкие поленья, курсор и крошка ломания цеплялись за них.
+- `gen_1211_tables.py`: `campfire_pick_shape` по `column_box(16,0,7)` для типа `minecraft:campfire` (общий для обоих блоков), подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1715 (было 1779, −64), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 119/119 (новый `CampfirePickShapeTests`) после регенерации; 26.3 не задет.

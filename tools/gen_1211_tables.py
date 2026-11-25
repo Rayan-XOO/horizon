@@ -1943,6 +1943,15 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+CAMPFIRE_KINDS = {"minecraft:campfire"}
+
+
+def campfire_pick_shape(properties):
+    """`CampfireBlock.SHAPE = Block.column(16, 0, 7)` for every lit/waterlogged
+    facing variant; the log model's thin sticks are not the pick box."""
+    return column_box(16, 0, 7)
+
+
 SCAFFOLDING_KINDS = {"minecraft:scaffolding"}
 
 
@@ -2060,6 +2069,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in CAMPFIRE_KINDS:
+        return campfire_pick_shape(properties)
     if kind in SCAFFOLDING_KINDS:
         return scaffolding_pick_shape(properties)
     if kind in VINE_KINDS:
@@ -2091,6 +2102,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in CAMPFIRE_KINDS
         or kind in SCAFFOLDING_KINDS
         or kind in VINE_KINDS
         or kind in PIPE_KINDS
