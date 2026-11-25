@@ -320,6 +320,35 @@ chat_info: |_| {},
 disconnect: |_| {},
 };
 
+const TEAMS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let teams = net::teams();
+        let line: Vec<String> = teams
+            .iter()
+            .map(|t| {
+                format!(
+                    "{}|{}|{}|{}|{}|{}",
+                    t.name,
+                    t.display_name,
+                    t.color.as_deref().unwrap_or("-"),
+                    t.prefix,
+                    t.suffix,
+                    t.players.join(",")
+                )
+            })
+            .collect();
+        chat::show(&line.join(";"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
 const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -615,6 +644,25 @@ extern "C" fn atlas(
                 },
             ],
         }))
+        .unwrap(),
+        wire::TEAMS_READ => postcard::to_allocvec(&vec![
+            net::Team {
+                name: "blue".into(),
+                display_name: "Blue".into(),
+                color: Some("blue".into()),
+                prefix: "[B] ".into(),
+                suffix: "".into(),
+                players: vec!["Alice".into(), "Bob".into()],
+            },
+            net::Team {
+                name: "spec".into(),
+                display_name: "spec".into(),
+                color: None,
+                prefix: "".into(),
+                suffix: " [S]".into(),
+                players: vec!["Carol".into()],
+            },
+        ])
         .unwrap(),
         wire::SERVER_ADDRESS_READ => {
             postcard::to_allocvec(&"example.org:25565".to_string()).unwrap()
@@ -1379,6 +1427,20 @@ fn a_frame_reads_the_sidebar_scoreboard() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "obj:Server:Alice=10,Bob=3"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_scoreboard_teams() {
+    let reply = call_with(
+        &TEAMS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "blue|Blue|blue|[B] ||Alice,Bob;spec|spec|-|| [S]|Carol"
     )));
 }
 

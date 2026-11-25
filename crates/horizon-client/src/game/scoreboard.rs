@@ -111,6 +111,23 @@ fn sdk_sidebar_rows(
     }
 }
 
+/// `net::teams`: each scoreboard team as plain text, in the order the server
+/// added them, with its members in `getPlayers()` order.
+fn sdk_teams_from(board: &Scoreboard) -> Vec<horizon_mod_sdk::net::Team> {
+    board
+        .teams
+        .iter()
+        .map(|team| horizon_mod_sdk::net::Team {
+            name: team.name.clone(),
+            display_name: sb::comp_text(&team.display_name).plain(),
+            color: team.color.clone(),
+            prefix: sb::comp_text(&team.prefix).plain(),
+            suffix: sb::comp_text(&team.suffix).plain(),
+            players: team.players.iter().cloned().collect(),
+        })
+        .collect()
+}
+
 /// `TamableAnimal.getTeam`: a pet's own team, else, when it is tamed, its root
 /// owner's, else none. An untamed pet has no owner to take one from.
 fn pet_team<'a>(board: &'a Scoreboard, own: &str, owner: Option<&str>) -> Option<&'a sb::Team> {
@@ -859,6 +876,12 @@ impl Game<'_> {
         Some(sdk_sidebar_rows(board, objective))
     }
 
+    /// `net::teams`: the scoreboard teams the server gave the client, as plain
+    /// text for an SDK mod, in the order the server added them.
+    pub(in crate::game) fn sdk_teams(&self) -> Vec<horizon_mod_sdk::net::Team> {
+        sdk_teams_from(&self.score.board)
+    }
+
     /// `Hud.extractScoreboardSidebar` / `displayScoreboardSidebar`.
     pub(super) fn draw_scoreboard(&self, batch: &mut HudBatch) {
         let board = &self.score.board;
@@ -1336,6 +1359,35 @@ mod sdk_sidebar_tests {
         assert_eq!(sdk.rows[14].name, "p05");
         assert!(sdk.rows.iter().all(|r| r.score == "pts"));
         assert!(!sdk.rows.iter().any(|r| r.name.contains("hidden")));
+    }
+
+    #[test]
+    fn sdk_teams_carry_prefix_suffix_colour_and_members() {
+        let mut board = Scoreboard::default();
+        board.add_team("blue").color = Some("blue".into());
+        board.add_team("spec");
+        let blue = board.team_mut("blue").unwrap();
+        blue.prefix = literal("[B] ");
+        blue.suffix = literal("");
+        board.add_to_team("Alice", "blue");
+        board.add_to_team("Bob", "blue");
+        board.team_mut("spec").unwrap().suffix = literal(" [S]");
+        board.add_to_team("Carol", "spec");
+
+        let teams = sdk_teams_from(&board);
+        assert_eq!(teams.len(), 2);
+        assert_eq!(teams[0].name, "blue");
+        assert_eq!(teams[0].display_name, "blue");
+        assert_eq!(teams[0].color.as_deref(), Some("blue"));
+        assert_eq!(teams[0].prefix, "[B] ");
+        assert_eq!(teams[0].suffix, "");
+        let mut blue_players = teams[0].players.clone();
+        blue_players.sort();
+        assert_eq!(blue_players, vec!["Alice".to_string(), "Bob".to_string()]);
+        assert_eq!(teams[1].name, "spec");
+        assert_eq!(teams[1].color, None);
+        assert_eq!(teams[1].suffix, " [S]");
+        assert_eq!(teams[1].players, vec!["Carol".to_string()]);
     }
 }
 

@@ -857,6 +857,34 @@ pub mod net {
     pub fn server_info() -> Option<ServerInfo> {
         super::wire::lookup(super::wire::SERVER_INFO_READ, &()).flatten()
     }
+
+    /// One scoreboard team the server gave the client (`PlayerTeam`, the
+    /// `/team` command's teams): the prefix, suffix and colour that colour a
+    /// player's name in chat, the tab list and nametags, plus its members.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Team {
+        /// The team's own name (`PlayerTeam.getName`).
+        pub name: String,
+        /// The team's display name as plain text, the name itself by default.
+        pub display_name: String,
+        /// The team colour's registry name (`red`, `dark_aqua`, ...), `None`
+        /// when it takes no colour.
+        pub color: Option<String>,
+        /// The prefix placed before each member's name, plain text (empty by
+        /// default): a server's rank or bracket.
+        pub prefix: String,
+        /// The suffix placed after each member's name, plain text.
+        pub suffix: String,
+        /// The team's member names, in `getPlayers()`'s hash-set order.
+        pub players: Vec<String>,
+    }
+
+    /// The scoreboard teams the server lists, in the order it added them.
+    /// Empty on a server with no teams or with no server behind the player.
+    /// Read in any callback.
+    pub fn teams() -> Vec<Team> {
+        super::wire::lookup(super::wire::TEAMS_READ, &()).unwrap_or_default()
+    }
 }
 
 pub mod ui {
@@ -1930,6 +1958,8 @@ pub mod wire {
     pub const MOTION_READ: u32 = 16;
     #[doc(hidden)]
     pub const PLAYERS_WITH_DISPLAY_NAMES_READ: u32 = 17;
+    #[doc(hidden)]
+    pub const TEAMS_READ: u32 = 18;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
