@@ -5839,3 +5839,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: `ChorusFlowerBlock` переопределяет только `getBlockSupportShape` (`column(14,0,15)`), а `getShape` остаётся единичным кубом для всех 6 возрастов; модель давала полую оболочку.
 - `gen_1211_tables.py`: `CHORUS_FLOWER_KINDS`/`chorus_flower_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 6 состояний, `block-physics.json` не тронут.
 - Собственный grid-зонд: 127 расхождений (было 133, −6); счёт основного зонда из плана: 153 → 147. Тесты `tests.test_gen_1211_tables` 143/143 (новый `ChorusFlowerPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 111 (25.11.2026, 7.2/7.3 — контур настенного точила)
+- Java-зонд 1.21.11: `GrindstoneBlock.getShape` строится через `rotateAttachFace`; у настенных состояний модель смотрит на противоположную от `FACING` сторону, поэтому ванильный контур — зеркало модели по оси, перпендикулярной стене (по Z для north/south, по X для east/west). Пол и потолок совпадают с моделью.
+- `gen_1211_tables.py`: `GRINDSTONE_KINDS`/`grindstone_pick_shape`, вызов в начале `outline_for_state`; регенерация меняет 4 состояния `face=wall`, `block-physics.json` не тронут.
+- Собственный grid-зонд: 123 расхождения (было 127, −4); счёт основного зонда из плана: 147 → 143. Тесты `tests.test_gen_1211_tables` 144/144 (новый `GrindstonePickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.

@@ -2358,6 +2358,21 @@ def flower_pot_pick_shape():
     return column_box(6, 0, 6)
 
 
+GRINDSTONE_KINDS = {"minecraft:grindstone"}
+
+
+def grindstone_pick_shape(properties, block_boxes):
+    """`GrindstoneBlock.getShape` is built by `rotateAttachFace`. For a wall
+    mounting the model faces the opposite of `FACING`, so the boxes are
+    mirrored across the axis perpendicular to that wall."""
+    props = properties or {}
+    if props.get("face") != "wall":
+        return block_boxes
+    if props.get("facing", "north") in ("north", "south"):
+        return [[b[0], b[1], 1.0 - b[5], b[3], b[4], 1.0 - b[2]] for b in block_boxes]
+    return [[1.0 - b[3], b[1], b[2], 1.0 - b[0], b[4], b[5]] for b in block_boxes]
+
+
 CHORUS_FLOWER_KINDS = {"minecraft:chorus_flower"}
 
 
@@ -2476,6 +2491,8 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
     their `getShape` through `unit_shape_get_shape`, so the drawn model never
     decides their outline. A rotated cross has no box; its class shape does."""
+    if kind in GRINDSTONE_KINDS:
+        return grindstone_pick_shape(properties, block_boxes)
     if (
         kind == "minecraft:wall"
         or kind == "minecraft:fence_gate"

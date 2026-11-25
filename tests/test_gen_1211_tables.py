@@ -2363,5 +2363,54 @@ class ChorusFlowerPickShapeTests(unittest.TestCase):
                 )
 
 
+class GrindstonePickShapeTests(unittest.TestCase):
+    def test_a_wall_grindstone_mirrors_the_model_to_vanilla_facing(self):
+        model = [
+            [0.75, 0.375, 0.0, 0.875, 0.625, 0.4375],
+            [0.125, 0.375, 0.0, 0.25, 0.625, 0.4375],
+            [0.75, 0.3125, 0.4375, 0.875, 0.6875, 0.8125],
+            [0.125, 0.3125, 0.4375, 0.25, 0.6875, 0.8125],
+            [0.25, 0.125, 0.25, 0.75, 0.875, 1.0],
+        ]
+        expected = [
+            [0.75, 0.375, 0.5625, 0.875, 0.625, 1.0],
+            [0.125, 0.375, 0.5625, 0.25, 0.625, 1.0],
+            [0.75, 0.3125, 0.1875, 0.875, 0.6875, 0.5625],
+            [0.125, 0.3125, 0.1875, 0.25, 0.6875, 0.5625],
+            [0.25, 0.125, 0.0, 0.75, 0.875, 0.75],
+        ]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:grindstone",
+                {"face": "wall", "facing": "north"},
+                False,
+                model,
+                "minecraft:grindstone",
+            ),
+            expected,
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:grindstone",
+                {"face": "floor", "facing": "north"},
+                False,
+                model,
+                "minecraft:grindstone",
+            ),
+            model,
+        )
+        east = [[0.0, 0.1, 0.2, 0.3, 0.9, 0.6]]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:grindstone",
+                {"face": "wall", "facing": "east"},
+                False,
+                east,
+                "minecraft:grindstone",
+            ),
+            [[0.7, 0.1, 0.2, 1.0, 0.9, 0.6]],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
