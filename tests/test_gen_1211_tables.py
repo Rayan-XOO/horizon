@@ -2096,6 +2096,71 @@ class HugeMushroomPickShapeTests(unittest.TestCase):
                 )
 
 
+class PistonPickShapeTests(unittest.TestCase):
+    def test_an_extended_piston_is_a_plate_on_its_facing_side(self):
+        self.assertEqual(
+            tables.piston_pick_shape(
+                "minecraft:piston_base", {"extended": "false", "facing": "up"}
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+        self.assertEqual(
+            tables.piston_pick_shape(
+                "minecraft:piston_base", {"extended": "true", "facing": "north"}
+            ),
+            [[0.0, 0.0, 0.25, 1.0, 1.0, 1.0]],
+        )
+        up = [[0.0, 0.0, 0.0, 1.0, 0.75, 1.0]]
+        self.assertEqual(
+            tables.piston_pick_shape(
+                "minecraft:piston_base", {"extended": "true", "facing": "up"}
+            ),
+            up,
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:piston_base",
+                {"extended": "true", "facing": "up"},
+                False,
+                [[0.0, 0.25, 0.0, 1.0, 1.0, 1.0]],
+                "minecraft:piston",
+            ),
+            up,
+        )
+
+    def test_a_piston_head_keeps_its_stem_up_to_the_block_face(self):
+        short = tables.piston_pick_shape(
+            "minecraft:piston_head", {"facing": "north", "short": "true"}
+        )
+        self.assertEqual(
+            short,
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 0.25],
+             [6 / 16, 6 / 16, 0.25, 10 / 16, 10 / 16, 1.0]],
+        )
+        long = tables.piston_pick_shape(
+            "minecraft:piston_head", {"facing": "north", "short": "false"}
+        )
+        self.assertEqual(long[1], [6 / 16, 6 / 16, 0.25, 10 / 16, 10 / 16, 1.25])
+        up = tables.piston_pick_shape(
+            "minecraft:piston_head", {"facing": "up", "short": "true"}
+        )
+        self.assertEqual(
+            up,
+            [[0.0, 0.75, 0.0, 1.0, 1.0, 1.0],
+             [6 / 16, 0.0, 6 / 16, 10 / 16, 0.75, 10 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:piston_head",
+                {"facing": "up", "short": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 0.25, 1.0]],
+                "minecraft:piston_head",
+            ),
+            up,
+        )
+
+
 class CropPickShapeTests(unittest.TestCase):
     def test_crops_pick_as_growing_full_width_columns(self):
         families = (

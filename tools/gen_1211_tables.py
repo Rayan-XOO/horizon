@@ -2338,6 +2338,26 @@ def crop_pick_shape(kind, properties):
     return column_box(16, 0, 2 + age * 2)
 
 
+PISTON_KINDS = {"minecraft:piston_base", "minecraft:piston_head"}
+
+
+def piston_pick_shape(kind, properties):
+    """`PistonBaseBlock`/`PistonHeadBlock.getShape` for 1.21.11. A retracted
+    base is the unit cube; an extended one is a plate against the face it
+    pushes toward. The head is that plate plus a stem that reaches past the
+    block unless `short` is set."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    if kind == "minecraft:piston_base":
+        if str(properties.get("extended", "false")).lower() != "true":
+            return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        return [_rotate_all(_box_z(16.0, 0.0, 16.0, 4.0, 16.0), facing)]
+    z1 = 16.0 if str(properties.get("short", "true")).lower() == "true" else 20.0
+    platform = _box_z(16.0, 0.0, 16.0, 0.0, 4.0)
+    stem = _box_z(4.0, 6.0, 10.0, 4.0, z1)
+    return [_rotate_all(platform, facing), _rotate_all(stem, facing)]
+
+
 def special_pick_shape(kind, name, properties):
     """The class outline for families whose model box is not their `getShape`."""
     if kind == "minecraft:wall":
@@ -2396,6 +2416,8 @@ def special_pick_shape(kind, name, properties):
         return multiface_pick_shape(properties)
     if kind in CROP_KINDS:
         return crop_pick_shape(kind, properties)
+    if kind in PISTON_KINDS:
+        return piston_pick_shape(kind, properties)
     return class_pick_shape(name, properties)
 
 
@@ -2435,6 +2457,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in MOSSY_CARPET_KINDS
         or kind in MULTIFACE_KINDS
         or kind in CROP_KINDS
+        or kind in PISTON_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:

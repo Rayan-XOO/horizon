@@ -5800,3 +5800,9 @@ esources loaded in 2.2s; 29671
 - `gen_1211_tables.py`: `crop_pick_shape` для типов `crop`, `carrot`, `potato`, `beetroot`, `nether_wart`, подключён в `special_pick_shape` и `outline_for_state`; регенерация меняет 32 состояния пшеницы, моркови, картофеля, свёклы и недер-варта, `block-physics.json` не тронут.
 - Собственный grid-зонд: 205 расхождений (было 237, −32); счёт основного зонда из плана должен упасть на те же 32 состояния: 257 → 225.
 - Тесты `tests.test_gen_1211_tables` 135/135 (новый `CropPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 105 (25.11.2026, 7.2/7.3 — контур поршней)
+- Java-зонд 1.21.11: `PistonBaseBlock` — unit cube когда не выдвинут, иначе `rotateAll(boxZ(16,4,16))`; `PistonHeadBlock` — `rotateAll(or(boxZ(16,0,4), boxZ(4,4,16|20)))`, где 20 — не-`short`; модель давала те же формы только для горизонтальных `facing`.
+- `gen_1211_tables.py`: `piston_pick_shape` для типов `piston_base` и `piston_head`, подключён в `special_pick_shape` и `outline_for_state`; регенерация меняет 12 состояний (поршень/липкий поршень вверх-вниз и головки вверх-вниз), `block-physics.json` не тронут.
+- Собственный grid-зонд: 193 расхождения (было 205, −12); счёт основного зонда из плана: 225 → 213.
+- Тесты `tests.test_gen_1211_tables` 137/137 (новый `PistonPickShapeTests`) после регенерации; 26.3 не задет.
