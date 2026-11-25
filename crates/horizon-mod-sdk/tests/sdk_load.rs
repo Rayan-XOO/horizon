@@ -13,13 +13,16 @@ fn request(call: Call, input: Input) -> Request {
 }
 
 #[test]
-fn opens_a_wire_v1_mod_and_runs_its_frame_hook() {
+fn opens_an_sdk_mod_and_runs_its_frame_hook() {
     let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
         return;
     };
     let sdk = SdkLib::open(lib.as_ref())
         .unwrap()
         .expect("the library exports horizon_sdk_entry");
+    if let Ok(version) = std::env::var("HORIZON_SDK_TEST_VERSION") {
+        assert_eq!(sdk.version(), version.parse::<u32>().unwrap());
+    }
     let lookup = |_kind: u32, _bytes: &[u8]| Vec::new();
 
     let init = sdk

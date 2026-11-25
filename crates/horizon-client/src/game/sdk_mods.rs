@@ -9,6 +9,13 @@
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O), native/mixins/orbital/glue.rs: the
 //! Stink-O/horizon fork's game/mods.rs host, made generic over any number of mods behind the C boundary.
+#[path = "sdk_camera.rs"]
+mod camera;
+#[path = "sdk_resources.rs"]
+mod resources;
+#[path = "sdk_snapshot.rs"]
+mod snapshot;
+
 use super::Game;
 use super::native_claimed_items::{NativeHeldItem, NativeHit, NativeModEvent};
 use super::native_hooks::NativeShake;
@@ -20,7 +27,7 @@ use horizon_client::mesher::TintSource;
 use horizon_client::particles::ParticleOptions;
 use horizon_client::text::{self, Text};
 use horizon_mod_sdk::host::SdkLib;
-use horizon_mod_sdk::wire::{Call, Input, Reply, Request};
+use horizon_mod_sdk::wire::{self, Call, Input, Reply, Request};
 use horizon_mod_sdk::{__host as host, Registration, atlas, game as g, hud, input, ui, world};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -84,6 +91,7 @@ pub(super) struct SdkMod {
     render_scales: BTreeMap<u32, f32>,
     // input waiting for its next call
     pending: Input,
+    camera: camera::Overrides,
 }
 
 /// A mod's light numbers at one block, drawn with the debug billboards this frame.
@@ -173,6 +181,7 @@ pub(super) fn open(
             particles: Vec::new(),
             render_scales: BTreeMap::new(),
             pending: Input::default(),
+            camera: camera::Overrides::default(),
         })
     });
     Ok(true)
@@ -299,8 +308,11 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             z: p.z,
             yaw: p.yaw,
             pitch: p.pitch,
-            health: 20.0,
-            food: 20,
+            health: game.player.as_ref().map_or(0.0, |p| p.health.health()),
+            food: game
+                .player
+                .as_ref()
+                .map_or(0, |p| p.health.food.food.max(0) as u32),
             dimension: p.dimension.to_owned(),
         }),
         clock: game.native_clock().map(|c| g::Clock {
@@ -379,6 +391,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         let mut all = events;
         all.append(&mut input.events);
         input.events = all;
+        if !frame && m.lib.version() >= 2 {
+            input.player_state = game.sdk_player_state();
+            input.held_keys = game.sdk_held_keys();
+        }
         input.snapshot = snap;
         input.cursor = Some(cursor);
         input.post_have = (
@@ -398,18 +414,27 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         .map_or(u32::MAX, |r| r.sprite_split());
     let version = game.native_block_sprites_version();
     let context = game.pack.context.clone();
-    let lookup = move |kind: u32, names: &[u8]| -> Vec<u8> {
-        let names: Vec<String> = postcard::from_bytes(names).unwrap_or_default();
+    let root = &game.options.resources;
+    let lookup = |kind: u32, query: &[u8]| -> Vec<u8> {
+        if kind == wire::CAMERA_READ {
+            return postcard::to_allocvec(&game.sdk_camera_state()).unwrap_or_default();
+        }
+        if matches!(kind, wire::RESOURCE_READ | wire::RESOURCE_LIST) {
+            return resources::lookup(root, kind, query);
+        }
+        let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();
         let names = &names[..names.len().min(4096)];
         let l = Lookup::new(&context, split);
         if kind == 0 {
             let out: Vec<Option<atlas::BlockFaces>> =
                 names.iter().map(|n| l.block(n).map(block_faces)).collect();
             postcard::to_allocvec(&out).unwrap_or_default()
-        } else {
+        } else if kind == 1 {
             let out: Vec<Option<atlas::Sprite>> =
                 names.iter().map(|n| l.texture(n).map(sprite)).collect();
             postcard::to_allocvec(&out).unwrap_or_default()
+        } else {
+            Vec::new()
         }
     };
     let Some(reply) = lib.call(&req, version, &lookup) else {
@@ -559,6 +584,8 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 use horizon_client::clipboard::Clipboard;
                 game.clipboard.set(&text);
             }
+            host::Output::Camera(change) => game.sdk_camera_change(id, change),
+            host::Output::Click { attack } => game.sdk_click(attack),
             host::Output::Keys => {}
             host::Output::Edit { edit } => send_edit(id, &edit),
             host::Output::Surface {
@@ -1594,6 +1621,52 @@ impl Game<'_> {
         running(self, id)
     }
 
+    /// Report real wheel movement to the next tick callback without consuming it.
+    pub(super) fn sdk_scroll(&self, [horizontal, vertical]: [f64; 2]) {
+        if self.pad_synthetic_input()
+            || (horizontal == 0.0 && vertical == 0.0)
+            || !horizontal.is_finite()
+            || !vertical.is_finite()
+        {
+            return;
+        }
+        MODS.with_borrow_mut(|mods| {
+            for m in mods.iter_mut().filter(|m| {
+                m.started == Some(true)
+                    && m.lib.version() >= 2
+                    && self.native_on(&m.id)
+                    && m.pending.events.len() < 256
+            }) {
+                m.pending.events.push(input::Event::Scroll {
+                    horizontal,
+                    vertical,
+                });
+            }
+        });
+    }
+
+    fn sdk_click(&mut self, attack: bool) {
+        if self.player.is_none()
+            || self.sleeping.is_some()
+            || !self.native_playing()
+            || self.screen_over_playing()
+            || self.studio.flying()
+            || self.replay.playing()
+        {
+            return;
+        }
+        if let Some(remote) = self.remote.as_mut() {
+            use horizon_client::interaction_input::Button;
+            remote
+                .input
+                .press(if attack { Button::Attack } else { Button::Use });
+        } else if attack {
+            self.attack_clicks = self.attack_clicks.saturating_add(1);
+        } else {
+            self.use_clicks = self.use_clicks.saturating_add(1);
+        }
+    }
+
     /// `native_key`: a key for the SDK mods' keys bound to it, while playing.
     pub(super) fn sdk_key(&mut self, key: &str, pressed: bool) {
         if self.screen != super::Screen::Playing || self.title.is_some() {
@@ -1705,10 +1778,12 @@ impl Game<'_> {
         if !self.native_window() {
             return;
         }
+        let mut wants_stats = false;
         for id in ids() {
             if !running(self, &id) {
                 continue;
             }
+            wants_stats |= with_mod(&id, |m| m.lib.version() >= 2).unwrap_or(false);
             horizon_client::sdk_carry::untaken();
             let Some(ticks) = with_mod(&id, |m| {
                 if !m.registration.tick {
@@ -1724,6 +1799,9 @@ impl Game<'_> {
             };
             call(self, &id, Call::Tick(ticks));
             flush_work(self, &id);
+        }
+        if wants_stats || self.prebuilt_wants_stats() {
+            self.mod_refresh_stats();
         }
     }
 
@@ -1744,6 +1822,7 @@ impl Game<'_> {
                 m.outlines.clear();
                 m.highlights.clear();
                 m.light_markers.clear();
+                m.camera = camera::Overrides::default();
                 m.name_tags.clear();
                 m.particles.clear();
                 m.render_scales.clear();

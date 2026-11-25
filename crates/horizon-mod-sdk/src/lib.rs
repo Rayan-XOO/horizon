@@ -4,10 +4,8 @@
 //! snapshot the game gave before the call, or keeps state, or queues an `Output`. The game's glue drives it through
 //! `__host`. The WebAssembly sandbox's per-call caps are left out; value clamps stay.
 //!
-//! Wire version 2 (SDK 0.3) adds the network surfaces a HUD or a chat mod uses (ABI 4 stays:
-//! the `.hnmod` loads the same): `game::latency`, `chat::tell` and `chat::client`, and `net` for
-//! custom payload packets (`net::send`, `net::send_raw`). Older wire-1 mods load and run as before;
-//! raise [`wire::VERSION`] and list what changed when `Request` or `Reply` grow.
+//! SDK 0.4 uses wire v2 for the player state and held input. Its host also loads wire v1 mods.
+//! See [`wire::VERSION`] for the transport version and [`game::player_state`] for the snapshot.
 #![allow(dead_code, clippy::all)]
 
 
@@ -36,7 +34,42 @@ pub mod log {
     }
 }
 
+#[cfg(feature = "host")]
+mod legacy;
+
+/// Local view and camera controls (SDK 0.4).
+pub mod camera;
+
 pub mod game {
+    /// Tick snapshot of the local player's movement and pose (SDK 0.4).
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+    pub struct PlayerState {
+        pub swimming: bool,
+        pub sleeping: bool,
+        pub in_water: bool,
+        /// Airborne and descending, including a fall into water.
+        pub falling: bool,
+        /// Gliding using an elytra.
+        pub fall_flying: bool,
+        pub sneaking: bool,
+        pub sprinting: bool,
+        /// In the low swimming pose without actively swimming.
+        pub crawling: bool,
+        pub riding: bool,
+        /// Active boat paddles, left then right.
+        pub rowing: [bool; 2],
+        pub offhand: Option<super::input::HeldItem>,
+        /// Last known time since rest, in game ticks. None until available.
+        pub time_since_rest: Option<u32>,
+        /// Attack cooldown progress in 0..=1, where 1 is fully charged.
+        pub attack_strength: f32,
+    }
+
+    /// Latest tick snapshot, or None outside a world.
+    pub fn player_state() -> Option<PlayerState> {
+        super::__host::with(|s| s.player_state.clone())
+    }
+
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
     pub struct Player {
         pub x: f64,
@@ -214,6 +247,13 @@ pub mod storage {
 }
 
 pub mod input {
+    /// Whether a key or mouse button is held in the latest snapshot, including
+    /// touch controls that the game maps to keys, attack or use.
+    /// Uses vanilla input names, for example `key.keyboard.space` or `key.mouse.left`.
+    pub fn key_held(key: &str) -> bool {
+        super::__host::with(|s| s.held_keys.iter().any(|held| held == key))
+    }
+
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct HeldItem {
         pub id: String,
@@ -241,11 +281,24 @@ pub mod input {
         KeyUp(String),
         ScreenClick(Click),
         ScreenClosed,
+        /// Wheel movement after the game's sensitivity and discrete scrolling settings.
+        Scroll {
+            horizontal: f64,
+            vertical: f64,
+        },
     }
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub enum Typed {
         Text(String),
         Key(String),
+    }
+    /// Queues one attack click through the ordinary controls in play.
+    pub fn click_attack() {
+        super::__host::with(|s| s.out.push(super::__host::Output::Click { attack: true }));
+    }
+    /// Queues one use click through the ordinary controls in play.
+    pub fn click_use() {
+        super::__host::with(|s| s.out.push(super::__host::Output::Click { attack: false }));
     }
     pub fn claim_items(ids: &[String]) {
         let ids = ids.iter().take(64).cloned().collect();
@@ -798,6 +851,29 @@ pub mod atlas {
     }
 }
 
+/// Read assets from the current resource-pack stack (SDK 0.4, wire v2).
+pub mod resources {
+    /// Reads `assets/<namespace>/<path>` under the winning pack, including
+    /// assets shipped by content mods. Call from a mod callback. Returns None
+    /// for an invalid or missing ID, a read error or a file larger than 16 MiB.
+    pub fn read(id: &str) -> Option<Vec<u8>> {
+        super::wire::lookup(super::wire::RESOURCE_READ, id).flatten()
+    }
+
+    /// Up to 4096 namespaced asset IDs in this directory, sorted and recursive.
+    /// Pass an empty directory to list the entire namespace, or e.g.
+    /// `"animations"` to list assets in that directory. Call from a mod callback.
+    pub fn list(namespace: &str, directory: &str) -> Vec<String> {
+        super::wire::lookup(super::wire::RESOURCE_LIST, &(namespace, directory)).unwrap_or_default()
+    }
+
+    /// Identifier for the current resource load. Cache bytes or decoded assets
+    /// until this changes.
+    pub fn version() -> u64 {
+        super::atlas::resources_version()
+    }
+}
+
 /// `events.registration`.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Registration {
@@ -878,7 +954,12 @@ macro_rules! export_mod {
             },
             chat: |text| __mod_with(|m| $crate::Mod::chat(m, text)),
         };
-        /// Mod ABI 4: the game's one call into a prebuilt SDK mod.
+        /// The transport version requested by this prebuilt SDK mod.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wire_version() -> u32 {
+            $crate::wire::VERSION
+        }
+        /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_entry(call: &$crate::wire::SdkCall) {
             $crate::wire::serve(&__EXPORTS, call)
@@ -1002,6 +1083,12 @@ pub mod __host {
         Particle { name: String, at: [f64; 3], velocity: [f64; 3] },
         /// `render.entity_scale`: one entity's render-only model scale this frame.
         RenderScale { entity_id: u32, scale: Option<f32> },
+        /// A local camera adjustment.
+        Camera(super::camera::Change),
+        /// A click of the normal attack or use mapping.
+        Click {
+            attack: bool,
+        },
     }
 
     #[derive(Default)]
@@ -1009,6 +1096,8 @@ pub mod __host {
         pub name: String,
         pub id: String,
         pub snapshot: Snapshot,
+        pub player_state: Option<game::PlayerState>,
+        pub held_keys: Vec<String>,
         pub out: Vec<Output>,
         pub panel: Option<(hud::Corner, Vec<hud::Line>)>,
         pub data_dir: PathBuf,
@@ -1043,25 +1132,34 @@ pub mod __host {
     }
 }
 
-/// Prebuilt SDK mods (mod ABI 4, docs/android-mods.md): a mod written against this SDK, built as a library for the
+/// Prebuilt SDK mods (docs/android-mods.md): a mod written against this SDK, built as a library for the
 /// game's target, is driven by the game through one C call, `horizon_sdk_entry`, which carries a [`wire::Request`]
 /// and answers a [`wire::Reply`], both postcard-encoded. Everything a mod draws, plays or changes (its post pass and
 /// its data, its sounds, its screen, its HUD, its camera shake, its block edits) crosses as data, so a new mod needs
 /// no change to the game.
 pub mod wire {
-    use super::{__host, hud, input, ui, world, Registration};
+    use super::{__host, Registration, game, hud, input, ui, world};
     use serde::{Deserialize, Serialize};
     use std::ffi::c_void;
 
-    /// The SDK's wire version: raised when [`Request`] or [`Reply`] change.
-    /// New abilities are appended as [`__host::Output`] variants, so a v1 mod keeps
-    /// its variant numbers and works with a newer game without a new wire version.
-    pub const VERSION: u32 = 1;
+    /// The SDK's current wire version. Version 2 adds [`Input::player_state`]
+    /// and [`Input::held_keys`]. The host also drives prebuilt wire v1 mods.
+    pub const VERSION: u32 = 2;
+    /// Optional export: `extern "C" fn() -> u32`. Absent on wire v1 mods.
+    pub const VERSION_ENTRY: &str = "horizon_sdk_wire_version";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
+    #[doc(hidden)]
+    pub const RESOURCE_READ: u32 = 2;
+    #[doc(hidden)]
+    pub const RESOURCE_LIST: u32 = 3;
+    #[doc(hidden)]
+    pub const CAMERA_READ: u32 = 4;
+
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
-    /// The game's block texture lookups (`atlas`): kind 0 blocks, 1 textures; names in, answers out, postcard.
+    /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
+    /// read and list resources, and 4 reads the camera.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
@@ -1104,6 +1202,10 @@ pub mod wire {
         pub post_have: (u64, u64),
         /// The pass after the hand the game holds: source hash and data version.
         pub hand_post_have: (u64, u64),
+        /// Wire v2: state for the same tick as `snapshot`.
+        pub player_state: Option<game::PlayerState>,
+        /// Wire v2: vanilla names of held inputs, supplied with `snapshot`.
+        pub held_keys: Vec<String>,
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -1151,20 +1253,25 @@ pub mod wire {
         unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
     }
 
-    fn lookup<T: for<'a> Deserialize<'a>>(kind: u32, names: &[String]) -> Vec<Option<T>> {
-        let Some((f, ctx)) = ATLAS.with(std::cell::Cell::get) else { return Vec::new() };
-        let Ok(req) = postcard::to_allocvec(names) else { return Vec::new() };
+    pub(super) fn lookup<T: for<'a> Deserialize<'a>>(
+        kind: u32,
+        query: &(impl Serialize + ?Sized),
+    ) -> Option<T> {
+        let (f, ctx) = ATLAS.with(std::cell::Cell::get)?;
+        let req = postcard::to_allocvec(query).ok()?;
         let mut out: Vec<u8> = Vec::new();
         f(ctx as *mut c_void, kind, req.as_ptr(), req.len(), take, (&raw mut out).cast());
-        postcard::from_bytes(&out).unwrap_or_default()
+        postcard::from_bytes(&out).ok()
     }
 
     /// The mod's side of `horizon_sdk_entry` (made by `export_mod!`).
     pub fn serve(exports: &__host::Exports, call: &SdkCall) {
+        let previous = ATLAS.with(|a| a.replace(Some((call.atlas, call.atlas_ctx as usize))));
         let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(exports, call))).unwrap_or_else(|_| {
             __host::with(|s| s.out.clear());
             Reply { panicked: true, ..Reply::default() }
         });
+        ATLAS.with(|a| a.set(previous));
         if let Ok(bytes) = postcard::to_allocvec(&reply) {
             (call.reply)(call.reply_ctx, bytes.as_ptr(), bytes.len());
         }
@@ -1179,21 +1286,26 @@ pub mod wire {
         let Ok(req) = postcard::from_bytes::<Request>(bytes) else {
             return Reply { panicked: true, ..Reply::default() };
         };
-        ATLAS.with(|a| a.set(Some((call.atlas, call.atlas_ctx as usize))));
         let version = call.atlas_version;
         let have = req.input.post_have;
         let have_hand = req.input.hand_post_have;
         __host::with(|s| {
             if s.atlas.as_ref().is_none_or(|a| a.version != version) {
                 s.atlas = Some(__host::Atlas {
-                    blocks: std::sync::Arc::new(|names: &[String]| lookup(0, names)),
-                    textures: std::sync::Arc::new(|names: &[String]| lookup(1, names)),
+                    blocks: std::sync::Arc::new(|names: &[String]| {
+                        lookup(0, names).unwrap_or_default()
+                    }),
+                    textures: std::sync::Arc::new(|names: &[String]| {
+                        lookup(1, names).unwrap_or_default()
+                    }),
                     version,
                 });
             }
             let i = req.input;
             if let Some(snapshot) = i.snapshot {
                 s.snapshot = snapshot;
+                s.player_state = i.player_state;
+                s.held_keys = i.held_keys;
             }
             if i.screen_closed {
                 s.screen = None;
@@ -1277,9 +1389,11 @@ pub mod host {
     pub struct SdkLib {
         _lib: libloading::Library,
         entry: extern "C" fn(&SdkCall),
+        version: u32,
+        legacy: Option<super::legacy::Layout>,
     }
 
-    /// The game's atlas lookups for one call: kind (0 blocks, 1 textures), names' bytes in, answer's bytes out.
+    /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
     pub type Lookup<'a> = &'a dyn Fn(u32, &[u8]) -> Vec<u8>;
 
     extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
@@ -1312,16 +1426,57 @@ pub mod host {
                 Ok(f) => *f,
                 Err(_) => return Ok(None),
             };
-            Ok(Some(Self { _lib: lib, entry }))
+            // SAFETY: SDK mods exporting this symbol implement the wire version function.
+            let version =
+                unsafe { lib.get::<extern "C" fn() -> u32>(wire::VERSION_ENTRY.as_bytes()) }
+                    .map(|f| f())
+                    .unwrap_or(1);
+            if !matches!(version, 1 | wire::VERSION) {
+                return Err(format!("unsupported SDK wire version {version}"));
+            }
+            let mut sdk = Self {
+                _lib: lib,
+                entry,
+                version,
+                legacy: None,
+            };
+            if version == 1 {
+                sdk.legacy = super::legacy::detect(|bytes| {
+                    sdk.call_bytes(bytes, 0, &|_, _| Vec::new())
+                        .is_some_and(|r| !r.panicked)
+                });
+                if sdk.legacy.is_none() {
+                    return Err("unsupported wire v1 SDK layout".into());
+                }
+            }
+            Ok(Some(sdk))
+        }
+
+        /// The wire version this library uses.
+        pub fn version(&self) -> u32 {
+            self.version
         }
 
         /// One call; none when the mod's answer can't be read.
         pub fn call(&self, req: &Request, atlas_version: u64, lookup: Lookup<'_>) -> Option<Reply> {
-            let bytes = postcard::to_allocvec(req).ok()?;
+            let bytes = match self.legacy {
+                Some(layout) => layout.encode(req),
+                None => postcard::to_allocvec(req),
+            }
+            .ok()?;
+            self.call_bytes(&bytes, atlas_version, lookup)
+        }
+
+        fn call_bytes(
+            &self,
+            bytes: &[u8],
+            atlas_version: u64,
+            lookup: Lookup<'_>,
+        ) -> Option<Reply> {
             let mut out: Vec<u8> = Vec::new();
             let mut l: Lookup<'_> = lookup;
             let call = SdkCall {
-                version: wire::VERSION,
+                version: self.version,
                 req: bytes.as_ptr(),
                 len: bytes.len(),
                 reply: take,

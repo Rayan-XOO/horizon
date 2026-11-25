@@ -1,4 +1,4 @@
-//! Host-side smoke for a wire v1 mod: the same C call the game makes, with
+//! Host-side SDK smoke: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
     __host, Registration, Server, chat, clipboard, game, hud, net, render,
@@ -96,14 +96,32 @@ extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
 
 extern "C" fn atlas(
     _ctx: *mut c_void,
-    _kind: u32,
-    _req: *const u8,
-    _len: usize,
+    kind: u32,
+    req: *const u8,
+    len: usize,
     reply: wire::ReplyFn,
     reply_ctx: *mut c_void,
 ) {
-    const NONE: [u8; 1] = [0];
-    reply(reply_ctx, NONE.as_ptr(), NONE.len());
+    // SAFETY: the SDK keeps the request bytes alive for the callback.
+    let query = unsafe { std::slice::from_raw_parts(req, len) };
+    let out = match kind {
+        wire::RESOURCE_READ => {
+            let id: &str = postcard::from_bytes(query).unwrap();
+            let bytes = (id == "demo:animations/player.animation.json").then_some(b"{}".as_slice());
+            postcard::to_allocvec(&bytes).unwrap()
+        }
+        wire::RESOURCE_LIST => {
+            let (namespace, directory): (&str, &str) = postcard::from_bytes(query).unwrap();
+            let ids = if (namespace, directory) == ("demo", "animations") {
+                vec!["demo:animations/player.animation.json"]
+            } else {
+                Vec::new()
+            };
+            postcard::to_allocvec(&ids).unwrap()
+        }
+        _ => vec![0],
+    };
+    reply(reply_ctx, out.as_ptr(), out.len());
 }
 
 fn call_with(exports: &__host::Exports, req: &Request, version: u32) -> wire::Reply {
@@ -132,8 +150,8 @@ fn request(call: Call, input: Input) -> Request {
 }
 
 #[test]
-fn a_v1_mod_answers_every_call_the_game_makes() {
-    assert_eq!(wire::VERSION, 1);
+fn the_mod_answers_every_call_the_game_makes() {
+    assert_eq!(wire::VERSION, 2);
     CALLS.with(|c| c.borrow_mut().clear());
 
     let init = call(
@@ -238,7 +256,7 @@ struct V1Input {
 }
 
 #[test]
-fn a_v1_frame_publishes_a_first_person_hand_pose() {
+fn a_frame_publishes_a_first_person_hand_pose() {
     let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
     assert!(reply.out.contains(&__host::Output::HandPose {
         hand: render::Hand::Main,
@@ -247,7 +265,7 @@ fn a_v1_frame_publishes_a_first_person_hand_pose() {
 }
 
 #[test]
-fn a_v1_frame_publishes_a_first_person_item_pose() {
+fn a_frame_publishes_a_first_person_item_pose() {
     let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
     assert!(reply.out.contains(&__host::Output::ItemPose {
         hand: render::Hand::Off,
@@ -287,7 +305,7 @@ fn hand_post(reply: &wire::Reply) -> &__host::Output {
 }
 
 #[test]
-fn a_v1_frame_publishes_the_after_hand_pass_and_outline() {
+fn a_frame_publishes_the_after_hand_pass_and_outline() {
     __host::with(|s| {
         s.hand_post_source = None;
         s.hand_post_params = None;
@@ -362,7 +380,7 @@ fn a_v1_frame_publishes_the_after_hand_pass_and_outline() {
 }
 
 #[test]
-fn a_v1_frame_can_take_the_after_hand_pass_away() {
+fn a_frame_can_take_the_after_hand_pass_away() {
     __host::with(|s| {
         s.hand_post_source = None;
         s.hand_post_params = None;
@@ -398,7 +416,7 @@ fn a_v1_frame_can_take_the_after_hand_pass_away() {
 }
 
 #[test]
-fn a_v1_frame_publishes_network_and_clipboard_requests() {
+fn a_frame_publishes_network_and_clipboard_requests() {
     __host::with(|s| {
         s.snapshot.server = Server::Integrated;
         s.snapshot.mod_net = true;
@@ -423,4 +441,110 @@ fn a_v1_frame_publishes_network_and_clipboard_requests() {
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
     }));
+}
+
+#[test]
+fn tick_state_and_held_input_are_visible_until_the_next_snapshot() {
+    const PLAYER: __host::Exports = __host::Exports {
+        tick: |_| {
+            let p = game::player_state().unwrap();
+            assert!(p.swimming && p.in_water);
+            assert_eq!(p.attack_strength, 0.5);
+            assert_eq!(p.time_since_rest, Some(29));
+            assert!(horizon_mod_sdk::input::key_held("key.mouse.left"));
+        },
+        frame: |_| {
+            assert_eq!(
+                game::player_state().is_some(),
+                horizon_mod_sdk::input::key_held("key.mouse.left")
+            );
+        },
+        ..EXPORTS
+    };
+    let tick = request(
+        Call::Tick(1),
+        Input {
+            snapshot: Some(__host::Snapshot::default()),
+            player_state: Some(game::PlayerState {
+                swimming: true,
+                in_water: true,
+                attack_strength: 0.5,
+                time_since_rest: Some(29),
+                ..game::PlayerState::default()
+            }),
+            held_keys: vec!["key.mouse.left".into()],
+            ..Input::default()
+        },
+    );
+    assert!(!call_with(&PLAYER, &tick, wire::VERSION).panicked);
+    let frame = request(Call::Frame(0.01), Input::default());
+    assert!(!call_with(&PLAYER, &frame, wire::VERSION).panicked);
+    assert!(game::player_state().is_some());
+    let leave = request(
+        Call::Sync,
+        Input {
+            snapshot: Some(__host::Snapshot::default()),
+            ..Input::default()
+        },
+    );
+    assert!(!call_with(&PLAYER, &leave, wire::VERSION).panicked);
+    assert!(!call_with(&PLAYER, &frame, wire::VERSION).panicked);
+    assert_eq!(game::player_state(), None);
+}
+
+#[test]
+fn a_mod_reads_and_lists_assets_during_its_callback() {
+    use horizon_mod_sdk::resources;
+
+    const ID: &str = "demo:animations/player.animation.json";
+    const ASSETS: __host::Exports = __host::Exports {
+        frame: |_| {
+            assert_eq!(resources::list("demo", "animations"), [ID]);
+            assert_eq!(resources::read(ID).as_deref(), Some(b"{}".as_slice()));
+            assert!(resources::read("demo:missing.json").is_none());
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    assert!(!call_with(&ASSETS, &frame, wire::VERSION).panicked);
+    assert!(resources::read(ID).is_none());
+}
+
+#[test]
+fn a_wheel_event_delivers_both_axes_and_actions_use_the_click_queue() {
+    use horizon_mod_sdk::input;
+
+    const WHEEL: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert_eq!(
+                input::poll(),
+                [input::Event::Scroll {
+                    horizontal: 0.25,
+                    vertical: -1.5
+                }]
+            );
+            input::click_attack();
+            input::click_use();
+        },
+        ..EXPORTS
+    };
+    let req = request(
+        Call::Tick(2),
+        Input {
+            events: vec![input::Event::Scroll {
+                horizontal: 0.25,
+                vertical: -1.5,
+            }],
+            ..Input::default()
+        },
+    );
+    let reply = call_with(&WHEEL, &req, wire::VERSION);
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        [
+            __host::Output::Click { attack: true },
+            __host::Output::Click { attack: false }
+        ]
+    );
 }

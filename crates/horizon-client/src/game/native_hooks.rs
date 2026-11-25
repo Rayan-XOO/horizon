@@ -12421,7 +12421,7 @@ impl Game<'_> {
     ) -> (glam::DVec3, f32, f32) {
         let (mut position, mut yaw, mut pitch) = (view.0.to_array(), view.1, view.2);
         self.native_camera_pose(partial, &mut position, &mut yaw, &mut pitch);
-        posed_camera(view, position, yaw, pitch)
+        self.sdk_camera_view(posed_camera(view, position, yaw, pitch))
     }
 
     /// What native mods hand shader packs in this frame (`native_shader_params`),
