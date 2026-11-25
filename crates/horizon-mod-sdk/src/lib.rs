@@ -1564,6 +1564,8 @@ pub mod __host {
     }
 
     /// What mods may read of the game, copied once per tick by the game.
+    /// This struct precedes the events in the postcard input. Prefer optional
+    /// host lookups for new data so existing mods keep reading the same layout.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
     pub struct Snapshot {
         pub player: Option<game::Player>,

@@ -1,5 +1,5 @@
-//! Wire v1 shipped a positional snapshot. SDK 0.3 added fields inside it,
-//! so sending that snapshot to an older mod can misalign the rest of Input.
+//! Wire v1 and v2 put a positional snapshot before the rest of the input.
+//! Match the library's snapshot layout so it can read the following fields.
 use crate::{__host, game, input, ui, wire, world};
 use serde::Serialize;
 
@@ -11,7 +11,10 @@ pub(crate) enum Layout {
     NetworkClipboard,
     Combined,
     NetworkBeforeHand,
-    V2NetworkBeforeHand,
+    V2 {
+        snapshot: V2Snapshot,
+        network_before_hand: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -34,6 +37,72 @@ impl<'a> From<&'a __host::Snapshot> for Snapshot<'a> {
             carried: s.carried,
             flying: s.flying,
         }
+    }
+}
+
+#[derive(Serialize)]
+struct NetworkSnapshot<'a> {
+    base: Snapshot<'a>,
+    server: crate::Server,
+    latency: Option<u32>,
+    mod_net: bool,
+}
+
+impl<'a> From<&'a __host::Snapshot> for NetworkSnapshot<'a> {
+    fn from(s: &'a __host::Snapshot) -> Self {
+        Self {
+            base: Snapshot::from(s),
+            server: s.server,
+            latency: s.latency,
+            mod_net: s.mod_net,
+        }
+    }
+}
+
+fn clipboard_snapshot(s: &__host::Snapshot) -> (NetworkSnapshot<'_>, &str) {
+    (s.into(), &s.clipboard)
+}
+
+fn tab_list(s: &__host::Snapshot) -> (&str, &str) {
+    (&s.tab_header, &s.tab_footer)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum V2Snapshot {
+    Clipboard,
+    TabList,
+    ServerBrand,
+    Current,
+}
+
+impl V2Snapshot {
+    fn encode(self, req: &wire::Request) -> postcard::Result<Vec<u8>> {
+        let snapshot = req.input.snapshot.as_ref();
+        match self {
+            Self::Clipboard => Self::request(req, snapshot.map(clipboard_snapshot)),
+            Self::TabList => {
+                Self::request(req, snapshot.map(|s| (clipboard_snapshot(s), tab_list(s))))
+            }
+            Self::ServerBrand => Self::request(
+                req,
+                snapshot.map(|s| (clipboard_snapshot(s), tab_list(s), &s.server_brand)),
+            ),
+            Self::Current => postcard::to_allocvec(req),
+        }
+    }
+
+    fn request<S: Serialize>(
+        req: &wire::Request,
+        snapshot: Option<S>,
+    ) -> postcard::Result<Vec<u8>> {
+        let input = &req.input;
+        postcard::to_allocvec(&(
+            &req.call,
+            input.legacy_input(snapshot),
+            input.hand_post_have,
+            &input.player_state,
+            &input.held_keys,
+        ))
     }
 }
 
@@ -67,31 +136,35 @@ impl<'a> wire::Input {
 impl Layout {
     pub(crate) fn encode(self, req: &wire::Request) -> postcard::Result<Vec<u8>> {
         let input = &req.input;
-        let short = || input.legacy_input(input.snapshot.as_ref().map(Snapshot::from));
+        let snapshot = input.snapshot.as_ref();
+        let short = || input.legacy_input(snapshot.map(Snapshot::from));
+        let clipboard = || input.legacy_input(snapshot.map(clipboard_snapshot));
         match self {
             Self::Original => postcard::to_allocvec(&(&req.call, short())),
             Self::AfterHand => postcard::to_allocvec(&(&req.call, short(), input.hand_post_have)),
             Self::Network => {
-                let snapshot = input
-                    .snapshot
-                    .as_ref()
-                    .map(|s| (Snapshot::from(s), s.server, s.latency, s.mod_net));
-                postcard::to_allocvec(&(&req.call, input.legacy_input(snapshot)))
+                let network = input.legacy_input(snapshot.map(NetworkSnapshot::from));
+                postcard::to_allocvec(&(&req.call, network))
             }
-            Self::NetworkClipboard => {
-                postcard::to_allocvec(&(&req.call, input.legacy_input(input.snapshot.as_ref())))
+            Self::NetworkClipboard => postcard::to_allocvec(&(&req.call, clipboard())),
+            Self::Combined | Self::NetworkBeforeHand => {
+                postcard::to_allocvec(&(&req.call, clipboard(), input.hand_post_have))
             }
-            Self::Combined | Self::NetworkBeforeHand => postcard::to_allocvec(&(
-                &req.call,
-                input.legacy_input(input.snapshot.as_ref()),
-                input.hand_post_have,
-            )),
-            Self::V2NetworkBeforeHand => postcard::to_allocvec(req),
+            Self::V2 { snapshot, .. } => snapshot.encode(req),
         }
     }
 
     pub(crate) fn decode(self, bytes: &mut [u8]) -> postcard::Result<wire::Reply> {
-        if matches!(self, Self::Original | Self::AfterHand | Self::Combined) {
+        if matches!(
+            self,
+            Self::Original
+                | Self::AfterHand
+                | Self::Combined
+                | Self::V2 {
+                    network_before_hand: false,
+                    ..
+                }
+        ) {
             return postcard::from_bytes(bytes);
         }
         // Translate one-byte output tags in builds that ordered the network outputs differently.
@@ -102,7 +175,7 @@ impl Layout {
                 .get_mut(offset)
                 .ok_or(postcard::Error::DeserializeUnexpectedEnd)?;
             *tag = match self {
-                Self::NetworkBeforeHand | Self::V2NetworkBeforeHand => match *tag {
+                Self::NetworkBeforeHand | Self::V2 { .. } => match *tag {
                     11..=14 => *tag + 4,
                     15..=18 => *tag - 4,
                     i => i,
@@ -176,21 +249,68 @@ fn network_before_hand(reply: &[u8]) -> bool {
     matches!(reply_outputs(reply), Ok((1, [17, ..])))
 }
 
-pub(crate) fn detect_v2(reply: impl FnOnce(&[u8]) -> Vec<u8>) -> Option<Layout> {
+pub(crate) fn detect_v2(mut reply: impl FnMut(&[u8]) -> Vec<u8>) -> Option<Layout> {
     let probe = wire::Request {
         call: wire::Call::Sync,
         input: wire::Input {
+            snapshot: Some(__host::Snapshot::default()),
             hand_post_have: (1, 0),
             ..wire::Input::default()
         },
     };
-    let bytes = postcard::to_allocvec(&probe).ok()?;
-    network_before_hand(&reply(&bytes)).then_some(Layout::V2NetworkBeforeHand)
+    [
+        V2Snapshot::Clipboard,
+        V2Snapshot::TabList,
+        V2Snapshot::ServerBrand,
+        V2Snapshot::Current,
+    ]
+    .into_iter()
+    .find_map(|snapshot| {
+        let mut bytes = reply(&snapshot.encode(&probe).ok()?);
+        let layout = Layout::V2 {
+            snapshot,
+            network_before_hand: network_before_hand(&bytes),
+        };
+        layout
+            .decode(&mut bytes)
+            .is_ok_and(|r| !r.panicked)
+            .then_some(layout)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_network_requests_keep_the_snapshot_boundary() {
+        let req = wire::Request {
+            call: wire::Call::Sync,
+            input: wire::Input {
+                snapshot: Some(__host::Snapshot {
+                    clipboard: "c".into(),
+                    tab_header: "header".into(),
+                    tab_footer: "footer".into(),
+                    server_brand: "brand".into(),
+                    hud_visible: true,
+                    ..__host::Snapshot::default()
+                }),
+                hand_post_have: (1, 0),
+                held_keys: vec!["a".into()],
+                ..wire::Input::default()
+            },
+        };
+        let v1 = [
+            5, 1, // Sync, snapshot present
+            0, 0, 0, 0, 0, 0, // classic snapshot
+            0, 0, 0, 1, b'c', // server, latency, channel flag and clipboard
+            0, 0, 0, 0, 0, 0, // events through screen_closed
+            0, 0, 1, 0, // post and hand post state
+        ];
+        assert_eq!(Layout::Combined.encode(&req).unwrap(), v1);
+        let encoded = V2Snapshot::Clipboard.encode(&req).unwrap();
+        assert_eq!(encoded, [v1.as_slice(), &[0, 1, 1, b'a']].concat());
+    }
 
     #[test]
     fn clipboard_and_screen_replies_from_early_network_mods_keep_their_meaning() {
@@ -251,7 +371,10 @@ mod tests {
                 __host::Output::Clipboard { text: "x".into() },
             ),
             (
-                Layout::V2NetworkBeforeHand,
+                Layout::V2 {
+                    snapshot: V2Snapshot::Clipboard,
+                    network_before_hand: true,
+                },
                 &[14, 1, b'x'],
                 __host::Output::Clipboard { text: "x".into() },
             ),
