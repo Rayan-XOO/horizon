@@ -124,6 +124,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Запрос `MOTION_READ = 16` добавлен без изменений ABI 5 и wire v2. RU/EN и rustdocs обновлены.
   Прошли workspace, Android arm64 API 26, тесты ABI/SDK, загрузка ABI 4 / wire v1 и smoke демо .hnmod.
 
+- 25.11.2026: восстановлен формат записей списка игроков для готовых SDK-модов.
+  Отображаемые имена доступны через запрос 17. На старом хосте SDK читает исходный список и возвращает `display_name: None`.
+  Проверены оба формата списка, готовая библиотека с SDK из 0b55e33, загрузка ABI 4 и wire v1, workspace, Android arm64 (ABI и SDK) и smoke демо .hnmod.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.

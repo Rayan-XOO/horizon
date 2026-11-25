@@ -422,6 +422,41 @@ extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
 }
 
+fn tab_players() -> Vec<net::Player> {
+    vec![
+        net::Player {
+            uuid: 1,
+            name: "Alice".into(),
+            game_mode: 1,
+            latency: 42,
+            me: true,
+            display_name: None,
+        },
+        net::Player {
+            uuid: 2,
+            name: "Bob".into(),
+            game_mode: 0,
+            latency: -1,
+            me: false,
+            display_name: Some("[ADMIN] Bob".into()),
+        },
+    ]
+}
+
+extern "C" fn legacy_player_list_atlas(
+    _ctx: *mut c_void,
+    kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == wire::PLAYERS_READ {
+        let bytes = wire::encode_players_v1(tab_players());
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    }
+}
+
 extern "C" fn atlas(
     _ctx: *mut c_void,
     kind: u32,
@@ -515,25 +550,7 @@ extern "C" fn atlas(
             show_icon: true,
         }])
         .unwrap(),
-        wire::PLAYERS_READ => postcard::to_allocvec(&vec![
-            net::Player {
-                uuid: 1,
-                name: "Alice".into(),
-                game_mode: 1,
-                latency: 42,
-                me: true,
-                display_name: None,
-            },
-            net::Player {
-                uuid: 2,
-                name: "Bob".into(),
-                game_mode: 0,
-                latency: -1,
-                me: false,
-                display_name: Some("[ADMIN] Bob".into()),
-            },
-        ])
-        .unwrap(),
+        wire::PLAYERS_WITH_DISPLAY_NAMES_READ => postcard::to_allocvec(&tab_players()).unwrap(),
         wire::SCOREBOARD_READ => postcard::to_allocvec(&Some(net::Scoreboard {
             objective: "obj".into(),
             title: "Server".into(),
@@ -616,6 +633,15 @@ extern "C" fn atlas(
 }
 
 fn call_with(exports: &__host::Exports, req: &Request, version: u32) -> wire::Reply {
+    call_with_atlas(exports, req, version, atlas)
+}
+
+fn call_with_atlas(
+    exports: &__host::Exports,
+    req: &Request,
+    version: u32,
+    atlas: wire::AtlasFn,
+) -> wire::Reply {
     let bytes = postcard::to_allocvec(req).unwrap();
     let mut out = Vec::new();
     let call = SdkCall {
@@ -1241,6 +1267,52 @@ fn a_frame_reads_the_player_list() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "2:Alice:[ADMIN] Bob"
+    )));
+}
+
+#[test]
+fn legacy_player_list_keeps_the_original_records() {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct OldPlayer {
+        uuid: u128,
+        name: String,
+        game_mode: i32,
+        latency: i32,
+        me: bool,
+    }
+
+    let bytes = wire::encode_players_v1(tab_players());
+    let (players, remaining) = postcard::take_from_bytes::<Vec<OldPlayer>>(&bytes).unwrap();
+    assert!(remaining.is_empty());
+    assert_eq!(
+        players,
+        [
+            OldPlayer {
+                uuid: 1,
+                name: "Alice".into(),
+                game_mode: 1,
+                latency: 42,
+                me: true,
+            },
+            OldPlayer {
+                uuid: 2,
+                name: "Bob".into(),
+                game_mode: 0,
+                latency: -1,
+                me: false,
+            },
+        ]
+    );
+
+    let reply = call_with_atlas(
+        &PLAYERS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        legacy_player_list_atlas,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "2:Alice:"
     )));
 }
 
