@@ -194,6 +194,29 @@ const CHAT_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = match net::scoreboard() {
+            Some(b) => {
+                let rows: Vec<String> = b
+                    .rows
+                    .iter()
+                    .map(|r| format!("{}={}", r.name, r.score))
+                    .collect();
+                format!("{}:{}:{}", b.objective, b.title, rows.join(","))
+            }
+            None => "none".into(),
+        };
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -201,6 +224,54 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
         let players = net::players();
         let me = players.iter().find(|p| p.me).map(|p| p.name.clone());
         chat::show(&format!("{}:{}", players.len(), me.unwrap_or_default()));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
+const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        chat::show(&net::server_address());
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
+const TITLES_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let t = net::titles();
+        let field = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
+        chat::show(&format!(
+            "{}|{}|{}",
+            field(&t.title),
+            field(&t.subtitle),
+            field(&t.action_bar)
+        ));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
+const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::boss_bars()
+            .iter()
+            .map(|b| format!("{}|{:.2}|{}|{}", b.name, b.progress, b.color, b.overlay))
+            .collect::<Vec<_>>()
+            .join(",");
+        chat::show(&line);
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -307,6 +378,45 @@ extern "C" fn atlas(
                 game_mode: 0,
                 latency: -1,
                 me: false,
+            },
+        ])
+        .unwrap(),
+        wire::SCOREBOARD_READ => postcard::to_allocvec(&Some(net::Scoreboard {
+            objective: "obj".into(),
+            title: "Server".into(),
+            rows: vec![
+                net::SidebarRow {
+                    name: "Alice".into(),
+                    score: "10".into(),
+                },
+                net::SidebarRow {
+                    name: "Bob".into(),
+                    score: "3".into(),
+                },
+            ],
+        }))
+        .unwrap(),
+        wire::SERVER_ADDRESS_READ => {
+            postcard::to_allocvec(&"example.org:25565".to_string()).unwrap()
+        }
+        wire::TITLES_READ => postcard::to_allocvec(&net::Titles {
+            title: Some("Welcome".into()),
+            subtitle: None,
+            action_bar: Some("Ready".into()),
+        })
+        .unwrap(),
+        wire::BOSS_BARS_READ => postcard::to_allocvec(&vec![
+            net::BossBar {
+                name: "Ender Dragon".into(),
+                progress: 0.5,
+                color: "pink".into(),
+                overlay: "progress".into(),
+            },
+            net::BossBar {
+                name: "Raid".into(),
+                progress: 1.0,
+                color: "red".into(),
+                overlay: "notched_10".into(),
             },
         ])
         .unwrap(),
@@ -772,6 +882,59 @@ fn a_frame_reads_the_player_list() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "2:Alice"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_sidebar_scoreboard() {
+    let reply = call_with(
+        &SCOREBOARD_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "obj:Server:Alice=10,Bob=3"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_server_address() {
+    let reply = call_with(
+        &SERVER_ADDRESS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "example.org:25565"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_boss_bars() {
+    let reply = call_with(
+        &BOSS_BARS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "Ender Dragon|0.50|pink|progress,Raid|1.00|red|notched_10"
+    )));
+}
+
+#[test]
+fn a_frame_reads_title_subtitle_and_action_bar() {
+    let reply = call_with(
+        &TITLES_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Welcome|-|Ready"
     )));
 }
 

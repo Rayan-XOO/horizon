@@ -8,7 +8,10 @@
 //! See [`game::player_state`] and [`input::hand_state`] for the player and hand snapshots.
 //! [`net::players`] reads the server tab list, [`net::tab_header`] and [`net::tab_footer`]
 //! read its header and footer text, [`net::server_brand`] gives the server's brand,
-//! and [`game::latency`] gives the local latency.
+//! [`net::server_address`] gives the address it connected to, [`net::scoreboard`] reads
+//! the sidebar scoreboard, [`net::boss_bars`] reads the boss bars being shown,
+//! [`net::titles`] reads the title, subtitle and action bar, and
+//! [`game::latency`] gives the local latency.
 //! Append new `Output` variants to preserve existing postcard tags. Version the transport
 //! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
@@ -548,6 +551,89 @@ pub mod net {
     /// before its brand arrives. Read in any callback.
     pub fn server_brand() -> String {
         super::__host::with(|s| s.snapshot.server_brand.clone())
+    }
+
+    /// The address this player connected to (`Minecraft.getCurrentServer`,
+    /// its `ServerData.ip`): `host` or `host:port`, as the server list holds
+    /// it. Empty on the single-player world and when there is no server
+    /// behind the player. Read in any callback.
+    pub fn server_address() -> String {
+        super::wire::lookup(super::wire::SERVER_ADDRESS_READ, &()).unwrap_or_default()
+    }
+
+    /// One row of the sidebar: the holder's name and its score, as the
+    /// sidebar draws them (team colours and formatting stripped to plain
+    /// text, the number formatted the way vanilla shows it).
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct SidebarRow {
+        pub name: String,
+        pub score: String,
+    }
+
+    /// The scoreboard sidebar the HUD shows on the right: the objective's
+    /// title and its rows in display order (highest score first), capped at
+    /// the 15 rows vanilla draws and skipping hidden holders. `None` when no
+    /// objective is shown in the sidebar (or the player's team's sidebar)
+    /// slot. Read in any callback.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Scoreboard {
+        pub objective: String,
+        pub title: String,
+        pub rows: Vec<SidebarRow>,
+    }
+
+    /// The sidebar scoreboard, or `None` when none is displayed. Takes the
+    /// player's team's sidebar into account like the HUD does.
+    pub fn scoreboard() -> Option<Scoreboard> {
+        super::wire::lookup(super::wire::SCOREBOARD_READ, &()).flatten()
+    }
+
+    /// One boss bar the client is showing this player (the server's
+    /// `BossEvent` packets, vanilla's `BossHealthOverlay`).
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct BossBar {
+        /// The bar's name as plain text, formatting dropped the way the HUD
+        /// draws it.
+        pub name: String,
+        /// Progress from 0 to 1, the smoothed value the HUD draws.
+        pub progress: f32,
+        /// Colour: "pink", "blue", "red", "green", "yellow", "purple",
+        /// "white" (`BossBarColor`).
+        pub color: String,
+        /// Overlay: "progress", "notched_6", "notched_10", "notched_12",
+        /// "notched_20" (`BossBarOverlay`).
+        pub overlay: String,
+    }
+
+    /// The boss bars the client is showing this player, in the order the
+    /// server added them (vanilla's `BossHealthOverlay` order). Empty when
+    /// the server shows none. Read in any callback.
+    pub fn boss_bars() -> Vec<BossBar> {
+        super::wire::lookup(super::wire::BOSS_BARS_READ, &()).unwrap_or_default()
+    }
+
+    /// The title and action bar the client is drawing this player now (the
+    /// server's `SetTitleText`, `SetSubtitleText` and `SetActionBarText`
+    /// packets). `None` in a field means nothing is on screen there.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct Titles {
+        /// The big centred title as plain text, `None` outside its time.
+        pub title: Option<String>,
+        /// The subtitle under the title, `None` outside its time.
+        pub subtitle: Option<String>,
+        /// The line above the hotbar (the `title <targets> actionbar <text>`
+        /// line, `/tellraw` on the action bar), `None` outside its time.
+        pub action_bar: Option<String>,
+    }
+
+    /// What the server is showing as the title, subtitle and action bar right
+    /// now, as plain text. Read in any callback.
+    pub fn titles() -> Titles {
+        super::wire::lookup(super::wire::TITLES_READ, &()).unwrap_or(Titles {
+            title: None,
+            subtitle: None,
+            action_bar: None,
+        })
     }
 }
 
@@ -1440,11 +1526,21 @@ pub mod wire {
     pub const PLAYERS_READ: u32 = 7;
     #[doc(hidden)]
     pub const HAND_STATE_READ: u32 = 8;
+    #[doc(hidden)]
+    pub const SCOREBOARD_READ: u32 = 9;
+    #[doc(hidden)]
+    pub const SERVER_ADDRESS_READ: u32 = 10;
+    #[doc(hidden)]
+    pub const BOSS_BARS_READ: u32 = 11;
+    #[doc(hidden)]
+    pub const TITLES_READ: u32 = 12;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
-    /// read and list resources. Kinds 4 through 8 read camera, inventory,
-    /// effects, the server player list and hand animation state.
+    /// read and list resources. Kinds 4 through 9 read camera, inventory,
+    /// effects, the server player list, hand animation state and the sidebar
+    /// scoreboard, kind 10 the server address, kind 11 the boss bars shown,
+    /// kind 12 the title, subtitle and action bar.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
