@@ -1634,6 +1634,65 @@ mod tests {
     }
 
     #[test]
+    fn a_stepped_position_sync_ends_at_the_last_step_without_motion() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let packet = play::Clientbound::EntityPositionSync(play::EntityPositionSync {
+            id: 42,
+            path: play::PositionPath::Stepped(vec![([1.0, 2.0, 3.0], 7), ([4.0, 5.0, 6.0], 13)]),
+            yaw: 90.0,
+            pitch: -45.0,
+            on_ground: true,
+        })
+        .encode();
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::ENTITY_POSITION_SYNC
+        );
+        assert_eq!(r.varint().unwrap(), 42);
+        assert_eq!(
+            [r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()],
+            [4.0, 5.0, 6.0]
+        );
+        assert_eq!(
+            [r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()],
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(r.f32().unwrap(), 90.0);
+        assert_eq!(r.f32().unwrap(), -45.0);
+        assert!(r.bool().unwrap());
+        assert_eq!(r.remaining(), 0);
+
+        let client = Native774::new();
+        client.set_reading(State::Play);
+        let mut w = Writer::new();
+        w.varint(42);
+        for v in [1.0, 2.0, 3.0] {
+            w.f64(v);
+        }
+        for v in [9.0, 8.0, 7.0] {
+            w.f64(v);
+        }
+        w.f32(10.0);
+        w.f32(20.0);
+        w.bool(false);
+        let (id, body) = client
+            .clientbound(nids::play::clientbound::ENTITY_POSITION_SYNC, &w.data)
+            .unwrap()
+            .unwrap();
+        let play::Clientbound::EntityPositionSync(p) =
+            play::Clientbound::decode(id, &body).unwrap()
+        else {
+            panic!("expected position sync")
+        };
+        assert_eq!(p.id, 42);
+        assert_eq!(p.path, play::PositionPath::Linear([1.0, 2.0, 3.0]));
+        assert_eq!((p.yaw, p.pitch, p.on_ground), (10.0, 20.0, false));
+    }
+
+    #[test]
     fn a_1_21_11_time_becomes_the_overworld_clock() {
         let mut w = Writer::new();
         w.i64(100);

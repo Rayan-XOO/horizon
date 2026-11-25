@@ -5604,3 +5604,9 @@ esources loaded in 2.2s; 29671
 - 8.2 (25.11): 1.21.11 экспортирует имена configured features в реестр команд. Существующие данные компонентов сохранены.
 - В release-окне `/place feature minecraft:chorus_plant` вырос на end stone и отказал на обычном камне. Horizon прочитал цветок возраста 5, записанный Java в этот же мир.
 - Тесты таблиц 100/100. Имена установлены в общий пакет; кадры `.local/native-window-1.21.11-zer7y0qs`.
+
+## Прогресс lane-qa — прогон 57 (25.11.2026, position_sync)
+- Слияния `master`/`lane-net`/`lane-codex` — всё уже предки, дерево было чистое; незакоммиченных правок шум-фиксов не осталось.
+- Кодек 774: `ENTITY_POSITION_SYNC` не имел теста. Новый `a_stepped_position_sync_ends_at_the_last_step_without_motion` проверяет оба направления: step-путь становится последней точкой с нулевым движением и сохранёнными углами/флагом, а 774-тело с движением превращается в `Linear` без движения.
+- `horizon-protocol --lib` 526 passed, 0 failed; `horizon-client-lib --lib menu::tests` 79/79; регрессия 26.3 `python3 -m unittest discover -s tests` — 1070, OK (skipped=8).
+- Полный workspace не гонял: в это время шла сборка release в lane-codex; после её завершения прогон отдельно.
