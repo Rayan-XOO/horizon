@@ -1690,6 +1690,22 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class LecternPickShapeTests(unittest.TestCase):
+    def test_a_lectern_desk_rises_above_the_block(self):
+        boxes = tables.lectern_pick_shape({"facing": "north"})
+        self.assertIn([0.0, 14 / 16, 9.666667 / 16, 1.0, 18 / 16, 14 / 16], boxes)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:lectern",
+                {"facing": "north", "has_book": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:lectern",
+            ),
+            boxes,
+        )
+
+
 class SegmentPickShapeTests(unittest.TestCase):
     def test_three_segments_span_the_whole_block(self):
         self.assertEqual(

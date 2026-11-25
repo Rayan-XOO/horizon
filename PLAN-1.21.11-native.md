@@ -5763,3 +5763,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 32 состояний `flower_amount` и 16 состояний `segment_amount` `SegmentableBlock.getShapeCalculator` — 1..4 квадрантов 8/16 от `facing` против часовой, с `singleEncompassing()`: три сегмента дают полный квадрат. Высота 3/16 у клумб и 1/16 у листьев.
 - `gen_1211_tables.py`: `segment_pick_shape` для типов `minecraft:flower_bed` и `minecraft:leaf_litter`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 317 (было 365, −48), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 131/131 (новый `SegmentPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 101 (25.11.2026, 7.2/7.3 — контур кафедры)
+- Java-зонд 1.21.11: у всех 16 состояний `lectern` `SHAPES = rotateHorizontal(or(column(16,0,2), column(8,2,14), три boxZ с высотой 10..18/16))` — столешница выходит за верх блока, а модель давала низкий ящик без неё.
+- `gen_1211_tables.py`: `lectern_pick_shape` для типа `minecraft:lectern` по `facing`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 301 (было 317, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 132/132 (новый `LecternPickShapeTests`) после регенерации; 26.3 не задет.

@@ -1943,6 +1943,25 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+LECTERN_KINDS = {"minecraft:lectern"}
+
+
+def lectern_pick_shape(properties):
+    """`LecternBlock.SHAPES = rotateHorizontal(or(column(16,0,2),
+    column(8,2,14), boxZ(16,10,14,1,5.333333), boxZ(16,12,16,5.333333,
+    9.666667), boxZ(16,14,18,9.666667,14)))`: the desk's top rises above the
+    block. Neither `has_book` nor `powered` changes the pick box."""
+    properties = properties or {}
+    boxes = [
+        [0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0],
+        [4 / 16, 2 / 16, 4 / 16, 12 / 16, 14 / 16, 12 / 16],
+        [0.0, 10 / 16, 1 / 16, 1.0, 14 / 16, 5.333333 / 16],
+        [0.0, 12 / 16, 5.333333 / 16, 1.0, 1.0, 9.666667 / 16],
+        [0.0, 14 / 16, 9.666667 / 16, 1.0, 18 / 16, 14 / 16],
+    ]
+    return [_rotate_horizontal(box, properties.get("facing", "north")) for box in boxes]
+
+
 SEGMENT_KINDS = {"minecraft:flower_bed", "minecraft:leaf_litter"}
 
 
@@ -2280,6 +2299,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in LECTERN_KINDS:
+        return lectern_pick_shape(properties)
     if kind in SEGMENT_KINDS:
         return segment_pick_shape(kind, properties)
     if kind in SMALL_DRIPLEAF_KINDS:
@@ -2333,6 +2354,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in LECTERN_KINDS
         or kind in SEGMENT_KINDS
         or kind in SMALL_DRIPLEAF_KINDS
         or kind in LEVER_KINDS
