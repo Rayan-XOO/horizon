@@ -134,6 +134,7 @@ Android-библиотеки, там будет написано почему о
 
 - SDK 0.3 добавляет позы от первого лица: `render::hand_pose(Hand::Main` или `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) двигает руку, пустую кисть и предмет в этой руке, а `render::item_pose(...)` двигает только предмет поверх позы руки. Координаты в блоках, углы в градусах, масштаб множителем. Позу нужно задавать каждый кадр из `Mod::frame`; кадр без вызова возвращает ванильную позу. Значения вне допустимого диапазона заменяются исходными. Старые моды ABI 4 / wire v1 работают без изменений.
 
+- SDK 0.4 добавляет `render::hand_visible(Hand::Main` или `Hand::Off`, `false`) на кадр: игра не рисует руку, пустую кисть, предмет и карту в этой руке, чтобы мод нарисовал свою модель. Вызов с `true` возвращает ванильную руку. Вызов нужно повторять каждый кадр из `Mod::frame`; кадр без вызова показывает руку. Скрытие действует вместе с позами, старые моды ABI 4 / wire v1 работают без изменений.
 - `render::entity_outline(id, Some(color))` задаёт свечение одной сущности на кадр, `None` снимает его.
 - SDK 0.3 добавляет метки на мире на кадр: `render::block_highlight(pos, argb, width)` рисует контур одного блока по форме его выделения, ширина ограничена 0.5..4 пикселя; `render::light_marker(pos, block, sky)` показывает числа block light и sky light у блока рядом с теми, что рисует F3. Значения света больше 15 уменьшаются до 15, вызов без обоих чисел ничего не рисует. Метки нужно задавать каждый кадр из `Mod::frame`; на один мод действует предел 64 контура и 64 числа света за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.3 добавляет имя сущности и частицы на кадр: `render::name_tag(id, Some(visible), Some(text))` показывает или скрывает табличку и меняет её текст, вызов с обоими `None` ничего не меняет, текст обрезается до 256 символов. `render::particle("mymod:spark", at, velocity)` создаёт одну частицу из `assets/mymod/particles/spark.json` внутри `.hnmod`; имя имеет вид `namespace:path` и не длиннее 128 байт, координаты и скорость должны быть конечными. На мод не более 32 частиц за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
@@ -211,7 +212,11 @@ SDK 0.3 (wire 1, ABI 4 unchanged: older mods still load and run) adds the networ
 SDK 0.3 adds first-person poses: `render::hand_pose(Hand::Main` or `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) moves that hand, its empty
 arm and the item it holds, while `render::item_pose(...)` moves only the item on top of the hand pose. Coordinates are
 in blocks, angles in degrees, scale is a factor. Set the pose every frame from `Mod::frame`; a frame without a call goes
-back to vanilla. Values outside the game's bounds become the identity. `render::entity_outline(id, Some(color))` sets one entity's glow
+back to vanilla. Values outside the game's bounds become the identity. SDK 0.4 adds
+`render::hand_visible(Hand::Main` or `Hand::Off`, `false`): for one frame the game skips that hand's arm, empty
+hand, held item and map, so a mod can draw its own model. Passing `true` brings the vanilla hand back. Call it every
+frame from `Mod::frame`; a frame without a call shows the hand. Hiding works together with the pose hooks, and older
+ABI 4 / wire v1 mods keep working. `render::entity_outline(id, Some(color))` sets one entity's glow
 for the frame, `None` takes it away. It also adds one-frame world overlays: `render::block_highlight(pos, argb, width)`
 draws a depth-tested outline in the block's selection shape, with width clamped to 0.5..4 pixels, and
 `render::light_marker(pos, block, sky)` shows block or sky light numbers next to the ones F3 draws. Light values above

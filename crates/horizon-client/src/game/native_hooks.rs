@@ -2788,6 +2788,9 @@ impl Game<'_> {
             equip,
             canceled,
         );
+        if !self.sdk_hand_visible(hand) {
+            *canceled = true;
+        }
     }
 
     /// Additional first-person hand and item pose, including empty arms and maps.
