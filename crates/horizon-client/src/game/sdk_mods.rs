@@ -344,6 +344,13 @@ fn gui_centre(game: &Game<'_>) -> [f32; 2] {
     [b.width / 2.0, b.height / 2.0]
 }
 
+/// What `clipboard::get` reports: the live system clipboard a Ctrl+V paste
+/// reads (`KeyboardHandler.getClipboard`), not only the text the game itself
+/// last copied.
+fn clipboard_text(clipboard: &mut dyn horizon_client::clipboard::Clipboard) -> String {
+    clipboard.get()
+}
+
 fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
     host::Snapshot {
         player: game.native_player().map(|p| g::Player {
@@ -379,7 +386,7 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
         },
         latency: game.own_latency().and_then(|ms| u32::try_from(ms).ok()),
         mod_net: game.remote.as_ref().is_some_and(|r| r.mod_net),
-        clipboard: game.clipboard.copied().unwrap_or_default().to_owned(),
+        clipboard: clipboard_text(&mut game.clipboard),
         tab_header: game
             .tab_list
             .header
@@ -2507,6 +2514,19 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::{add_pose, hand_shown, layer_hidden, snapshot};
+
+    /// `clipboard::get` reports what Ctrl+V pastes: the live clipboard read,
+    /// so a mod sees text copied outside the game, not a stale copy of the
+    /// game's own last copy.
+    #[test]
+    fn the_snapshot_clipboard_is_the_one_paste_uses() {
+        use horizon_client::clipboard::{Clipboard, MemoryClipboard};
+
+        let mut clipboard = MemoryClipboard("copied in a browser".into());
+        assert_eq!(super::clipboard_text(&mut clipboard), "copied in a browser");
+        clipboard.set("written by the game");
+        assert_eq!(super::clipboard_text(&mut clipboard), "written by the game");
+    }
 
     #[test]
     #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]

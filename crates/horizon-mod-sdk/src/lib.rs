@@ -415,8 +415,10 @@ pub mod hud {
 /// `set` is queued and applied after the call, `get` answers what the last
 /// tick copied (empty when nothing).
 pub mod clipboard {
-    /// The text the game last copied (`ClipboardManager`): what Ctrl+V sees.
-    /// Empty when nothing was copied or the system clipboard is out of reach.
+    /// The system clipboard's text, the same read Ctrl+V pastes with
+    /// (`KeyboardHandler.getClipboard`, `ClipboardManager.getContents`): text
+    /// the player copied in the game or in any other application. Empty when
+    /// it holds no text or the system clipboard is out of reach.
     pub fn get() -> String {
         super::__host::with(|s| s.snapshot.clipboard.clone())
     }
