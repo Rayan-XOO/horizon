@@ -2645,3 +2645,179 @@ fn a_1_21_11_guest_sees_a_mob_the_host_tracks() {
     let at = handle.join().unwrap().unwrap();
     assert_eq!(at, [3.5, f64::from(MIN_Y + 5), 3.5]);
 }
+
+/// A native 1.21.11 (774) guest that shift-clicks a slot of a chest the host
+/// opened gets its click through the 774 wire layout into the host's menu: the
+/// chest loses the stack, the guest's inventory gains it, and the host sends the
+/// corrected slots back. The click used to be covered only when it was built in
+/// the host's own layout, which cannot catch a mistranslated slot or input.
+#[test]
+fn a_1_21_11_guest_shift_clicks_a_chest_slot_the_host_applies() {
+    use horizon_client::{
+        containers::BlockEntity,
+        items::ItemStack,
+        lan::menu::{Rules, Slots},
+    };
+    struct NoRules;
+    impl Rules for NoRules {
+        fn items(&self) -> &horizon_client::items::Items {
+            unreachable!("a diamond quick move asks only for the stack size")
+        }
+        fn max_stack(&self, _: &str) -> u32 {
+            64
+        }
+        fn armor_index(&self, _: &str) -> Option<usize> {
+            None
+        }
+    }
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    // Join as a 774 client and stream the spawn, as every other native guest test.
+    let mut bot = run(&mut s, move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Mover", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        let mut chunks = 0;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && chunks < 9 {
+            let (id, payload) = bot.recv().map_err(|e| format!("packet: {e}"))?;
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".into());
+            }
+            if let Ok(C::ChunkBatchFinished(_)) = C::decode(id, &payload) {
+                bot.send(
+                    S::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick: 20.0,
+                    })
+                    .encode(),
+                )?;
+            } else if let Ok(C::LevelChunkWithLight(_)) = C::decode(id, &payload) {
+                chunks += 1;
+            }
+        }
+        assert!(chunks >= 9, "only {chunks} chunks");
+        Ok(bot)
+    });
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    s.world.set(key.0, key.1, key.2, BlockStateId(2)).unwrap();
+    let mut items = vec![None; 27];
+    let diamonds = Some(ItemStack::new("minecraft:diamond", 5));
+    items[0] = diamonds.clone();
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Chest(items.clone()));
+    s.hub.open_container(
+        conn,
+        "minecraft:generic_9x3",
+        horizon_protocol::text::translatable("container.chest", &[]),
+        key,
+        Slots::Block(key),
+        items,
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let expected_stack = s.hub.stack(&diamonds);
+    // The guest reads the menu state from the packet the host actually sent.
+    let (mut bot, state) = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                assert_eq!(
+                    p.items[0], expected_stack,
+                    "the chest is empty at the guest"
+                );
+                return Ok((bot, p.state));
+            }
+        }
+    });
+    // The client sends the click in its own 774 layout; the host must read the
+    // same slot, button and quick-move input out of it.
+    let mut bot = run(&mut s, move || {
+        bot.send(
+            S::ContainerClick(play::ContainerClick {
+                container: window,
+                state,
+                slot: 0,
+                button: 0,
+                input: 1,
+                changed: Vec::new(),
+                carried: None,
+            })
+            .encode(),
+        )
+        .map_err(|e| format!("click: {e}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let click = loop {
+        if let Some(S::ContainerClick(p)) =
+            s.packets.iter().find(|p| matches!(p, S::ContainerClick(_)))
+        {
+            break p.clone();
+        }
+        assert!(Instant::now() < deadline, "the host never saw the click");
+        s.tick(&[]);
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(click.container, window);
+    assert_eq!(click.state, state);
+    assert_eq!((click.slot, click.button, click.input), (0, 0, 1));
+    s.hub.container_click(conn, &click, &mut s.world, &NoRules);
+    assert_eq!(
+        s.world
+            .block_entities
+            .get(&key)
+            .map(|b| b.slots()[0].clone()),
+        Some(None),
+        "the chest still holds the diamonds"
+    );
+    // `moveItemStackTo` runs backwards for a container-to-inventory quick move,
+    // so the last hotbar slot is the first one it fills.
+    assert_eq!(s.hub.guests[0].inventory[8], diamonds);
+    assert!(s.hub.guests[0].carried.is_none());
+    let corrected = run(&mut s, move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut slots = Vec::new();
+        while Instant::now() < deadline && slots.len() < 2 {
+            let (id, payload) = bot.recv().map_err(|e| format!("correction: {e}"))?;
+            if let Ok(C::ContainerSetSlot(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                slots.push((p.slot, p.item));
+            }
+        }
+        Ok((bot, slots))
+    });
+    assert!(
+        corrected
+            .1
+            .iter()
+            .any(|(slot, item)| *slot == 0 && item.is_none()),
+        "the guest was not told the chest slot is empty: {:?}",
+        corrected.1
+    );
+    assert!(
+        corrected
+            .1
+            .iter()
+            .any(|(_, item)| item.as_ref().is_some_and(|h| h.count == 5)),
+        "the guest was not told where the diamonds went: {:?}",
+        corrected.1
+    );
+}
