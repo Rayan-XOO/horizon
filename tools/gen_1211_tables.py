@@ -1943,6 +1943,23 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+SCAFFOLDING_KINDS = {"minecraft:scaffolding"}
+
+
+def scaffolding_pick_shape(properties):
+    """`ScaffoldingBlock`: a top plate and four 2 px corner posts, plus a
+    bottom plate when `bottom=true` (the context isn't holding scaffolding).
+    The drawn lattice's thin sticks are not the pick/break outline."""
+    properties = properties or {}
+    boxes = list(column_box(16, 14, 16))
+    corner = [0.0, 0.0, 0.0, 2 / 16, 1.0, 2 / 16]
+    for side in ("north", "east", "south", "west"):
+        boxes.append(_rotate_horizontal(corner, side))
+    if str(properties.get("bottom", "false")).lower() == "true":
+        boxes.extend(column_box(16, 0, 2))
+    return boxes
+
+
 VINE_KINDS = {"minecraft:vine"}
 
 
@@ -2043,6 +2060,8 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in SCAFFOLDING_KINDS:
+        return scaffolding_pick_shape(properties)
     if kind in VINE_KINDS:
         return vine_pick_shape(properties)
     if kind in PIPE_KINDS:
@@ -2072,6 +2091,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in SCAFFOLDING_KINDS
         or kind in VINE_KINDS
         or kind in PIPE_KINDS
         or kind in DIODE_KINDS

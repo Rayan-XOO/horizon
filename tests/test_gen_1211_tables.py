@@ -1663,6 +1663,36 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class ScaffoldingPickShapeTests(unittest.TestCase):
+    def test_a_stable_scaffold_picks_its_top_plate_and_corner_posts(self):
+        top = [0.0, 14 / 16, 0.0, 1.0, 1.0, 1.0]
+        self.assertEqual(
+            sorted(tuple(box) for box in tables.scaffolding_pick_shape({"bottom": "false"})),
+            sorted(
+                tuple(box)
+                for box in [
+                    top,
+                    [0.0, 0.0, 0.0, 2 / 16, 1.0, 2 / 16],
+                    [14 / 16, 0.0, 0.0, 1.0, 1.0, 2 / 16],
+                    [0.0, 0.0, 14 / 16, 2 / 16, 1.0, 1.0],
+                    [14 / 16, 0.0, 14 / 16, 1.0, 1.0, 1.0],
+                ]
+            ),
+        )
+        bottom = tables.scaffolding_pick_shape({"bottom": "true"})
+        self.assertIn([0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0], bottom)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:scaffolding",
+                {"bottom": "false"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:scaffolding",
+            ),
+            tables.scaffolding_pick_shape({"bottom": "false"}),
+        )
+
+
 class VinePickShapeTests(unittest.TestCase):
     def test_attached_faces_are_plates_and_an_empty_vine_is_a_cube(self):
         cube = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
