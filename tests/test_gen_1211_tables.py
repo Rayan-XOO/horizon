@@ -1453,5 +1453,27 @@ class OcclusionTests(unittest.TestCase):
         self.assertEqual(post, (True, True, 15, False))
 
 
+class WallPickShapeTests(unittest.TestCase):
+    def test_a_wall_outline_uses_the_class_post_and_side_heights(self):
+        sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
+        post = [[0.25, 0.0, 0.25, 0.75, 1.0, 0.75]]
+        self.assertEqual(tables.wall_pick_shape({**sides, "up": "true"}), post)
+        self.assertEqual(tables.wall_pick_shape({**sides, "up": "false"}), [])
+        west_low = {**sides, "up": "false", "west": "low"}
+        expected = [[0.0, 0.0, 5 / 16, 11 / 16, 14 / 16, 11 / 16]]
+        self.assertEqual(tables.wall_pick_shape(west_low), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:wall", west_low, False, [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+            ),
+            expected,
+        )
+        north_tall = {**sides, "up": "true", "north": "tall"}
+        self.assertEqual(
+            tables.wall_pick_shape(north_tall),
+            post + [[5 / 16, 0.0, 0.0, 11 / 16, 1.0, 11 / 16]],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

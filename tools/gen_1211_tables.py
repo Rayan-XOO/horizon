@@ -1824,6 +1824,22 @@ def cross_pick_boxes(name, properties):
     return _class_pick_boxes(name, properties)
 
 
+def wall_pick_shape(properties):
+    """`WallBlock.getShape`: the post and each low/tall side of 1.21.11."""
+    properties = properties or {}
+    boxes = []
+    if properties.get("up") == "true":
+        boxes.append([0.25, 0.0, 0.25, 0.75, 1.0, 0.75])
+    for side in ("north", "east", "south", "west"):
+        value = properties.get(side, "none")
+        if value == "none":
+            continue
+        top = 1.0 if value == "tall" else 14.0 / 16.0
+        north = [5.0 / 16.0, 0.0, 0.0, 11.0 / 16.0, top, 11.0 / 16.0]
+        boxes.append(_rotate_horizontal(north, side))
+    return boxes
+
+
 def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     """The outline boxes of one state as `gameplay-facts.json` carries them,
     in block space: a full state is the unit cube (its model may have several
@@ -1831,6 +1847,8 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
     their `getShape` through `unit_shape_get_shape`, so the drawn model never
     decides their outline. A rotated cross has no box; its class shape does."""
+    if kind == "minecraft:wall":
+        return wall_pick_shape(properties)
     if kind in UNIT_SHAPE_TYPES:
         return unit_shape_get_shape(kind, properties, name)
     if not block_boxes:
@@ -2702,7 +2720,11 @@ def main():
                 boxes = unit_shape_get_shape(kind, properties, name)
             else:
                 cells, state_boxes = state_geometry(models, assets, name, properties)
-                picked = class_pick_shape(name, properties)
+                picked = (
+                    wall_pick_shape(properties)
+                    if kind == "minecraft:wall"
+                    else class_pick_shape(name, properties)
+                )
                 if name in MODEL_FULL_SHAPE_PARTIAL:
                     is_full = False
                 elif cells is not None:
