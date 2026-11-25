@@ -245,6 +245,10 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
         },
         latency: game.own_latency().and_then(|ms| u32::try_from(ms).ok()),
         mod_net: game.remote.as_ref().is_some_and(|r| r.mod_net),
+        clipboard: {
+            use horizon_client::clipboard::Clipboard;
+            game.clipboard.copied().unwrap_or_default().to_owned()
+        },
     }
 }
 
@@ -465,6 +469,10 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 }
             }
             host::Output::RawNet { channel, data } => game.sdk_send_raw(&channel, &data),
+            host::Output::Clipboard { text } => {
+                use horizon_client::clipboard::Clipboard;
+                game.clipboard.set(&text);
+            }
             host::Output::Keys => {}
             host::Output::Edit { edit } => send_edit(id, &edit),
             host::Output::Surface {

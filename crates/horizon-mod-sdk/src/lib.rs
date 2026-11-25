@@ -164,6 +164,27 @@ pub mod hud {
     }
 }
 
+/// The system clipboard (`KeyboardHandler.getClipboard`/`setClipboard`), as
+/// a player's copy and paste reach it. Host-side only reads need no input:
+/// `set` is queued and applied after the call, `get` answers what the last
+/// tick copied (empty when nothing).
+pub mod clipboard {
+    /// The text the game last copied (`ClipboardManager`): what Ctrl+V sees.
+    /// Empty when nothing was copied or the system clipboard is out of reach.
+    pub fn get() -> String {
+        super::__host::with(|s| s.snapshot.clipboard.clone())
+    }
+    /// Copies `text` to the system clipboard, as Ctrl+C does (empty text is
+    /// not copied). Applied after the call; the next call's `get` sees it.
+    pub fn set(text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let text = text.to_owned();
+        super::__host::with(|s| s.out.push(super::__host::Output::Clipboard { text }));
+    }
+}
+
 pub mod storage {
     fn key_ok(key: &str) -> bool {
         let chars_ok = (1..=64).contains(&key.len())
@@ -738,6 +759,8 @@ pub mod __host {
         pub latency: Option<u32>,
         /// The server carries Horizon mod messages (`net::available`).
         pub mod_net: bool,
+        /// What the game last copied (`clipboard.get`).
+        pub clipboard: String,
     }
 
     /// A keybind the mod registered.
@@ -759,6 +782,8 @@ pub mod __host {
         ModNet { channel: String, data: Vec<u8> },
         /// `net.send_raw`: `data` on `channel` as a plain plugin channel message.
         RawNet { channel: String, data: Vec<u8> },
+        /// `clipboard.set`: copy `text` to the system clipboard.
+        Clipboard { text: String },
         Screen { open: bool },
         Commands { commands: Vec<String> },
         Edit { edit: world::BlockEdit },
@@ -1155,6 +1180,25 @@ mod wire_tests {
         assert_eq!(game::latency(), None);
         state(|s| s.snapshot.latency = Some(42));
         assert_eq!(game::latency(), Some(42));
+    }
+
+    /// The clipboard queues a copy, and an empty copy is skipped; `get`
+    /// reads the snapshot the game filled.
+    #[test]
+    fn clipboard_set_queues_and_get_reads_the_snapshot() {
+        assert_eq!(clipboard::get(), "");
+        clipboard::set("");
+        assert!(state(|s| s.out.is_empty()));
+        clipboard::set("/tp 0 64 0");
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![__host::Output::Clipboard {
+                text: "/tp 0 64 0".into()
+            }]
+        );
+        state(|s| s.snapshot.clipboard = "copied".into());
+        assert_eq!(clipboard::get(), "copied");
     }
 
     /// An empty target is not a name anyone has.
