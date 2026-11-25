@@ -505,7 +505,8 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
                 return postcard::to_allocvec(&live.borrow().sdk_status_effects())
                     .unwrap_or_default();
             }
-            wire::PLAYERS_READ => {
+            wire::PLAYERS_READ => return wire::encode_players_v1(live.borrow().sdk_players()),
+            wire::PLAYERS_WITH_DISPLAY_NAMES_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_players()).unwrap_or_default();
             }
             wire::SCOREBOARD_READ => {

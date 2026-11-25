@@ -662,8 +662,24 @@ pub mod net {
 
     /// The players the server lists (the tab list's `PlayerInfo` entries), in
     /// tab order. Empty with no server behind the player. Read in any callback.
+    /// When the host only supports the original lookup, `display_name` is `None`.
     pub fn players() -> Vec<Player> {
-        super::wire::lookup(super::wire::PLAYERS_READ, &()).unwrap_or_default()
+        use super::wire::{self, PlayerListEntryV1};
+
+        wire::lookup(wire::PLAYERS_WITH_DISPLAY_NAMES_READ, &()).unwrap_or_else(|| {
+            wire::lookup::<Vec<PlayerListEntryV1>>(wire::PLAYERS_READ, &())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(uuid, name, game_mode, latency, me)| Player {
+                    uuid,
+                    name,
+                    game_mode,
+                    latency,
+                    me,
+                    display_name: None,
+                })
+                .collect()
+        })
     }
 
     /// The server's tab list header as plain text (the `SetTabListHeader`
@@ -1890,6 +1906,21 @@ pub mod wire {
     pub const ACTION_HELD_READ: u32 = 15;
     #[doc(hidden)]
     pub const MOTION_READ: u32 = 16;
+    #[doc(hidden)]
+    pub const PLAYERS_WITH_DISPLAY_NAMES_READ: u32 = 17;
+
+    // Postcard encodes the original record as five positional fields. A sixth
+    // field would be read as the start of the next record by older libraries.
+    pub(super) type PlayerListEntryV1 = (u128, String, i32, i32, bool);
+
+    #[doc(hidden)]
+    pub fn encode_players_v1(players: Vec<super::net::Player>) -> Vec<u8> {
+        let rows: Vec<PlayerListEntryV1> = players
+            .into_iter()
+            .map(|p| (p.uuid, p.name, p.game_mode, p.latency, p.me))
+            .collect();
+        postcard::to_allocvec(&rows).unwrap_or_default()
+    }
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
@@ -1898,8 +1929,9 @@ pub mod wire {
     /// scoreboard, kind 10 the server address, kind 11 the boss bars shown,
     /// kind 12 the title, subtitle and action bar, kind 13 one block of the
     /// loaded world, kind 14 the server settings (permission, difficulty and
-    /// world border), kind 15 whether a gameplay action is down, and kind 16
-    /// the local player's movement and water contact.
+    /// world border), kind 15 whether a gameplay action is down, kind 16
+    /// the local player's movement and water contact, and kind 17 the
+    /// server player list including custom tab names.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
