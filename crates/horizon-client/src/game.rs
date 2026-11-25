@@ -7401,6 +7401,12 @@ impl Game<'_> {
         }
         self.mob_hit_within(self.entity_reach)
     }
+    /// [`Game::mob_hit`] as the crosshair stands now, ignoring the ray the
+    /// tick cached before its input ran (`tick_mob`). An agent that turned
+    /// in the same instruction that clicks needs the new view.
+    pub(super) fn mob_hit_now(&self) -> Option<(usize, f64, [f64; 3])> {
+        self.mob_hit_within(self.entity_reach)
+    }
     /// [`Game::mob_hit`] out to `reach` instead of the entity interaction range
     /// (`ProjectileUtil.getHitResultOnViewVector` with another range).
     pub(super) fn mob_hit_within(&self, reach: f64) -> Option<(usize, f64, [f64; 3])> {
