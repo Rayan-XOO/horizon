@@ -2347,6 +2347,17 @@ def sculk_shrieker_pick_shape(properties):
     return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
 
 
+def is_flower_pot(kind):
+    """Every `potted_*` block is registered as a `FlowerPotBlock` in 1.21.11."""
+    return kind == "minecraft:flower_pot" or kind.startswith("minecraft:potted_")
+
+
+def flower_pot_pick_shape():
+    """`FlowerPotBlock.SHAPE = Block.column(6.0, 0.0, 6.0)`; the plant drawn
+    inside a pot is part of the model, not of `getShape`."""
+    return column_box(6, 0, 6)
+
+
 PISTON_KINDS = {"minecraft:piston_base", "minecraft:piston_head"}
 
 
@@ -2429,6 +2440,8 @@ def special_pick_shape(kind, name, properties):
         return piston_pick_shape(kind, properties)
     if kind in SCULK_SHRIEKER_KINDS:
         return sculk_shrieker_pick_shape(properties)
+    if is_flower_pot(kind):
+        return flower_pot_pick_shape()
     return class_pick_shape(name, properties)
 
 
@@ -2470,6 +2483,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in CROP_KINDS
         or kind in PISTON_KINDS
         or kind in SCULK_SHRIEKER_KINDS
+        or is_flower_pot(kind)
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:

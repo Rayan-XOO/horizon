@@ -2278,5 +2278,31 @@ class MossyCarpetPickShapeTests(unittest.TestCase):
         )
 
 
+class FlowerPotPickShapeTests(unittest.TestCase):
+    def test_a_pot_picks_as_the_six_pixel_column_for_every_potted_block(self):
+        expected = [
+            [5.0 / 16, 0.0, 5.0 / 16, 11.0 / 16, 6.0 / 16, 11.0 / 16]
+        ]
+        model = [
+            [5.0 / 16, 0.0, 5.0 / 16, 6.0 / 16, 6.0 / 16, 11.0 / 16],
+            [10.0 / 16, 0.0, 5.0 / 16, 11.0 / 16, 6.0 / 16, 11.0 / 16],
+            [6.0 / 16, 0.0, 6.0 / 16, 10.0 / 16, 4.0 / 16, 10.0 / 16],
+        ]
+        for kind in (
+            "minecraft:flower_pot",
+            "minecraft:potted_oak_sapling",
+            "minecraft:potted_torchflower",
+            "minecraft:potted_azalea_bush",
+        ):
+            with self.subTest(kind=kind):
+                self.assertEqual(tables.flower_pot_pick_shape(), expected)
+                self.assertTrue(tables.is_flower_pot(kind))
+                self.assertEqual(
+                    tables.outline_for_state(kind, {}, False, model, kind),
+                    expected,
+                )
+        self.assertFalse(tables.is_flower_pot("minecraft:azalea_bush"))
+
+
 if __name__ == "__main__":
     unittest.main()

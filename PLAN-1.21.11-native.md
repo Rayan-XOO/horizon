@@ -5824,3 +5824,8 @@ esources loaded in 2.2s; 29671
 - `gen_1211_tables.py`: `sculk_shrieker_pick_shape` для типа `minecraft:sculk_shrieker`, подключён в `special_pick_shape` и `outline_for_state`; регенерация меняет 8 состояний, `block-physics.json` не тронут.
 - Собственный grid-зонд: 177 расхождений (было 185, −8); счёт основного зонда из плана: 205 → 197.
 - Тесты `tests.test_gen_1211_tables` 139/139 (новый `SculkShriekerPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 108 (25.11.2026, 7.2/7.3 — контур горшков с растениями)
+- Java-зонд 1.21.11: `FlowerPotBlock.getShape` = `SHAPE = Block.column(6,0,6)` у всех 38 блоков (1 `flower_pot` + 37 `potted_*`, все с `definition.type = minecraft:flower_pot`); модель давала 5 отдельных стенок и дно, из-за чего контур был шире и выше ванильного.
+- `gen_1211_tables.py`: `is_flower_pot`/`flower_pot_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет ровно 38 состояний, `block-physics.json` не тронут.
+- Собственный grid-зонд: 139 расхождений (было 177, −38); счёт основного зонда из плана: 197 → 159. Тесты `tests.test_gen_1211_tables` 141/141 (новый `FlowerPotPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
