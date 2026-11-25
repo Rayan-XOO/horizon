@@ -12277,6 +12277,20 @@ impl Renderer {
                 }
             }
         }
+        // GameRenderer.render: the SDK's pass just before the HUD and its backdrop.
+        if overlay.real && !frame.title {
+            native_render::native_hud_pre(&mut native_render::HudPreDrawn {
+                device: &self.device,
+                queue: &self.queue,
+                encoder: &mut *encoder,
+                color: target_texture,
+                color_view: view_target,
+                color_format: self.output.frame.overlay_format,
+                depth: &self.depth,
+                size: [self.config.width, self.config.height],
+                camera: frame.camera,
+            });
+        }
         if layered && let Some(hdr) = &self.hdr {
             hdr.keep_world(encoder, timing.as_mut());
         }

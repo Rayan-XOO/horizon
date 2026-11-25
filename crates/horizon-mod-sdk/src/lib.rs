@@ -845,6 +845,58 @@ pub mod render {
         });
     }
 
+    /// A WGSL pass over the frame after the camera effects and just before the HUD.
+    /// Same source rules as [`set_post`]. The game publishes it on each `Mod::frame`.
+    pub fn set_hud_pre(wgsl: &str) {
+        if wgsl.len() > super::__host::POST_SOURCE {
+            ::log::warn!("hud pass over {} KiB, ignored", super::__host::POST_SOURCE >> 10);
+            return;
+        }
+        super::__host::with(|s| {
+            if s.hud_pre_source.as_ref().is_some_and(|(src, _)| **src == *wgsl) {
+                return;
+            }
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            s.id.hash(&mut h);
+            wgsl.hash(&mut h);
+            s.hud_pre_source = Some((Arc::from(wgsl), h.finish()));
+        });
+    }
+
+    /// The 16 parameters of the pass before the HUD.
+    pub fn set_hud_pre_params(params: &[f32]) {
+        let mut p = [0.0; super::__host::POST_PARAMS];
+        for (to, from) in p.iter_mut().zip(params) {
+            *to = if from.is_finite() { *from } else { 0.0 };
+        }
+        super::__host::with(|s| s.hud_pre_params = Some(p));
+    }
+
+    /// Words the pass before the HUD reads, versioned like [`set_data`].
+    pub fn set_hud_pre_data(words: &[u32]) {
+        if words.len() > super::__host::POST_DATA_WORDS {
+            ::log::warn!("hud pass data over {} KiB, ignored", (super::__host::POST_DATA_WORDS * 4) >> 10);
+            return;
+        }
+        super::__host::with(|s| {
+            if s.hud_pre_data.as_ref().is_some_and(|(d, _)| **d == *words) {
+                return;
+            }
+            let version = s.hud_pre_data.as_ref().map_or(1, |(_, v)| v + 1);
+            s.hud_pre_data = Some((Arc::from(words), version));
+        });
+    }
+
+    /// Take the pass before the HUD away.
+    pub fn clear_hud_pre() {
+        super::__host::with(|s| {
+            s.hud_pre_source = None;
+            s.hud_pre_params = None;
+            s.hud_pre_data = None;
+        });
+    }
+
     /// Set or take away the glowing outline of one entity for this frame. The game gives the
     /// entity its own colour first; `None` here takes that outline away.
     pub fn entity_outline(entity_id: u32, color: Option<u32>) {
@@ -1445,6 +1497,16 @@ pub mod __host {
         ChatAct { action: super::chat::Action },
         /// `render.arm_pose`: added pose for one first-person arm, on top of the hand's pose.
         ArmPose { hand: super::render::Hand, pose: [f32; 7] },
+        /// `render.set_hud_pre`: the pass just before the HUD, published every frame.
+        HudPre {
+            hash: u64,
+            source: Option<String>,
+            params: Option<[f32; POST_PARAMS]>,
+            data_version: u64,
+            data: Option<Vec<u32>>,
+            no_data: bool,
+            clear: bool,
+        },
     }
 
     #[derive(Default)]
@@ -1470,6 +1532,12 @@ pub mod __host {
         pub hand_post_source: Option<(Arc<str>, u64)>,
         pub hand_post_params: Option<[f32; POST_PARAMS]>,
         pub hand_post_data: Option<(Arc<[u32]>, u64)>,
+        /// The pass over the frame just before the HUD.
+        pub hud_pre_source: Option<(Arc<str>, u64)>,
+        pub hud_pre_params: Option<[f32; POST_PARAMS]>,
+        pub hud_pre_data: Option<(Arc<[u32]>, u64)>,
+        /// What the game was last told about that pass, so only changes cross the wire.
+        pub hud_pre_sent: Option<(u64, u64)>,
         pub surface: Vec<world::SurfaceHeights>,
         pub columns: Vec<world::ColumnBlocks>,
         pub flying_speed: Option<f32>,
@@ -1674,6 +1742,7 @@ pub mod wire {
             return Reply { panicked: true, ..Reply::default() };
         };
         let version = call.atlas_version;
+        let frame = matches!(req.call, Call::Frame(_));
         let have = req.input.post_have;
         let have_hand = req.input.hand_post_have;
         __host::with(|s| {
@@ -1763,6 +1832,33 @@ pub mod wire {
                     no_data: s.hand_post_data.is_none(),
                     clear: false,
                 });
+            }
+            if frame {
+                let sent = s.hud_pre_sent;
+                if let Some((src, hash)) = &s.hud_pre_source {
+                    let data_version = s.hud_pre_data.as_ref().map_or(0, |(_, v)| *v);
+                    reply.out.push(__host::Output::HudPre {
+                        hash: *hash,
+                        source: (Some(*hash) != sent.map(|(h, _)| h)).then(|| src.to_string()),
+                        params: s.hud_pre_params,
+                        data_version,
+                        data: s.hud_pre_data.as_ref().filter(|(_, v)| Some(*v) != sent.map(|(_, v)| v)).map(|(d, _)| d.to_vec()),
+                        no_data: s.hud_pre_data.is_none(),
+                        clear: false,
+                    });
+                    s.hud_pre_sent = Some((*hash, data_version));
+                } else if sent.is_some() {
+                    reply.out.push(__host::Output::HudPre {
+                        hash: 0,
+                        source: None,
+                        params: None,
+                        data_version: 0,
+                        data: None,
+                        no_data: true,
+                        clear: true,
+                    });
+                    s.hud_pre_sent = None;
+                }
             }
         });
         reply
