@@ -7,6 +7,19 @@ from tools import gen_1211_tables as tables
 
 
 class BlockTagBundleTests(unittest.TestCase):
+    def test_chorus_uses_end_stone_for_its_native_support(self):
+        with tempfile.TemporaryDirectory() as directory:
+            blocks = {"minecraft:end_stone": {}, "minecraft:stone": {}}
+            kinds = dict.fromkeys(blocks, "minecraft:block")
+            full = dict.fromkeys(blocks, True)
+            tags = tables.block_tag_bundle(Path(directory), blocks, kinds, full)
+
+        for name in ("supports_chorus_plant", "supports_chorus_flower"):
+            self.assertEqual(
+                json.loads(tags[f"minecraft:{name}"])["values"],
+                ["minecraft:end_stone"],
+            )
+
     def test_bamboo_uses_the_legacy_planting_and_podzol_tags(self):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory)

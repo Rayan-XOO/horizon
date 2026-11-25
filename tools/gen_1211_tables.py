@@ -2537,6 +2537,10 @@ def block_tag_bundle(data, blocks, kinds, full):
     ):
         if native in tags:
             tags.setdefault(alias, tag_text([f"#{native}"]))
+    # ChorusPlantFeature and ChorusFlowerBlock check END_STONE directly in 1.21.11.
+    if "minecraft:end_stone" in blocks:
+        for name in ("supports_chorus_plant", "supports_chorus_flower"):
+            tags.setdefault(f"minecraft:{name}", tag_text(["minecraft:end_stone"]))
     tags["minecraft:blocks_motion"] = tag_text(motion)
     tags["minecraft:blocks_motion_no_leaves"] = tag_text(no_leaves)
     tags["minecraft:blocks_motion_in_heightmap"] = tag_text(motion)
