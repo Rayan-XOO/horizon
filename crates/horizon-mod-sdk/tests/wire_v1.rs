@@ -42,6 +42,10 @@ const EXPORTS: __host::Exports = __host::Exports {
             render::Hand::Off,
             [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75],
         );
+        render::arm_pose(
+            render::Hand::Main,
+            [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.5],
+        );
     },
     command: |name, args| {
         note(format!("command:{name}:{args}"));
@@ -415,6 +419,10 @@ fn the_mod_answers_every_call_the_game_makes() {
             __host::Output::ItemPose {
                 hand: render::Hand::Off,
                 pose: [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75]
+            },
+            __host::Output::ArmPose {
+                hand: render::Hand::Main,
+                pose: [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.5]
             }
         ]
     );
@@ -477,6 +485,15 @@ fn a_frame_publishes_a_first_person_item_pose() {
     assert!(reply.out.contains(&__host::Output::ItemPose {
         hand: render::Hand::Off,
         pose: [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75]
+    }));
+}
+
+#[test]
+fn a_frame_publishes_a_first_person_arm_pose() {
+    let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
+    assert!(reply.out.contains(&__host::Output::ArmPose {
+        hand: render::Hand::Main,
+        pose: [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.5]
     }));
 }
 

@@ -636,6 +636,14 @@ pub mod render {
         });
     }
 
+    /// Move the empty arm or the arms under a held map on top of that hand's pose, for this frame.
+    /// The held item keeps the hand's pose; call every frame from `Mod::frame`.
+    pub fn arm_pose(hand: Hand, pose: Pose) {
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::ArmPose { hand, pose: sanitized(pose) })
+        });
+    }
+
     /// Show or hide one first-person hand for this frame. Hiding skips its arm,
     /// empty hand, held item and map geometry, so a mod can draw its own instead.
     /// Call every frame from `Mod::frame`; a frame without a call shows it again.
@@ -1349,6 +1357,8 @@ pub mod __host {
         /// `chat.intercept`: the answer for the line the player is sending:
         /// send it as typed, cancel it, or send `text` instead.
         ChatAct { action: super::chat::Action },
+        /// `render.arm_pose`: added pose for one first-person arm, on top of the hand's pose.
+        ArmPose { hand: super::render::Hand, pose: [f32; 7] },
     }
 
     #[derive(Default)]

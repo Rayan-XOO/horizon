@@ -84,6 +84,7 @@ pub(super) struct SdkMod {
     // first-person poses asked for this frame, main hand then off hand
     hand_pose: [Option<[f32; 7]>; 2],
     item_pose: [Option<[f32; 7]>; 2],
+    arm_pose: [Option<[f32; 7]>; 2],
     hand_visible: [bool; 2],
     /// Glow overrides asked for this frame, by entity id.
     outlines: BTreeMap<u32, Option<u32>>,
@@ -181,6 +182,7 @@ pub(super) fn open(
             hand_post_data: None,
             hand_pose: [None, None],
             item_pose: [None, None],
+            arm_pose: [None, None],
             hand_visible: [true, true],
             outlines: BTreeMap::new(),
             highlights: Vec::new(),
@@ -670,6 +672,10 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::ItemPose { hand, pose } => {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.item_pose[i] = Some(pose));
+            }
+            host::Output::ArmPose { hand, pose } => {
+                let i = hand_index(hand);
+                with_mod(id, |m| m.arm_pose[i] = Some(pose));
             }
             host::Output::HandVisible { hand, visible } => {
                 let i = hand_index(hand);
@@ -1597,6 +1603,31 @@ impl Game<'_> {
         }
     }
 
+    /// SDK mods' added pose for the empty arm or the arms under a held map.
+    pub(super) fn sdk_render_arm_pose(
+        &self,
+        hand: horizon_client::first_person::Hand,
+        values: &mut [f32; 7],
+    ) {
+        if !self.native_window() {
+            return;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        for id in ids() {
+            let Some(pose) = with_mod(&id, |m| {
+                (m.started == Some(true)).then_some(m.arm_pose[i]).flatten()
+            })
+            .flatten()
+            else {
+                continue;
+            };
+            add_pose(values, pose);
+        }
+    }
+
     /// `render.hand_visible`: whether SDK mods let one first-person hand and its item be drawn.
     pub(super) fn sdk_hand_visible(&self, hand: horizon_client::first_person::Hand) -> bool {
         if !self.native_window() {
@@ -1971,6 +2002,7 @@ impl Game<'_> {
             with_mod(&id, |m| {
                 m.hand_pose = [None, None];
                 m.item_pose = [None, None];
+                m.arm_pose = [None, None];
                 m.hand_visible = [true, true];
                 m.outlines.clear();
                 m.highlights.clear();

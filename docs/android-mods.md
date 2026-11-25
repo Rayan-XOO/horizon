@@ -137,6 +137,7 @@ Android-библиотеки, там будет написано почему о
 
 - SDK 0.3 добавляет позы от первого лица: `render::hand_pose(Hand::Main` или `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) двигает руку, пустую кисть и предмет в этой руке, а `render::item_pose(...)` двигает только предмет поверх позы руки. Координаты в блоках, углы в градусах, масштаб множителем. Позу нужно задавать каждый кадр из `Mod::frame`; кадр без вызова возвращает ванильную позу. Значения вне допустимого диапазона заменяются исходными. Старые моды ABI 4 / wire v1 работают без изменений.
 
+- SDK 0.4 добавляет `render::arm_pose(Hand::Main` или `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`): дополнительная поза только для пустой руки и рук, держащих карту, поверх позы этой руки. Предмет продолжает использовать позу руки. Значения и сброс каждый кадр такие же, как у `hand_pose`. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.4 добавляет `render::hand_visible(Hand::Main` или `Hand::Off`, `false`) на кадр: игра не рисует руку, пустую кисть, предмет и карту в этой руке, чтобы мод нарисовал свою модель. Вызов с `true` возвращает ванильную руку. Вызов нужно повторять каждый кадр из `Mod::frame`; кадр без вызова показывает руку. Скрытие действует вместе с позами, старые моды ABI 4 / wire v1 работают без изменений.
 - `render::entity_outline(id, Some(color))` задаёт свечение одной сущности на кадр, `None` снимает его.
 - SDK 0.3 добавляет метки на мире на кадр: `render::block_highlight(pos, argb, width)` рисует контур одного блока по форме его выделения, ширина ограничена 0.5..4 пикселя; `render::light_marker(pos, block, sky)` показывает числа block light и sky light у блока рядом с теми, что рисует F3. Значения света больше 15 уменьшаются до 15, вызов без обоих чисел ничего не рисует. Метки нужно задавать каждый кадр из `Mod::frame`; на один мод действует предел 64 контура и 64 числа света за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
@@ -235,6 +236,9 @@ SDK 0.3 adds first-person poses: `render::hand_pose(Hand::Main` or `Hand::Off`, 
 arm and the item it holds, while `render::item_pose(...)` moves only the item on top of the hand pose. Coordinates are
 in blocks, angles in degrees, scale is a factor. Set the pose every frame from `Mod::frame`; a frame without a call goes
 back to vanilla. Values outside the game's bounds become the identity. SDK 0.4 adds
+`render::arm_pose(...)`: an extra pose for the empty arm and the arms under a held map, composed on top of that
+hand's pose. The held item keeps the hand's pose. Values, cadence and reset match `hand_pose`, and older ABI 4 /
+wire v1 mods keep working. SDK 0.4 also adds
 `render::hand_visible(Hand::Main` or `Hand::Off`, `false`): for one frame the game skips that hand's arm, empty
 hand, held item and map, so a mod can draw its own model. Passing `true` brings the vanilla hand back. Call it every
 frame from `Mod::frame`; a frame without a call shows the hand. Hiding works together with the pose hooks, and older
