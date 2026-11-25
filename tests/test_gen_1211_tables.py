@@ -1528,5 +1528,30 @@ class FenceGatePickShapeTests(unittest.TestCase):
         )
 
 
+class BarsPickShapeTests(unittest.TestCase):
+    def test_a_bars_outline_is_a_two_pixel_core_plus_connected_arms(self):
+        no_sides = {
+            "north": "false",
+            "east": "false",
+            "south": "false",
+            "west": "false",
+        }
+        core = [[7 / 16, 0.0, 7 / 16, 9 / 16, 1.0, 9 / 16]]
+        self.assertEqual(tables.bars_pick_shape(no_sides), core)
+        east = {**no_sides, "east": "true"}
+        expected = core + [[0.5, 0.0, 7 / 16, 1.0, 1.0, 9 / 16]]
+        self.assertEqual(tables.bars_pick_shape(east), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:iron_bars",
+                east,
+                False,
+                [[7 / 16, 0.0, 7 / 16, 9 / 16, 1.0, 9 / 16]],
+                "minecraft:iron_bars",
+            ),
+            expected,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
