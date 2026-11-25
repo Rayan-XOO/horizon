@@ -1489,5 +1489,105 @@ class OcclusionTests(unittest.TestCase):
         self.assertEqual(post, (True, True, 15, False))
 
 
+class WallPickShapeTests(unittest.TestCase):
+    def test_a_wall_outline_uses_the_class_post_and_side_heights(self):
+        sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
+        post = [[0.25, 0.0, 0.25, 0.75, 1.0, 0.75]]
+        self.assertEqual(tables.wall_pick_shape({**sides, "up": "true"}), post)
+        self.assertEqual(tables.wall_pick_shape({**sides, "up": "false"}), [])
+        west_low = {**sides, "up": "false", "west": "low"}
+        expected = [[0.0, 0.0, 5 / 16, 11 / 16, 14 / 16, 11 / 16]]
+        self.assertEqual(tables.wall_pick_shape(west_low), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:wall", west_low, False, [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+            ),
+            expected,
+        )
+        north_tall = {**sides, "up": "true", "north": "tall"}
+        self.assertEqual(
+            tables.wall_pick_shape(north_tall),
+            post + [[5 / 16, 0.0, 0.0, 11 / 16, 1.0, 11 / 16]],
+        )
+
+
+class MultifacePickShapeTests(unittest.TestCase):
+    def test_a_multiface_outline_uses_one_sixteenth_face_per_direction(self):
+        sides = {
+            "down": "false",
+            "east": "false",
+            "north": "false",
+            "south": "false",
+            "up": "false",
+            "west": "false",
+        }
+        north = {**sides, "north": "true"}
+        expected = [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]]
+        self.assertEqual(tables.multiface_pick_shape(north), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:multiface",
+                north,
+                False,
+                [[0.0, 0.0, 1 / 160, 1.0, 1.0, 1 / 160]],
+                "minecraft:resin_clump",
+            ),
+            expected,
+        )
+        up = {**sides, "up": "true"}
+        self.assertEqual(
+            tables.multiface_pick_shape(up), [[0.0, 15 / 16, 0.0, 1.0, 1.0, 1.0]]
+        )
+        self.assertEqual(
+            tables.multiface_pick_shape(sides), [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        )
+
+
+class FenceGatePickShapeTests(unittest.TestCase):
+    def test_a_gate_outline_is_the_four_pixel_panel_not_its_posts(self):
+        north = {"facing": "north", "in_wall": "false", "open": "false"}
+        self.assertEqual(
+            tables.gate_pick_shape(north), [[0.0, 0.0, 6 / 16, 1.0, 1.0, 10 / 16]]
+        )
+        west_wall = {"facing": "west", "in_wall": "true", "open": "true"}
+        expected = [[6 / 16, 0.0, 0.0, 10 / 16, 13 / 16, 1.0]]
+        self.assertEqual(tables.gate_pick_shape(west_wall), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:fence_gate",
+                west_wall,
+                False,
+                [[0.875, 0.125, 0.4375, 1.0, 0.8125, 0.5625]],
+                "minecraft:oak_fence_gate",
+            ),
+            expected,
+        )
+
+
+class BarsPickShapeTests(unittest.TestCase):
+    def test_a_bars_outline_is_a_two_pixel_core_plus_connected_arms(self):
+        no_sides = {
+            "north": "false",
+            "east": "false",
+            "south": "false",
+            "west": "false",
+        }
+        core = [[7 / 16, 0.0, 7 / 16, 9 / 16, 1.0, 9 / 16]]
+        self.assertEqual(tables.bars_pick_shape(no_sides), core)
+        east = {**no_sides, "east": "true"}
+        expected = core + [[0.5, 0.0, 7 / 16, 1.0, 1.0, 9 / 16]]
+        self.assertEqual(tables.bars_pick_shape(east), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:iron_bars",
+                east,
+                False,
+                [[7 / 16, 0.0, 7 / 16, 9 / 16, 1.0, 9 / 16]],
+                "minecraft:iron_bars",
+            ),
+            expected,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
