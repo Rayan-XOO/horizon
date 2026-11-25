@@ -10836,7 +10836,7 @@ impl Game<'_> {
         self.native_gui_layer_pre(layer, batch, &mut canceled);
         let drawn = (!canceled).then(|| draw(self, batch));
         self.native_gui_layer_post(layer, batch);
-        drawn
+        drawn.inspect(|_| self.sdk_draw_hud_layer(layer, batch))
     }
     /// Whether a box in `corner` shows: F3's debug screen takes both top
     /// corners (its left and right columns), and a bottom corner while one

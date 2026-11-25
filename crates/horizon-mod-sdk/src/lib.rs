@@ -189,7 +189,55 @@ pub mod chat {
 }
 
 pub mod hud {
-    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    /// The vanilla HUD layer after which an overlay is drawn.
+    #[derive(
+        serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+    )]
+    pub enum Layer {
+        Hotbar,
+        /// Player health, including the armor row.
+        PlayerHealth,
+        Effects,
+    }
+
+    /// Draws up to 512 primitives after the layer this frame. Coordinates
+    /// are GUI pixels relative to the screen center, as in [`super::ui::show`].
+    /// Call from `Mod::frame`. A later call replaces this mod's layer.
+    pub fn overlay(layer: Layer, draws: &[super::ui::Draw]) {
+        let draws = draws.iter().take(512).cloned().collect();
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::HudOverlay { layer, draws })
+        });
+    }
+
+    /// Appends up to 16 text lines when the game's item tooltip for `item_id`
+    /// is drawn this frame. Use from `Mod::frame` with a namespaced item ID.
+    pub fn append_tooltip(item_id: &str, lines: &[Line]) {
+        let lines = lines
+            .iter()
+            .take(super::__host::HUD_LINES)
+            .cloned()
+            .collect();
+        let item_id = item_id.to_owned();
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::Tooltip { item_id, lines })
+        });
+    }
+
+    #[derive(
+        serde::Serialize,
+        serde::Deserialize,
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+    )]
     pub enum Corner {
         TopLeft,
         TopRight,
@@ -1108,6 +1156,16 @@ pub mod __host {
         /// A click of the normal attack or use mapping.
         Click {
             attack: bool,
+        },
+        /// Non-interactive primitives for a vanilla HUD layer.
+        HudOverlay {
+            layer: hud::Layer,
+            draws: Vec<ui::Draw>,
+        },
+        /// Text to append to the tooltip for this item.
+        Tooltip {
+            item_id: String,
+            lines: Vec<hud::Line>,
         },
     }
 
