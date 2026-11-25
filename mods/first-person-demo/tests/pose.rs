@@ -46,9 +46,12 @@ fn call(call: Call) -> wire::Reply {
 fn idle_and_swing_move_both_bones() {
     let idle = pose_for(Action::Idle, 0.0);
     assert_ne!(idle.arm.rotation, pose_for(Action::Idle, 0.7).arm.rotation);
+    assert_ne!(idle.empty_arm.rotation, pose_for(Action::Idle, 0.7).empty_arm.rotation);
 
     let swing = pose_for(Action::Swing, 0.18);
     assert!(swing.arm.rotation[0] < idle.arm.rotation[0] - 40.0);
+    assert!(swing.empty_arm.rotation[0] < idle.empty_arm.rotation[0] - 40.0);
+    assert_ne!(swing.empty_arm.rotation, swing.item.rotation);
     assert!(swing.item.rotation[0] < idle.item.rotation[0] - 20.0);
     assert!(swing.item.translation[2] < -0.05);
 
@@ -63,6 +66,8 @@ fn inspect_turns_and_lifts_the_item() {
     assert!(hold.item.rotation[2] > 60.0);
     assert!(hold.item.translation[1] > start.item.translation[1] + 0.08);
     assert_ne!(hold.arm.rotation, start.arm.rotation);
+    assert_ne!(hold.empty_arm.rotation, start.empty_arm.rotation);
+    assert_ne!(hold.empty_arm.rotation, hold.item.rotation);
     assert_eq!(pose_for(Action::Inspect, 1.6).item, start.item);
 }
 
@@ -104,6 +109,18 @@ fn a_frame_call_publishes_a_pose_for_the_view_model() {
             pose.arm.rotation[0],
             pose.arm.rotation[1],
             pose.arm.rotation[2],
+            1.0,
+        ],
+    }));
+    assert!(frame.out.contains(&__host::Output::ArmPose {
+        hand: Hand::Main,
+        pose: [
+            pose.empty_arm.translation[0],
+            pose.empty_arm.translation[1],
+            pose.empty_arm.translation[2],
+            pose.empty_arm.rotation[0],
+            pose.empty_arm.rotation[1],
+            pose.empty_arm.rotation[2],
             1.0,
         ],
     }));
