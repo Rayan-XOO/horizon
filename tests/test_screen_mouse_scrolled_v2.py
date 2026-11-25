@@ -44,7 +44,7 @@ impl Game {
         *canceled = self.cancel_v1;
     }
     fn wheel(&mut self, raw_x: f64, raw_y: f64) -> Result<(), ()> {
-        let scaled = |v: f64| v * 2.0;
+        let scroll = [raw_x * 2.0, raw_y * 2.0];
         DISPATCH
         self.scrolled += 1;
         Ok(())
