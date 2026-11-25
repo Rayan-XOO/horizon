@@ -11,6 +11,8 @@
 //! Stink-O/horizon fork's game/mods.rs host, made generic over any number of mods behind the C boundary.
 #[path = "sdk_camera.rs"]
 mod camera;
+#[path = "sdk_inventory.rs"]
+mod inventory;
 #[path = "sdk_resources.rs"]
 mod resources;
 #[path = "sdk_snapshot.rs"]
@@ -412,13 +414,22 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         .map_or(u32::MAX, |r| r.sprite_split());
     let version = game.native_block_sprites_version();
     let context = game.pack.context.clone();
-    let root = &game.options.resources;
+    let live = RefCell::new(&mut *game);
     let lookup = |kind: u32, query: &[u8]| -> Vec<u8> {
-        if kind == wire::CAMERA_READ {
-            return postcard::to_allocvec(&game.sdk_camera_state()).unwrap_or_default();
-        }
-        if matches!(kind, wire::RESOURCE_READ | wire::RESOURCE_LIST) {
-            return resources::lookup(root, kind, query);
+        match kind {
+            wire::CAMERA_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_camera_state())
+                    .unwrap_or_default();
+            }
+            wire::RESOURCE_READ | wire::RESOURCE_LIST => {
+                return resources::lookup(&live.borrow().options.resources, kind, query);
+            }
+            wire::INVENTORY_READ => return live.borrow_mut().sdk_inventory(query),
+            wire::EFFECTS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_status_effects())
+                    .unwrap_or_default();
+            }
+            _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();
         let names = &names[..names.len().min(4096)];

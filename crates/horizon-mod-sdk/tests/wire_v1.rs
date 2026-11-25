@@ -119,6 +119,27 @@ extern "C" fn atlas(
             };
             postcard::to_allocvec(&ids).unwrap()
         }
+        wire::INVENTORY_READ => {
+            use horizon_mod_sdk::inventory::{Query, Slot, TooltipLine};
+            let query: Query = postcard::from_bytes(query).unwrap();
+            let lines = match query {
+                Query::Tooltip(Slot::Armor(0)) => vec![TooltipLine {
+                    text: "Diamond Helmet".into(),
+                    argb: 0xff_ff_ff_ff,
+                }],
+                _ => Vec::new(),
+            };
+            postcard::to_allocvec(&lines).unwrap()
+        }
+        wire::EFFECTS_READ => postcard::to_allocvec(&[game::StatusEffect {
+            id: "minecraft:speed".into(),
+            remaining_ticks: Some(40),
+            amplifier: 1,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+        }])
+        .unwrap(),
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
@@ -547,4 +568,23 @@ fn a_wheel_event_delivers_both_axes_and_actions_use_the_click_queue() {
             __host::Output::Click { attack: false }
         ]
     );
+}
+
+#[test]
+fn a_mod_can_read_a_slot_tooltip_and_current_effect_duration() {
+    use horizon_mod_sdk::inventory::{self, Slot};
+
+    const HUD: __host::Exports = __host::Exports {
+        frame: |_| {
+            assert_eq!(inventory::tooltip(Slot::Armor(0))[0].text, "Diamond Helmet");
+            assert!(inventory::tooltip(Slot::Offhand).is_empty());
+            let effects = game::status_effects();
+            assert_eq!(effects[0].id, "minecraft:speed");
+            assert_eq!(effects[0].remaining_ticks, Some(40));
+            assert_eq!(effects[0].amplifier, 1);
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    assert!(!call_with(&HUD, &frame, wire::VERSION).panicked);
 }

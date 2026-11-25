@@ -39,8 +39,28 @@ mod legacy;
 
 /// Local view and camera controls (SDK 0.4).
 pub mod camera;
+/// Player inventory, equipment and open menus (SDK 0.4).
+pub mod inventory;
 
 pub mod game {
+    /// A status effect active on the local player.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+    pub struct StatusEffect {
+        pub id: String,
+        /// None for an infinite effect. Finite values are game ticks.
+        pub remaining_ticks: Option<u32>,
+        /// Zero-based effect level (0 is level I).
+        pub amplifier: u32,
+        pub ambient: bool,
+        pub show_particles: bool,
+        pub show_icon: bool,
+    }
+
+    /// Reads the local player's current effects during a mod callback.
+    pub fn status_effects() -> Vec<StatusEffect> {
+        super::wire::lookup(super::wire::EFFECTS_READ, &()).unwrap_or_default()
+    }
+
     /// Tick snapshot of the local player's movement and pose (SDK 0.4).
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
     pub struct PlayerState {
@@ -1135,10 +1155,14 @@ pub mod wire {
     pub const RESOURCE_LIST: u32 = 3;
     #[doc(hidden)]
     pub const CAMERA_READ: u32 = 4;
+    #[doc(hidden)]
+    pub const INVENTORY_READ: u32 = 5;
+    #[doc(hidden)]
+    pub const EFFECTS_READ: u32 = 6;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
-    /// read and list resources, and 4 reads the camera.
+    /// read and list resources. Kinds 4, 5 and 6 read camera, inventory and effects.
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
