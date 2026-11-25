@@ -1,7 +1,7 @@
 //! Host-side SDK smoke: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
-    __host, Registration, Server, chat, clipboard, game, hud, net, render,
+    __host, Registration, Server, camera, chat, clipboard, game, hud, net, render,
     wire::{self, Call, Input, Request, SdkCall},
 };
 use std::{cell::RefCell, ffi::c_void};
@@ -92,8 +92,25 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
     tick: |_| {},
     frame: |_| {
         render::name_tag(7, Some(false), Some("ally".to_string()));
-        assert!(render::particle("mymod:spark", [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]));
+        assert!(render::particle(
+            "mymod:spark",
+            [1.0, 2.0, 3.0],
+            [4.0, 5.0, 6.0]
+        ));
         assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
+const VIEW_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::entity_scale(7, Some(1.5));
+        assert!(camera::set_fov(70.0));
+        assert!(!camera::set_fov(0.0));
+        camera::set_perspective(camera::Perspective::ThirdPersonBack);
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -615,5 +632,40 @@ fn a_wheel_event_delivers_both_axes_and_actions_use_the_click_queue() {
             __host::Output::Click { attack: true },
             __host::Output::Click { attack: false }
         ]
+    );
+}
+
+#[test]
+fn a_v1_frame_publishes_render_scale_and_camera_changes() {
+    use horizon_mod_sdk::camera::Change;
+
+    let reply = call_with(
+        &VIEW_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        reply
+            .out
+            .iter()
+            .filter(|o| matches!(o, __host::Output::Camera(_)))
+            .count(),
+        2
+    );
+    assert!(reply.out.contains(&__host::Output::RenderScale {
+        entity_id: 7,
+        scale: Some(1.5),
+    }));
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::Camera(Change::Fov(70.0)))
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::Camera(Change::Perspective(
+                camera::Perspective::ThirdPersonBack
+            )))
     );
 }
