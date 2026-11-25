@@ -2556,6 +2556,15 @@ def block_tag_bundle(data, blocks, kinds, full):
     return tags
 
 
+def write_feature_command_ids(root, features):
+    path = root / "command-registries.json"
+    commands = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    registries = commands.setdefault("by_registry", {})
+    # Horizon's command registry uses the 26.3 name for configured features.
+    registries.setdefault("minecraft:worldgen/feature", {})["ids"] = sorted(features)
+    path.write_text(json.dumps(commands, indent=2) + "\n", encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reports", type=Path, required=True)
@@ -3083,6 +3092,9 @@ def main():
     )
     write_bundle("block_tags", tags)
     write_bundle("fluid_tags", bundle("tags/fluid"))
+    configured_features = bundle("worldgen/configured_feature")
+    write_bundle("features", configured_features)
+    write_feature_command_ids(root, configured_features)
     for name, folder in {
         "biomes": "worldgen/biome",
         "biome_tags": "tags/worldgen/biome",
@@ -3090,7 +3102,6 @@ def main():
         "conditions": None,
         "densities": "worldgen/density_function",
         "feature_tags": "tags/worldgen/feature",
-        "features": "worldgen/configured_feature",
         "noises": "worldgen/noise",
         "placed_features": "worldgen/placed_feature",
         "processor_lists": "worldgen/processor_list",
