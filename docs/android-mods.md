@@ -157,6 +157,17 @@ Android-библиотеки, там будет написано почему о
 - `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. SDK читает ресурсы из `horizon-data.bin` подготовленного набора и из обычных файлов активного дерева. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
 
 
+### Локальная проверка на Linux
+
+Соберите библиотеку для целевой платформы своего клиента, например `x86_64-unknown-linux-gnu`.
+Укажите её в `binaries` файла `horizon-native.json` и положите по тому же пути внутри `.hnmod`,
+например `bin/x86_64-unknown-linux-gnu/libfirst_person_demo.so`. Поместите пакет в папку
+`mods/` отдельной тестовой игровой директории и запустите клиент с
+`HORIZON_PREBUILT_MODS=1` и `--game-dir`, указывающим на эту директорию.
+
+Команда `python3 tools/mod_api_smoke.py` собирает проверочный пакет для текущей
+платформы в `.local/mod-api-smoke/first_person_demo.hnmod`.
+
 ### Ограничения
 
 - ПК-моды из одних исходников (`.hnmod` с mixins) на Android **не работают** - нужна собранная `.so`.
@@ -361,14 +372,23 @@ Use the SDK calls above for world and rendering access. Native mods run with the
 
 ---
 
+### Local testing on Linux
+
+Build the library for your client's target, for example `x86_64-unknown-linux-gnu`.
+Add its path to `binaries` in `horizon-native.json` and put it at the same path inside
+the `.hnmod`, for example `bin/x86_64-unknown-linux-gnu/libfirst_person_demo.so`.
+Place the bundle in `mods/` in a separate test game directory. Start the client with
+`HORIZON_PREBUILT_MODS=1` and point `--game-dir` at that directory.
+
+Run `python3 tools/mod_api_smoke.py` to build a demo bundle for the current host
+at `.local/mod-api-smoke/first_person_demo.hnmod`.
+
 # Reference
 
-A `.hnmod` is a **source** bundle: `horizon-native.json` plus a horizon-mixins bundle
-(`mixins/<id>/horizon-mixin.toml` and `.rs` files) that patches the game's own Rust source. The PC launcher
-applies it and compiles a game of its own with it ([native-mods.md](native-mods.md)). A phone has no Rust
-toolchain and the game's internals have no stable binary interface, so a source-only `.hnmod` can't run on
-Android. Instead a `.hnmod` may also carry **prebuilt libraries**, one per target, that speak a small C ABI
-(`crates/horizon-native-abi`). Android opens those.
+A `.hnmod` contains `horizon-native.json` and can carry source patches, prebuilt libraries, or both.
+The PC launcher applies source patches from `mixins/<id>/` and compiles the patched game
+([native-mods.md](native-mods.md)). Android loads the prebuilt library for its target through
+`horizon-native-abi` or `horizon-mod-sdk`. Linux can use the same loader for local testing.
 
 ## The format
 
@@ -382,9 +402,9 @@ Android. Instead a `.hnmod` may also carry **prebuilt libraries**, one per targe
 }
 ```
 
-A path is always `bin/<target>/<file>`. A bundle may hold both its mixins (for the PC launcher) and its
-libraries (for Android); a bundle with libraries only needs no `horizon-mixin.toml`. The PC game ignores
-`binaries`.
+A path is always `bin/<target>/<file>`. A bundle may hold both mixins for the PC launcher and prebuilt
+libraries. A library-only bundle needs no `horizon-mixin.toml`. On Linux, the prebuilt library loader
+is available for local testing with `HORIZON_PREBUILT_MODS=1`.
 
 ## The ABI (`horizon-native-abi`, version 5)
 
