@@ -2339,5 +2339,29 @@ class EndRodPickShapeTests(unittest.TestCase):
                 )
 
 
+class ChorusFlowerPickShapeTests(unittest.TestCase):
+    def test_a_chorus_flower_picks_as_a_unit_cube_at_every_age(self):
+        expected = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        model = [
+            [0.125, 0.875, 0.125, 0.875, 1.0, 0.875],
+            [0.0, 0.125, 0.125, 0.125, 0.875, 0.875],
+            [0.125, 0.0, 0.125, 0.875, 0.875, 0.875],
+        ]
+        for age in range(6):
+            properties = {"age": str(age)}
+            with self.subTest(age=age):
+                self.assertEqual(tables.chorus_flower_pick_shape(), expected)
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:chorus_flower",
+                        properties,
+                        False,
+                        model,
+                        "minecraft:chorus_flower",
+                    ),
+                    expected,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

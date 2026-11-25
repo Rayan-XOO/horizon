@@ -5834,3 +5834,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: `RodBlock.getShape` = `rotateAllAxis(Block.cube(4,4,16))` по оси `FACING`: один 4×4×16 стержень на все 6 направлений; модель давала тонкий стержень с колпачком.
 - `gen_1211_tables.py`: `END_ROD_KINDS`/`end_rod_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 6 состояний `minecraft:end_rod`, `block-physics.json` не тронут.
 - Собственный grid-зонд: 133 расхождения (было 139, −6); счёт основного зонда из плана: 159 → 153. Тесты `tests.test_gen_1211_tables` 142/142 (новый `EndRodPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 110 (25.11.2026, 7.2/7.3 — контур цветка хоруса)
+- Java-зонд 1.21.11: `ChorusFlowerBlock` переопределяет только `getBlockSupportShape` (`column(14,0,15)`), а `getShape` остаётся единичным кубом для всех 6 возрастов; модель давала полую оболочку.
+- `gen_1211_tables.py`: `CHORUS_FLOWER_KINDS`/`chorus_flower_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 6 состояний, `block-physics.json` не тронут.
+- Собственный grid-зонд: 127 расхождений (было 133, −6); счёт основного зонда из плана: 153 → 147. Тесты `tests.test_gen_1211_tables` 143/143 (новый `ChorusFlowerPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.

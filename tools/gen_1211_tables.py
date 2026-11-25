@@ -2358,6 +2358,15 @@ def flower_pot_pick_shape():
     return column_box(6, 0, 6)
 
 
+CHORUS_FLOWER_KINDS = {"minecraft:chorus_flower"}
+
+
+def chorus_flower_pick_shape():
+    """`ChorusFlowerBlock` overrides only `getBlockSupportShape` with
+    `column(14, 0, 15)`; `getShape` stays the default unit cube."""
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
 END_ROD_KINDS = {"minecraft:end_rod"}
 
 
@@ -2455,6 +2464,8 @@ def special_pick_shape(kind, name, properties):
         return flower_pot_pick_shape()
     if kind in END_ROD_KINDS:
         return end_rod_pick_shape(properties)
+    if kind in CHORUS_FLOWER_KINDS:
+        return chorus_flower_pick_shape()
     return class_pick_shape(name, properties)
 
 
@@ -2498,6 +2509,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in SCULK_SHRIEKER_KINDS
         or is_flower_pot(kind)
         or kind in END_ROD_KINDS
+        or kind in CHORUS_FLOWER_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
