@@ -224,6 +224,7 @@ impl Native774 {
                     .and_then(|ids| ids.entity_type.up(kind))
                     .unwrap_or(kind);
                 self.kinds.lock().unwrap().insert(entity, pinned_kind);
+                self.uuids.lock().unwrap().insert(entity, uuid);
                 let mut w = Writer::new();
                 w.varint(entity);
                 w.uuid(uuid);
@@ -235,8 +236,11 @@ impl Native774 {
                 let mut r = Reader::new(payload);
                 let n = r.count(r.remaining())?;
                 let mut kinds = self.kinds.lock().unwrap();
+                let mut uuids = self.uuids.lock().unwrap();
                 for _ in 0..n {
-                    kinds.remove(&r.varint()?);
+                    let entity = r.varint()?;
+                    kinds.remove(&entity);
+                    uuids.remove(&entity);
                 }
                 payload.to_vec()
             }
@@ -2121,6 +2125,66 @@ mod tests {
         // The 1.21.11 reports assign TNT 132 (the pinned reports assign 136).
         assert_eq!(r.varint().unwrap(), 132);
         assert_eq!(server.kinds.lock().unwrap().get(&7), Some(&136));
+    }
+
+    #[test]
+    fn a_774_guest_spectator_pick_reaches_the_host_with_the_tracked_entity() {
+        let uuid = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10;
+        let added = play::Clientbound::AddEntity(play::AddEntity {
+            id: 7,
+            uuid,
+            kind: 132,
+            position: [1.0, 2.0, 3.0],
+            velocity: [0.0; 3],
+            pitch: 0,
+            yaw: 0,
+            head_yaw: 0,
+            data: 0,
+        })
+        .encode();
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        server.serving_clientbound(&added).unwrap().unwrap();
+
+        let mut pick = Writer::new();
+        pick.uuid(uuid);
+        let served = server
+            .serving_serverbound(&body(
+                nids::play::serverbound::TELEPORT_TO_ENTITY,
+                &pick.data,
+            ))
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&served);
+        let id = r.varint().unwrap();
+        assert_eq!(id, ids::play::serverbound::SPECTATOR_ACTION);
+        let play::Serverbound::SpectatorAction(action) =
+            play::Serverbound::decode(id, r.rest()).unwrap()
+        else {
+            panic!("expected spectator action")
+        };
+        assert_eq!(action.target, Some(7));
+
+        let mut removed = Writer::new();
+        removed.varint(1);
+        removed.varint(7);
+        server
+            .serving_clientbound(&body(
+                ids::play::clientbound::REMOVE_ENTITIES,
+                &removed.data,
+            ))
+            .unwrap()
+            .unwrap();
+        assert!(
+            server
+                .serving_serverbound(&body(
+                    nids::play::serverbound::TELEPORT_TO_ENTITY,
+                    &pick.data
+                ))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
