@@ -21,6 +21,16 @@ impl Game<'_> {
         })
     }
 
+    /// `world::biome`: the registry id of the biome at one loaded position
+    /// (`BiomeManager.getNoiseBiomeAtPosition`'s quart cell, as the client
+    /// draws it). `None` outside the loaded chunks and the distant terrain,
+    /// or with no player behind the client.
+    pub(in crate::game) fn sdk_biome(&self, x: i32, y: i32, z: i32) -> Option<String> {
+        self.player.as_ref()?;
+        let chunk = self.world.chunks.get(&(x >> 4, z >> 4))?;
+        Some(world_biomes!(self).name(chunk.biome(x, y, z)).to_owned())
+    }
+
     pub(super) fn sdk_inventory(&mut self, query: &[u8]) -> Vec<u8> {
         match postcard::from_bytes::<Query>(query) {
             Ok(Query::Inventory) => postcard::to_allocvec(&self.sdk_inventory_view()),
@@ -312,6 +322,26 @@ mod tests {
         assert_eq!(block.state, stone);
         assert!(game.sdk_block(2, 71, 5).is_some_and(|b| b.id == "minecraft:air"));
         assert!(game.sdk_block(200, 70, 5).is_none());
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_biome_lookup_reads_the_loaded_chunk_biome() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.player = Some(
+            crate::game::PlayerMotion::new(game.motion, horizon_core::geometry::Vec3::new(2.5, 71.0, 2.5))
+                .unwrap(),
+        );
+        let badlands = world_biomes!(&game).id("minecraft:badlands");
+        let mut chunk = Chunk::empty(0, 0);
+        let qy = (70 - horizon_client::chunk::MIN_Y) >> 2;
+        chunk.set_biome_cell(2 >> 2, qy, 5 >> 2, badlands);
+        game.world.chunks.insert((0, 0), Arc::new(chunk.clone()));
+        assert_eq!(game.sdk_biome(2, 70, 5).as_deref(), Some("minecraft:badlands"));
+        assert!(game.sdk_biome(200, 70, 5).is_none(), "outside the loaded chunks");
+        game.player = None;
+        assert!(game.sdk_biome(2, 70, 5).is_none(), "no player behind the client");
     }
 
     #[test]

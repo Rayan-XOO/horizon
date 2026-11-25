@@ -1,7 +1,7 @@
 //! Host-side SDK smoke: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
-    __host, camera, chat, clipboard, game, hud, input, net, render,
+    __host, camera, chat, clipboard, game, hud, input, net, render, world,
     wire::{self, Call, Input, Request, SdkCall},
     Registration, Server,
 };
@@ -570,7 +570,16 @@ const BLOCK_EXPORTS: __host::Exports = __host::Exports {
             Some(b) => format!("{}#{}", b.id, b.state),
             None => "air".into(),
         };
-        chat::show(&format!("{}|{}", at((10, 64, -3)), at((0, 0, 0))));
+        let biome = |pos: (i32, i32, i32)| {
+            world::biome(pos.0, pos.1, pos.2).unwrap_or_else(|| "none".into())
+        };
+        chat::show(&format!(
+            "{}|{}|{}|{}",
+            at((10, 64, -3)),
+            at((0, 0, 0)),
+            biome((10, 64, -3)),
+            biome((0, 0, 0)),
+        ));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -652,6 +661,11 @@ extern "C" fn atlas(
                 state: 1,
             });
             postcard::to_allocvec(&block).unwrap()
+        }
+        wire::BIOME_READ => {
+            let pos: (i32, i32, i32) = postcard::from_bytes(query).unwrap();
+            let biome = (pos == (10, 64, -3)).then(|| "minecraft:badlands".to_owned());
+            postcard::to_allocvec(&biome).unwrap()
         }
         wire::CAMERA_READ => postcard::to_allocvec(&Some(camera::State {
             position: [1.0, 2.0, 3.0],
@@ -1803,7 +1817,8 @@ fn a_frame_reads_blocks_of_the_loaded_world() {
     );
     assert!(reply.out.iter().any(|o| matches!(
         o,
-        __host::Output::Chat { text, .. } if text == "minecraft:stone#1|air"
+        __host::Output::Chat { text, .. }
+            if text == "minecraft:stone#1|air|minecraft:badlands|none"
     )));
 }
 

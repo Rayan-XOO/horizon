@@ -1468,6 +1468,14 @@ pub mod world {
         pub tints: Vec<u32>,
     }
     use super::__host::{Output, with};
+    /// The biome at one block position of the loaded world, by registry id
+    /// (`minecraft:plains`, `minecraft:badlands`). The client knows a biome
+    /// once the chunk is loaded, from a server or its own world; outside the
+    /// loaded chunks and the distant terrain it reads `None`. Read in any
+    /// callback.
+    pub fn biome(x: i32, y: i32, z: i32) -> Option<String> {
+        super::wire::lookup(super::wire::BIOME_READ, &(x, y, z)).flatten()
+    }
     pub fn raycast(distance: f32) -> Option<Hit> {
         let max = distance.clamp(0.0, super::__host::RAYCAST_MAX);
         with(|s| {
@@ -2129,6 +2137,8 @@ pub mod wire {
     pub const TAB_PLAYERS_READ: u32 = 23;
     #[doc(hidden)]
     pub const STAT_READ: u32 = 24;
+    #[doc(hidden)]
+    pub const BIOME_READ: u32 = 25;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
