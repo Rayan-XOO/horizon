@@ -1,8 +1,8 @@
 //! Maps (`EmptyMapItem`, `MapItem`, `MapItemSavedData`, `MapRenderer`):
 //! creating a map centred on the player's grid cell, revealing it while held
 //! (`MapItem.update`: dominant map colour per pixel, height and water-depth
-//! shading, the dithered edge), the player marker, `data/minecraft/maps/<id>.dat` and
-//! `maps/last_id.dat`, the 128x128 texture in an atlas slot, the two-handed
+//! shading, the dithered edge), the player marker, saved maps and their id
+//! counter, the 128x128 texture in an atlas slot, the two-handed
 //! first-person view and maps in item frames.
 use super::{Game, lan::LanHost};
 use horizon_client::{
@@ -11,8 +11,12 @@ use horizon_client::{
     items::ItemStack,
     mesher::Vertex,
 };
+use horizon_core::profile::GameProfile;
 use horizon_world::nbt::{JavaString, Tag};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 /// `LodestoneTracker.tick`: existing native eligibility/loaded-block predicate.
 /// The POI/unloaded boundary is unchanged; callers mutate their actual stacks.
@@ -617,7 +621,7 @@ impl MapData {
         })
     }
     /// `MapItemSavedData.<clinit>`: the CODEC save arm omits optional defaults.
-    pub(super) fn to_nbt(&self) -> Tag {
+    pub(super) fn to_nbt(&self, profile: GameProfile) -> Tag {
         let mut data = vec![
             ("dimension", Tag::String(self.dimension.as_str().into())),
             ("xCenter", Tag::Int(self.center[0])),
@@ -650,7 +654,7 @@ impl MapData {
         }
         Tag::compound([
             ("data", Tag::compound(data)),
-            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            ("DataVersion", Tag::Int(profile.data_version())),
         ])
     }
     fn from_nbt(tag: &Tag) -> Option<Self> {
@@ -926,6 +930,54 @@ fn decoration_rotation(nether: bool, game_time: i64, y_rot: f64) -> u8 {
         ((adjusted * 16.0 / 360.0) as i32 & 15) as u8
     }
 }
+
+/// `MapItemSavedData.type` and `MapIndex.TYPE` name files in the Overworld's data folder.
+fn map_path(root: &Path, profile: GameProfile, id: Option<i32>) -> PathBuf {
+    match (profile, id) {
+        (GameProfile::V1_21_11, Some(id)) => root.join("data").join(format!("map_{id}.dat")),
+        (GameProfile::V1_21_11, None) => root.join("data/idcounts.dat"),
+        (GameProfile::Pinned, Some(id)) => {
+            root.join("data/minecraft/maps").join(format!("{id}.dat"))
+        }
+        (GameProfile::Pinned, None) => root.join("data/minecraft/maps/last_id.dat"),
+    }
+}
+
+fn load_saved_map(root: &Path, profile: GameProfile, id: i32) -> Option<MapData> {
+    let read = |profile| {
+        horizon_client::save::read_dat(&map_path(root, profile, Some(id)))
+            .and_then(|tag| MapData::from_nbt(&tag))
+    };
+    read(profile).or_else(|| {
+        if profile == GameProfile::V1_21_11 {
+            // Earlier Horizon builds used the newer path in 1.21.11 worlds.
+            // Write those maps to the native path when the world next saves.
+            let mut map = read(GameProfile::Pinned)?;
+            map.dirty = true;
+            Some(map)
+        } else {
+            None
+        }
+    })
+}
+
+fn load_map_counter(root: &Path, profile: GameProfile) -> i32 {
+    let read = |profile| {
+        let tag = horizon_client::save::read_dat(&map_path(root, profile, None))?;
+        match tag.get("data")?.get("map")? {
+            Tag::Int(id) => Some(*id),
+            _ => None,
+        }
+    };
+    let native = read(profile).unwrap_or(-1);
+    if profile == GameProfile::V1_21_11 {
+        // Preserve ids already handed out by an earlier Horizon build.
+        native.max(read(GameProfile::Pinned).unwrap_or(-1))
+    } else {
+        native
+    }
+}
+
 impl Game<'_> {
     fn dimension_id(&self) -> &'static str {
         match self.dim {
@@ -933,9 +985,6 @@ impl Game<'_> {
             super::Dim::End => "minecraft:the_end",
             _ => "minecraft:overworld",
         }
-    }
-    fn map_path(&self, name: &str) -> std::path::PathBuf {
-        self.world_root.join("data/minecraft/maps").join(name)
     }
     /// `native_map_colors`: the 128 x 128 colour ids of the world's map `map_id`, row by row (vanilla's
     /// `MapItemSavedData.colors`), from the loaded map or its saved file, which is not loaded here. None for a map the
@@ -956,16 +1005,14 @@ impl Game<'_> {
             if self.maps.missing.contains(&map_id) {
                 return None;
             }
-            horizon_client::save::read_dat(&self.map_path(&format!("{map_id}.dat")))
-                .and_then(|t| MapData::from_nbt(&t))
+            load_saved_map(&self.world_root, GameProfile::selected(), map_id)
         };
         map_read(self.maps.data.get(&map_id), saved, read)
     }
-    /// The map's data, loaded from `data/minecraft/maps/<id>.dat` on first use.
+    /// The map's data, loaded from the world's saved data on first use.
     pub(super) fn map(&mut self, id: i32) -> Option<&mut MapData> {
         if !self.maps.data.contains_key(&id) && !self.maps.missing.contains(&id) {
-            let loaded = horizon_client::save::read_dat(&self.map_path(&format!("{id}.dat")))
-                .and_then(|t| MapData::from_nbt(&t));
+            let loaded = load_saved_map(&self.world_root, GameProfile::selected(), id);
             match loaded {
                 Some(m) => {
                     self.maps.data.insert(id, m);
@@ -1033,14 +1080,10 @@ impl Game<'_> {
         map.dirty = false;
     }
     fn next_map_id(&mut self) -> i32 {
-        let last = *self.maps.last_id.get_or_insert_with(|| {
-            horizon_client::save::read_dat(&self.world_root.join("data/minecraft/maps/last_id.dat"))
-                .and_then(|t| match t.get("data")?.get("map")? {
-                    Tag::Int(v) => Some(*v),
-                    _ => None,
-                })
-                .unwrap_or(-1)
-        });
+        let last = *self
+            .maps
+            .last_id
+            .get_or_insert_with(|| load_map_counter(&self.world_root, GameProfile::selected()));
         self.maps.last_id = Some(last + 1);
         last + 1
     }
@@ -1774,13 +1817,11 @@ impl Game<'_> {
     }
     /// Writes changed maps and the id counter (`MapItemSavedData`, `MapIndex`).
     pub(super) fn save_maps(&mut self) {
+        let profile = GameProfile::selected();
         for (id, m) in &mut self.maps.data {
             if m.dirty {
-                let path = self
-                    .world_root
-                    .join("data/minecraft/maps")
-                    .join(format!("{id}.dat"));
-                if horizon_client::save::write_dat(&path, m.to_nbt()).is_ok() {
+                let path = map_path(&self.world_root, profile, Some(*id));
+                if horizon_client::save::write_dat(&path, m.to_nbt(profile)).is_ok() {
                     m.dirty = false;
                 }
             }
@@ -1788,12 +1829,11 @@ impl Game<'_> {
         if let Some(last) = self.maps.last_id {
             let tag = Tag::compound([
                 ("data", Tag::compound([("map", Tag::Int(last))])),
-                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ("DataVersion", Tag::Int(profile.data_version())),
             ]);
-            if let Err(e) = horizon_client::save::write_dat(
-                &self.world_root.join("data/minecraft/maps/last_id.dat"),
-                tag,
-            ) {
+            if let Err(e) =
+                horizon_client::save::write_dat(&map_path(&self.world_root, profile, None), tag)
+            {
                 log::warn!("Horizon: the next map id is not saved: {e}");
             }
         }
