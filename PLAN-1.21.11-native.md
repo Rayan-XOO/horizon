@@ -5713,3 +5713,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у всех 64 состояний `campfire` и `soul_campfire` `CampfireBlock.SHAPE = Block.column(16,0,7)` независимо от `lit`, `signal_fire` и `waterlogged`, а модель давала тонкие поленья, курсор и крошка ломания цеплялись за них.
 - `gen_1211_tables.py`: `campfire_pick_shape` по `column_box(16,0,7)` для типа `minecraft:campfire` (общий для обоих блоков), подключён в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: 1715 (было 1779, −64), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 119/119 (новый `CampfirePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогресс lane-qa — прогон 59 (25.11.2026, регрессия 26.3, кодек 774 team и флейк сэмплера)
+- Слиты свежие `master` (контуры блоков), `lane-net` (774 custom click/spectator) и `lane-codex`; незакоммиченных правок `test_parity_runner.py`/`parity_shim.py` не было. `check_public_tree.py` зелёный.
+- `cargo test --workspace --offline -j 6`: первый проход поймал старый флейк `perf_capture::tests::only_the_slow_ticks_function_is_in_the_slow_weights` (slow-строка без кадра `spin_slow`), после правки test-а — 252 цели, 10522 passed, 0 failed (`.local/qa-r59-workspace-final.log`). `unittest discover -s tests` — 1089, OK (skipped=8); 5/5 под 14 CPU-спиннерами (54.9 с).
+- Кодек 774: пакет `SET_PLAYER_TEAM` не имел прямого round-trip теста. `a_team_moves_the_colour_behind_the_collision_and_keeps_the_options` проверяет оба направления: цвет 11 пишется optional после collision, RESET 21 уходит в `None` и возвращается 21, опции/видимость/коллизия/NBT/хвост сохраняются. `horizon-protocol --lib` 1/1, в workspace — зелёный.

@@ -1441,6 +1441,48 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn a_team_moves_the_colour_behind_the_collision_and_keeps_the_options() {
+        use crate::buf::VarInt;
+        use horizon_world::nbt::Tag;
+
+        let display = Tag::String("Red".into());
+        let prefix = Tag::String("[R] ".into());
+        let suffix = Tag::String("!".into());
+        let native = |color: i32| {
+            let mut w = Writer::new();
+            w.string("red");
+            w.i8(0);
+            w.nbt(&display);
+            w.i8(3);
+            w.varint(1);
+            w.varint(2);
+            w.varint(color);
+            w.nbt(&prefix);
+            w.nbt(&suffix);
+            w.bytes(&[7, 8]);
+            w.data
+        };
+        let pinned = |color: Option<i32>| {
+            let mut w = Writer::new();
+            w.string("red");
+            w.i8(0);
+            w.nbt(&display);
+            w.nbt(&prefix);
+            w.nbt(&suffix);
+            w.varint(1);
+            w.varint(2);
+            <crate::buf::Opt<VarInt>>::write(&color, &mut w);
+            w.i8(3);
+            w.bytes(&[7, 8]);
+            w.data
+        };
+        assert_eq!(team(&native(11)).unwrap(), pinned(Some(11)));
+        assert_eq!(team(&native(21)).unwrap(), pinned(None));
+        assert_eq!(team_to_client(&pinned(Some(11))).unwrap(), native(11));
+        assert_eq!(team_to_client(&pinned(None)).unwrap(), native(21));
+    }
+
     /// Every packet 1.21.11 can send or receive has a pinned counterpart: a
     /// container or recipe book packet with none would be dropped silently
     /// in native mode (`clientbound`/`serverbound` return `None`).
