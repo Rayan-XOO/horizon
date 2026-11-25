@@ -34,7 +34,7 @@ pub(super) struct Prebuilt {
     /// Its name (its content's `horizon-mod.toml`, else its id) and its row's title.
     name: String,
     title: String,
-    /// An SDK mod (mod ABI 4, `sdk_mods.rs`), driven there.
+    /// An SDK mod (`sdk_mods.rs`), driven there.
     sdk: bool,
     /// The library in the app's own storage, opened when the mod is first on.
     lib: PathBuf,
@@ -243,7 +243,7 @@ impl Game<'_> {
             if m.loaded.is_some() || m.failed || m.sdk || !self.native_on(&m.id) {
                 continue;
             }
-            // A prebuilt SDK mod (mod ABI 4): driven by `sdk_mods.rs`.
+            // A prebuilt SDK mod: driven by `sdk_mods.rs`.
             match super::sdk_mods::open(&m.id, &m.name, &m.title, &m.lib) {
                 Ok(true) => {
                     log::info!("Horizon: SDK mod {} opened ({})", m.id, m.lib.display());

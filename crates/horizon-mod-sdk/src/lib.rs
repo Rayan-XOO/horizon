@@ -226,7 +226,18 @@ pub mod hud {
         });
     }
 
-    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[derive(
+        serde::Serialize,
+        serde::Deserialize,
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+    )]
     pub enum Corner {
         TopLeft,
         TopRight,
@@ -1104,15 +1115,6 @@ pub mod __host {
         Push { velocity: [f32; 3] },
         /// `world.carry-player`: the local player moved by `delta` this tick, their view turned by `turn` degrees.
         Carry { delta: [f32; 3], turn: f32 },
-        /// `chat.tell`: every player, or `target`'s only, send `text`: a
-        /// command when it starts with `/`.
-        Tell { target: Option<String>, text: String },
-        /// `net.send`: `data` on `channel` to the server's mod messages.
-        ModNet { channel: String, data: Vec<u8> },
-        /// `net.send_raw`: `data` on `channel` as a plain plugin channel message.
-        RawNet { channel: String, data: Vec<u8> },
-        /// `clipboard.set`: copy `text` to the system clipboard.
-        Clipboard { text: String },
         /// `render.hand_pose`: added first-person pose for one hand, its arm and held item.
         HandPose { hand: super::render::Hand, pose: [f32; 7] },
         /// `render.item_pose`: added pose for the item in one hand, on top of the hand's pose.
@@ -1130,6 +1132,15 @@ pub mod __host {
         },
         /// `render.entity_outline`: glow override for one entity this frame, None to remove it.
         EntityOutline { entity_id: u32, color: Option<u32> },
+        /// `chat.tell`: every player, or `target`'s only, send `text`: a
+        /// command when it starts with `/`.
+        Tell { target: Option<String>, text: String },
+        /// `net.send`: `data` on `channel` to the server's mod messages.
+        ModNet { channel: String, data: Vec<u8> },
+        /// `net.send_raw`: `data` on `channel` as a plain plugin channel message.
+        RawNet { channel: String, data: Vec<u8> },
+        /// `clipboard.set`: copy `text` to the system clipboard.
+        Clipboard { text: String },
         /// `render.block_highlight`: a depth-tested selection outline for one block this frame.
         BlockHighlight { pos: [i32; 3], argb: u32, width: f32 },
         /// `render.light_marker`: block and sky light numbers at one block this frame.
@@ -1514,11 +1525,14 @@ pub mod host {
             if version == 1 {
                 sdk.legacy = super::legacy::detect(|bytes| {
                     sdk.call_bytes(bytes, 0, &|_, _| Vec::new())
-                        .is_some_and(|r| !r.panicked)
                 });
                 if sdk.legacy.is_none() {
                     return Err("unsupported wire v1 SDK layout".into());
                 }
+            } else {
+                sdk.legacy = super::legacy::detect_v2(|bytes| {
+                    sdk.call_bytes(bytes, 0, &|_, _| Vec::new())
+                });
             }
             Ok(Some(sdk))
         }
@@ -1535,15 +1549,14 @@ pub mod host {
                 None => postcard::to_allocvec(req),
             }
             .ok()?;
-            self.call_bytes(&bytes, atlas_version, lookup)
+            let mut out = self.call_bytes(&bytes, atlas_version, lookup);
+            match self.legacy {
+                Some(layout) => layout.decode(&mut out).ok(),
+                None => postcard::from_bytes(&out).ok(),
+            }
         }
 
-        fn call_bytes(
-            &self,
-            bytes: &[u8],
-            atlas_version: u64,
-            lookup: Lookup<'_>,
-        ) -> Option<Reply> {
+        fn call_bytes(&self, bytes: &[u8], atlas_version: u64, lookup: Lookup<'_>) -> Vec<u8> {
             let mut out: Vec<u8> = Vec::new();
             let mut l: Lookup<'_> = lookup;
             let call = SdkCall {
@@ -1557,7 +1570,7 @@ pub mod host {
                 atlas_version,
             };
             (self.entry)(&call);
-            postcard::from_bytes(&out).ok()
+            out
         }
     }
 }

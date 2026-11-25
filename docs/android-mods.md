@@ -140,8 +140,9 @@ Android-библиотеки, там будет написано почему о
 - SDK 0.3 добавляет `render::entity_scale(id, Some(factor))`: размер модели сущности меняется только в отрисовке, множитель ограничен 0.01..100, `None` возвращает ванильный размер, нечисловые значения игнорируются. Размеры, столкновения и состояние на сервере не меняются.
 - SDK 0.3 добавляет второй проход: `render::set_hand_post` вместе с `set_hand_post_params`, `set_hand_post_data` и `clear_hand_post`. Он рисуется после руки и предмета, до контуров сущностей, пост-эффектов и HUD. Обычный `render::set_post` рисуется после мира, до руки. Порядок проходов фиксирован: мир, первый проход, рука, второй проход, контуры, пост-эффекты, HUD.
 - ABI 5 добавляет в конец `State` поля `player_flags`, `time_since_rest` и `attack_strength`. Биты определены в `horizon_native_abi::player_flags`. Для неизвестного времени используется `u32::MAX`.
-- SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться.
+- SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Если мод использует новый ABI или SDK, клиент запрашивает статистику раз в 100 тиков. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться.
 - `inventory::get()` читает 36 слотов игрока, выбранную ячейку хотбара, броню и вторую руку. Данные предмета включают износ, максимальную прочность и обычные/сохранённые чары. `inventory::menu()` читает видимые слоты открытого контейнера и предмет на курсоре. `inventory::tooltip(slot)` возвращает локализованные текстовые строки с цветом. `game::status_effects()` возвращает активные эффекты, уровень с нуля, оставшиеся тики или `None` для бесконечного эффекта, флаги частиц и значка.
+- В `Mod::frame` вызов `hud::overlay` помещает до 512 примитивов поверх хотбара, здоровья с бронёй или эффектов. Координаты считаются от центра GUI. `hud::append_tooltip(item_id, lines)` добавляет до 16 строк к подсказке указанного предмета в том же кадре.
 - `input::poll()` получает `Event::Scroll { horizontal, vertical }` с учётом чувствительности колеса и дискретной прокрутки. Обычная обработка колеса продолжается. `input::click_attack()` и `input::click_use()` ставят один клик в обычную очередь игровых действий.
 - `camera::get()` возвращает координаты, yaw/pitch и FOV последнего кадра, режим обзора и данные текущей анимации урона. `camera::set_angles(yaw, pitch)` поворачивает камеру, а `camera::look(yaw, pitch)` направляет самого игрока с обычными ограничениями транспорта. `camera::set_perspective` меняет режим как F5. В `Mod::frame` можно задать `set_fov` (1..=179 градусов), `set_third_person_distance` (0..=1024 блока до проверки препятствий) и `set_hurt_scale` (0..=4 от настройки наклона при уроне).
 - `resources::read("mymod:animations/player.animation.json")` читает до 16 МиБ из активного набора паков. Файлы из `assets/` включённых модов доступны в том же наборе. Выбранные и серверные паки могут заменить их. `resources::list("mymod", "animations")` возвращает до 4096 отсортированных ID с вложенными файлами. Пустой каталог перечисляет весь namespace. Читайте ресурсы из колбэка мода и обновляйте кэш после изменения `resources::version()`.
@@ -230,7 +231,8 @@ ABI 5 appends `player_flags`, `time_since_rest` and `attack_strength` to `State`
 
 SDK 0.4 (wire v2) adds `game::player_state()`. It reports swimming, sleeping, water contact, falling, elytra
 flight, sneaking, sprinting, crawling, riding, left and right boat paddles and the offhand stack. The rest
-timer is in game ticks and becomes available once the client receives statistics. Attack strength is in
+timer is in game ticks and becomes available once the client receives statistics. The client requests them
+every 100 ticks while a mod uses the new ABI or SDK. Attack strength is in
 0..=1. Frame callbacks read the latest tick snapshot. `input::key_held("key.mouse.left")` reports a held
 button, including touch attack. Keyboard names use the same form as `key.keyboard.space`.
 
@@ -253,7 +255,9 @@ discrete-scroll setting applied. Normal wheel handling continues. `input::click_
 and applied or stored enchantments. `inventory::menu()` reads the visible slots and cursor stack of the
 open container. `inventory::tooltip(slot)` reads its localized text lines and colors.
 `game::status_effects()` reads active effects, zero-based amplifier, remaining game ticks (None for
-infinite duration), and particle and icon flags.
+infinite duration), and particle and icon flags. In `Mod::frame`, `hud::overlay` draws up to 512 primitives
+from the GUI center after the hotbar, health and armor, or effects layer. `hud::append_tooltip(item_id, lines)`
+adds up to 16 lines to that item's tooltip for the frame.
 
 Older ABI 4 / wire v1 mods keep working.
 No world/block/item/server hooks for plain ABI mods, arm64 only, source-only desktop `.hnmod` files don't run,
@@ -300,7 +304,9 @@ The library exports `horizon_mod_entry(&mut Host) -> *const ModTable`. Every typ
 - ABI 3: `Host::run_command(cmd)` - a command as the player (sent like a typed one on a server), and in `State`: `aim_hit`/`aim_block`/`aim_point` (the block in view within 200 blocks), `min_y`, `dimension`. See `mods/orbital-laser`.
 
 In Rust, implement `horizon_native_abi::NativeMod` and call `export_mod!(MyMod)`; panics stay in the mod. The
-ABI only grows at the end of its structs; the game opens a mod made for its ABI version or an older one.
+Native ABI structs grow by appending fields. The game accepts mods built for its ABI version or an older one.
+SDK mods use their own wire version. The SDK 0.4 `export_mod!` macro exports `horizon_sdk_wire_version`
+alongside `horizon_sdk_entry`. The host drives libraries without the version export through wire v1.
 
 This is far less than the hook points of [native-mods.md](native-mods.md): no world, item, block or server
 hooks. Mods that need them stay PC-only until the ABI grows.

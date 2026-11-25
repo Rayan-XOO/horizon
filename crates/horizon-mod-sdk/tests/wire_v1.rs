@@ -734,29 +734,6 @@ fn a_mod_can_read_a_slot_tooltip_and_current_effect_duration() {
 }
 
 #[test]
-fn a_mod_can_read_player_and_container_slots_through_wire_v1() {
-    use horizon_mod_sdk::inventory;
-
-    const SLOTS: __host::Exports = __host::Exports {
-        frame: |_| {
-            let inv = inventory::get().expect("player inventory");
-            assert_eq!(inv.selected_hotbar, 0);
-            assert_eq!(inv.slots.len(), 2);
-            let held = inv.slots[0].as_ref().expect("held stack");
-            assert_eq!(held.id, "minecraft:diamond_pickaxe");
-            assert_eq!(held.damage, 5);
-            assert_eq!(held.enchantments, [("minecraft:fortune".into(), 3)]);
-            let menu = inventory::menu().expect("open container");
-            assert_eq!(menu.kind.as_deref(), Some("minecraft:chest"));
-            assert_eq!(menu.slots, [(0, None)]);
-        },
-        ..EXPORTS
-    };
-    let frame = request(Call::Frame(0.1), Input::default());
-    assert!(!call_with(&SLOTS, &frame, wire::VERSION).panicked);
-}
-
-#[test]
 fn overlays_and_tooltip_lines_are_separate_from_the_mod_screen() {
     use horizon_mod_sdk::ui;
 
@@ -787,4 +764,27 @@ fn overlays_and_tooltip_lines_are_separate_from_the_mod_screen() {
             __host::Output::Tooltip { item_id, lines },
         ] if draws.len() == 1 && item_id == "minecraft:book" && lines[0].text == "Read"
     ));
+}
+
+#[test]
+fn a_mod_can_read_player_and_container_slots() {
+    use horizon_mod_sdk::inventory;
+
+    const SLOTS: __host::Exports = __host::Exports {
+        frame: |_| {
+            let inv = inventory::get().expect("player inventory");
+            assert_eq!(inv.selected_hotbar, 0);
+            assert_eq!(inv.slots.len(), 2);
+            let held = inv.slots[0].as_ref().expect("held stack");
+            assert_eq!(held.id, "minecraft:diamond_pickaxe");
+            assert_eq!(held.damage, 5);
+            assert_eq!(held.enchantments, [("minecraft:fortune".into(), 3)]);
+            let menu = inventory::menu().expect("open container");
+            assert_eq!(menu.kind.as_deref(), Some("minecraft:chest"));
+            assert_eq!(menu.slots, [(0, None)]);
+        },
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    assert!(!call_with(&SLOTS, &frame, wire::VERSION).panicked);
 }

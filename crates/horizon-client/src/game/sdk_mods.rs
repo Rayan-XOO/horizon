@@ -1,4 +1,4 @@
-//! Prebuilt SDK mods (mod ABI 4, docs/android-mods.md): a mod written against `horizon-mod-sdk` and built as a library
+//! Prebuilt SDK mods (docs/android-mods.md): a mod written against `horizon-mod-sdk` and built as a library
 //! for this game's target, opened from its `.hnmod` where the game can't build mods from source (Android). The game
 //! hands it a snapshot and its input each call and does what it asks: its post passes (any WGSL the mod ships, drawn by
 //! `horizon_client_render::sdk_post`, one after the world and one after the hand) and first-person hand and item poses,
@@ -13,6 +13,8 @@
 mod camera;
 #[path = "sdk_inventory.rs"]
 mod inventory;
+#[path = "sdk_hud.rs"]
+mod overlays;
 #[path = "sdk_resources.rs"]
 mod resources;
 #[path = "sdk_snapshot.rs"]
@@ -94,6 +96,7 @@ pub(super) struct SdkMod {
     // input waiting for its next call
     pending: Input,
     camera: camera::Overrides,
+    overlays: overlays::Overlays,
 }
 
 /// A mod's light numbers at one block, drawn with the debug billboards this frame.
@@ -184,6 +187,7 @@ pub(super) fn open(
             render_scales: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
+            overlays: overlays::Overlays::default(),
         })
     });
     Ok(true)
@@ -597,6 +601,12 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             }
             host::Output::Camera(change) => game.sdk_camera_change(id, change),
             host::Output::Click { attack } => game.sdk_click(attack),
+            host::Output::HudOverlay { layer, draws } => {
+                with_mod(id, |m| m.overlays.set(layer, draws));
+            }
+            host::Output::Tooltip { item_id, lines } => {
+                with_mod(id, |m| m.overlays.tooltip(item_id, lines));
+            }
             host::Output::Keys => {}
             host::Output::Edit { edit } => send_edit(id, &edit),
             host::Output::Surface {
@@ -1834,6 +1844,7 @@ impl Game<'_> {
                 m.highlights.clear();
                 m.light_markers.clear();
                 m.camera = camera::Overrides::default();
+                m.overlays.clear();
                 m.name_tags.clear();
                 m.particles.clear();
                 m.render_scales.clear();
@@ -1949,8 +1960,12 @@ impl Game<'_> {
         let Some(Some(draws)) = with_mod(&id, |m| m.screen.clone()) else {
             return;
         };
+        self.sdk_draw(batch, &draws);
+    }
+
+    fn sdk_draw(&self, batch: &mut horizon_client::hud::HudBatch, draws: &[ui::Draw]) {
         let (cx, cy) = (batch.width / 2.0, batch.height / 2.0);
-        for d in &draws {
+        for d in draws {
             match d {
                 ui::Draw::Fill((r, c)) => {
                     self.native_fill(batch, [cx + r.x, cy + r.y, r.w, r.h], *c)
