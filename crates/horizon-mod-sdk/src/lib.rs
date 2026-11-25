@@ -479,7 +479,9 @@ pub mod input {
         pub id: String,
         pub count: u32,
         pub slot: u32,
+        /// SNBT of the stack's `minecraft:custom_name` text component, if present.
         pub custom_name: Option<String>,
+        /// SNBT of the stack's `minecraft:custom_data` component, if present.
         pub custom_data: Option<String>,
     }
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -539,6 +541,7 @@ pub mod input {
             s.out.push(super::__host::Output::Keys);
         });
     }
+    /// The main-hand stack from the latest tick snapshot, including its custom components.
     pub fn held() -> Option<HeldItem> {
         super::__host::with(|s| s.snapshot.held.clone())
     }

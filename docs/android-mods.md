@@ -149,6 +149,7 @@ Android-библиотеки, там будет написано почему о
 - ABI 5 добавляет в конец `State` поля `player_flags`, `time_since_rest` и `attack_strength`. Биты определены в `horizon_native_abi::player_flags`. Для неизвестного времени используется `u32::MAX`.
 - SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Если мод использует новый ABI или SDK, клиент запрашивает статистику раз в 100 тиков. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться. Хост выбирает формат снимка при загрузке, в том числе для ранних сборок wire v2.
 - `input::action_held("key.attack")` проверяет состояние игрового действия с учётом переназначений, режима переключения, контроллера и сенсорных кнопок. Поддерживаются `key.attack`, `key.use`, `key.forward`, `key.back`, `key.left`, `key.right`, `key.jump`, `key.sneak` и `key.sprint`. Вызов читает текущее состояние из колбэка и возвращает `false` вне игрового управления.
+- `input::held()` читает предмет в основной руке из последнего снимка тика. Поля `custom_name` и `custom_data` содержат соответствующие компоненты предмета в формате SNBT, если они заданы. Те же поля доступны у предмета во второй руке в `game::player_state()`.
 - `input::hand_state()` возвращает ведущую руку, высоту обеих рук от 0 (опущена) до 1 (поднята), руку и прогресс взмаха, а также активное использование предмета. Для использования доступны ID предмета, рука, прошедшие и оставшиеся тики. Если мод обрабатывает использование через `input::claim_items`, оставшееся время равно `None`. Например, мод может отследить еду во второй руке и применить позу в `Mod::frame`.
 - `inventory::get()` читает 36 слотов игрока, выбранную ячейку хотбара, броню и вторую руку. Данные предмета включают износ, максимальную прочность и обычные/сохранённые чары. `inventory::menu()` читает видимые слоты открытого контейнера и предмет на курсоре. `inventory::tooltip(slot)` возвращает локализованные текстовые строки с цветом. `game::status_effects()` возвращает активные эффекты, уровень с нуля, оставшиеся тики или `None` для бесконечного эффекта, флаги частиц и значка.
 - В `Mod::frame` вызов `hud::overlay` помещает до 512 примитивов поверх хотбара, здоровья с бронёй или эффектов. Координаты считаются от центра GUI. `hud::append_tooltip(item_id, lines)` добавляет до 16 строк к подсказке указанного предмета в том же кадре.
@@ -166,7 +167,9 @@ Android-библиотеки, там будет написано почему о
 `HORIZON_PREBUILT_MODS=1` и `--game-dir`, указывающим на эту директорию.
 
 Команда `python3 tools/mod_api_smoke.py` собирает проверочный пакет для текущей
-платформы в `.local/mod-api-smoke/first_person_demo.hnmod`.
+платформы в `.local/mod-api-smoke/first_person_demo.hnmod`. В мире с демо `/fp wave` запускает
+взмах пустой руки, а `/fp inspect` поворачивает предмет в основной руке. Для снимков можно
+запустить клиент с `--offscreen` под локальным сервером дисплея и вызвать `horizon-ctl screenshot`.
 
 ### Ограничения
 
@@ -354,6 +357,10 @@ and touch input applied. Supported actions are `key.attack`, `key.use`, `key.for
 `key.left`, `key.right`, `key.jump`, `key.sneak` and `key.sprint`. Call it from a mod callback.
 It returns `false` when gameplay controls are unavailable.
 
+`input::held()` reads the main-hand stack from the latest tick snapshot. Its `custom_name`
+and `custom_data` fields hold the corresponding item components as SNBT when present.
+The offhand stack in `game::player_state()` exposes the same fields.
+
 `input::hand_state()` reads handedness, each hand's equip height from 0 (lowered) to 1 (raised),
 and the current swing's hand and progress. Sustained item use includes the item ID, hand and elapsed
 and remaining ticks. Uses handled through `input::claim_items` report `None` for remaining ticks.
@@ -382,7 +389,9 @@ Place the bundle in `mods/` in a separate test game directory. Start the client 
 `HORIZON_PREBUILT_MODS=1` and point `--game-dir` at that directory.
 
 Run `python3 tools/mod_api_smoke.py` to build a demo bundle for the current host
-at `.local/mod-api-smoke/first_person_demo.hnmod`.
+at `.local/mod-api-smoke/first_person_demo.hnmod`. In a world with the demo, `/fp wave`
+animates the empty hand and `/fp inspect` rotates a held item. To capture frames, run
+the client with `--offscreen` under a local display server and use `horizon-ctl screenshot`.
 
 # Reference
 

@@ -109,6 +109,12 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   При загрузке SDK выбирает формат wire v1 или wire v2 до `Init`, сохраняя прежние номера ответов.
   Проверены готовая библиотека ABI 4, две сборки wire v1 и ранняя сборка wire v2.
 
+- 25.11.2026: `input::held()` передаёт `custom_name` и `custom_data` основной руки в SNBT, как для второй руки и событий использования.
+  ABI 5 / wire v2 сохраняют прежний формат. Обновлены RU/EN и rustdocs.
+  Демо `.hnmod` проверено на Linux с Vulkan в `--offscreen`: взмах руки в `.local/fp.xS5ze3`, движение и осмотр меча в `.local/fp.7LczVr`.
+  Проверены снимок основной руки, workspace, Android arm64 API 26, загрузка ABI 4 / wire v1 и smoke демо.
+  Для обновления снимка SDK в портах нужен проверенный merge в master.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.

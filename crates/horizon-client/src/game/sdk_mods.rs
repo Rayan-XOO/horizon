@@ -363,13 +363,7 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             game_time: c.game_time.max(0) as u64,
             day_time: c.day_time.max(0) as u64,
         }),
-        held: game.native_held().map(|(id, count, _)| input::HeldItem {
-            id,
-            count,
-            slot: game.selected as u32,
-            custom_name: None,
-            custom_data: None,
-        }),
+        held: game.mod_held(game.selected).map(held),
         view_hit: game.native_view_hit().map(|(d, h)| (d, hit(h))),
         carried: horizon_client::sdk_carry::carried(),
         flying: game
@@ -2476,7 +2470,41 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_pose, hand_shown, layer_hidden};
+    use super::{add_pose, hand_shown, layer_hidden, snapshot};
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn main_hand_snapshot_preserves_item_components() {
+        use horizon_client::{command::snbt::parse_fully, items::ItemStack};
+        use horizon_world::nbt::Tag;
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        assert!(snapshot(&mut game).held.is_none());
+
+        let name = Tag::String("Carved Sword".into());
+        let custom_data = Tag::compound([("animation", Tag::String("inspect".into()))]);
+        let mut stack = ItemStack::new("minecraft:diamond_sword", 1);
+        stack.data_mut().custom_name = Some(name.clone());
+        stack
+            .data_mut()
+            .set_other("minecraft:custom_data", Some(custom_data.clone()));
+        game.inventory[4] = Some(stack);
+        game.selected = 4;
+
+        let held = snapshot(&mut game).held.unwrap();
+        assert_eq!(
+            (held.id.as_str(), held.count, held.slot),
+            ("minecraft:diamond_sword", 1, 4),
+        );
+        assert_eq!(
+            parse_fully(held.custom_name.as_deref().unwrap()).unwrap(),
+            name,
+        );
+        assert_eq!(
+            parse_fully(held.custom_data.as_deref().unwrap()).unwrap(),
+            custom_data,
+        );
+    }
 
     #[test]
     fn one_running_mod_hides_a_hand_and_an_inactive_one_does_not() {
