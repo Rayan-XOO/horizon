@@ -5757,6 +5757,12 @@ esources loaded in 2.2s; 29671
 ## Прогон main 96 (25.11.2026, 7.2/7.3 — контур компаратора)
 - Java-зонд 1.21.11: у всех 16 состояний `comparator` `DiodeBlock.SHAPE = Block.column(16,0,2)`, как у репитера; модель с торчащими факелами давала неправильный курсор и крошку ломания.
 - `gen_1211_tables.py`: тип `minecraft:comparator` добавлен в `DIODE_KINDS`, уже подключённый к `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 421 (было 437, −16), `block-physics.json` не тронут.
+
+## Прогресс lane-qa — прогон 60 (25.11.2026, 9.3 — звуки блоков 1.21.11)
+- Слиты свежие `master`, `lane-net`, `lane-codex` (только конфликт плана); `check_public_tree.py` зелёный. `cargo test --workspace --offline -j 6`: 10522 passed, 0 failed; `unittest discover -s tests` — 1097, OK (skipped=8) до правки.
+- По `Blocks.java`/`SoundType.java` 1.21.11: `glass_pane` — `GLASS`, стебли тыквы/дыни — `HARD_CROP`, прикреплённые стебли и сами плоды — `WOOD`; таблица ошибочно держала их в `HARD_CROP`/`STONE`.
+- `gen_1211_tables.py`: исправлены группы `SOUND_BLOCKS`; `gen_1211_sounds.py` теперь читает регистрации `Blocks.NAME` через `ResourceKey` и сравнивает группы без порядка; `--check` зелёный, регенерация локальных 1.21.11: 29671 состояние, звуки совпадают с зондом.
+- Новый `tests.test_gen_1211_tables.SoundTests::test_panes_and_stems_use_the_sound_types_of_the_1_21_11_blocks`: 8 блоков × 5 событий; на старой таблице падал, после правки 4/4 в классе, весь `unittest discover -s tests` — 1098, OK (skipped=8).
 - Тесты `tests.test_gen_1211_tables` 127/127 (новый `test_a_comparator_shares_the_diode_plate`) после регенерации; 26.3 не задет.
 
 ## Прогон main 97 (25.11.2026, 7.2/7.3 — контур крючка проволоки-ловушки)

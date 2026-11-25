@@ -508,6 +508,26 @@ class SoundTests(unittest.TestCase):
         self.assertEqual(tables.sound_entry("minecraft:anvil")["volume"], 0.3)
         self.assertEqual(tables.sound_entry("minecraft:water")["break"], {"id": "intentionally_empty"})
 
+    def test_panes_and_stems_use_the_sound_types_of_the_1_21_11_blocks(self):
+        glass = ["block.glass.break", "block.glass.step", "block.glass.place", "block.glass.hit", "block.glass.fall"]
+        wood = ["block.wood.break", "block.wood.step", "block.wood.place", "block.wood.hit", "block.wood.fall"]
+        hard_crop = ["block.wood.break", "block.wood.step", "item.crop.plant", "block.wood.hit", "block.wood.fall"]
+        expected = {
+            "glass_pane": glass,
+            "white_stained_glass_pane": glass,
+            "pumpkin_stem": hard_crop,
+            "melon_stem": hard_crop,
+            "attached_pumpkin_stem": wood,
+            "attached_melon_stem": wood,
+            "pumpkin": wood,
+            "melon": wood,
+        }
+        events = ("break", "step", "place", "hit", "fall")
+        for name, ids in expected.items():
+            with self.subTest(block=name):
+                sound = tables.sound_entry("minecraft:" + name)
+                self.assertEqual([sound[event]["id"] for event in events], ids)
+
 
 class FamilyCollisionTests(unittest.TestCase):
     def test_ladder_collision_reaches_three_pixels_from_its_support(self):
