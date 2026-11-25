@@ -346,6 +346,32 @@ mod tests {
 
     #[test]
     #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn weather_reads_the_level_rain_and_thunder() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.player = Some(
+            crate::game::PlayerMotion::new(game.motion, horizon_core::geometry::Vec3::new(0.0, 64.0, 0.0))
+                .unwrap(),
+        );
+        assert!(game.can_have_weather(), "the test world is an overworld");
+        game.world.weather.raining = true;
+        game.world.weather.thundering = true;
+        game.world.weather.settle_levels();
+        let w = game.sdk_weather().expect("a player in a world");
+        assert!(w.raining && w.thundering);
+        assert_eq!((w.rain, w.thunder), (1.0, 1.0));
+        game.world.weather.raining = false;
+        game.world.weather.thundering = false;
+        game.world.weather.settle_levels();
+        let w = game.sdk_weather().unwrap();
+        assert!(!w.raining && !w.thundering);
+        assert_eq!((w.rain, w.thunder), (0.0, 0.0));
+        game.player = None;
+        assert!(game.sdk_weather().is_none(), "no player behind the client");
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
     fn server_info_reads_permission_difficulty_and_border() {
         let mut game = crate::game::native_machines::tests::server_game();
         game.build_registries();

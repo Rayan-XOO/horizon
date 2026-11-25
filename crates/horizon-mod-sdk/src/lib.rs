@@ -134,6 +134,16 @@ pub mod game {
         pub game_time: u64,
         pub day_time: u64,
     }
+    /// The weather of the player's level, from what the server sends
+    /// (`/weather` or its own cycle): `raining` and `thundering` are the
+    /// level's booleans, `rain` and `thunder` the drawn levels 0..1.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+    pub struct Weather {
+        pub raining: bool,
+        pub thundering: bool,
+        pub rain: f32,
+        pub thunder: f32,
+    }
     pub fn get_player() -> Option<Player> {
         super::__host::with(|s| s.snapshot.player.clone())
     }
@@ -175,6 +185,15 @@ pub mod game {
         use super::wire;
         let query = (kind.to_owned(), key.to_owned());
         wire::lookup(wire::STAT_READ, &query).flatten()
+    }
+
+    /// The weather of the player's level as the server sets it (`Level.isRaining`,
+    /// `getRainLevel`, `getThunderLevel`): whether it rains and thunders, and the
+    /// drawn levels 0..1. The level follows the server, so it is the same on its
+    /// world and on a remote server. `None` with no world behind the player.
+    /// Read in any callback.
+    pub fn weather() -> Option<Weather> {
+        super::wire::lookup(super::wire::WEATHER_READ, &()).flatten()
     }
 }
 
@@ -2139,6 +2158,8 @@ pub mod wire {
     pub const STAT_READ: u32 = 24;
     #[doc(hidden)]
     pub const BIOME_READ: u32 = 25;
+    #[doc(hidden)]
+    pub const WEATHER_READ: u32 = 26;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.

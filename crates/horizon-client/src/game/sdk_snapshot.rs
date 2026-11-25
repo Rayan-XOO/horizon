@@ -386,4 +386,19 @@ impl Game<'_> {
             .and_then(|row| row.get(&namespaced(key)))
             .copied()
     }
+
+    /// `game::weather`: the player's level weather as the server sets it
+    /// (`Level.isRaining`, `getRainLevel`, `getThunderLevel`). The levels are
+    /// converged at the drawn target; `None` with no player behind the client.
+    pub(in crate::game) fn sdk_weather(&self) -> Option<horizon_mod_sdk::game::Weather> {
+        self.player.as_ref()?;
+        let (rain, thunder) = self.weather_levels(1.0);
+        let has_weather = self.can_have_weather();
+        Some(horizon_mod_sdk::game::Weather {
+            raining: has_weather && self.world.weather.raining,
+            thundering: has_weather && self.world.weather.thundering,
+            rain,
+            thunder,
+        })
+    }
 }

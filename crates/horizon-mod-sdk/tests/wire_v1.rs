@@ -573,12 +573,17 @@ const BLOCK_EXPORTS: __host::Exports = __host::Exports {
         let biome = |pos: (i32, i32, i32)| {
             world::biome(pos.0, pos.1, pos.2).unwrap_or_else(|| "none".into())
         };
+        let weather = match game::weather() {
+            Some(w) => format!("{}/{}/{:.2}/{:.2}", w.raining, w.thundering, w.rain, w.thunder),
+            None => "none".into(),
+        };
         chat::show(&format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             at((10, 64, -3)),
             at((0, 0, 0)),
             biome((10, 64, -3)),
             biome((0, 0, 0)),
+            weather,
         ));
     },
     command: |_, _| Ok(None),
@@ -666,6 +671,16 @@ extern "C" fn atlas(
             let pos: (i32, i32, i32) = postcard::from_bytes(query).unwrap();
             let biome = (pos == (10, 64, -3)).then(|| "minecraft:badlands".to_owned());
             postcard::to_allocvec(&biome).unwrap()
+        }
+        wire::WEATHER_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&Some(game::Weather {
+                raining: true,
+                thundering: false,
+                rain: 0.75,
+                thunder: 0.0,
+            }))
+            .unwrap()
         }
         wire::CAMERA_READ => postcard::to_allocvec(&Some(camera::State {
             position: [1.0, 2.0, 3.0],
@@ -1818,7 +1833,7 @@ fn a_frame_reads_blocks_of_the_loaded_world() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. }
-            if text == "minecraft:stone#1|air|minecraft:badlands|none"
+            if text == "minecraft:stone#1|air|minecraft:badlands|none|true/false/0.75/0.00"
     )));
 }
 
