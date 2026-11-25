@@ -31,7 +31,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 ## Прогресс lane-codex (codex)
 
-- Пока без записей.
+- 25.11.2026: ABI 5 и SDK 0.4 (wire v2) публикуют снимок движений, поз, второй руки, силы атаки и удерживаемого ввода. Время после отдыха берётся из статистики сервера.
+  Загрузчик подбирает формат для готовых модов wire v1. Поля ABI 4 сохранили смещения.
+  Проверено: cargo check --workspace, тесты SDK/ABI и загрузка готовых библиотек ABI 4 / wire v1 на Linux. Версии и семантика описаны в RU/EN и rustdocs.
 
 ## Прогресс lane-qa (qa)
 

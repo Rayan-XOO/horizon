@@ -131,6 +131,10 @@ impl Loaded {
         f(&mut host);
         out
     }
+    /// The ABI this library was built for.
+    pub fn abi(&self) -> u32 {
+        self.table.abi
+    }
     pub fn tick(&self, game: &State) -> Outbox {
         let t = self.table;
         self.call(|h| {

@@ -1,4 +1,4 @@
-//! Host-side smoke for a wire v1 mod: the same C call the game makes, with
+//! Host-side SDK smoke: the same C call the game makes, with
 //! postcard bytes in and out and no phone or game binary involved.
 use horizon_mod_sdk::{
     __host, Registration, Server, chat, clipboard, game, hud, net, render,
@@ -132,8 +132,8 @@ fn request(call: Call, input: Input) -> Request {
 }
 
 #[test]
-fn a_v1_mod_answers_every_call_the_game_makes() {
-    assert_eq!(wire::VERSION, 1);
+fn the_mod_answers_every_call_the_game_makes() {
+    assert_eq!(wire::VERSION, 2);
     CALLS.with(|c| c.borrow_mut().clear());
 
     let init = call(
@@ -238,7 +238,7 @@ struct V1Input {
 }
 
 #[test]
-fn a_v1_frame_publishes_a_first_person_hand_pose() {
+fn a_frame_publishes_a_first_person_hand_pose() {
     let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
     assert!(reply.out.contains(&__host::Output::HandPose {
         hand: render::Hand::Main,
@@ -247,7 +247,7 @@ fn a_v1_frame_publishes_a_first_person_hand_pose() {
 }
 
 #[test]
-fn a_v1_frame_publishes_a_first_person_item_pose() {
+fn a_frame_publishes_a_first_person_item_pose() {
     let reply = call(&request(Call::Frame(0.25), Input::default()), wire::VERSION);
     assert!(reply.out.contains(&__host::Output::ItemPose {
         hand: render::Hand::Off,
@@ -287,7 +287,7 @@ fn hand_post(reply: &wire::Reply) -> &__host::Output {
 }
 
 #[test]
-fn a_v1_frame_publishes_the_after_hand_pass_and_outline() {
+fn a_frame_publishes_the_after_hand_pass_and_outline() {
     __host::with(|s| {
         s.hand_post_source = None;
         s.hand_post_params = None;
@@ -362,7 +362,7 @@ fn a_v1_frame_publishes_the_after_hand_pass_and_outline() {
 }
 
 #[test]
-fn a_v1_frame_can_take_the_after_hand_pass_away() {
+fn a_frame_can_take_the_after_hand_pass_away() {
     __host::with(|s| {
         s.hand_post_source = None;
         s.hand_post_params = None;
@@ -398,7 +398,7 @@ fn a_v1_frame_can_take_the_after_hand_pass_away() {
 }
 
 #[test]
-fn a_v1_frame_publishes_network_and_clipboard_requests() {
+fn a_frame_publishes_network_and_clipboard_requests() {
     __host::with(|s| {
         s.snapshot.server = Server::Integrated;
         s.snapshot.mod_net = true;
@@ -423,4 +423,53 @@ fn a_v1_frame_publishes_network_and_clipboard_requests() {
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
     }));
+}
+
+#[test]
+fn tick_state_and_held_input_are_visible_until_the_next_snapshot() {
+    const PLAYER: __host::Exports = __host::Exports {
+        tick: |_| {
+            let p = game::player_state().unwrap();
+            assert!(p.swimming && p.in_water);
+            assert_eq!(p.attack_strength, 0.5);
+            assert_eq!(p.time_since_rest, Some(29));
+            assert!(horizon_mod_sdk::input::key_held("key.mouse.left"));
+        },
+        frame: |_| {
+            assert_eq!(
+                game::player_state().is_some(),
+                horizon_mod_sdk::input::key_held("key.mouse.left")
+            );
+        },
+        ..EXPORTS
+    };
+    let tick = request(
+        Call::Tick(1),
+        Input {
+            snapshot: Some(__host::Snapshot::default()),
+            player_state: Some(game::PlayerState {
+                swimming: true,
+                in_water: true,
+                attack_strength: 0.5,
+                time_since_rest: Some(29),
+                ..game::PlayerState::default()
+            }),
+            held_keys: vec!["key.mouse.left".into()],
+            ..Input::default()
+        },
+    );
+    assert!(!call_with(&PLAYER, &tick, wire::VERSION).panicked);
+    let frame = request(Call::Frame(0.01), Input::default());
+    assert!(!call_with(&PLAYER, &frame, wire::VERSION).panicked);
+    assert!(game::player_state().is_some());
+    let leave = request(
+        Call::Sync,
+        Input {
+            snapshot: Some(__host::Snapshot::default()),
+            ..Input::default()
+        },
+    );
+    assert!(!call_with(&PLAYER, &leave, wire::VERSION).panicked);
+    assert!(!call_with(&PLAYER, &frame, wire::VERSION).panicked);
+    assert_eq!(game::player_state(), None);
 }

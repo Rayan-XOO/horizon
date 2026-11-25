@@ -117,7 +117,7 @@ impl ModInput {
 
 impl Game<'_> {
     /// The stack in inventory slot `slot` as a mod's events carry it.
-    fn mod_held(&self, slot: usize) -> Option<NativeHeldItem> {
+    pub(super) fn mod_held(&self, slot: usize) -> Option<NativeHeldItem> {
         let stack = self.stack_in(slot)?;
         let extra = stack.extra.as_deref();
         Some(NativeHeldItem {

@@ -238,7 +238,7 @@ fn block_faces(b: BlockSprites) -> atlas::BlockFaces {
 
 // ---- calling a mod ----------------------------------------------------------------------------------------------
 
-fn held(h: NativeHeldItem) -> input::HeldItem {
+pub(super) fn held(h: NativeHeldItem) -> input::HeldItem {
     input::HeldItem {
         id: h.id,
         count: h.count,
@@ -277,8 +277,11 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             z: p.z,
             yaw: p.yaw,
             pitch: p.pitch,
-            health: 20.0,
-            food: 20,
+            health: game.player.as_ref().map_or(0.0, |p| p.health.health()),
+            food: game
+                .player
+                .as_ref()
+                .map_or(0, |p| p.health.food.food.max(0) as u32),
             dimension: p.dimension.to_owned(),
         }),
         clock: game.native_clock().map(|c| g::Clock {
@@ -357,6 +360,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
         let mut all = events;
         all.append(&mut input.events);
         input.events = all;
+        if !frame && m.lib.version() >= 2 {
+            input.player_state = game.sdk_player_state();
+            input.held_keys = game.sdk_held_keys();
+        }
         input.snapshot = snap;
         input.cursor = Some(cursor);
         input.post_have = (
@@ -1612,10 +1619,12 @@ impl Game<'_> {
         if !self.native_window() {
             return;
         }
+        let mut wants_stats = false;
         for id in ids() {
             if !running(self, &id) {
                 continue;
             }
+            wants_stats |= with_mod(&id, |m| m.lib.version() >= 2).unwrap_or(false);
             horizon_client::sdk_carry::untaken();
             let Some(ticks) = with_mod(&id, |m| {
                 if !m.registration.tick {
@@ -1631,6 +1640,9 @@ impl Game<'_> {
             };
             call(self, &id, Call::Tick(ticks));
             flush_work(self, &id);
+        }
+        if wants_stats || self.prebuilt_wants_stats() {
+            self.mod_refresh_stats();
         }
     }
 
