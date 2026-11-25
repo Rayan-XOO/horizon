@@ -1943,6 +1943,188 @@ def redstone_wire_pick_shape(properties):
     return boxes
 
 
+SEGMENT_KINDS = {"minecraft:flower_bed", "minecraft:leaf_litter"}
+
+
+def segment_pick_shape(kind, properties):
+    """`SegmentableBlock.getShapeCalculator`: `amount` quadrants of an 8 px
+    square, starting at `facing` and turning counter-clockwise. The returned
+    box is `singleEncompassing()`, so three segments fill the fourth quadrant.
+    Flower beds are 3 px tall, leaf litter 1 px."""
+    properties = properties or {}
+    flower_bed = kind == "minecraft:flower_bed"
+    amount_key = "flower_amount" if flower_bed else "segment_amount"
+    amount = max(1, min(4, int(properties.get(amount_key, "1"))))
+    height = 3 / 16 if flower_bed else 1 / 16
+    order = ("north", "west", "south", "east")
+    quadrants = {
+        "north": (0.0, 0.0, 0.5, 0.5),
+        "west": (0.0, 0.5, 0.5, 1.0),
+        "south": (0.5, 0.5, 1.0, 1.0),
+        "east": (0.5, 0.0, 1.0, 0.5),
+    }
+    start = order.index(properties.get("facing", "north"))
+    picked = [quadrants[order[(start + i) % 4]] for i in range(amount)]
+    return [[
+        min(q[0] for q in picked),
+        0.0,
+        min(q[1] for q in picked),
+        max(q[2] for q in picked),
+        height,
+        max(q[3] for q in picked),
+    ]]
+
+
+SMALL_DRIPLEAF_KINDS = {"minecraft:small_dripleaf"}
+
+
+def small_dripleaf_pick_shape(properties):
+    """`SmallDripleafBlock.SHAPE = Block.column(12, 0, 13)`: a 12 px column
+    for every facing and waterlogged state. The drawn leaf is not the box."""
+    return column_box(12, 0, 13)
+
+
+LEVER_KINDS = {"minecraft:lever"}
+
+
+def lever_pick_shape(properties):
+    """`LeverBlock.makeShapes` = `rotateAttachFace(boxZ(6, 8, 10, 16))`: a
+    6 px base with a 6 px reach out of its floor, ceiling or wall. The drawn
+    handle is thinner; `powered` does not change the pick box."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    face = str(properties.get("face", "wall")).upper()
+    horizontal = facing in ("north", "south")
+    if face == "FLOOR":
+        return [
+            [5 / 16, 0.0, 4 / 16, 11 / 16, 6 / 16, 12 / 16]
+            if horizontal
+            else [4 / 16, 0.0, 5 / 16, 12 / 16, 6 / 16, 11 / 16]
+        ]
+    if face == "CEILING":
+        return [
+            [5 / 16, 10 / 16, 4 / 16, 11 / 16, 1.0, 12 / 16]
+            if horizontal
+            else [4 / 16, 10 / 16, 5 / 16, 12 / 16, 1.0, 11 / 16]
+        ]
+    if facing == "north":
+        return [[5 / 16, 4 / 16, 10 / 16, 11 / 16, 12 / 16, 1.0]]
+    if facing == "south":
+        return [[5 / 16, 4 / 16, 0.0, 11 / 16, 12 / 16, 6 / 16]]
+    if facing == "west":
+        return [[10 / 16, 4 / 16, 5 / 16, 1.0, 12 / 16, 11 / 16]]
+    return [[0.0, 4 / 16, 5 / 16, 6 / 16, 12 / 16, 11 / 16]]
+
+
+TRIPWIRE_HOOK_KINDS = {"minecraft:trip_wire_hook"}
+
+
+def tripwire_hook_pick_shape(properties):
+    """`TripWireHookBlock.SHAPES = rotateHorizontal(boxZ(6, 0, 10, 10, 16))`:
+    the 6 px-wide hook with a 6 px reach from the wall, at every facing."""
+    properties = properties or {}
+    base = [5 / 16, 0.0, 10 / 16, 11 / 16, 10 / 16, 1.0]
+    return [_rotate_horizontal(base, properties.get("facing", "north"))]
+
+
+BUTTON_KINDS = {"minecraft:button"}
+
+
+def button_pick_shape(properties):
+    """`ButtonBlock.makeShapes`: `boxZ(6, 4, 8, 16)` turned to the attach face
+    and clipped by `cube(12)` (or `cube(14)` when powered). The pick box is a
+    6 px stick reaching 2 px out of its face, 1 px when pressed."""
+    properties = properties or {}
+    facing = properties.get("facing", "north")
+    face = str(properties.get("face", "wall")).upper()
+    depth = 1 / 16 if str(properties.get("powered", "false")).lower() == "true" else 2 / 16
+    wide, narrow = (5 / 16, 11 / 16), (6 / 16, 10 / 16)
+    if facing in ("north", "south"):
+        wx, nz = wide, narrow
+    else:
+        wx, nz = narrow, wide
+    if face == "FLOOR":
+        return [[wx[0], 0.0, nz[0], wx[1], depth, nz[1]]]
+    if face == "CEILING":
+        return [[wx[0], 1.0 - depth, nz[0], wx[1], 1.0, nz[1]]]
+    if facing == "north":
+        return [[wx[0], narrow[0], 1.0 - depth, wx[1], narrow[1], 1.0]]
+    if facing == "south":
+        return [[wx[0], narrow[0], 0.0, wx[1], narrow[1], depth]]
+    if facing == "west":
+        return [[1.0 - depth, narrow[0], nz[0], 1.0, narrow[1], nz[1]]]
+    return [[0.0, narrow[0], nz[0], depth, narrow[1], nz[1]]]
+
+
+CANDLE_KINDS = {"minecraft:candle"}
+
+
+def candle_pick_shape(properties):
+    """`CandleBlock.SHAPES[candles - 1]`: one thin column, then three flat
+    boxes for two, three and four candles. The drawn flames do not change the
+    pick box, nor does `lit` or `waterlogged`."""
+    properties = properties or {}
+    count = int(properties.get("candles", "1"))
+    if count <= 1:
+        return column_box(2, 0, 6)
+    boxes = (
+        [5 / 16, 0.0, 6 / 16, 11 / 16, 6 / 16, 9 / 16],
+        [5 / 16, 0.0, 6 / 16, 10 / 16, 6 / 16, 11 / 16],
+        [5 / 16, 0.0, 5 / 16, 11 / 16, 6 / 16, 10 / 16],
+    )
+    return [boxes[min(count, 4) - 2]]
+
+
+RAIL_KINDS = {
+    "minecraft:rail",
+    "minecraft:powered_rail",
+    "minecraft:detector_rail",
+}
+
+
+def rail_pick_shape(properties):
+    """`RailBlock.getShape`: a 2 px plate, 8 px for an ascending rail. The
+    drawn ties and rails are too thin to serve as the pick box."""
+    properties = properties or {}
+    if str(properties.get("shape", "")).startswith("ascending_"):
+        return column_box(16, 0, 8)
+    return column_box(16, 0, 2)
+
+
+LIGHTNING_ROD_KINDS = {
+    "minecraft:lightning_rod",
+    "minecraft:weathering_lightning_rod",
+}
+
+
+def lightning_rod_pick_shape(properties):
+    """`RodBlock.getShape`: a 4 px rod along the facing's axis, from the
+    weathering and waxed lightning rods. The drawn spike is not the pick box."""
+    properties = properties or {}
+    facing = properties.get("facing", "up")
+    if facing in ("east", "west"):
+        return [[0.0, 6 / 16, 6 / 16, 1.0, 10 / 16, 10 / 16]]
+    if facing in ("north", "south"):
+        return [[6 / 16, 6 / 16, 0.0, 10 / 16, 10 / 16, 1.0]]
+    return [[6 / 16, 0.0, 6 / 16, 10 / 16, 1.0, 10 / 16]]
+
+
+FENCE_KINDS = {"minecraft:fence"}
+
+
+def fence_pick_shape(properties):
+    """`CrossCollisionBlock.makeShapes(4, 16, 4, 0, 16)`: a 4 px post and a
+    4 px arm to every connected side, full height. The drawn rails and the
+    `occlusionShapes` use other dimensions; neither is the pick box."""
+    properties = properties or {}
+    boxes = list(column_box(4, 0, 16))
+    arm = _box_z(4.0, 0.0, 16.0, 0.0, 8.0)
+    for side in ("north", "east", "south", "west"):
+        if str(properties.get(side, "false")).lower() == "true":
+            boxes.append(_rotate_horizontal(arm, side))
+    return boxes
+
+
 BELL_KINDS = {"minecraft:bell"}
 
 
@@ -2030,7 +2212,7 @@ def pipe_pick_shape(properties):
     return boxes
 
 
-DIODE_KINDS = {"minecraft:repeater"}
+DIODE_KINDS = {"minecraft:repeater", "minecraft:comparator"}
 
 
 def diode_pick_shape(properties):
@@ -2098,6 +2280,24 @@ def special_pick_shape(kind, name, properties):
         return redstone_wire_pick_shape(properties)
     if kind in TRIPWIRE_KINDS:
         return tripwire_pick_shape(properties)
+    if kind in SEGMENT_KINDS:
+        return segment_pick_shape(kind, properties)
+    if kind in SMALL_DRIPLEAF_KINDS:
+        return small_dripleaf_pick_shape(properties)
+    if kind in LEVER_KINDS:
+        return lever_pick_shape(properties)
+    if kind in TRIPWIRE_HOOK_KINDS:
+        return tripwire_hook_pick_shape(properties)
+    if kind in BUTTON_KINDS:
+        return button_pick_shape(properties)
+    if kind in CANDLE_KINDS:
+        return candle_pick_shape(properties)
+    if kind in RAIL_KINDS:
+        return rail_pick_shape(properties)
+    if kind in LIGHTNING_ROD_KINDS:
+        return lightning_rod_pick_shape(properties)
+    if kind in FENCE_KINDS:
+        return fence_pick_shape(properties)
     if kind in BELL_KINDS:
         return bell_pick_shape(properties)
     if kind in CAMPFIRE_KINDS:
@@ -2133,6 +2333,15 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in FIRE_KINDS
         or kind in REDSTONE_WIRE_KINDS
         or kind in TRIPWIRE_KINDS
+        or kind in SEGMENT_KINDS
+        or kind in SMALL_DRIPLEAF_KINDS
+        or kind in LEVER_KINDS
+        or kind in TRIPWIRE_HOOK_KINDS
+        or kind in BUTTON_KINDS
+        or kind in CANDLE_KINDS
+        or kind in RAIL_KINDS
+        or kind in LIGHTNING_ROD_KINDS
+        or kind in FENCE_KINDS
         or kind in BELL_KINDS
         or kind in CAMPFIRE_KINDS
         or kind in SCAFFOLDING_KINDS
@@ -2298,7 +2507,7 @@ def unit_shape_get_shape(kind, properties, name=None):
         base = [
             [0.0, 3.0 / 16, 0.0, 1.0, 9.0 / 16, 1.0],
             [0.0, 0.0, 0.0, 3.0 / 16, 3.0 / 16, 3.0 / 16],
-            [0.0, 0.0, 13.0 / 16, 3.0 / 16, 3.0 / 16, 1.0],
+            [13.0 / 16, 0.0, 0.0, 1.0, 3.0 / 16, 3.0 / 16],
         ]
         direction = facing
         if properties.get("part", "foot") == "head":

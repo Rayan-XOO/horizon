@@ -5718,3 +5718,59 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 32 состояний `bell` `getShape` — тело из двух колонн 6/16 и 8/16 плюс кронштейн по `attachment` (потолок, пол, одна/две стены) с поворотом по `facing`; модель давала тонкие дуги, курсор и крошка ломания мазали.
 - `gen_1211_tables.py`: `bell_pick_shape` для типа `minecraft:bell` по `column_box`/`_rotate_horizontal`, подключён в `special_pick_shape` и `outline_for_state`. Все 32 состояния сверены с зондом; регенерация 1.21.11: 1683 (было 1715, −32), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 120/120 (новый `BellPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 90 (25.11.2026, 7.2/7.3 — контур всех заборов)
+- Java-зонд 1.21.11: у 416 состояний 13 типов `minecraft:fence` `CrossCollisionBlock.makeShapes(4,16,4,0,16)` — столбик 4/16 на полную высоту и руки 4/16 к каждому подключённому боку; модель давала тонкие перила, курсор и крошка ломания цеплялись за них.
+- `gen_1211_tables.py`: `fence_pick_shape` по `column_box(4,0,16)` + `_box_z(4,0,16,0,8)`/`_rotate_horizontal`, подключён в `special_pick_shape` и `outline_for_state`. Все 416 состояний сверены с зондом; регенерация 1.21.11: 1293 (было 1683, −390), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 121/121 (новый `FencePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 91 (25.11.2026, 7.2/7.3 — контур громоотводов)
+- Java-зонд 1.21.11: у 192 состояний восьми громоотводов (обычный/выветренный/окисленный/вощёный) `RodBlock.getShape` — стержень 4/16 вдоль оси `facing`, а модель давала тонкую иглу, курсор и крошка ломания промахивались.
+- `gen_1211_tables.py`: `lightning_rod_pick_shape` для типов `minecraft:lightning_rod` и `minecraft:weathering_lightning_rod` по трём осям, подключён в `special_pick_shape` и `outline_for_state`. Все 192 состояния сверены с зондом; регенерация 1.21.11: 1101 (было 1293, −192), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 122/122 (новый `LightningRodPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 92 (25.11.2026, 7.2/7.3 — контур рельсов)
+- Java-зонд 1.21.11: у 92 состояний четырёх рельсов (`rail`, `powered_rail`, `detector_rail`, `activator_rail`) `getShape` — плита 2/16, для `ascending_*` 8/16, а модель давала тонкие шпалы, курсор и крошка ломания цеплялись за них.
+- `gen_1211_tables.py`: `rail_pick_shape` для типов `minecraft:rail`/`powered_rail`/`detector_rail` по `column_box(16,0,2|8)`, подключён в `special_pick_shape` и `outline_for_state`. Все 92 состояния сверены с зондом; регенерация 1.21.11: 1009 (было 1101, −92), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 123/123 (новый `RailPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 93 (25.11.2026, 7.2/7.3 — контур кроватей)
+- Java-зонд 1.21.11: у 256 состояний 16 кроватей `BedBlock.SHAPES` — матрас 3..9/16 и два столбика 3/16 на стороне `getConnectedDirection().getOpposite()`; в генераторе второй столбик стоял по другой оси, курсор и крошка ломания смещались на 1/4 блока.
+- `gen_1211_tables.py`: во второй опоре `unit_shape_get_shape` для `minecraft:bed` исправлен поворот (`box(13,0,0,16,3,3)`), Direction берётся как раньше через `part`/`facing`; регенерация 1.21.11: 753 (было 1009, −256), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 124/124 (новый `test_a_bed_has_two_posts_on_the_connected_side`) после регенерации; 26.3 не задет.
+
+## Прогон main 94 (25.11.2026, 7.2/7.3 — контур свечей)
+- Java-зонд 1.21.11: у 272 состояний 17 свечей `CandleBlock.SHAPES[candles-1]` — колонна 2/16 для одной и три плоские коробки 6/16 для двух, трёх и четырёх; модель и пламя давали другой контур, курсор и крошка ломания промахивались.
+- `gen_1211_tables.py`: `candle_pick_shape` для типа `minecraft:candle` по числу `candles`, подключён в `special_pick_shape` и `outline_for_state`. Все 272 состояния сверены с зондом; регенерация 1.21.11: 549 (было 753, −204), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 125/125 (новый `CandlePickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 95 (25.11.2026, 7.2/7.3 — контур кнопок)
+- Java-зонд 1.21.11: у 336 состояний 14 кнопок `ButtonBlock.makeShapes` — `boxZ(6,4,8,16)` по `face`/`facing`, пересечённый с `cube(12)` (`cube(14)` при `powered=true`): стержень 6/16, выступающий на 2/16 или 1/16, а модель давала другую глубину по части состояний.
+- `gen_1211_tables.py`: `button_pick_shape` для типа `minecraft:button` по `face`, `facing` и `powered`, подключён в `special_pick_shape` и `outline_for_state`. Все 336 состояний сверены с зондом; регенерация 1.21.11: 437 (было 549, −112), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 126/126 (новый `ButtonPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 96 (25.11.2026, 7.2/7.3 — контур компаратора)
+- Java-зонд 1.21.11: у всех 16 состояний `comparator` `DiodeBlock.SHAPE = Block.column(16,0,2)`, как у репитера; модель с торчащими факелами давала неправильный курсор и крошку ломания.
+- `gen_1211_tables.py`: тип `minecraft:comparator` добавлен в `DIODE_KINDS`, уже подключённый к `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 421 (было 437, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 127/127 (новый `test_a_comparator_shares_the_diode_plate`) после регенерации; 26.3 не задет.
+
+## Прогон main 97 (25.11.2026, 7.2/7.3 — контур крючка проволоки-ловушки)
+- Java-зонд 1.21.11: у 16 состояний `tripwire_hook` `TripWireHookBlock.SHAPES = rotateHorizontal(boxZ(6,0,10,10,16))` — крючок 6/16 в ширину и на 6/16 от стены, а модель давала тонкий крючок с гвоздиком.
+- `gen_1211_tables.py`: `tripwire_hook_pick_shape` для типа `minecraft:trip_wire_hook` (в данных именно так, с подчёркиванием), подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 405 (было 421, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 128/128 (новый `TripwireHookPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 98 (25.11.2026, 7.2/7.3 — контур рычага)
+- Java-зонд 1.21.11: у 24 состояний `lever` `makeShapes` = `rotateAttachFace(boxZ(6,8,10,16))` — основание 6/16 с вылетом 6/16 от пола, потолка или стены; нажатие ручки контур не меняет, а модель давала тонкую ручку.
+- `gen_1211_tables.py`: `lever_pick_shape` для типа `minecraft:lever` по `face`/`facing`, подключён в `special_pick_shape` и `outline_for_state`. Все 24 состояния сверены с зондом; регенерация 1.21.11: 381 (было 405, −24), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 129/129 (новый `LeverPickShapeTests`) после регенерации; 26.3 не задет.
+- Заметка: `pointed_dripstone` (20) и `mangrove_propagule` (40) в зонде сдвинуты `getOffset(BlockPos.ZERO)`; статическая таблица не знает позиции, поэтому не меняется.
+
+## Прогон main 99 (25.11.2026, 7.2/7.3 — контур малой водяной лилии)
+- Java-зонд 1.21.11: у всех 16 состояний `small_dripleaf` `SHAPE = Block.column(12,0,13)`, независимо от `facing`, `half` и `waterlogged`; модель давала тонкую пластинку.
+- `gen_1211_tables.py`: `small_dripleaf_pick_shape` для типа `minecraft:small_dripleaf` через `column_box(12,0,13)`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 365 (было 381, −16), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 130/130 (новый `SmallDripleafPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогон main 100 (25.11.2026, 7.2/7.3 — контур клумб и опавших листьев)
+- Java-зонд 1.21.11: у 32 состояний `flower_amount` и 16 состояний `segment_amount` `SegmentableBlock.getShapeCalculator` — 1..4 квадрантов 8/16 от `facing` против часовой, с `singleEncompassing()`: три сегмента дают полный квадрат. Высота 3/16 у клумб и 1/16 у листьев.
+- `gen_1211_tables.py`: `segment_pick_shape` для типов `minecraft:flower_bed` и `minecraft:leaf_litter`, подключён в `special_pick_shape` и `outline_for_state`; регенерация 1.21.11: 317 (было 365, −48), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 131/131 (новый `SegmentPickShapeTests`) после регенерации; 26.3 не задет.

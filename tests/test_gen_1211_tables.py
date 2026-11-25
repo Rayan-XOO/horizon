@@ -608,6 +608,33 @@ class UnitShapeOutlineTests(unittest.TestCase):
     `Block.box`/`Block.column`/`Block.boxZ`, turned to the facing. The values
     below are those boxes computed from the 1.21.11 sources, not this code."""
 
+    def test_a_bed_has_two_posts_on_the_connected_side(self):
+        # `BedBlock.SHAPES` is the mattress, a 3 px post at (0, 0) and its
+        # 90-degree rotation at (13, 0), rotated to the connected direction.
+        # For a north-facing head the posts sit at x=0 and x=13 on z=0.
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:bed",
+                {"facing": "north", "part": "head", "occupied": "false"},
+            ),
+            [
+                [0.0, 3 / 16, 0.0, 1.0, 9 / 16, 1.0],
+                [0.0, 0.0, 0.0, 3 / 16, 3 / 16, 3 / 16],
+                [13 / 16, 0.0, 0.0, 1.0, 3 / 16, 3 / 16],
+            ],
+        )
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:bed",
+                {"facing": "north", "part": "foot", "occupied": "true"},
+            ),
+            [
+                [0.0, 3 / 16, 0.0, 1.0, 9 / 16, 1.0],
+                [13 / 16, 0.0, 13 / 16, 1.0, 3 / 16, 1.0],
+                [0.0, 0.0, 13 / 16, 3 / 16, 3 / 16, 1.0],
+            ],
+        )
+
     def test_a_single_chest_is_the_14_wide_14_tall_box(self):
         # `ChestBlock.SHAPE = Block.column(14, 0, 14)`.
         self.assertEqual(
@@ -1663,6 +1690,183 @@ class TripwirePickShapeTests(unittest.TestCase):
         )
 
 
+class SegmentPickShapeTests(unittest.TestCase):
+    def test_three_segments_span_the_whole_block(self):
+        self.assertEqual(
+            tables.segment_pick_shape(
+                "minecraft:flower_bed", {"facing": "north", "flower_amount": "2"}
+            ),
+            [[0.0, 0.0, 0.0, 0.5, 3 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:leaf_litter",
+                {"facing": "west", "segment_amount": "3"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:leaf_litter",
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 1 / 16, 1.0]],
+        )
+
+
+class SmallDripleafPickShapeTests(unittest.TestCase):
+    def test_a_small_dripleaf_picks_its_twelve_pixel_column(self):
+        plate = [[2 / 16, 0.0, 2 / 16, 14 / 16, 13 / 16, 14 / 16]]
+        self.assertEqual(tables.small_dripleaf_pick_shape({}), plate)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:small_dripleaf",
+                {"facing": "east", "waterlogged": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:small_dripleaf",
+            ),
+            plate,
+        )
+
+
+class LeverPickShapeTests(unittest.TestCase):
+    def test_a_lever_base_is_six_pixels_deep_on_every_face(self):
+        self.assertEqual(
+            tables.lever_pick_shape({"face": "floor", "facing": "north"}),
+            [[5 / 16, 0.0, 4 / 16, 11 / 16, 6 / 16, 12 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:lever",
+                {"face": "wall", "facing": "west", "powered": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:lever",
+            ),
+            [[10 / 16, 4 / 16, 5 / 16, 1.0, 12 / 16, 11 / 16]],
+        )
+
+
+class TripwireHookPickShapeTests(unittest.TestCase):
+    def test_a_hook_reaches_six_pixels_from_its_wall(self):
+        self.assertEqual(
+            tables.tripwire_hook_pick_shape({"facing": "north"}),
+            [[5 / 16, 0.0, 10 / 16, 11 / 16, 10 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:trip_wire_hook",
+                {"facing": "west", "attached": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:tripwire_hook",
+            ),
+            [[10 / 16, 0.0, 5 / 16, 1.0, 10 / 16, 11 / 16]],
+        )
+
+
+class ButtonPickShapeTests(unittest.TestCase):
+    def test_a_button_reaches_two_pixels_out_of_its_face(self):
+        self.assertEqual(
+            tables.button_pick_shape({"face": "floor", "facing": "north"}),
+            [[5 / 16, 0.0, 6 / 16, 11 / 16, 2 / 16, 10 / 16]],
+        )
+        self.assertEqual(
+            tables.button_pick_shape(
+                {"face": "wall", "facing": "north", "powered": "true"}
+            ),
+            [[5 / 16, 6 / 16, 15 / 16, 11 / 16, 10 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:button",
+                {"face": "wall", "facing": "east"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:stone_button",
+            ),
+            [[0.0, 6 / 16, 5 / 16, 2 / 16, 10 / 16, 11 / 16]],
+        )
+
+
+class CandlePickShapeTests(unittest.TestCase):
+    def test_more_candles_change_the_pick_box(self):
+        self.assertEqual(
+            tables.candle_pick_shape({"candles": "1"}),
+            [[7 / 16, 0.0, 7 / 16, 9 / 16, 6 / 16, 9 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:candle",
+                {"candles": "3", "lit": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:white_candle",
+            ),
+            [[5 / 16, 0.0, 6 / 16, 10 / 16, 6 / 16, 11 / 16]],
+        )
+
+
+class RailPickShapeTests(unittest.TestCase):
+    def test_an_ascending_rail_picks_the_taller_plate(self):
+        self.assertEqual(
+            tables.rail_pick_shape({"shape": "north_south"}),
+            [[0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.rail_pick_shape({"shape": "ascending_east"}),
+            [[0.0, 0.0, 0.0, 1.0, 8 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:powered_rail",
+                {"shape": "ascending_north"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:powered_rail",
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 8 / 16, 1.0]],
+        )
+
+
+class LightningRodPickShapeTests(unittest.TestCase):
+    def test_a_rod_is_four_pixels_wide_along_its_facing_axis(self):
+        cases = {
+            "up": [[6 / 16, 0.0, 6 / 16, 10 / 16, 1.0, 10 / 16]],
+            "east": [[0.0, 6 / 16, 6 / 16, 1.0, 10 / 16, 10 / 16]],
+            "north": [[6 / 16, 6 / 16, 0.0, 10 / 16, 10 / 16, 1.0]],
+        }
+        for facing, plate in cases.items():
+            with self.subTest(facing=facing):
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:weathering_lightning_rod",
+                        {"facing": facing},
+                        False,
+                        [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                        "minecraft:lightning_rod",
+                    ),
+                    plate,
+                )
+
+
+class FencePickShapeTests(unittest.TestCase):
+    def test_a_fence_picks_its_post_and_full_height_arms(self):
+        post = [[6 / 16, 0.0, 6 / 16, 10 / 16, 1.0, 10 / 16]]
+        self.assertEqual(tables.fence_pick_shape({}), post)
+        self.assertEqual(
+            tables.fence_pick_shape({"north": "true"}),
+            post + [[6 / 16, 0.0, 0.0, 10 / 16, 1.0, 8 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:fence",
+                {"east": "true", "waterlogged": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
+                "minecraft:oak_fence",
+            ),
+            post + [[0.5, 0.0, 6 / 16, 1.0, 1.0, 10 / 16]],
+        )
+
+
 class BellPickShapeTests(unittest.TestCase):
     def test_a_floor_bell_is_a_facing_plate_and_a_ceiling_bell_has_a_hanger(self):
         self.assertEqual(
@@ -1777,6 +1981,18 @@ class PipePickShapeTests(unittest.TestCase):
 
 
 class DiodePickShapeTests(unittest.TestCase):
+    def test_a_comparator_shares_the_diode_plate(self):
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:comparator",
+                {"facing": "east", "mode": "subtract", "powered": "true"},
+                False,
+                [[0.375, 0.0625, 0.375, 0.625, 0.125, 0.625]],
+                "minecraft:comparator",
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0]],
+        )
+
     def test_every_repeater_variant_picks_the_two_pixel_plate(self):
         plate = [[0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0]]
         for properties in (
