@@ -17,6 +17,7 @@ use super::native_world_edit::{NativeBlockEdit, NativeBlockRun, NativeHeightmap}
 use crate::mod_api::{NativeBlockRim, NativeScreenView};
 use horizon_client::block_sprites::{BlockSprites, FaceSprite, Lookup, SpriteRef};
 use horizon_client::mesher::TintSource;
+use horizon_client::particles::ParticleOptions;
 use horizon_client::text::{self, Text};
 use horizon_mod_sdk::host::SdkLib;
 use horizon_mod_sdk::wire::{Call, Input, Reply, Request};
@@ -36,6 +37,7 @@ const MESSAGE: usize = 28_000;
 const READ_COLUMNS: usize = 3000;
 const HIGHLIGHTS_PER_MOD: usize = 64;
 const LIGHT_MARKERS_PER_MOD: usize = 64;
+const PARTICLES_PER_MOD: usize = 32;
 
 /// The SDK mods' commands (`Registration::commands`), by mod: for the server's command tree.
 static COMMANDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -76,6 +78,9 @@ pub(super) struct SdkMod {
     /// Block outlines and light numbers asked for this frame.
     highlights: Vec<NativeBlockRim>,
     light_markers: Vec<SdkLightMarker>,
+    /// Name tags and particles asked for this frame.
+    name_tags: BTreeMap<u32, SdkNameTag>,
+    particles: Vec<SdkParticle>,
     // input waiting for its next call
     pending: Input,
 }
@@ -86,6 +91,19 @@ pub(super) struct SdkLightMarker {
     pub pos: [i32; 3],
     pub block: Option<u8>,
     pub sky: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SdkNameTag {
+    visible: Option<bool>,
+    text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SdkParticle {
+    name: String,
+    at: [f64; 3],
+    velocity: [f64; 3],
 }
 
 #[derive(Default)]
@@ -150,6 +168,8 @@ pub(super) fn open(
             outlines: BTreeMap::new(),
             highlights: Vec::new(),
             light_markers: Vec::new(),
+            name_tags: BTreeMap::new(),
+            particles: Vec::new(),
             pending: Input::default(),
         })
     });
@@ -582,6 +602,18 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::LightMarker { pos, block, sky } => {
                 with_mod(id, |m| {
                     m.light_markers.push(SdkLightMarker { pos, block, sky });
+                });
+            }
+            host::Output::NameTag { entity_id, visible, text } => {
+                with_mod(id, |m| {
+                    m.name_tags.insert(entity_id, SdkNameTag { visible, text });
+                });
+            }
+            host::Output::Particle { name, at, velocity } => {
+                with_mod(id, |m| {
+                    if m.particles.len() < PARTICLES_PER_MOD {
+                        m.particles.push(SdkParticle { name, at, velocity });
+                    }
                 });
             }
             host::Output::HandPost { hash, source, params, data_version, data, no_data, clear } => {
@@ -1472,6 +1504,53 @@ impl Game<'_> {
         out
     }
 
+    /// `native_render_name_tag`: SDK mods' visibility or words for one entity.
+    pub(super) fn sdk_render_name_tag(
+        &self,
+        entity_id: u32,
+        visible: &mut bool,
+        text: &mut Option<String>,
+    ) {
+        if !self.native_window() {
+            return;
+        }
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started != Some(true) {
+                    return;
+                }
+                let Some(tag) = m.name_tags.get(&entity_id) else {
+                    return;
+                };
+                if let Some(value) = tag.visible {
+                    *visible = value;
+                }
+                if let Some(words) = &tag.text {
+                    *text = Some(words.clone());
+                }
+            });
+        }
+    }
+
+    /// Spawn this frame's particles through the client's own particle limits.
+    pub(super) fn sdk_particles(&mut self) {
+        if !self.native_window() {
+            return;
+        }
+        let mut wanted = Vec::new();
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started == Some(true) {
+                    wanted.extend(m.particles.drain(..).take(PARTICLES_PER_MOD));
+                }
+            });
+        }
+        for p in wanted {
+            let options = ParticleOptions::named(p.name);
+            self.native_add_particle(&options, p.at, p.velocity);
+        }
+    }
+
     /// `native_mods`: each SDK mod's row on Options > Mods, with its keys.
     pub(super) fn sdk_mods(&mut self, mods: &mut Vec<crate::mod_api::NativeMod>) {
         for id in ids() {
@@ -1651,6 +1730,8 @@ impl Game<'_> {
                 m.outlines.clear();
                 m.highlights.clear();
                 m.light_markers.clear();
+                m.name_tags.clear();
+                m.particles.clear();
             });
         }
         for id in ids() {
@@ -1660,6 +1741,7 @@ impl Game<'_> {
                 call(self, &id, Call::Frame(elapsed.as_secs_f32()));
             }
         }
+        self.sdk_particles();
     }
 
     /// `native_command`: a command one of the SDK mods registered; true when it ran it.
