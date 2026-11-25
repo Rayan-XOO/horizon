@@ -69,6 +69,17 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
 };
 
+const TINT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::entity_tint(41, Some(0x80FF_8040));
+        render::entity_tint(42, None);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -370,6 +381,23 @@ fn a_frame_publishes_a_first_person_item_pose() {
     assert!(reply.out.contains(&__host::Output::ItemPose {
         hand: render::Hand::Off,
         pose: [-0.5, 0.25, -0.125, -12.0, 24.0, -36.0, 0.75]
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_entity_tints_and_a_restore() {
+    let reply = call_with(
+        &TINT_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::EntityTint {
+        entity_id: 41,
+        color: Some(0x80FF_8040),
+    }));
+    assert!(reply.out.contains(&__host::Output::EntityTint {
+        entity_id: 42,
+        color: None
     }));
 }
 

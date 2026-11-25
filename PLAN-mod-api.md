@@ -95,6 +95,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: тест wire v1 на чтение инвентаря и открытого контейнера: hotbar, прочность, чары и слоты меню приходят через `inventory::get`/`menu`. 17 тестов wire v1 зелёные.
 - 25.11.2026: слияние master вернуло `hud::overlay`, `hud::append_tooltip` и их варианты Output, потерянные автослиянием, плюс тест main. 18 тестов wire v1, ABI 4/wire v1 smoke зелёные.
 - 25.11.2026: слиты дополнительные legacy-форматы wire и совместимость ответов SDK 0.4; автослияние продублировало тест HUD, дубль убран. 18 тестов wire v1 зелёные.
+- 25.11.2026: слит `render::entity_tint` из master, конфликт в `Output` решён сохранением HUD-вариантов и tint. Хостовой тест wire v1 проверяет цвет и возврат к ванильному. 19 тестов SDK, smoke ABI 4 и .hnmod зелёные, `cargo check -p horizon-client --lib` проходит.
 
 ## Прогресс lane-net (net)
 
