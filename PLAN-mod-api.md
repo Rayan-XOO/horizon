@@ -2,6 +2,8 @@
 
 Задание из `/home/rayan/terminals/task-mod-api.md`. Парность 7.2, 8.2, 9.x и TNT приостановлена: сначала этот план.
 
+The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the start of every run. One line per finished slice in your own lane section only.
+
 ## Карта зон
 
 - main: движок и ABI отрисовки. Хуки руки и предмета от первого лица, порядок render pass, слои сущностей и оверлей мира.
@@ -31,7 +33,11 @@
 
 ## Прогресс lane-qa (qa)
 
-- Пока без записей.
+- 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.
+- 25.11.2026: зафиксированы размеры/смещения ABI 4 в `crates/horizon-native-abi/tests/abi4_layout.rs` и вызовы wire v1, байты запроса и отказ чужой версии в `crates/horizon-mod-sdk/tests/wire_v1.rs` (4 теста).
+- 25.11.2026: добавлен MIT мод `mods/first-person-demo` с позами idle, swing, inspect и wave для руки и предмета, плюс 4 хостовых теста. Позы пока публикуются через `Call::Frame`.
+- 25.11.2026: `tools/mod_api_smoke.py` собирает оба мода на этой машине и прогоняет `hello-android` через ABI 4, а демо через SDK wire v1; оба грузятся и отвечают. Телефон и Android NDK не использовались.
+- 25.11.2026: после появления хуков в master слит их коммит. Следующий срез: узкий тест вызова хуков и подключение демо к `render::hand_pose` / `render::item_pose`, затем повтор smoke для ABI 4 / wire v1.
 
 ## Прогресс lane-net (net)
 
@@ -57,3 +63,13 @@
 - Чтение resource pack: зона codex.
 - ABI 4 / wire v1: совместимость сохранена.
 - Документация: обновлена в `docs/android-mods.md`.
+
+## Done when (P0)
+
+- A prebuilt SDK mod can pose the first-person arm and held item every frame, visible in the Linux client.
+- Render-pass order is documented, with hooks after the hand, after the world and before the HUD.
+- Snapshot exposes swim, sleep, offhand, in-water, falling, sneak, sprint and attack-strength.
+- A mod can read files from the active resource pack stack.
+- ABI 4 / wire v1 mods still load.
+- `docs/android-mods.md` and rustdocs describe the new version.
+- The qa MIT demo mod builds as `.hnmod`, moves the arm and item through the new hooks, and its host tests pass.
