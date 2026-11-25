@@ -21,7 +21,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 ## Прогресс master (main)
 
 - 25.11.2026: слиты lane-net, lane-qa, lane-codex. Создан план, добавлена ссылка в PLAN-1.21.11-native.md.
-- 25.11.2026: SDK 0.3 получил `render::hand_pose` и `render::item_pose` (Main/Off, семь значений). Игра применяет позы в `native_render_hand_pose` и к модели предмета,сумма по модам ограничена теми же пределами. Позы сбрасываются каждый кадр. Варианты добавлены в конец `Output`, wire v1 не тронут. Тесты SDK и хоста зелёные, `cargo check -p horizon-client --lib` проходит. Документация обновлена.
+- 25.11.2026: SDK 0.3 получил `render::hand_pose` и `render::item_pose` (Main/Off, семь значений). Игра применяет позы в `native_render_hand_pose` и к модели предмета, сумма по модам ограничена теми же пределами. Позы сбрасываются каждый кадр. Варианты добавлены в конец `Output`, wire v1 не тронут. Тесты SDK и хоста зелёные, `cargo check -p horizon-client --lib` проходит. Документация обновлена.
+- 25.11.2026: добавлен `render::entity_outline` для SDK-модов, игровое значение проходит через `native_entity_outline`. Запросы сбрасываются каждый кадр. Документация обновлена.
+- 25.11.2026: добавлен второй проход SDK `render::set_hand_post` (с параметрами, данными и очисткой). Он рисуется после руки в `native_hand_drawn`, до контуров и пост-эффектов; первый проход остался после мира. В `Input` добавлено поле в конец, старые моды v1 декодируют запрос без ошибок (проверено тестом). Тесты SDK и `cargo check -p horizon-client --lib` зелёные.
 
 ## Прогресс lane-codex (codex)
 
@@ -51,7 +53,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 ## Статус P0
 
 - Хуки руки и предмета: сделаны в SDK и хосте, ожидают проверки в окне (зона qa/main).
-- Порядок render pass: не начато.
+- Порядок render pass: сделаны проходы после мира и после руки, порядок задокументирован.
 - Снимок состояния: зона codex.
 - Чтение resource pack: зона codex.
 - ABI 4 / wire v1: совместимость сохранена.

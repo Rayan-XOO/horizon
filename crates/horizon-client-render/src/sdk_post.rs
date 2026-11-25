@@ -1,7 +1,8 @@
 //! Mods' post-processing passes (mod ABI 4, `render` in horizon-mod-sdk): each mod's WGSL fragment shader, after
 //! the prelude (`sdk_post/prelude.wgsl`), drawn over the world once it is drawn, before the hand and the HUD, reading
 //! a copy of the world's picture and its depth, the frame's camera, the mod's 16 parameters and its data words, and
-//! optionally the block sprite arrays. Any mod ships its own shaders this way; the game needs no change for a new one.
+//! optionally the block sprite arrays. A second pass per mod (`set_hand`) draws after the hand, before outlines and
+//! the HUD. Any mod ships its own shaders this way; the game needs no change for a new one.
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O): native/engine-shim/post_hooks.rs and
 //! mod_post.rs (the Stink-O/horizon fork's gfx/mod_post.rs), made to hold a pass for each mod.
@@ -40,8 +41,9 @@ struct Captured {
     title: bool,
 }
 
-/// Each mod's pass, by mod id.
+/// Each mod's pass, by mod id: one over the world, one over the frame after the hand.
 static PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
+static HAND_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static CAPTURED: Mutex<Option<Captured>> = Mutex::new(None);
 /// Each mod's drawer, by mod id.
 static DRAWERS: Mutex<BTreeMap<String, Drawer>> = Mutex::new(BTreeMap::new());
@@ -50,7 +52,7 @@ static DRAWERS: Mutex<BTreeMap<String, Drawer>> = Mutex::new(BTreeMap::new());
 struct Drawer {
     format: wgpu::TextureFormat,
     post: ModPost,
-    input: Option<([u32; 2], wgpu::Texture, wgpu::TextureView)>,
+    input: Option<([u32; 2], wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
 }
 
 /// The game thread: mod `id`'s pass to draw from the next frame on, or none.
@@ -67,9 +69,23 @@ pub fn set(id: &str, pass: Option<Pass>) {
     }
 }
 
+/// The game thread: mod `id`'s pass over the frame after the hand, or none.
+pub fn set_hand(id: &str, pass: Option<Pass>) {
+    if let Ok(mut p) = HAND_PASSES.lock() {
+        match pass {
+            Some(pass) => {
+                p.insert(id.to_owned(), pass);
+            }
+            None => {
+                p.remove(id);
+            }
+        }
+    }
+}
+
 /// Whether any mod has a pass.
 pub fn active() -> bool {
-    PASSES.lock().is_ok_and(|p| !p.is_empty())
+    PASSES.lock().is_ok_and(|p| !p.is_empty()) || HAND_PASSES.lock().is_ok_and(|p| !p.is_empty())
 }
 
 /// At the start of `Renderer::render`: what the passes read of this frame.
@@ -108,12 +124,31 @@ pub fn needs(needs: &mut crate::gfx::native_render::RenderNeeds) {
     }
 }
 
+/// The picture a pass draws over: the world's, or the frame after the hand.
+struct Surface<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    encoder: &'a mut wgpu::CommandEncoder,
+    color: &'a wgpu::Texture,
+    color_view: &'a wgpu::TextureView,
+    color_format: wgpu::TextureFormat,
+    size: [u32; 2],
+    depth: &'a wgpu::TextureView,
+    depth_size: [u32; 2],
+    camera: glam::DVec3,
+    /// Only the world pass has the block sprite arrays.
+    sprites: Option<&'a crate::gfx::native_render::BlockSpriteArrays<'a>>,
+}
+
+fn passes(map: &Mutex<BTreeMap<String, Pass>>) -> Vec<(String, Pass)> {
+    map.lock()
+        .map(|p| p.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default()
+}
+
 /// `native_world_drawn`: the pass over the world.
 pub fn draw(world: &mut crate::gfx::native_render::WorldDrawn<'_>) {
-    let passes: Vec<(String, Pass)> = match PASSES.lock() {
-        Ok(p) => p.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        Err(_) => return,
-    };
+    let passes = passes(&PASSES);
     if passes.is_empty() {
         return;
     }
@@ -126,45 +161,107 @@ pub fn draw(world: &mut crate::gfx::native_render::WorldDrawn<'_>) {
     let Ok(mut drawers) = DRAWERS.lock() else {
         return;
     };
+    let mut surface = Surface {
+        device: world.device,
+        queue: world.queue,
+        encoder: &mut *world.encoder,
+        color: world.color,
+        color_view: world.color_view,
+        color_format: world.color_format,
+        size: world.size,
+        depth: world.depth,
+        depth_size: world.depth_size,
+        camera: world.camera,
+        sprites: Some(&world.block_sprites),
+    };
+    run_passes(&mut surface, &mut drawers, &passes, &frame);
+}
+
+/// `native_hand_drawn`: the pass over the frame with the first-person hand in it.
+pub fn draw_hand(hand: &mut crate::gfx::native_render::HandDrawn<'_>) {
+    let passes = passes(&HAND_PASSES);
+    if passes.is_empty() {
+        return;
+    }
+    let Some(frame) = CAPTURED.lock().ok().and_then(|c| *c) else {
+        return;
+    };
+    if frame.title {
+        return;
+    }
+    let Ok(mut drawers) = DRAWERS.lock() else {
+        return;
+    };
+    let mut surface = Surface {
+        device: hand.device,
+        queue: hand.queue,
+        encoder: &mut *hand.encoder,
+        color: hand.color,
+        color_view: hand.color_view,
+        color_format: hand.color_format,
+        size: hand.size,
+        depth: hand.depth,
+        depth_size: hand.size,
+        camera: hand.camera,
+        sprites: None,
+    };
+    run_passes(&mut surface, &mut drawers, &passes, &frame);
+}
+
+fn run_passes(
+    surface: &mut Surface<'_>,
+    drawers: &mut BTreeMap<String, Drawer>,
+    passes: &[(String, Pass)],
+    frame: &Captured,
+) {
     drawers.retain(|id, _| passes.iter().any(|(p, _)| p == id));
     for (id, pass) in passes {
         let drawer = drawers.entry(id.clone()).or_insert_with(|| Drawer {
-            format: world.color_format,
-            post: ModPost::new(world.device, world.color_format),
+            format: surface.color_format,
+            post: ModPost::new(surface.device, surface.color_format),
             input: None,
         });
-        if drawer.format != world.color_format {
-            *drawer = Drawer { format: world.color_format, post: ModPost::new(world.device, world.color_format), input: None };
+        if drawer.format != surface.color_format {
+            *drawer = Drawer {
+                format: surface.color_format,
+                post: ModPost::new(surface.device, surface.color_format),
+                input: None,
+            };
         }
-        draw_one(world, &id, &pass, &frame, drawer);
+        draw_one(surface, &id, &pass, &frame, drawer);
     }
 }
 
 fn draw_one(
-    world: &mut crate::gfx::native_render::WorldDrawn<'_>,
+    surface: &mut Surface<'_>,
     id: &str,
     pass: &Pass,
     frame: &Captured,
     drawer: &mut Drawer,
 ) {
     // The block sprite arrays (the fork's capability `atlas`), bindings 8 to 16, sampled sharp as the fork's terrain
-    // sampler did: upstream's `WorldDrawn::block_sprites`.
-    let sprites = &world.block_sprites;
-    drawer.post.set_atlas(sprites.views, sprites.nearest);
+    // sampler did: upstream's `WorldDrawn::block_sprites`. The pass after the hand has no terrain to read.
+    if let Some(sprites) = surface.sprites {
+        drawer.post.set_atlas(sprites.views, sprites.nearest);
+    }
     // (a strike's frame waits for its pass; the frame that builds it ahead, its parameters all nothing, doesn't)
     let strike = pass.params.iter().any(|&p| p != 0.0);
-    if !drawer.post.prepare(world.device, pass.version, &pass.source, true, strike) {
+    if !drawer.post.prepare(surface.device, pass.version, &pass.source, true, strike) {
         return;
     }
-    let size = world.size;
-    if world.depth_size != size {
+    let size = surface.size;
+    if surface.depth_size != size {
         // (a world drawn at a lower render scale: the prelude samples depth by uv, so the pass still lines up; a pass
         // reading depth texel by texel at the picture's size reads it a little off)
         static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| log::info!("[mod {id}] the world draws at {:?} under a {:?} picture", world.depth_size, size));
+        SAID.call_once(|| log::info!("[mod {id}] the frame draws at {:?} under a {:?} picture", surface.depth_size, size));
     }
-    if drawer.input.as_ref().is_none_or(|(s, _, _)| *s != size) {
-        let texture = world.device.create_texture(&wgpu::TextureDescriptor {
+    if drawer
+        .input
+        .as_ref()
+        .is_none_or(|(s, f, _, _)| *s != size || *f != surface.color_format)
+    {
+        let texture = surface.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mod post pass input"),
             size: wgpu::Extent3d {
                 width: size[0],
@@ -174,19 +271,19 @@ fn draw_one(
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: world.color.format(),
+            format: surface.color.format(),
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[world.color_format],
+            view_formats: &[surface.color_format],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(world.color_format),
+            format: Some(surface.color_format),
             ..Default::default()
         });
-        drawer.input = Some((size, texture, view));
+        drawer.input = Some((size, surface.color_format, texture, view));
     }
-    let (_, input, input_view) = drawer.input.as_ref().expect("made above");
-    world.encoder.copy_texture_to_texture(
-        world.color.as_image_copy(),
+    let (_, _, input, input_view) = drawer.input.as_ref().expect("made above");
+    surface.encoder.copy_texture_to_texture(
+        surface.color.as_image_copy(),
         input.as_image_copy(),
         wgpu::Extent3d {
             width: size[0],
@@ -214,17 +311,17 @@ fn draw_one(
         inverse_view: view.inverse().to_cols_array_2d(),
         inverse_projection: projection.inverse().to_cols_array_2d(),
         camera_position: [
-            (world.camera.x + f64::from(eye.x)) as f32,
-            (world.camera.y + f64::from(eye.y)) as f32,
-            (world.camera.z + f64::from(eye.z)) as f32,
+            (surface.camera.x + f64::from(eye.x)) as f32,
+            (surface.camera.y + f64::from(eye.y)) as f32,
+            (surface.camera.z + f64::from(eye.z)) as f32,
             0.0,
         ],
         // (what the f32 camera position leaves out: its rounding, far from the world's origin)
         camera_rest: {
             let at = [
-                world.camera.x + f64::from(eye.x),
-                world.camera.y + f64::from(eye.y),
-                world.camera.z + f64::from(eye.z),
+                surface.camera.x + f64::from(eye.x),
+                surface.camera.y + f64::from(eye.y),
+                surface.camera.z + f64::from(eye.z),
             ];
             let rest = |v: f64| (v - f64::from(v as f32)) as f32;
             [rest(at[0]), rest(at[1]), rest(at[2]), 0.0]
@@ -245,15 +342,15 @@ fn draw_one(
         to.copy_from_slice(from);
     }
     let data = pass.data.as_ref().map(|(d, v)| (&d[..], *v));
-    drawer.post.set_data(world.device, world.queue, data);
+    drawer.post.set_data(surface.device, surface.queue, data);
     drawer.post.run(
-        world.device,
-        world.queue,
-        world.encoder,
+        surface.device,
+        surface.queue,
+        &mut *surface.encoder,
         input_view,
-        world.depth,
+        surface.depth,
         size,
         uniform,
-        world.color_view,
+        surface.color_view,
     );
 }

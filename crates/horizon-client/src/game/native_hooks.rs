@@ -2764,6 +2764,7 @@ impl Game<'_> {
         outline: &mut Option<u32>,
     ) {
         mod_api::dispatch_entity_outline(self, mod_api::mods(), entity_id, kind, outline);
+        self.sdk_entity_outline(entity_id, outline);
     }
     /// Before one first-person hand and its displayed stack are drawn (RenderHandEvent).
     /// Equip progress is the inverse arm height, including the item's swap animation scale.

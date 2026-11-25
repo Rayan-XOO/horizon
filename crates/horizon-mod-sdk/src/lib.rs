@@ -329,6 +329,66 @@ pub mod render {
             });
         }
     }
+
+    /// A WGSL pass over the frame after the first-person hand and before entity outlines
+    /// and the HUD. Same source rules as [`set_post`].
+    pub fn set_hand_post(wgsl: &str) {
+        if wgsl.len() > super::__host::POST_SOURCE {
+            ::log::warn!("post pass over {} KiB, ignored", super::__host::POST_SOURCE >> 10);
+            return;
+        }
+        super::__host::with(|s| {
+            if s.hand_post_source.as_ref().is_some_and(|(src, _)| **src == *wgsl) {
+                return;
+            }
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            s.id.hash(&mut h);
+            wgsl.hash(&mut h);
+            s.hand_post_source = Some((Arc::from(wgsl), h.finish()));
+        });
+    }
+
+    /// The 16 parameters of the pass after the hand.
+    pub fn set_hand_post_params(params: &[f32]) {
+        let mut p = [0.0; super::__host::POST_PARAMS];
+        for (to, from) in p.iter_mut().zip(params) {
+            *to = if from.is_finite() { *from } else { 0.0 };
+        }
+        super::__host::with(|s| s.hand_post_params = Some(p));
+    }
+
+    /// Words the pass after the hand reads, versioned like [`set_data`].
+    pub fn set_hand_post_data(words: &[u32]) {
+        if words.len() > super::__host::POST_DATA_WORDS {
+            ::log::warn!("post pass data over {} KiB, ignored", (super::__host::POST_DATA_WORDS * 4) >> 10);
+            return;
+        }
+        super::__host::with(|s| {
+            if s.hand_post_data.as_ref().is_some_and(|(d, _)| **d == *words) {
+                return;
+            }
+            let version = s.hand_post_data.as_ref().map_or(1, |(_, v)| v + 1);
+            s.hand_post_data = Some((Arc::from(words), version));
+        });
+    }
+
+    /// Take the pass after the hand away.
+    pub fn clear_hand_post() {
+        super::__host::with(|s| {
+            s.hand_post_source = None;
+            s.hand_post_params = None;
+            s.hand_post_data = None;
+        });
+    }
+
+    /// Set or take away the glowing outline of one entity for this frame. The game gives the
+    /// entity its own colour first; `None` here takes that outline away.
+    pub fn entity_outline(entity_id: u32, color: Option<u32>) {
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::EntityOutline { entity_id, color })
+        });
+    }
 }
 
 pub mod world {
@@ -691,6 +751,19 @@ pub mod __host {
         HandPose { hand: super::render::Hand, pose: [f32; 7] },
         /// `render.item_pose`: added pose for the item in one hand, on top of the hand's pose.
         ItemPose { hand: super::render::Hand, pose: [f32; 7] },
+        /// The WGSL pass after the first-person hand. `source` is None when the game already has it,
+        /// `data` None when it already has those words, `clear` when the mod took the pass away.
+        HandPost {
+            hash: u64,
+            source: Option<String>,
+            params: Option<[f32; POST_PARAMS]>,
+            data_version: u64,
+            data: Option<Vec<u32>>,
+            no_data: bool,
+            clear: bool,
+        },
+        /// `render.entity_outline`: glow override for one entity this frame, None to remove it.
+        EntityOutline { entity_id: u32, color: Option<u32> },
     }
 
     #[derive(Default)]
@@ -710,6 +783,10 @@ pub mod __host {
         pub post_source: Option<(Arc<str>, u64)>,
         pub post_params: Option<[f32; POST_PARAMS]>,
         pub post_data: Option<(Arc<[u32]>, u64)>,
+        /// The pass over the frame after the first-person hand.
+        pub hand_post_source: Option<(Arc<str>, u64)>,
+        pub hand_post_params: Option<[f32; POST_PARAMS]>,
+        pub hand_post_data: Option<(Arc<[u32]>, u64)>,
         pub surface: Vec<world::SurfaceHeights>,
         pub columns: Vec<world::ColumnBlocks>,
         pub flying_speed: Option<f32>,
@@ -787,6 +864,8 @@ pub mod wire {
         pub screen_closed: bool,
         /// The post pass the game holds: its source's hash and its data's version.
         pub post_have: (u64, u64),
+        /// The pass after the hand the game holds: source hash and data version.
+        pub hand_post_have: (u64, u64),
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -865,6 +944,7 @@ pub mod wire {
         ATLAS.with(|a| a.set(Some((call.atlas, call.atlas_ctx as usize))));
         let version = call.atlas_version;
         let have = req.input.post_have;
+        let have_hand = req.input.hand_post_have;
         __host::with(|s| {
             if s.atlas.as_ref().is_none_or(|a| a.version != version) {
                 s.atlas = Some(__host::Atlas {
@@ -922,6 +1002,29 @@ pub mod wire {
                 data: s.post_data.as_ref().filter(|(_, v)| *v != have.1).map(|(d, _)| d.to_vec()),
                 no_data: s.post_data.is_none(),
             });
+            if s.hand_post_source.is_none() && s.hand_post_params.is_none() && s.hand_post_data.is_none() {
+                if have_hand != (0, 0) {
+                    reply.out.push(__host::Output::HandPost {
+                        hash: 0,
+                        source: None,
+                        params: None,
+                        data_version: 0,
+                        data: None,
+                        no_data: true,
+                        clear: true,
+                    });
+                }
+            } else if let Some((src, hash)) = &s.hand_post_source {
+                reply.out.push(__host::Output::HandPost {
+                    hash: *hash,
+                    source: (*hash != have_hand.0).then(|| src.to_string()),
+                    params: s.hand_post_params,
+                    data_version: s.hand_post_data.as_ref().map_or(0, |(_, v)| *v),
+                    data: s.hand_post_data.as_ref().filter(|(_, v)| *v != have_hand.1).map(|(d, _)| d.to_vec()),
+                    no_data: s.hand_post_data.is_none(),
+                    clear: false,
+                });
+            }
         });
         reply
     }
@@ -1025,6 +1128,42 @@ mod tests {
         );
         let bytes = postcard::to_allocvec(&decoded).unwrap();
         assert_eq!(postcard::from_bytes::<V1Output>(&bytes).unwrap(), old);
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct V1Input {
+        snapshot: Option<super::__host::Snapshot>,
+        events: Vec<super::input::Event>,
+        typed: Vec<super::input::Typed>,
+        cursor: Option<Option<super::ui::Point>>,
+        surface: Vec<super::world::SurfaceHeights>,
+        columns: Vec<super::world::ColumnBlocks>,
+        screen_closed: bool,
+        post_have: (u64, u64),
+    }
+
+    #[test]
+    fn entity_outline_is_an_appended_output() {
+        __host::with(|s| s.out.clear());
+        render::entity_outline(42, Some(0xff0000));
+        render::entity_outline(43, None);
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::EntityOutline { entity_id: 42, color: Some(0xff0000) },
+                __host::Output::EntityOutline { entity_id: 43, color: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_v1_mod_decodes_an_input_with_the_appended_field() {
+        let mut input = super::wire::Input::default();
+        input.hand_post_have = (7, 9);
+        let bytes = postcard::to_allocvec(&input).unwrap();
+        let old: V1Input = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(old.post_have, (0, 0));
     }
 
     #[test]
