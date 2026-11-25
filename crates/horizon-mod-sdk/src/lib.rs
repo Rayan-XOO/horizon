@@ -226,6 +226,27 @@ pub mod chat {
     pub fn intercept(action: Action) {
         super::__host::with(|s| s.out.push(super::__host::Output::ChatAct { action }));
     }
+
+    /// A line arriving in the player's chat, as [`super::Mod::chat_info`]
+    /// receives it (SDK 0.4): the plain text and what vanilla knows about
+    /// the line, so a mod can tell player chat from system notices and name
+    /// the sender.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+    pub struct ChatLine {
+        /// The line as it shows, already carrying the sender's name.
+        pub text: String,
+        /// A server or game notice (`SystemChatPacket`), not a player's line.
+        pub system: bool,
+        /// Drawn in the action bar instead of the chat box (vanilla's
+        /// `overlay` flag).
+        pub overlay: bool,
+        /// The sending player's UUID in the canonical hyphenated form, when
+        /// a player spoke; empty for a system line or an unknown sender.
+        pub sender: String,
+        /// The chat type's registry name (`minecraft:chat`, `minecraft:say_command`,
+        /// `minecraft:msg_command_incoming`, ...) when the server named one.
+        pub chat_type: String,
+    }
 }
 
 pub mod hud {
@@ -1438,6 +1459,19 @@ pub trait Mod: Sized + 'static {
     /// [`Mod::wants_plugin_messages`] is true. Horizon's own channels do not
     /// reach it: this is a server's to its client, not a native mod's halves.
     fn plugin_message(&mut self, _channel: &str, _data: &[u8]) {}
+    /// Opt in to seeing each chat line with what vanilla knows about it (SDK
+    /// 0.4): whether it is a system notice, whether it goes to the action
+    /// bar, the sender's UUID and the chat type, beside the text. Kept opt-in
+    /// and separate from [`Registration::on_chat`] so a mod that only wants
+    /// the text keeps paying nothing extra.
+    fn wants_chat_info() -> bool {
+        false
+    }
+    /// A line arriving in the player's chat, called only when
+    /// [`Mod::wants_chat_info`] is true: the plain text plus the system,
+    /// overlay, sender and chat-type fields. Read only, taken after vanilla
+    /// and native mods shaped the line.
+    fn chat_info(&mut self, _line: chat::ChatLine) {}
 }
 
 impl Registration {
@@ -1502,6 +1536,7 @@ macro_rules! export_mod {
             plugin_message: |channel, data| {
                 __mod_with(|m| $crate::Mod::plugin_message(m, channel, data))
             },
+            chat_info: |line| __mod_with(|m| $crate::Mod::chat_info(m, line)),
         };
         /// The transport version requested by this prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1519,6 +1554,13 @@ macro_rules! export_mod {
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_wants_plugin_messages() -> u32 {
             <$t as $crate::Mod>::wants_plugin_messages() as u32
+        }
+        /// Whether this mod wants each chat line with its system/overlay/
+        /// sender/chat-type fields. Optional export: an old mod lacks it and
+        /// the game never sends `chat_info`.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_chat_info() -> u32 {
+            <$t as $crate::Mod>::wants_chat_info() as u32
         }
         /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1552,6 +1594,7 @@ pub mod __host {
         pub chat: fn(&str),
         pub player_chat: fn(&str),
         pub plugin_message: fn(&str, &[u8]),
+        pub chat_info: fn(super::chat::ChatLine),
     }
 
     /// The game's answers to `atlas`, given by the glue (and again when the resources load anew): lookups over the
@@ -1766,7 +1809,7 @@ pub mod __host {
 /// its data, its sounds, its screen, its HUD, its camera shake, its block edits) crosses as data, so a new mod needs
 /// no change to the game.
 pub mod wire {
-    use super::{__host, Registration, game, hud, input, ui, world};
+    use super::{__host, Registration, chat, game, hud, input, ui, world};
     use serde::{Deserialize, Serialize};
     use std::ffi::c_void;
 
@@ -1781,6 +1824,9 @@ pub mod wire {
     /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
     /// [`Call::PluginMessage`]. Absent on mods that don't.
     pub const PLUGIN_MESSAGES_ENTRY: &str = "horizon_sdk_wants_plugin_messages";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::ChatInfo`]. Absent on mods that don't.
+    pub const CHAT_INFO_ENTRY: &str = "horizon_sdk_wants_chat_info";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
@@ -1852,6 +1898,11 @@ pub mod wire {
         /// A server plugin channel message, for a mod that exports the
         /// opt-in symbol: the channel and the server's bytes.
         PluginMessage { channel: String, data: Vec<u8> },
+        /// A line arriving in the player's chat, for a mod that exports the
+        /// chat-info opt-in symbol: the line with what vanilla knows about it
+        /// (`system`, `overlay`, the sender's UUID when a player sent it, the
+        /// chat type's registry name) and its plain text.
+        ChatInfo(chat::ChatLine),
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -2003,6 +2054,7 @@ pub mod wire {
             Call::Chat(t) => (exports.chat)(&t),
             Call::PlayerChat(t) => (exports.player_chat)(&t),
             Call::PluginMessage { channel, data } => (exports.plugin_message)(&channel, &data),
+            Call::ChatInfo(line) => (exports.chat_info)(line),
             Call::Sync => {}
         }
         ATLAS.with(|a| a.set(None));
@@ -2090,6 +2142,7 @@ pub mod host {
         legacy: Option<super::legacy::Layout>,
         wants_player_chat: bool,
         wants_plugin_messages: bool,
+        wants_chat_info: bool,
     }
 
     /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
@@ -2145,6 +2198,12 @@ pub mod host {
             }
             .map(|f| f() != 0)
             .unwrap_or(false);
+            // SAFETY: the optional symbol has this type by the ABI.
+            let wants_chat_info = unsafe {
+                lib.get::<extern "C" fn() -> u32>(wire::CHAT_INFO_ENTRY.as_bytes())
+            }
+            .map(|f| f() != 0)
+            .unwrap_or(false);
             let mut sdk = Self {
                 _lib: lib,
                 entry,
@@ -2152,6 +2211,7 @@ pub mod host {
                 legacy: None,
                 wants_player_chat,
                 wants_plugin_messages,
+                wants_chat_info,
             };
             if version == 1 {
                 sdk.legacy = super::legacy::detect(|bytes| {
@@ -2181,6 +2241,12 @@ pub mod host {
         /// Whether this mod exported the opt-in to see server plugin messages.
         pub fn wants_plugin_messages(&self) -> bool {
             self.wants_plugin_messages
+        }
+
+        /// Whether this mod exported the opt-in to see chat lines with their
+        /// system/overlay/sender/chat-type fields.
+        pub fn wants_chat_info(&self) -> bool {
+            self.wants_chat_info
         }
 
         /// One call; none when the mod's answer can't be read.
@@ -2580,5 +2646,46 @@ mod tests {
         let chat = postcard::to_allocvec(&super::wire::Call::PlayerChat("x".into())).unwrap();
         assert_eq!(chat[0], 6);
         assert_eq!(bytes[0], 7);
+    }
+
+    /// `ChatInfo` carries the line's system/overlay/sender/chat-type fields
+    /// through the wire, appended after `PluginMessage` so the earlier
+    /// variants keep their numbers.
+    #[test]
+    fn chat_info_is_an_appended_call_with_the_extra_fields() {
+        let line = chat::ChatLine {
+            text: "<Bob> hi".into(),
+            system: false,
+            overlay: false,
+            sender: "123e4567-e89b-12d3-a456-426614174000".into(),
+            chat_type: "minecraft:chat".into(),
+        };
+        let call = super::wire::Call::ChatInfo(line.clone());
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&bytes).unwrap(),
+            super::wire::Call::ChatInfo(got) if got == line
+        ));
+        // `PluginMessage` keeps tag 7: the appended `ChatInfo` takes 8.
+        let plugin = postcard::to_allocvec(&super::wire::Call::PluginMessage {
+            channel: "x:y".into(),
+            data: vec![],
+        })
+        .unwrap();
+        assert_eq!(plugin[0], 7);
+        assert_eq!(bytes[0], 8);
+    }
+
+    /// The chat-info hook is opt-in: a mod that never overrides it neither
+    /// asks for the call nor costs the game anything extra.
+    #[test]
+    fn chat_info_is_opt_in() {
+        struct Quiet;
+        impl super::Mod for Quiet {
+            fn init() -> Result<(Self, super::Registration), String> {
+                Ok((Quiet, super::Registration::new()))
+            }
+        }
+        assert!(!<Quiet as super::Mod>::wants_chat_info());
     }
 }

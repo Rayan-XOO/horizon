@@ -2072,7 +2072,7 @@ impl Game<'_> {
         // SDK 0.3 `Mod::chat`: the line the player is about to see, after the native hook settled
         // it. Read-only: it cannot change or cancel the line. Independent of native mods.
         let shown = line.plain();
-        self.sdk_chat_line(&shown);
+        self.sdk_chat_received(system, overlay, sender, chat_type, &shown);
         true
     }
 
