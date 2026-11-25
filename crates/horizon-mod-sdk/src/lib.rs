@@ -987,6 +987,30 @@ pub mod render {
     pub fn entity_tint(entity_id: u32, color: Option<u32>) {
         super::__host::with(|s| s.out.push(super::__host::Output::EntityTint { entity_id, color }));
     }
+
+    /// Draw one more model layer over an entity this frame, with the entity's pose.
+    /// `model` is a model name from the active packs, `texture` an overlay texture path.
+    /// `color` is `0xAARRGGBB`, or `None` for white. Call this every frame from
+    /// `Mod::frame`; layers stop when the mod stops asking. Up to 16 per mod and frame.
+    pub fn entity_layer(entity_id: u32, model: &str, texture: &str, color: Option<u32>, full_bright: bool) {
+        if model.is_empty()
+            || texture.is_empty()
+            || model.len() > super::__host::LAYER_NAME_MAX
+            || texture.len() > super::__host::LAYER_NAME_MAX
+        {
+            ::log::warn!("entity layer names over {} bytes, ignored", super::__host::LAYER_NAME_MAX);
+            return;
+        }
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::EntityLayer {
+                entity_id,
+                model: model.to_owned(),
+                texture: texture.to_owned(),
+                color,
+                full_bright,
+            });
+        });
+    }
 }
 
 pub mod world {
@@ -1358,6 +1382,7 @@ pub mod __host {
     pub const FLYING_SPEED_MAX: f32 = 50.0;
     pub const NAME_TAG_CHARS: usize = 256;
     pub const PARTICLE_NAME_MAX: usize = 128;
+    pub const LAYER_NAME_MAX: usize = 128;
 
     /// The mod's calls.
     pub struct Exports {
@@ -1506,6 +1531,14 @@ pub mod __host {
             data: Option<Vec<u32>>,
             no_data: bool,
             clear: bool,
+        },
+        /// `render.entity_layer`: one more model layer over an entity this frame.
+        EntityLayer {
+            entity_id: u32,
+            model: String,
+            texture: String,
+            color: Option<u32>,
+            full_bright: bool,
         },
     }
 
@@ -2097,6 +2130,10 @@ mod tests {
         render::entity_scale(11, Some(1.5));
         render::entity_tint(7, None);
         render::entity_tint(12, Some(0x80FF_8040));
+        let long = "x".repeat(__host::LAYER_NAME_MAX + 1);
+        render::entity_layer(13, "", "entity/cape", None, false);
+        render::entity_layer(13, "humanoid", &long, None, false);
+        render::entity_layer(13, "humanoid", "entity/cape", Some(0x40FF_0080), true);
         let out = __host::with(|s| s.out.clone());
         assert_eq!(
             out,
@@ -2116,6 +2153,13 @@ mod tests {
                 __host::Output::RenderScale { entity_id: 11, scale: Some(1.5) },
                 __host::Output::EntityTint { entity_id: 7, color: None },
                 __host::Output::EntityTint { entity_id: 12, color: Some(0x80FF_8040) },
+                __host::Output::EntityLayer {
+                    entity_id: 13,
+                    model: "humanoid".to_owned(),
+                    texture: "entity/cape".to_owned(),
+                    color: Some(0x40FF_0080),
+                    full_bright: true,
+                },
             ]
         );
         for want in &out {

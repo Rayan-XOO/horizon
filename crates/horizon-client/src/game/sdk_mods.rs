@@ -49,6 +49,7 @@ const READ_COLUMNS: usize = 3000;
 const HIGHLIGHTS_PER_MOD: usize = 64;
 const LIGHT_MARKERS_PER_MOD: usize = 64;
 const PARTICLES_PER_MOD: usize = 32;
+const LAYERS_PER_MOD: usize = 16;
 
 /// The SDK mods' commands (`Registration::commands`), by mod: for the server's command tree.
 static COMMANDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -99,6 +100,7 @@ pub(super) struct SdkMod {
     particles: Vec<SdkParticle>,
     render_scales: BTreeMap<u32, f32>,
     entity_tints: BTreeMap<u32, u32>,
+    entity_layers: Vec<SdkEntityLayer>,
     // input waiting for its next call
     pending: Input,
     camera: camera::Overrides,
@@ -124,6 +126,15 @@ struct SdkParticle {
     name: String,
     at: [f64; 3],
     velocity: [f64; 3],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SdkEntityLayer {
+    entity_id: u32,
+    model: String,
+    texture: String,
+    color: Option<u32>,
+    full_bright: bool,
 }
 
 #[derive(Default)]
@@ -197,6 +208,7 @@ pub(super) fn open(
             particles: Vec::new(),
             render_scales: BTreeMap::new(),
             entity_tints: BTreeMap::new(),
+            entity_layers: Vec::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
             overlays: overlays::Overlays::default(),
@@ -748,6 +760,19 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                         None => {
                             m.entity_tints.remove(&entity_id);
                         }
+                    }
+                });
+            }
+            host::Output::EntityLayer { entity_id, model, texture, color, full_bright } => {
+                with_mod(id, |m| {
+                    if m.entity_layers.len() < LAYERS_PER_MOD {
+                        m.entity_layers.push(SdkEntityLayer {
+                            entity_id,
+                            model,
+                            texture,
+                            color,
+                            full_bright,
+                        });
                     }
                 });
             }
@@ -2065,6 +2090,7 @@ impl Game<'_> {
                 m.particles.clear();
                 m.render_scales.clear();
                 m.entity_tints.clear();
+                m.entity_layers.clear();
             });
         }
         for id in ids() {
@@ -2083,6 +2109,15 @@ impl Game<'_> {
                     }
                     for (&entity_id, &argb) in &m.entity_tints {
                         horizon_client::sdk_visuals::set_tint(entity_id, argb);
+                    }
+                    for layer in &m.entity_layers {
+                        horizon_client::sdk_visuals::set_layer(
+                            layer.entity_id,
+                            &layer.model,
+                            &layer.texture,
+                            layer.color,
+                            layer.full_bright,
+                        );
                     }
                 }
             });
