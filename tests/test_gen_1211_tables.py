@@ -1614,6 +1614,33 @@ class FirePickShapeTests(unittest.TestCase):
         self.assertEqual(tables.fire_pick_shape({}), plate)
 
 
+class RedstoneWirePickShapeTests(unittest.TestCase):
+    def test_a_wire_outline_is_its_center_plate_and_connected_runs(self):
+        sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
+        center = [[3 / 16, 0.0, 3 / 16, 13 / 16, 1 / 16, 13 / 16]]
+        self.assertEqual(tables.redstone_wire_pick_shape(sides), center)
+        east_side = {**sides, "east": "side"}
+        east_run = [[0.5, 0.0, 3 / 16, 1.0, 1 / 16, 13 / 16]]
+        self.assertEqual(tables.redstone_wire_pick_shape(east_side), center + east_run)
+        west_up = {**sides, "west": "up"}
+        self.assertEqual(
+            tables.redstone_wire_pick_shape(west_up),
+            center
+            + [[0.0, 0.0, 3 / 16, 0.5, 1 / 16, 13 / 16]]
+            + [[0.0, 0.0, 3 / 16, 1 / 16, 1.0, 13 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:redstone_wire",
+                east_side,
+                False,
+                [[0.5 / 16, 0.0, 1 / 160, 1.0, 1.4, 1 / 160]],
+                "minecraft:redstone_wire",
+            ),
+            center + east_run,
+        )
+
+
 class MossyCarpetPickShapeTests(unittest.TestCase):
     def test_a_mossy_carpet_outline_is_its_base_and_wall_strips(self):
         sides = {"north": "none", "east": "none", "south": "none", "west": "none"}

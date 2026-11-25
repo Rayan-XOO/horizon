@@ -5662,3 +5662,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: у 513 состояний огня (`BaseFireBlock.column(16,0,1)` и панели по горящим граням) и 161 состояния `pale_moss_carpet` (`MossyCarpetBlock`: дно + низкие/полные полосы по стенам, пусто → полный куб) модельный контур давал нулевые плоскости, курсор и крошка ломания промахивались.
 - `gen_1211_tables.py`: `fire_pick_shape`/`mossy_carpet_pick_shape` на общих `_rotate_all`/`_box_z`, подключены в `special_pick_shape` и `outline_for_state`. Регенерация 1.21.11: расхождений с зондом 3587 (было 4261, −674), `block-physics.json` не тронут.
 - Тесты `tests.test_gen_1211_tables` 111/111 (новые `FirePickShapeTests`, `MossyCarpetPickShapeTests`), полный `unittest discover -s tests` 1081 OK; `model_audit` — 0 no-model/0 missing-sprite/0 hole-side. 26.3 не задет.
+
+## Прогон main 81 (25.11.2026, 7.2/7.3 — контур красного кабеля)
+- Java-зонд 1.21.11: у 1296 состояний `redstone_wire` (`RedStoneWireBlock.makeShapes`: пластина 10/16 снизу, плоский отвод 8/16 к `side`/`up` и вертикальная полоса только для `up`) модель давала тонкие CROSS-плоскости, курсор и крошка ломания цеплялись не за ту геометрию; `power` на форму не влияет.
+- `gen_1211_tables.py`: `redstone_wire_pick_shape` на `column_box(10,0,1)` + `_box_z`/`_rotate_horizontal`, подключён в `special_pick_shape` и `outline_for_state`. Все 1296 состояний сверены с зондом без расхождений; регенерация 1.21.11: 2291 (было 3587, −1296), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 112/112 (новый `RedstoneWirePickShapeTests`) после регенерации; 26.3 не задет.

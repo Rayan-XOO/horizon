@@ -1922,6 +1922,27 @@ def fire_pick_shape(properties):
     return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0 / 16.0, 1.0]]
 
 
+REDSTONE_WIRE_KINDS = {"minecraft:redstone_wire"}
+
+
+def redstone_wire_pick_shape(properties):
+    """`RedStoneWireBlock.makeShapes`: a 10 px center plate, a flat 8 px run
+    toward each `side`/`up` neighbour and a rising strip for `up`. `power`
+    does not change the shape. The model's thin 1/160 cross planes gave the
+    cursor and the break crumbs nothing to hit."""
+    properties = properties or {}
+    boxes = list(column_box(10, 0, 1))
+    flat = _box_z(10.0, 0.0, 1.0, 0.0, 8.0)
+    rising = _box_z(10.0, 0.0, 16.0, 0.0, 1.0)
+    for side in ("north", "east", "south", "west"):
+        value = properties.get(side, "none")
+        if value in ("side", "up"):
+            boxes.append(_rotate_horizontal(flat, side))
+        if value == "up":
+            boxes.append(_rotate_horizontal(rising, side))
+    return boxes
+
+
 MOSSY_CARPET_KINDS = {"minecraft:mossy_carpet"}
 
 
@@ -1953,6 +1974,8 @@ def special_pick_shape(kind, name, properties):
         return bars_pick_shape(properties)
     if kind in FIRE_KINDS:
         return fire_pick_shape(properties)
+    if kind in REDSTONE_WIRE_KINDS:
+        return redstone_wire_pick_shape(properties)
     if kind in MOSSY_CARPET_KINDS:
         return mossy_carpet_pick_shape(properties)
     if kind in MULTIFACE_KINDS:
@@ -1972,6 +1995,7 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind == "minecraft:fence_gate"
         or kind in BAR_KINDS
         or kind in FIRE_KINDS
+        or kind in REDSTONE_WIRE_KINDS
         or kind in MOSSY_CARPET_KINDS
         or kind in MULTIFACE_KINDS
     ):
