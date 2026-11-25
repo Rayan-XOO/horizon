@@ -751,6 +751,24 @@ class UnitShapeOutlineTests(unittest.TestCase):
             [[4 / 16, 4 / 16, 8 / 16, 12 / 16, 12 / 16, 1.0]],
         )
 
+    def test_a_piglin_wall_head_is_10_wide_on_its_face(self):
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:piglinwallskull",
+                {"facing": "north"},
+                "minecraft:piglin_wall_head",
+            ),
+            [[3 / 16, 4 / 16, 8 / 16, 13 / 16, 12 / 16, 1.0]],
+        )
+        self.assertEqual(
+            tables.unit_shape_get_shape(
+                "minecraft:piglinwallskull",
+                {"facing": "east"},
+                "minecraft:piglin_wall_head",
+            ),
+            [[0.0, 4 / 16, 3 / 16, 0.5, 12 / 16, 13 / 16]],
+        )
+
     def test_a_copper_chest_picks_as_the_14_wide_chest_column(self):
         # `CopperChestBlock` inherits `ChestBlock.SHAPE = column(14, 0, 14)`.
         self.assertEqual(
@@ -2114,6 +2132,122 @@ class HugeMushroomPickShapeTests(unittest.TestCase):
                     ),
                     cube,
                 )
+
+
+class SculkShriekerPickShapeTests(unittest.TestCase):
+    def test_a_shrieker_picks_as_the_unit_cube_in_every_state(self):
+        cube = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        for can_summon in ("true", "false"):
+            for shrieking in ("true", "false"):
+                for waterlogged in ("true", "false"):
+                    properties = {
+                        "can_summon": can_summon,
+                        "shrieking": shrieking,
+                        "waterlogged": waterlogged,
+                    }
+                    with self.subTest(**properties):
+                        self.assertEqual(
+                            tables.outline_for_state(
+                                "minecraft:sculk_shrieker",
+                                properties,
+                                False,
+                                [[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]],
+                                "minecraft:sculk_shrieker",
+                            ),
+                            cube,
+                        )
+
+
+class PistonPickShapeTests(unittest.TestCase):
+    def test_an_extended_piston_is_a_plate_on_its_facing_side(self):
+        self.assertEqual(
+            tables.piston_pick_shape(
+                "minecraft:piston_base", {"extended": "false", "facing": "up"}
+            ),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
+        self.assertEqual(
+            tables.piston_pick_shape(
+                "minecraft:piston_base", {"extended": "true", "facing": "north"}
+            ),
+            [[0.0, 0.0, 0.25, 1.0, 1.0, 1.0]],
+        )
+        up = [[0.0, 0.0, 0.0, 1.0, 0.75, 1.0]]
+        self.assertEqual(
+            tables.piston_pick_shape(
+                "minecraft:piston_base", {"extended": "true", "facing": "up"}
+            ),
+            up,
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:piston_base",
+                {"extended": "true", "facing": "up"},
+                False,
+                [[0.0, 0.25, 0.0, 1.0, 1.0, 1.0]],
+                "minecraft:piston",
+            ),
+            up,
+        )
+
+    def test_a_piston_head_keeps_its_stem_up_to_the_block_face(self):
+        short = tables.piston_pick_shape(
+            "minecraft:piston_head", {"facing": "north", "short": "true"}
+        )
+        self.assertEqual(
+            short,
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 0.25],
+             [6 / 16, 6 / 16, 0.25, 10 / 16, 10 / 16, 1.0]],
+        )
+        long = tables.piston_pick_shape(
+            "minecraft:piston_head", {"facing": "north", "short": "false"}
+        )
+        self.assertEqual(long[1], [6 / 16, 6 / 16, 0.25, 10 / 16, 10 / 16, 1.25])
+        up = tables.piston_pick_shape(
+            "minecraft:piston_head", {"facing": "up", "short": "true"}
+        )
+        self.assertEqual(
+            up,
+            [[0.0, 0.75, 0.0, 1.0, 1.0, 1.0],
+             [6 / 16, 0.0, 6 / 16, 10 / 16, 0.75, 10 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:piston_head",
+                {"facing": "up", "short": "true"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 0.25, 1.0]],
+                "minecraft:piston_head",
+            ),
+            up,
+        )
+
+
+class CropPickShapeTests(unittest.TestCase):
+    def test_crops_pick_as_growing_full_width_columns(self):
+        families = (
+            ("minecraft:crop", "minecraft:wheat", {0: 2, 7: 16}),
+            ("minecraft:carrot", "minecraft:carrots", {0: 2, 7: 9}),
+            ("minecraft:potato", "minecraft:potatoes", {0: 2, 7: 9}),
+            ("minecraft:beetroot", "minecraft:beetroots", {0: 2, 3: 8}),
+            ("minecraft:nether_wart", "minecraft:nether_wart", {0: 5, 3: 14}),
+        )
+        for kind, name, heights in families:
+            for age, top in heights.items():
+                properties = {"age": str(age)}
+                expected = [[0.0, 0.0, 0.0, 1.0, top / 16, 1.0]]
+                with self.subTest(kind=kind, age=age):
+                    self.assertEqual(tables.crop_pick_shape(kind, properties), expected)
+                    self.assertEqual(
+                        tables.outline_for_state(
+                            kind,
+                            properties,
+                            False,
+                            [[0.25, 0.0, 0.25, 0.75, 0.9, 0.75]],
+                            name,
+                        ),
+                        expected,
+                    )
 
 
 class MossyCarpetPickShapeTests(unittest.TestCase):
