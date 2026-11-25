@@ -81,6 +81,45 @@ fn a_cartography_table_scales_with_paper_and_copies_with_a_map() {
     });
 }
 
+#[test]
+fn paper_scales_a_saved_1211_map_without_an_extendable_maps_tag() {
+    let items = Items::for_tests(Default::default());
+    let recipes = Recipes::empty();
+    let brewing = Brewing::load(std::path::Path::new(""), &items, &PackOverlay::NONE);
+    let banners = Banners::default();
+    let station_recipes = crate::stations::StationRecipes::default();
+    let enchantments = crate::enchant::Enchantments::default();
+    let names = crate::creative::Names::default();
+    let maps = MapState(false, 1);
+    let env = Env {
+        items: &items,
+        recipes: &recipes,
+        brewing: &brewing,
+        banners: &banners,
+        station_recipes: &station_recipes,
+        enchantments: &enchantments,
+        names: &names,
+        trade: None,
+        maps: Some(&maps),
+        limited_crafting: false,
+        known_recipes: None,
+    };
+    let mut map = ItemStack::new("minecraft:filled_map", 1);
+    map.data_mut().map_id = Some(7);
+    let mut menu = Menu::new(Kind::Cartography);
+    menu.set_slot(&env, 0, Some(map));
+    menu.set_slot(&env, 1, Some(ItemStack::new("minecraft:paper", 1)));
+
+    menu.carto_changed(&env, GameProfile::Pinned);
+    assert!(menu.slot(2).is_none());
+    menu.carto_changed(&env, GameProfile::V1_21_11);
+    let result = menu.slot(2).and_then(ItemStack::data).unwrap();
+    assert_eq!(
+        (result.map_id, result.map_post_processing),
+        (Some(7), Some(1))
+    );
+}
+
 /// `AnvilMenu.createResult`: a damageable item and its repair material
 /// combine into a repaired copy for a price; a take (the server's
 /// `anvil_take`) uses one material and clears the inputs.
@@ -394,6 +433,51 @@ fn a_grindstone_strips_an_enchantment_and_a_take_clears_the_inputs() {
             menu.ground.is_some_and(|xp| xp > 0),
             "the take pays the inputs' experience, got {:?}",
             menu.ground
+        );
+    });
+}
+
+/// `BrewingStandMenu`: a shift-click from the inventory routes bottles into
+/// the three potion slots (0..3), a reagent into the ingredient slot (3) and a
+/// fuel into the fuel slot (4), then plain items between inventory ranges. A
+/// potion taken from a potion slot reaches `PotionSlot.onTake`, which records
+/// it in `brewed`.
+#[test]
+fn a_brewing_stand_routes_shift_clicks_and_records_a_taken_potion() {
+    with_menu(Kind::Brewing, |env, menu| {
+        menu.creative = false;
+        assert_eq!(menu.slot_count(), 5 + 36);
+        let hotbar = 5 + 27;
+        // A potion from the hotbar goes to the first free potion slot.
+        menu.set_slot(env, hotbar, stack("potion", 1));
+        menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+        assert_eq!(
+            menu.slot(0).map(|s| &*s.item),
+            Some("minecraft:potion")
+        );
+        assert!(menu.slot(hotbar).is_none());
+        // A reagent (nether wart) goes to the ingredient slot.
+        menu.set_slot(env, hotbar, stack("nether_wart", 2));
+        menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+        assert_eq!(
+            menu.slot(3).map(|s| &*s.item),
+            Some("minecraft:nether_wart")
+        );
+        // A fuel (blaze powder) goes to the fuel slot.
+        menu.set_slot(env, hotbar, stack("blaze_powder", 1));
+        menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+        assert_eq!(menu.slot(4).map(|s| &*s.item), Some("minecraft:blaze_powder"));
+        // Taking the potion out of a potion slot records it as brewed.
+        menu.click(env, 0, 0, Input::Pickup).unwrap();
+        assert_eq!(
+            menu.carried.as_ref().map(|s| &*s.item),
+            Some("minecraft:potion")
+        );
+        assert!(menu.slot(0).is_none(), "the potion slot emptied");
+        assert_eq!(
+            menu.brewed.iter().map(|s| &*s.item).collect::<Vec<_>>(),
+            vec!["minecraft:potion"],
+            "the take records the potion"
         );
     });
 }

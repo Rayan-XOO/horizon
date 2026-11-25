@@ -842,7 +842,7 @@ impl Game<'_> {
                             return Err("frame map: UUID mismatch".into());
                         }
                         let map = g.map(map_id).ok_or("frame map: no backed map")?;
-                        let saved = map.to_nbt();
+                        let saved = map.to_nbt(horizon_core::profile::GameProfile::selected());
                         let data = saved.get("data").ok_or("frame map: no saved data compound")?;
                         let records = match data.get("frames") {
                             None => &[][..], // the CODEC omits an empty list

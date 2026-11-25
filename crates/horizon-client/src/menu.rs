@@ -14,6 +14,7 @@ use crate::{
     crafting::Recipes,
     items::{ItemStack, Items},
 };
+use horizon_core::profile::GameProfile;
 use std::sync::Arc;
 
 mod bundle;
@@ -1090,7 +1091,7 @@ impl Menu {
         }
         // CartographyTableMenu: its result container calls slotsChanged too.
         if self.kind == Kind::Cartography && self.slots[s].container != PLAYER {
-            self.carto_changed(env);
+            self.carto_changed(env, GameProfile::selected());
             return;
         }
         if self.slots[s].container != MAIN {
@@ -1127,7 +1128,7 @@ impl Menu {
             Kind::Inventory | Kind::Crafting => self.recompute(env),
             Kind::Loom => self.loom_changed(env),
             Kind::Stonecutter => self.stone_changed(env),
-            Kind::Cartography => self.carto_changed(env),
+            Kind::Cartography => self.carto_changed(env, GameProfile::selected()),
             Kind::Merchant => self.merchant_update(env),
             // ItemCombinerMenu.slotsChanged only for its inputs; the
             // smithing table's hasRecipeError always.
@@ -1262,7 +1263,7 @@ impl Menu {
     /// `CartographyTableMenu.slotsChanged` and `setupResultSlot`: a result
     /// only where the level has the map (`access.execute`), with the post
     /// processing its take runs (`MAP_POST_PROCESSING`: 0 lock, 1 scale).
-    fn carto_changed(&mut self, env: &Env) {
+    fn carto_changed(&mut self, env: &Env, profile: GameProfile) {
         let [map, extra] = [0, 1].map(|i| self.containers[MAIN][i].clone());
         if self.containers[RESULT][0].is_some() && (map.is_none() || extra.is_none()) {
             self.containers[RESULT][0] = None;
@@ -1278,11 +1279,13 @@ impl Menu {
         else {
             return;
         };
-        let extendable = env
-            .items
-            .item_tags
-            .get("minecraft:extendable_maps")
-            .is_some_and(|t| t.contains(&*map.item));
+        // 1.21.11's setupResultSlot checks the saved map without an item tag.
+        let extendable = profile == GameProfile::V1_21_11
+            || env
+                .items
+                .item_tags
+                .get("minecraft:extendable_maps")
+                .is_some_and(|t| t.contains(&*map.item));
         let copy = |count: u32, post: Option<u8>| {
             let mut out = ItemStack {
                 count,

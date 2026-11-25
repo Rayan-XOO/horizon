@@ -2537,6 +2537,10 @@ def block_tag_bundle(data, blocks, kinds, full):
     ):
         if native in tags:
             tags.setdefault(alias, tag_text([f"#{native}"]))
+    # ChorusPlantFeature and ChorusFlowerBlock check END_STONE directly in 1.21.11.
+    if "minecraft:end_stone" in blocks:
+        for name in ("supports_chorus_plant", "supports_chorus_flower"):
+            tags.setdefault(f"minecraft:{name}", tag_text(["minecraft:end_stone"]))
     tags["minecraft:blocks_motion"] = tag_text(motion)
     tags["minecraft:blocks_motion_no_leaves"] = tag_text(no_leaves)
     tags["minecraft:blocks_motion_in_heightmap"] = tag_text(motion)
@@ -2550,6 +2554,15 @@ def block_tag_bundle(data, blocks, kinds, full):
     )
     tags["minecraft:uncarvable"] = tag_text(["minecraft:bedrock"])
     return tags
+
+
+def write_feature_command_ids(root, features):
+    path = root / "command-registries.json"
+    commands = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    registries = commands.setdefault("by_registry", {})
+    # Horizon's command registry uses the 26.3 name for configured features.
+    registries.setdefault("minecraft:worldgen/feature", {})["ids"] = sorted(features)
+    path.write_text(json.dumps(commands, indent=2) + "\n", encoding="utf-8")
 
 
 def main():
@@ -3079,6 +3092,9 @@ def main():
     )
     write_bundle("block_tags", tags)
     write_bundle("fluid_tags", bundle("tags/fluid"))
+    configured_features = bundle("worldgen/configured_feature")
+    write_bundle("features", configured_features)
+    write_feature_command_ids(root, configured_features)
     for name, folder in {
         "biomes": "worldgen/biome",
         "biome_tags": "tags/worldgen/biome",
@@ -3086,7 +3102,6 @@ def main():
         "conditions": None,
         "densities": "worldgen/density_function",
         "feature_tags": "tags/worldgen/feature",
-        "features": "worldgen/configured_feature",
         "noises": "worldgen/noise",
         "placed_features": "worldgen/placed_feature",
         "processor_lists": "worldgen/processor_list",
