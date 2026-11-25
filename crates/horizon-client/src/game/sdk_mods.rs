@@ -2622,11 +2622,13 @@ mod tests {
         use horizon_mod_sdk::hud::VanillaLayer;
 
         let mut game = crate::game::native_machines::tests::server_game();
-        game.player = Some(horizon_client::motion::PlayerMotion::new(
-            game.motion,
-            horizon_core::geometry::Vec3::new(0.5, 65.0, 0.5),
-        )
-        .unwrap());
+        game.player = Some(
+            horizon_client::motion::PlayerMotion::new(
+                game.motion,
+                horizon_core::geometry::Vec3::new(0.5, 65.0, 0.5),
+            )
+            .unwrap(),
+        );
         let shown = |g: &crate::game::Game<'_>| g.sdk_hud_layers();
 
         assert!(!shown(&game).contains(&VanillaLayer::Chat));
