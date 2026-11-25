@@ -5614,11 +5614,6 @@ esources loaded in 2.2s; 29671
 - В release-окне `/place feature minecraft:chorus_plant` вырос на end stone и отказал на обычном камне. Horizon прочитал цветок возраста 5, записанный Java в этот же мир.
 - Тесты таблиц 100/100. Имена установлены в общий пакет; кадры `.local/native-window-1.21.11-zer7y0qs`.
 
-## Прогон main 75 (25.11.2026, 7.2/7.3 — окклюдаторы-сущности)
-- Java-зонд 1.21.11 по 29671 состоянию показал: `UNIT_SHAPE_TYPES` давал сундукам/кроватям/баннерам/головам/шалкерам/горшку/порталу full-cube `can_occlude`/`solid_render`, скрывая чужие грани пустой моделью.
-- `gen_1211_tables.py`: `occlusion.nbt` берёт class-бокс из `unit_shape_get_shape`, флаги и свет — `entity_occlusion_facts`; для сундуков учтён `waterlogged=false`. После регенерации целевые флаги совпали с Java (0 расхождений `solid_render`/`skylight_down`), `block-physics.json` не тронут.
-- Тесты `tests.test_gen_1211_tables` 102/102, `model_audit` — 0 hole-side; регенерация ресурсов 1.21.11 изменила только `gameplay-facts.json` и `occlusion.nbt`.
-
 ## Прогресс lane-qa — прогон 57 (25.11.2026, position_sync)
 - Слияния `master`/`lane-net`/`lane-codex` — всё уже предки, дерево было чистое; незакоммиченных правок шум-фиксов не осталось.
 - Кодек 774: `ENTITY_POSITION_SYNC` не имел теста. Новый `a_stepped_position_sync_ends_at_the_last_step_without_motion` проверяет оба направления: step-путь становится последней точкой с нулевым движением и сохранёнными углами/флагом, а 774-тело с движением превращается в `Linear` без движения.
@@ -5628,8 +5623,16 @@ esources loaded in 2.2s; 29671
 ## Прогресс lane-qa — прогон 58 (25.11.2026, ACK относительного телепорта)
 - Кодек 774: покрыт только абсолютный `ACCEPT_TELEPORTATION`. Новый `a_774_relative_teleport_ack_rebuilds_every_queued_step` подаёт два телепорта с relatives=31 и проверяет ACK: последняя точка `(11.5,-59,13.25)`, рыскание `80`, тангаж огранен до `-90`; последующий ACK с неизвестным id сохраняет место.
 - Тест `horizon-protocol --lib` зелёный; изменений в продакшн-коде не потребовалось.
-- Полный workspace по-прежнему ждёт окончания чужого `cargo test --workspace`.
+- После слияния `lane-codex` (`c05bcdc`) полный `cargo test --workspace --offline -j 6`: 252 цели, 10518 passed, 0 failed, 848 ignored, doctests зелёные (`.local/qa-r58-workspace.log`). `horizon-client-lib --lib` 2870/0, регрессия 26.3 `unittest discover` — 1071, OK (skipped=8).
+- Догон `master`/`lane-net` (`b9a6dbd`, `dc7732a`): конфликт только в плане, обе записи сохранены; `horizon-protocol --lib` 528/0, `horizon-world worldgen::marine` 4/4, `tests.test_gen_1211_tables` 109/109.
+
+## Прогон main 75 (25.11.2026, 7.2/7.3 — окклюдаторы-сущности)
+- Java-зонд 1.21.11 по 29671 состоянию показал: `UNIT_SHAPE_TYPES` давал сундукам/кроватям/баннерам/головам/шалкерам/горшку/порталу full-cube `can_occlude`/`solid_render`, скрывая чужие грани пустой моделью.
+- `gen_1211_tables.py`: `occlusion.nbt` берёт class-бокс из `unit_shape_get_shape`, флаги и свет — `entity_occlusion_facts`; для сундуков учтён `waterlogged=false`. После регенерации целевые флаги совпали с Java (0 расхождений `solid_render`/`skylight_down`), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 102/102, `model_audit` — 0 hole-side; регенерация ресурсов 1.21.11 изменила только `gameplay-facts.json` и `occlusion.nbt`.
+
 ## Прогресс lane-codex
+
 
 - 8.2 (25.11): исправлено морское размещение. Карта OCEAN_FLOOR ищет дно под водой и лавой. Ламинария, морская трава, морские огурцы и кораллы 1.21.11 принимают все состояния блока воды.
 - Ламинария совпала с Java по результату, 28 записям блоков и следующему RNG в пяти сценариях. Тесты marine 4/4, тесты подготовки 101/101.
@@ -5646,7 +5649,6 @@ esources loaded in 2.2s; 29671
 - В двух release-прогонах 1.21.11 с 4096 TNT пик blast_entities снизился со 100–107 до 80–86 мс. P95 кадра снизился с 37–39 до 36 мс. На 26.3 пик составил 85 мс, P95 кадра — 37 мс.
 - Худший тик в новом 1.21.11 — 138 мс при 79–80 FPS; в 26.3 — 131 мс при 77 FPS. Захваты и кадры перечислены в `.local/codex-2511-marine/tnt-comparison.jsonl` и `tnt-repeat.jsonl`.
 - 9.4: в окне 774 наковальня приняла Ctrl+A и новое имя, показала его в результате и выдала переименованный меч. Кадры `.local/native-window-1.21.11-3rvgy3w6/anvil-{rename,taken}.png`.
-
 ## Прогон main 76 (25.11.2026, 7.2/7.3 — контур стены)
 - Java-зонд 1.21.11 по 8424 состояниям стен показал, что модельный `outline` давал короткие боковые плечи и непустой контур у недостижимых `up=false` с четырьмя `none`; курсор и крошка ломания промахивались по ванильной форме.
 - `gen_1211_tables.py`: контур стен берётся из `WallBlock.getShape` — столб 8×16×8 плюс боковые `boxZ(6, 0, 14/16, 0, 11/16)` (`low`) или до 16 (`tall`), повёрнутые по стороне; форма применена и когда модель пуста.
