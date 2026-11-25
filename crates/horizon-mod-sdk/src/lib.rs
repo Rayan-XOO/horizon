@@ -910,6 +910,15 @@ pub mod __host {
         Push { velocity: [f32; 3] },
         /// `world.carry-player`: the local player moved by `delta` this tick, their view turned by `turn` degrees.
         Carry { delta: [f32; 3], turn: f32 },
+        /// `chat.tell`: every player, or `target`'s only, send `text`: a
+        /// command when it starts with `/`.
+        Tell { target: Option<String>, text: String },
+        /// `net.send`: `data` on `channel` to the server's mod messages.
+        ModNet { channel: String, data: Vec<u8> },
+        /// `net.send_raw`: `data` on `channel` as a plain plugin channel message.
+        RawNet { channel: String, data: Vec<u8> },
+        /// `clipboard.set`: copy `text` to the system clipboard.
+        Clipboard { text: String },
         /// `render.hand_pose`: added first-person pose for one hand, its arm and held item.
         HandPose { hand: super::render::Hand, pose: [f32; 7] },
         /// `render.item_pose`: added pose for the item in one hand, on top of the hand's pose.
@@ -927,15 +936,6 @@ pub mod __host {
         },
         /// `render.entity_outline`: glow override for one entity this frame, None to remove it.
         EntityOutline { entity_id: u32, color: Option<u32> },
-        /// `chat.tell`: every player, or `target`'s only, send `text`: a
-        /// command when it starts with `/`.
-        Tell { target: Option<String>, text: String },
-        /// `net.send`: `data` on `channel` to the server's mod messages.
-        ModNet { channel: String, data: Vec<u8> },
-        /// `net.send_raw`: `data` on `channel` as a plain plugin channel message.
-        RawNet { channel: String, data: Vec<u8> },
-        /// `clipboard.set`: copy `text` to the system clipboard.
-        Clipboard { text: String },
         /// `render.block_highlight`: a depth-tested selection outline for one block this frame.
         BlockHighlight { pos: [i32; 3], argb: u32, width: f32 },
         /// `render.light_marker`: block and sky light numbers at one block this frame.
@@ -1385,7 +1385,6 @@ mod tests {
                 if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
         ));
     }
-
     fn state<T>(f: impl FnOnce(&mut __host::State) -> T) -> T {
         __host::with(f)
     }
