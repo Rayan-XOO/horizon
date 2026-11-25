@@ -1475,5 +1475,37 @@ class WallPickShapeTests(unittest.TestCase):
         )
 
 
+class MultifacePickShapeTests(unittest.TestCase):
+    def test_a_multiface_outline_uses_one_sixteenth_face_per_direction(self):
+        sides = {
+            "down": "false",
+            "east": "false",
+            "north": "false",
+            "south": "false",
+            "up": "false",
+            "west": "false",
+        }
+        north = {**sides, "north": "true"}
+        expected = [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]]
+        self.assertEqual(tables.multiface_pick_shape(north), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:multiface",
+                north,
+                False,
+                [[0.0, 0.0, 1 / 160, 1.0, 1.0, 1 / 160]],
+                "minecraft:resin_clump",
+            ),
+            expected,
+        )
+        up = {**sides, "up": "true"}
+        self.assertEqual(
+            tables.multiface_pick_shape(up), [[0.0, 15 / 16, 0.0, 1.0, 1.0, 1.0]]
+        )
+        self.assertEqual(
+            tables.multiface_pick_shape(sides), [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

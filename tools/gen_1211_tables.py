@@ -1840,6 +1840,42 @@ def wall_pick_shape(properties):
     return boxes
 
 
+MULTIFACE_KINDS = {
+    "minecraft:glow_lichen",
+    "minecraft:multiface",
+    "minecraft:sculk_vein",
+}
+
+_MULTIFACE_FACE_BOXES = {
+    "down": [0.0, 0.0, 0.0, 1.0, 1.0 / 16.0, 1.0],
+    "up": [0.0, 15.0 / 16.0, 0.0, 1.0, 1.0, 1.0],
+    "north": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0 / 16.0],
+    "south": [0.0, 0.0, 15.0 / 16.0, 1.0, 1.0, 1.0],
+    "west": [0.0, 0.0, 0.0, 1.0 / 16.0, 1.0, 1.0],
+    "east": [15.0 / 16.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+}
+
+
+def multiface_pick_shape(properties):
+    """`MultifaceBlock.getShape`: one 1/16 face per true direction."""
+    properties = properties or {}
+    boxes = [
+        _MULTIFACE_FACE_BOXES[face]
+        for face in _MULTIFACE_FACE_BOXES
+        if properties.get(face) == "true"
+    ]
+    return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
+def special_pick_shape(kind, name, properties):
+    """The class outline for families whose model box is not their `getShape`."""
+    if kind == "minecraft:wall":
+        return wall_pick_shape(properties)
+    if kind in MULTIFACE_KINDS:
+        return multiface_pick_shape(properties)
+    return class_pick_shape(name, properties)
+
+
 def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     """The outline boxes of one state as `gameplay-facts.json` carries them,
     in block space: a full state is the unit cube (its model may have several
@@ -1847,8 +1883,8 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
     their `getShape` through `unit_shape_get_shape`, so the drawn model never
     decides their outline. A rotated cross has no box; its class shape does."""
-    if kind == "minecraft:wall":
-        return wall_pick_shape(properties)
+    if kind == "minecraft:wall" or kind in MULTIFACE_KINDS:
+        return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
         return unit_shape_get_shape(kind, properties, name)
     if not block_boxes:
@@ -2720,11 +2756,7 @@ def main():
                 boxes = unit_shape_get_shape(kind, properties, name)
             else:
                 cells, state_boxes = state_geometry(models, assets, name, properties)
-                picked = (
-                    wall_pick_shape(properties)
-                    if kind == "minecraft:wall"
-                    else class_pick_shape(name, properties)
-                )
+                picked = special_pick_shape(kind, name, properties)
                 if name in MODEL_FULL_SHAPE_PARTIAL:
                     is_full = False
                 elif cells is not None:
