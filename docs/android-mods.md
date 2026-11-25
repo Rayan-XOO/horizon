@@ -150,6 +150,7 @@ Android-библиотеки, там будет написано почему о
 - SDK 0.4 (wire v2) добавляет `game::player_state()`. Снимок содержит плавание, сон, контакт с водой, падение, полёт на элитрах, приседание, бег, ползание, посадку на транспорт, работу левого и правого вёсел и предмет во второй руке. `time_since_rest` измеряется в игровых тиках и доступно после получения статистики. `attack_strength` меняется от 0 до 1. Если мод использует новый ABI или SDK, клиент запрашивает статистику раз в 100 тиков. Кадры используют последний снимок тика. `input::key_held("key.mouse.left")` читает удержание кнопки, включая сенсорную атаку. Для клавиш используются имена вида `key.keyboard.space`. Готовые библиотеки ABI 4 и wire v1 продолжают загружаться. Хост выбирает формат снимка при загрузке, в том числе для ранних сборок wire v2.
 - `game::motion()` читает скорость игрока `[x, y, z]` в блоках за тик, накопленную дистанцию падения в блоках, контакт с землёй и погружение тела и глаз в воду. Контакт с водой или приземление могут сбросить дистанцию падения. Для анимации входа в воду можно сравнить `in_water` с предыдущим тиком. Вызов из колбэка мода возвращает `None` без локального игрока или на старом хосте.
 - `game::boat_rowing()` возвращает ID лодки или плота, на котором сидит игрок, и фазы анимации левого и правого весла в радианах. У неподвижного весла фаза `None`. Вызов из `Mod::frame` использует ту же долю тика, что и отрисовка вёсел. Вне лодки или плота и на хосте без этого запроса ответ `None`.
+- `game::sleep_state()` читает этап перехода сна из колбэка. `SleepState::Sleeping` содержит координаты изголовья кровати и время в постели до 100 игровых тиков. `SleepState::Waking` содержит от 0 до 9 тиков с момента пробуждения. Затем возвращается `SleepState::Awake`. Без локального игрока или на хосте без этого запроса ответ `None`.
 - `input::action_held("key.attack")` проверяет состояние игрового действия с учётом переназначений, режима переключения, контроллера и сенсорных кнопок. Поддерживаются `key.attack`, `key.use`, `key.forward`, `key.back`, `key.left`, `key.right`, `key.jump`, `key.sneak` и `key.sprint`. Вызов читает текущее состояние из колбэка и возвращает `false` вне игрового управления.
 - `input::held()` читает предмет в основной руке из последнего снимка тика. Поля `custom_name` и `custom_data` содержат соответствующие компоненты предмета в формате SNBT, если они заданы. Те же поля доступны у предмета во второй руке в `game::player_state()`.
 - `input::hand_state()` возвращает ведущую руку, высоту обеих рук от 0 (опущена) до 1 (поднята), руку и прогресс взмаха, а также активное использование предмета. Для использования доступны ID предмета, рука, прошедшие и оставшиеся тики. Если мод обрабатывает использование через `input::claim_items`, оставшееся время равно `None`. Например, мод может отследить еду во второй руке и применить позу в `Mod::frame`.
@@ -410,6 +411,11 @@ Call it from a mod callback. It returns `None` when the local player or the host
 `game::boat_rowing()` reads the ridden boat or raft's entity ID and the left and right paddle
 animation phases in radians. Idle paddles have a `None` phase. A call from `Mod::frame` uses the same
 partial tick as the boat renderer. Returns `None` outside a boat or raft or when the host lacks this lookup.
+
+`game::sleep_state()` reads the bed transition during a mod callback. `SleepState::Sleeping` gives the
+bed's head block coordinates and time in bed capped at 100 game ticks. `SleepState::Waking`
+gives 0 to 9 ticks since waking, followed by `SleepState::Awake`. It returns `None` without a local
+player or when the host lacks this lookup.
 
 `resources::read("mymod:animations/player.animation.json")` reads up to 16 MiB from the active pack stack.
 The stack includes enabled mods' `assets/` and resolves replacements from selected and server packs.

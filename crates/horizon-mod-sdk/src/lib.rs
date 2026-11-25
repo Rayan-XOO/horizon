@@ -106,6 +106,28 @@ pub mod game {
         super::wire::lookup(super::wire::BOAT_ROWING_READ, &()).flatten()
     }
 
+    /// The local player's current bed transition.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SleepState {
+        Awake,
+        Sleeping {
+            /// Block coordinates of the bed's head.
+            bed: [i32; 3],
+            /// Game ticks in bed, capped at 100.
+            elapsed_ticks: u32,
+        },
+        Waking {
+            /// Game ticks since waking, from 0 through 9.
+            elapsed_ticks: u32,
+        },
+    }
+
+    /// Reads the local player's bed transition during a mod callback.
+    /// Returns `None` without a local player or when the host lacks this lookup.
+    pub fn sleep_state() -> Option<SleepState> {
+        super::wire::lookup(super::wire::SLEEP_STATE_READ, &()).flatten()
+    }
+
     /// Tick snapshot of the local player's movement and pose (SDK 0.4).
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
     pub struct PlayerState {
@@ -2232,6 +2254,8 @@ pub mod wire {
     pub const ENTITIES_READ: u32 = 29;
     #[doc(hidden)]
     pub const BOAT_ROWING_READ: u32 = 30;
+    #[doc(hidden)]
+    pub const SLEEP_STATE_READ: u32 = 31;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.

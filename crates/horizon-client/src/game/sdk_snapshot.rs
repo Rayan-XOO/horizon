@@ -2,7 +2,7 @@
 use crate::game::{Game, shield::OFFHAND_SLOT};
 use horizon_client::{first_person::Hand, keybinds, pose::Pose};
 use horizon_mod_sdk::{
-    game::{BoatRowing, PlayerState},
+    game::{BoatRowing, PlayerState, SleepState},
     input::{HandState, HandSwing, HandUse},
     render::Hand as SdkHand,
 };
@@ -116,6 +116,21 @@ impl Game<'_> {
                     .then(|| boat.rowing_time(side, partial_tick))
             }),
         })
+    }
+
+    pub(super) fn sdk_sleep_state(&self) -> Option<SleepState> {
+        self.player.as_ref()?;
+        let state = match (self.sleeping, self.sleep_timer) {
+            (Some(bed), ticks) => SleepState::Sleeping {
+                bed,
+                elapsed_ticks: ticks.min(100),
+            },
+            (None, ticks @ 100..=109) => SleepState::Waking {
+                elapsed_ticks: ticks - 100,
+            },
+            (None, _) => SleepState::Awake,
+        };
+        Some(state)
     }
 
     pub(super) fn sdk_hand_state(&self) -> Option<HandState> {

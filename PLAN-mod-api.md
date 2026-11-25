@@ -149,6 +149,11 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Снимок P0 можно обновить с коммита `4b8518222d4077bba11bf5990bf94be7e21dc1b0` из `master` по шагам ниже.
   На нём прошли тесты ABI/SDK, загрузка готовых ABI 4 и wire v1 и упаковка демо `.hnmod`.
 
+- 26.11.2026: `game::sleep_state()` читает координаты кровати и таймер сна или пробуждения для анимаций.
+  Запрос добавлен отдельно от снимка игрока. ABI 5 / SDK 0.4.0 / wire v2 сохранены, RU/EN и rustdocs обновлены.
+  Прошли клиентский тест 26.3, проверка workspace и SDK/ABI для Android arm64, тесты хоста,
+  загрузка готовых ABI 4 и wire v1, проверка rustdocs и сборка демо `.hnmod`.
+
 ## Прогресс lane-qa (qa)
 
 - 25.11.2026: слиты master, lane-net и lane-codex. Конфликт в `PLAN-1.21.11-native.md` разрешён сохранением обеих ссылок на этот план.

@@ -499,6 +499,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::BOAT_ROWING_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_boat_rowing()).unwrap_or_default();
             }
+            wire::SLEEP_STATE_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_sleep_state()).unwrap_or_default();
+            }
             wire::ACTION_HELD_READ => {
                 let held = postcard::from_bytes::<&str>(query)
                     .is_ok_and(|action| live.borrow().sdk_action_held(action));
@@ -2709,6 +2712,43 @@ mod tests {
         assert_eq!(rowing.boat_id, 42);
         assert!((rowing.phase[0].unwrap() - 7.0 * PI / 16.0).abs() < 1e-6);
         assert_eq!(rowing.phase[1], None);
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn sleep_state_tracks_bed_and_wake_transition() {
+        use horizon_core::geometry::Vec3;
+        use horizon_mod_sdk::game::SleepState;
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        assert_eq!(game.sdk_sleep_state(), None);
+        game.player = Some(crate::game::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        assert_eq!(game.sdk_sleep_state(), Some(SleepState::Awake));
+
+        game.sleeping = Some([3, 64, 5]);
+        game.sleep_timer = 37;
+        assert_eq!(
+            game.sdk_sleep_state(),
+            Some(SleepState::Sleeping {
+                bed: [3, 64, 5],
+                elapsed_ticks: 37,
+            })
+        );
+
+        game.wake_up();
+        assert_eq!(
+            game.sdk_sleep_state(),
+            Some(SleepState::Waking { elapsed_ticks: 0 })
+        );
+        for _ in 0..9 {
+            game.tick_sleep();
+        }
+        assert_eq!(
+            game.sdk_sleep_state(),
+            Some(SleepState::Waking { elapsed_ticks: 9 })
+        );
+        game.tick_sleep();
+        assert_eq!(game.sdk_sleep_state(), Some(SleepState::Awake));
     }
 
     #[test]
