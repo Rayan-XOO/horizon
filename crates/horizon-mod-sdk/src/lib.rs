@@ -828,19 +828,17 @@ pub mod net {
             wire::lookup::<Vec<TabPlayerV1>>(wire::TAB_PLAYERS_READ, &())
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(uuid, name, display_name, drawn_name, team, game_mode, latency, me, spectator)| {
-                    TabPlayer {
-                        uuid,
-                        name,
-                        display_name,
-                        drawn_name,
-                        team,
-                        game_mode,
-                        latency,
-                        me,
-                        spectator,
-                        list_order: 0,
-                    }
+                .map(|row| TabPlayer {
+                    uuid: row.0,
+                    name: row.1,
+                    display_name: row.2,
+                    drawn_name: row.3,
+                    team: row.4,
+                    game_mode: row.5,
+                    latency: row.6,
+                    me: row.7,
+                    spectator: row.8,
+                    list_order: 0,
                 })
                 .collect()
         })
