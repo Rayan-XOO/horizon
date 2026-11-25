@@ -363,4 +363,26 @@ impl Game<'_> {
             }),
         })
     }
+
+    /// `game::stats`: one value of the player's statistics by type and key
+    /// (`minecraft:custom`/`jump`, the ids `/scoreboard` and the stats screen
+    /// use), or `None` when that statistic was never counted. With no world
+    /// behind the player every statistic reads as `None`.
+    pub(in crate::game) fn sdk_stat(&self, kind: &str, key: &str) -> Option<i32> {
+        self.player.as_ref()?;
+        // Both ids are kept namespaced; a bare `custom` or `jump` means the
+        // `minecraft:` one, as `/scoreboard` and the stats screen read them.
+        let namespaced = |id: &str| -> String {
+            if id.contains(':') {
+                id.to_owned()
+            } else {
+                format!("minecraft:{id}")
+            }
+        };
+        self.stats
+            .values
+            .get(&namespaced(kind))
+            .and_then(|row| row.get(&namespaced(key)))
+            .copied()
+    }
 }

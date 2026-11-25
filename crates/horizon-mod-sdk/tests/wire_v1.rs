@@ -821,6 +821,11 @@ extern "C" fn atlas(
             secure_chat: true,
         }))
         .unwrap(),
+        wire::STAT_READ => {
+            let (kind, key): (String, String) = postcard::from_bytes(query).unwrap();
+            let value = (kind == "minecraft:custom" && key == "minecraft:jump").then_some(42);
+            postcard::to_allocvec(&value).unwrap()
+        }
         wire::HUD_LAYERS_READ => postcard::to_allocvec(&vec![
             hud::VanillaLayer::Hotbar,
             hud::VanillaLayer::PlayerHealth,
@@ -1700,6 +1705,40 @@ fn a_frame_reads_the_connection_facts() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "10|6|true"
+    )));
+}
+
+const STAT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let read = |k: &str, key: &str| {
+            game::stat(k, key).map_or_else(|| "-".into(), |v| v.to_string())
+        };
+        chat::show(&format!(
+            "{}|{}",
+            read("minecraft:custom", "minecraft:jump"),
+            read("custom", "sneak_time")
+        ));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
+#[test]
+fn a_frame_reads_a_player_statistic() {
+    let reply = call_with(
+        &STAT_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "42|-"
     )));
 }
 

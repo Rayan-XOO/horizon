@@ -548,6 +548,14 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::TAB_PLAYERS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_tab_players()).unwrap_or_default();
             }
+            wire::STAT_READ => {
+                let (kind, key): (String, String) = match postcard::from_bytes(query) {
+                    Ok(pair) => pair,
+                    Err(_) => return Vec::new(),
+                };
+                return postcard::to_allocvec(&live.borrow().sdk_stat(&kind, &key))
+                    .unwrap_or_default();
+            }
             wire::BLOCK_READ => {
                 let pos: (i32, i32, i32) = match postcard::from_bytes(query) {
                     Ok(pos) => pos,

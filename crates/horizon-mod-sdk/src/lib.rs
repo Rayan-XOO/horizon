@@ -164,6 +164,18 @@ pub mod game {
     pub fn latency() -> Option<u32> {
         super::__host::with(|s| s.snapshot.latency)
     }
+
+    /// One counter of the player's statistics by its type and key, the ids
+    /// the stats screen and `/scoreboard` use (`minecraft:custom`/`jump`,
+    /// `minecraft:mined`/`minecraft:stone`, `minecraft:killed`/`minecraft:zombie`):
+    /// a bare `custom` or `jump` means the `minecraft:` one. `None` when that
+    /// statistic was never counted and with no world behind the player. Read
+    /// in any callback.
+    pub fn stat(kind: &str, key: &str) -> Option<i32> {
+        use super::wire;
+        let query = (kind.to_owned(), key.to_owned());
+        wire::lookup(wire::STAT_READ, &query).flatten()
+    }
 }
 
 /// Which server has this player (as `game.get_player` finds them): the
@@ -2115,6 +2127,8 @@ pub mod wire {
     pub const HUD_LAYERS_READ: u32 = 22;
     #[doc(hidden)]
     pub const TAB_PLAYERS_READ: u32 = 23;
+    #[doc(hidden)]
+    pub const STAT_READ: u32 = 24;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
