@@ -194,9 +194,10 @@ pub fn native_hand_drawn(hand: &mut HandDrawn<'_>) {
 }
 
 /// The camera effects are drawn (see [`HudPreDrawn`]), on every frame [`native_hand_drawn`]
-/// runs. Prebuilt SDK mods' passes just before the HUD.
+/// runs. Prebuilt SDK mods' passes just before the HUD. API 646.
 #[inline(never)]
 pub fn native_hud_pre(hud: &mut HudPreDrawn<'_>) {
+    generated::dispatch_hud_pre(RENDERERS.get().map_or(&[], |renderers| renderers), hud);
     crate::sdk_post::draw_hud_pre(hud);
 }
 

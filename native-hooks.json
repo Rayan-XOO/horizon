@@ -7511,6 +7511,15 @@
         "contract": "collect",
         "out": "primitives"
       }
+    },
+    {
+      "name": "hud_pre",
+      "version": 1,
+      "target": "horizon_client_render::gfx::native_render::native_hud_pre",
+      "side": "client",
+      "mod_api": {
+        "contract": "listen"
+      }
     }
   ]
 }

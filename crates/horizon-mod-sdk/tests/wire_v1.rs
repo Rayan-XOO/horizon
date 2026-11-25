@@ -191,6 +191,25 @@ const VIEW_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
 };
 
+const CAMERA_CONTROLS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(camera::set_angles(275.0, -45.0));
+        assert!(camera::look(91.0, 12.5));
+        assert!(camera::set_third_person_distance(6.5));
+        assert!(camera::set_hurt_scale(0.25));
+        assert!(!camera::set_angles(f32::NAN, 0.0));
+        assert!(!camera::set_angles(10.0, 90.5));
+        assert!(!camera::set_third_person_distance(1025.0));
+        assert!(!camera::set_hurt_scale(4.5));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+};
+
 const NET_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -1444,6 +1463,33 @@ fn a_v1_frame_publishes_render_scale_and_camera_changes() {
             .contains(&__host::Output::Camera(Change::Perspective(
                 camera::Perspective::ThirdPersonBack
             )))
+    );
+}
+
+#[test]
+fn a_frame_publishes_camera_angles_look_distance_and_hurt_scale() {
+    use horizon_mod_sdk::camera::Change;
+
+    let reply = call_with(
+        &CAMERA_CONTROLS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        [
+            __host::Output::Camera(Change::Angles {
+                yaw: 275.0,
+                pitch: -45.0,
+            }),
+            __host::Output::Camera(Change::Look {
+                yaw: 91.0,
+                pitch: 12.5,
+            }),
+            __host::Output::Camera(Change::Distance(6.5)),
+            __host::Output::Camera(Change::HurtScale(0.25)),
+        ]
     );
 }
 
