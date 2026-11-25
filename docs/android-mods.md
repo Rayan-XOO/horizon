@@ -131,6 +131,8 @@ Android-библиотеки, там будет написано почему о
 - ABI 3: `Host::run_command(cmd)` — команда от имени игрока (на сервере отправляется как набранная), и в `State`: `aim_hit`/`aim_block`/`aim_point` (блок по взгляду до 200 блоков), `min_y`, `dimension`.
 - ABI 4: **SDK-моды** (`crates/horizon-mod-sdk`). Мод на полном SDK Horizon (`input`, `ui`, `render`, `world`, `atlas`, `hud`, `storage`) собирается как `.so` и экспортирует `horizon_sdk_entry` (это делает `horizon_mod_sdk::export_mod!`). Всё своё мод несёт в `.hnmod`: свои шейдеры (WGSL post pass с параметрами и данными, рисуется поверх мира, читает цвет, глубину, камеру и текстуры блоков), звуки, предметы, модели, текстуры и язык (`horizon-mod.toml`, `assets/`, `data/` в том же файле), свой экран (квады, спрайты, предметы, текст, клики и ввод), HUD-панель, тряску камеры, клавиши, толчок/перенос игрока и правку мира напрямую (`world.edit-blocks`, высоты, чтение колонок). Игре для нового мода ничего менять не нужно. Пример — `mods/orbital-laser` (оригинальный Orbital Laser 0.5.10, собранный из исходников без изменений). Работа с миром идёт через сервер одиночной игры и требует уровня оператора 4 (читы включены).
 
+- SDK 0.3 добавляет позы от первого лица: `render::hand_pose(Hand::Main` или `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) двигает руку, пустую кисть и предмет в этой руке, а `render::item_pose(...)` двигает только предмет поверх позы руки. Координаты в блоках, углы в градусах, масштаб множителем. Позу нужно задавать каждый кадр из `Mod::frame`; кадр без вызова возвращает ванильную позу. Значения вне допустимого диапазона заменяются исходными. Старые моды ABI 4 / wire v1 работают без изменений.
+
 ### Ограничения
 
 - ПК-моды из одних исходников (`.hnmod` с mixins) на Android **не работают** — нужна собранная `.so`.
@@ -188,8 +190,13 @@ world you should see "Hello Android" top left; type `/hello` in chat.
 
 Same as listed above: `tick`/`hud`/`key`/`command` callbacks; `log`, `chat`, `hud_line`, `data_dir`;
 player state. ABI 4: SDK mods (`crates/horizon-mod-sdk`), whose `.hnmod` carries their own shaders, sounds, items,
-models, textures, screens, HUD, camera shake and direct world edits; see `mods/orbital-laser`. No world/block/item/server hooks, arm64 only, source-only desktop `.hnmod` files don't run,
-and mods are unsandboxed native code — install only mods you trust.
+models, textures, screens, HUD, camera shake and direct world edits; see `mods/orbital-laser`. SDK 0.3 adds first-person
+poses: `render::hand_pose(Hand::Main` or `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`) moves that hand, its empty
+arm and the item it holds, while `render::item_pose(...)` moves only the item on top of the hand pose. Coordinates are
+in blocks, angles in degrees, scale is a factor. Set the pose every frame from `Mod::frame`; a frame without a call goes
+back to vanilla. Values outside the game's bounds become the identity. Older ABI 4 / wire v1 mods keep working.
+No world/block/item/server hooks for plain ABI mods, arm64 only, source-only desktop `.hnmod` files don't run,
+and mods are unsandboxed native code - install only mods you trust.
 
 ---
 

@@ -235,6 +235,47 @@ pub mod ui {
 
 pub mod render {
     use std::sync::Arc;
+
+    /// The hand a first-person pose belongs to.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Hand {
+        Main,
+        Off,
+    }
+
+    /// First-person pose values: x, y, z in blocks, pitch, yaw, roll in degrees, scale as a factor.
+    /// Values outside the game's bounds, or not finite, become the identity.
+    pub type Pose = [f32; 7];
+
+    fn sanitized(values: Pose) -> Pose {
+        let mut pose = values;
+        for value in &mut pose[..6] {
+            if !value.is_finite() {
+                *value = 0.0;
+            }
+        }
+        if !pose[6].is_finite() || pose[6] <= 0.0 {
+            pose[6] = 1.0;
+        }
+        pose
+    }
+
+    /// Move one first-person hand, its empty arm and the item it holds, for this frame.
+    /// Call every frame from `Mod::frame`; a frame without a call uses vanilla's pose.
+    pub fn hand_pose(hand: Hand, pose: Pose) {
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::HandPose { hand, pose: sanitized(pose) })
+        });
+    }
+
+    /// Move the item in one hand on top of that hand's pose, for this frame.
+    /// Call every frame from `Mod::frame`; a frame without a call uses the hand's pose alone.
+    pub fn item_pose(hand: Hand, pose: Pose) {
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::ItemPose { hand, pose: sanitized(pose) })
+        });
+    }
+
     pub fn set_post(wgsl: &str) {
         if wgsl.len() > super::__host::POST_SOURCE {
             ::log::warn!("post pass over {} KiB, ignored", super::__host::POST_SOURCE >> 10);
@@ -646,6 +687,10 @@ pub mod __host {
         Push { velocity: [f32; 3] },
         /// `world.carry-player`: the local player moved by `delta` this tick, their view turned by `turn` degrees.
         Carry { delta: [f32; 3], turn: f32 },
+        /// `render.hand_pose`: added first-person pose for one hand, its arm and held item.
+        HandPose { hand: super::render::Hand, pose: [f32; 7] },
+        /// `render.item_pose`: added pose for the item in one hand, on top of the hand's pose.
+        ItemPose { hand: super::render::Hand, pose: [f32; 7] },
     }
 
     #[derive(Default)]
@@ -694,6 +739,8 @@ pub mod wire {
     use std::ffi::c_void;
 
     /// The SDK's wire version: raised when [`Request`] or [`Reply`] change.
+    /// New abilities are appended as [`__host::Output`] variants, so a v1 mod keeps
+    /// its variant numbers and works with a newer game without a new wire version.
     pub const VERSION: u32 = 1;
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
@@ -945,5 +992,62 @@ pub mod host {
             (self.entry)(&call);
             postcard::from_bytes(&out).ok()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{__host, render};
+
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+    enum V1Output {
+        Chat { name: String, text: String },
+        Screen { open: bool },
+        Commands { commands: Vec<String> },
+        Edit { edit: u32 },
+        Surface { tag: u32 },
+        Columns { tag: u32 },
+        Keys,
+        Sound { event: String },
+        Shake { strength: f32, seconds: f32 },
+        Push { velocity: [f32; 3] },
+        Carry { delta: [f32; 3], turn: f32 },
+    }
+
+    #[test]
+    fn appended_outputs_leave_the_v1_variant_numbers_alone() {
+        let old = V1Output::Carry { delta: [1.0, 2.0, 3.0], turn: 4.0 };
+        let bytes = postcard::to_allocvec(&old).unwrap();
+        let decoded: __host::Output = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            decoded,
+            __host::Output::Carry { delta: [1.0, 2.0, 3.0], turn: 4.0 }
+        );
+        let bytes = postcard::to_allocvec(&decoded).unwrap();
+        assert_eq!(postcard::from_bytes::<V1Output>(&bytes).unwrap(), old);
+    }
+
+    #[test]
+    fn hand_pose_replaces_values_the_game_would_reject() {
+        __host::with(|s| s.out.clear());
+        render::hand_pose(
+            render::Hand::Main,
+            [f32::NAN, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0],
+        );
+        render::item_pose(
+            render::Hand::Off,
+            [0.0, f32::INFINITY, 0.0, 0.0, 0.0, 0.0, f32::NAN],
+        );
+        let out = __host::with(|s| s.out.clone());
+        assert!(matches!(
+            &out[0],
+            __host::Output::HandPose { hand: render::Hand::Main, pose }
+                if *pose == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 1.0]
+        ));
+        assert!(matches!(
+            &out[1],
+            __host::Output::ItemPose { hand: render::Hand::Off, pose }
+                if *pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        ));
     }
 }

@@ -440,6 +440,11 @@ impl Game<'_> {
             {
                 m = to_world * legacy;
             }
+            let mut item_pose = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+            self.sdk_render_item_pose(hand, &mut item_pose);
+            if item_pose != [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+                m *= native_hooks::hand_pose_matrix(item_pose);
+            }
             runs.push((out.len() as u32, item_id));
             let light = self.world.light(
                 eye[0].floor() as i32,
