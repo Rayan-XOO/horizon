@@ -87,6 +87,18 @@ const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
 };
 
+const ENTITY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::name_tag(7, Some(false), Some("ally".to_string()));
+        assert!(render::particle("mymod:spark", [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]));
+        assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+};
+
 const NET_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -470,6 +482,33 @@ fn a_v1_frame_publishes_block_and_light_overlays() {
         pos: [4, 5, 6],
         block: Some(3),
         sky: Some(12),
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_name_tags_and_particles() {
+    let reply = call_with(
+        &ENTITY_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::NameTag {
+        entity_id: 7,
+        visible: Some(false),
+        text: Some("ally".into()),
+    }));
+    assert_eq!(
+        reply
+            .out
+            .iter()
+            .filter(|o| matches!(o, __host::Output::Particle { .. }))
+            .count(),
+        1
+    );
+    assert!(reply.out.contains(&__host::Output::Particle {
+        name: "mymod:spark".into(),
+        at: [1.0, 2.0, 3.0],
+        velocity: [4.0, 5.0, 6.0],
     }));
 }
 

@@ -55,6 +55,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: слияние lane-codex: восстановлены варианты Output для `chat.tell`, `net.send`, `net.send_raw` и `clipboard.set`, потерянные при автослиянии; хостовые тесты codex и net остались вместе. 12 тестов SDK зелёные.
 - 25.11.2026: в `wire_v1.rs` проверен проход `block_highlight` и `light_marker` через вызов wire v1: мод публикует оба оверлея, игра получает их как Output. 10 тестов wire v1 зелёные.
 - 25.11.2026: слиты новые хуки master (name tag, частицы) и codex (состояние игрока, клавиши, resource pack); конфликт в `wire_v1.rs` решён сохранением тестов оверлеев и состояния с ресурсами. 13 тестов wire v1 и 12 тестов SDK зелёные.
+- 25.11.2026: хостовой тест wire v1 на `name_tag` и `particle`: табличка и частица доходят как Output, частица без пространства имён отклоняется. Старые ABI 4 / wire v1 моды по-прежнему грузятся и отвечают (smoke). 13 тестов wire v1 зелёные.
 
 ## Прогресс lane-net (net)
 
