@@ -37,14 +37,28 @@ import struct
 from pathlib import Path
 
 
-def behaviour_state(is_full, solid, physics, *, air):
+def behaviour_state(is_full, solid, physics, *, air, fluid=None):
     flags = int(solid) | (int(air) << 1)
     row = [63 if is_full else 0, flags]
+    if fluid is not None or "signal_source" in physics:
+        row.extend(fluid or (0, 0, False))
     if "signal_source" in physics:
         if physics["signal_source"]:
             row[1] |= 1 << 3
-        row.extend([0, 0, False, physics["weak"], physics["strong"]])
+        row.extend([physics["weak"], physics["strong"]])
     return row
+
+
+def seagrass_fluid_state(name, properties):
+    # Fluid IDs in registry order are flowing_water = 1 and water = 2.
+    if name in ("minecraft:seagrass", "minecraft:tall_seagrass"):
+        return 2, 8, False
+    if name == "minecraft:water":
+        level = int(properties["level"])
+        if level == 0:
+            return 2, 8, False
+        return 1, 8 if level >= 8 else 8 - level, level >= 8
+    return None
 
 
 def state_emission(kind, name, properties):
@@ -877,8 +891,8 @@ TYPE_CLASSES = {
     "minecraft:hopper": ["HopperBlock", "Block"],
     "minecraft:kelp": ["KelpBlock", "Block"],
     "minecraft:kelp_plant": ["KelpPlantBlock", "Block"],
-    "minecraft:seagrass": ["SeagrassBlock", "Block"],
-    "minecraft:tall_seagrass": ["TallSeagrassBlock", "Block"],
+    "minecraft:seagrass": ["SeagrassBlock", "VegetationBlock", "Block"],
+    "minecraft:tall_seagrass": ["TallSeagrassBlock", "DoublePlantBlock", "VegetationBlock", "Block"],
     "minecraft:lectern": ["LecternBlock", "Block"],
     "minecraft:lily_pad": ["LilyPadBlock", "Block"],
     "minecraft:waterlily": ["LilyPadBlock", "Block"],
@@ -1824,6 +1838,128 @@ def cross_pick_boxes(name, properties):
     return _class_pick_boxes(name, properties)
 
 
+def wall_pick_shape(properties):
+    """`WallBlock.getShape`: the post and each low/tall side of 1.21.11."""
+    properties = properties or {}
+    boxes = []
+    if properties.get("up") == "true":
+        boxes.append([0.25, 0.0, 0.25, 0.75, 1.0, 0.75])
+    for side in ("north", "east", "south", "west"):
+        value = properties.get(side, "none")
+        if value == "none":
+            continue
+        top = 1.0 if value == "tall" else 14.0 / 16.0
+        north = [5.0 / 16.0, 0.0, 0.0, 11.0 / 16.0, top, 11.0 / 16.0]
+        boxes.append(_rotate_horizontal(north, side))
+    return boxes
+
+
+MULTIFACE_KINDS = {
+    "minecraft:glow_lichen",
+    "minecraft:multiface",
+    "minecraft:sculk_vein",
+}
+
+_MULTIFACE_FACE_BOXES = {
+    "down": [0.0, 0.0, 0.0, 1.0, 1.0 / 16.0, 1.0],
+    "up": [0.0, 15.0 / 16.0, 0.0, 1.0, 1.0, 1.0],
+    "north": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0 / 16.0],
+    "south": [0.0, 0.0, 15.0 / 16.0, 1.0, 1.0, 1.0],
+    "west": [0.0, 0.0, 0.0, 1.0 / 16.0, 1.0, 1.0],
+    "east": [15.0 / 16.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+}
+
+
+def multiface_pick_shape(properties):
+    """`MultifaceBlock.getShape`: one 1/16 face per true direction."""
+    properties = properties or {}
+    boxes = [
+        _MULTIFACE_FACE_BOXES[face]
+        for face in _MULTIFACE_FACE_BOXES
+        if properties.get(face) == "true"
+    ]
+    return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
+def gate_pick_shape(properties):
+    """`FenceGateBlock.getShape`: a 4 px panel, lowered when `in_wall`."""
+    properties = properties or {}
+    top = 13.0 / 16.0 if properties.get("in_wall") == "true" else 1.0
+    if properties.get("facing") in ("east", "west"):
+        return [[6.0 / 16.0, 0.0, 0.0, 10.0 / 16.0, top, 1.0]]
+    return [[0.0, 0.0, 6.0 / 16.0, 1.0, top, 10.0 / 16.0]]
+
+
+BAR_KINDS = {"minecraft:iron_bars", "minecraft:weathering_copper_bar"}
+
+
+def bars_pick_shape(properties):
+    """`IronBarsBlock.getShape`: a 2 px core plus arms to connected faces."""
+    properties = properties or {}
+    boxes = [[7.0 / 16.0, 0.0, 7.0 / 16.0, 9.0 / 16.0, 1.0, 9.0 / 16.0]]
+    arm = [7.0 / 16.0, 0.0, 0.0, 9.0 / 16.0, 1.0, 8.0 / 16.0]
+    for side in ("north", "east", "south", "west"):
+        if properties.get(side) == "true":
+            boxes.append(_rotate_horizontal(arm, side))
+    return boxes
+
+
+FIRE_KINDS = {"minecraft:fire", "minecraft:soul_fire"}
+
+
+def fire_pick_shape(properties):
+    """`FireBlock.makeShapes`: a 1 px plate on every burning face, or a flat
+    bottom plate when none burns. `BaseFireBlock.SHAPE = column(16, 0, 1)` is
+    the empty answer. The drawn cross model's zero-thick planes gave neither
+    the cursor nor the break crumbs a shape to hit."""
+    properties = properties or {}
+    panel = _box_z(16.0, 0.0, 16.0, 0.0, 1.0)
+    boxes = [
+        _rotate_all(panel, side)
+        for side in ("north", "east", "south", "west", "up")
+        if properties.get(side) == "true"
+    ]
+    return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0 / 16.0, 1.0]]
+
+
+MOSSY_CARPET_KINDS = {"minecraft:mossy_carpet"}
+
+
+def mossy_carpet_pick_shape(properties):
+    """`MossyCarpetBlock.makeShapes`: a bottom plate when `bottom` is set, a
+    10 px wall strip for `low` and a full-height one for `tall`, each side
+    rotated to its face. With no face at all vanilla falls back to the unit
+    block. The model's thin cross planes were not the class pick shape."""
+    properties = properties or {}
+    tall = _box_z(16.0, 0.0, 16.0, 0.0, 1.0)
+    low = _box_z(16.0, 0.0, 10.0, 0.0, 1.0)
+    boxes = [[0.0, 0.0, 0.0, 1.0, 1.0 / 16.0, 1.0]] if properties.get("bottom") == "true" else []
+    for side in ("north", "east", "south", "west"):
+        value = properties.get(side, "none")
+        if value == "low":
+            boxes.append(_rotate_horizontal(low, side))
+        elif value == "tall":
+            boxes.append(_rotate_horizontal(tall, side))
+    return boxes or [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
+def special_pick_shape(kind, name, properties):
+    """The class outline for families whose model box is not their `getShape`."""
+    if kind == "minecraft:wall":
+        return wall_pick_shape(properties)
+    if kind == "minecraft:fence_gate":
+        return gate_pick_shape(properties)
+    if kind in BAR_KINDS:
+        return bars_pick_shape(properties)
+    if kind in FIRE_KINDS:
+        return fire_pick_shape(properties)
+    if kind in MOSSY_CARPET_KINDS:
+        return mossy_carpet_pick_shape(properties)
+    if kind in MULTIFACE_KINDS:
+        return multiface_pick_shape(properties)
+    return class_pick_shape(name, properties)
+
+
 def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     """The outline boxes of one state as `gameplay-facts.json` carries them,
     in block space: a full state is the unit cube (its model may have several
@@ -1831,6 +1967,15 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     model's boxes, the block's answer otherwise. `UNIT_SHAPE_TYPES` answer
     their `getShape` through `unit_shape_get_shape`, so the drawn model never
     decides their outline. A rotated cross has no box; its class shape does."""
+    if (
+        kind == "minecraft:wall"
+        or kind == "minecraft:fence_gate"
+        or kind in BAR_KINDS
+        or kind in FIRE_KINDS
+        or kind in MOSSY_CARPET_KINDS
+        or kind in MULTIFACE_KINDS
+    ):
+        return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
         return unit_shape_get_shape(kind, properties, name)
     if not block_boxes:
@@ -2061,6 +2206,19 @@ def _empty_grid(sizes):
     return [[[False] * sizes[2] for _ in range(sizes[1])] for _ in range(sizes[0])]
 
 
+def unit_shape_cells(kind, properties, name=None):
+    cells = _empty_grid([16, 16, 16])
+    for box in unit_shape_get_shape(kind, properties, name):
+        _fill_cells(cells, box)
+    return cells
+
+
+def occlusion_cells(kind, models, assets, name, properties):
+    if kind in UNIT_SHAPE_TYPES:
+        return unit_shape_cells(kind, properties, name)
+    return collision_cells(kind, models, assets, name, properties)
+
+
 def _sided_collision(properties, post, arm):
     """A fence or wall collision: the 1.5-block post and a full-height arm to
     every edge it connects to.  Vanilla's connected collision is taller than
@@ -2174,6 +2332,38 @@ UNIT_SHAPE_TYPES = {
     "minecraft:wither_wall_skull",
     "minecraft:end_portal",
 }
+OCCLUDING_ENTITY_TYPES = {
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:ender_chest",
+    "minecraft:copper_chest",
+    "minecraft:weathering_copper_chest",
+    "minecraft:wall_skull",
+    "minecraft:player_wall_head",
+    "minecraft:piglinwallskull",
+    "minecraft:wither_wall_skull",
+}
+SKYLIGHT_BLOCKING_ENTITY_TYPES = {
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:ender_chest",
+    "minecraft:copper_chest",
+    "minecraft:weathering_copper_chest",
+    "minecraft:shulker_box",
+    "minecraft:decorated_pot",
+}
+
+
+def entity_occlusion_facts(kind, properties=None):
+    can_occlude = kind in OCCLUDING_ENTITY_TYPES
+    skylight_down = kind not in SKYLIGHT_BLOCKING_ENTITY_TYPES
+    if (
+        kind in SKYLIGHT_BLOCKING_ENTITY_TYPES
+        and properties
+        and properties.get("waterlogged") == "false"
+    ):
+        skylight_down = True
+    return can_occlude, False, 0 if skylight_down else 1, skylight_down
 
 
 def state_model_is_full(models, assets, name, properties, kind=None):
@@ -2541,10 +2731,19 @@ def block_tag_bundle(data, blocks, kinds, full):
     if "minecraft:end_stone" in blocks:
         for name in ("supports_chorus_plant", "supports_chorus_flower"):
             tags.setdefault(f"minecraft:{name}", tag_text(["minecraft:end_stone"]))
+    # Both seagrass classes exclude MAGMA_BLOCK directly in 1.21.11.
+    if "minecraft:magma_block" in blocks:
+        tags.setdefault("minecraft:cannot_support_seagrass", tag_text(["minecraft:magma_block"]))
     tags["minecraft:blocks_motion"] = tag_text(motion)
     tags["minecraft:blocks_motion_no_leaves"] = tag_text(no_leaves)
-    tags["minecraft:blocks_motion_in_heightmap"] = tag_text(motion)
-    tags["minecraft:blocks_motion_in_heightmap_no_leaves"] = tag_text(no_leaves)
+    # Ocean-floor heightmaps use blocksMotion. Motion-blocking heightmaps
+    # already account for fluid states independently.
+    tags["minecraft:blocks_motion_in_heightmap"] = tag_text(
+        [name for name in motion if kinds[name] != "minecraft:liquid"]
+    )
+    tags["minecraft:blocks_motion_in_heightmap_no_leaves"] = tag_text(
+        [name for name in no_leaves if kinds[name] != "minecraft:liquid"]
+    )
     tags["minecraft:blocks_fluid_flow"] = tag_text(
         ["#minecraft:blocks_motion", "#minecraft:all_signs"]
     )
@@ -2651,7 +2850,7 @@ def main():
                 boxes = unit_shape_get_shape(kind, properties, name)
             else:
                 cells, state_boxes = state_geometry(models, assets, name, properties)
-                picked = class_pick_shape(name, properties)
+                picked = special_pick_shape(kind, name, properties)
                 if name in MODEL_FULL_SHAPE_PARTIAL:
                     is_full = False
                 elif cells is not None:
@@ -2693,9 +2892,14 @@ def main():
             sky = shaped_skylight(
                 kind, properties, state_shape_sky(models, assets, name, properties)
             )
-        can_occlude, solid_render, dampening, skylight_down = occlusion_facts(
-            kind, name, is_full, liquid, leaves
-        )
+        if kind in UNIT_SHAPE_TYPES:
+            can_occlude, solid_render, dampening, skylight_down = entity_occlusion_facts(
+                kind, properties
+            )
+        else:
+            can_occlude, solid_render, dampening, skylight_down = occlusion_facts(
+                kind, name, is_full, liquid, leaves
+            )
         if sky is not None:
             dampening, skylight_down = sky
         facts.append(
@@ -2704,7 +2908,7 @@ def main():
                 "emission": emission,
                 "dampening": dampening,
                 "skylight_down": skylight_down,
-                "shape_occlusion": is_full,
+                "shape_occlusion": False if kind in UNIT_SHAPE_TYPES else is_full,
                 "can_occlude": can_occlude,
                 "solid_render": solid_render,
                 "hardness": HARDNESS.get(name, 0.0 if plant else 0.6),
@@ -2729,9 +2933,10 @@ def main():
                 "map_color": preserved_colors[state_id],
             }
         )
-        behaviour_states.append(
-            behaviour_state(is_full, not (air or liquid), block_physics.get(name, {}), air=air)
-        )
+        behaviour_states.append(behaviour_state(
+            is_full, not (air or liquid), block_physics.get(name, {}),
+            air=air, fluid=seagrass_fluid_state(name, properties),
+        ))
 
     gameplay = {"states": facts}
     with (root / "gameplay-facts.json").open("w", encoding="utf-8") as stream:
@@ -2895,7 +3100,7 @@ def main():
         if not can_occlude_by_block[name]:
             occlusion_cached.append(0)
             continue
-        cells = collision_cells(kind, models, assets, name, properties)
+        cells = occlusion_cells(kind, models, assets, name, properties)
         if cells is None:
             occlusion_cached.append(1)
             continue

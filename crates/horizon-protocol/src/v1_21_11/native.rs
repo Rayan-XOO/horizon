@@ -1655,6 +1655,65 @@ mod tests {
     }
 
     #[test]
+    fn a_stepped_position_sync_ends_at_the_last_step_without_motion() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let packet = play::Clientbound::EntityPositionSync(play::EntityPositionSync {
+            id: 42,
+            path: play::PositionPath::Stepped(vec![([1.0, 2.0, 3.0], 7), ([4.0, 5.0, 6.0], 13)]),
+            yaw: 90.0,
+            pitch: -45.0,
+            on_ground: true,
+        })
+        .encode();
+        let served = server.serving_clientbound(&packet).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::ENTITY_POSITION_SYNC
+        );
+        assert_eq!(r.varint().unwrap(), 42);
+        assert_eq!(
+            [r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()],
+            [4.0, 5.0, 6.0]
+        );
+        assert_eq!(
+            [r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()],
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(r.f32().unwrap(), 90.0);
+        assert_eq!(r.f32().unwrap(), -45.0);
+        assert!(r.bool().unwrap());
+        assert_eq!(r.remaining(), 0);
+
+        let client = Native774::new();
+        client.set_reading(State::Play);
+        let mut w = Writer::new();
+        w.varint(42);
+        for v in [1.0, 2.0, 3.0] {
+            w.f64(v);
+        }
+        for v in [9.0, 8.0, 7.0] {
+            w.f64(v);
+        }
+        w.f32(10.0);
+        w.f32(20.0);
+        w.bool(false);
+        let (id, body) = client
+            .clientbound(nids::play::clientbound::ENTITY_POSITION_SYNC, &w.data)
+            .unwrap()
+            .unwrap();
+        let play::Clientbound::EntityPositionSync(p) =
+            play::Clientbound::decode(id, &body).unwrap()
+        else {
+            panic!("expected position sync")
+        };
+        assert_eq!(p.id, 42);
+        assert_eq!(p.path, play::PositionPath::Linear([1.0, 2.0, 3.0]));
+        assert_eq!((p.yaw, p.pitch, p.on_ground), (10.0, 20.0, false));
+    }
+
+    #[test]
     fn a_1_21_11_time_becomes_the_overworld_clock() {
         let mut w = Writer::new();
         w.i64(100);
@@ -2179,6 +2238,73 @@ mod tests {
             assert_eq!(r.varint().unwrap(), expected);
             play::Serverbound::decode(expected, r.rest()).unwrap();
         }
+    }
+
+    #[test]
+    fn a_774_relative_teleport_ack_rebuilds_every_queued_step() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        let mut pos = Writer::new();
+        pos.varint(nids::play::serverbound::MOVE_PLAYER_POS);
+        for v in [10.0, -60.0, 10.0] {
+            pos.f64(v);
+        }
+        pos.bool(true);
+        server.serverbound(&pos.data).unwrap();
+        let mut rot = Writer::new();
+        rot.varint(nids::play::serverbound::MOVE_PLAYER_ROT);
+        rot.f32(90.0);
+        rot.f32(30.0);
+        rot.bool(false);
+        server.serverbound(&rot.data).unwrap();
+        for teleport in [
+            play::PlayerPosition {
+                teleport: 2,
+                position: [1.0, 2.0, 3.0],
+                delta: [0.0; 3],
+                yaw: 10.0,
+                pitch: 5.0,
+                relatives: 31,
+            },
+            play::PlayerPosition {
+                teleport: 3,
+                position: [0.5, -1.0, 0.25],
+                delta: [0.0; 3],
+                yaw: -20.0,
+                pitch: -150.0,
+                relatives: 31,
+            },
+        ] {
+            server
+                .serving_clientbound(&play::Clientbound::PlayerPosition(teleport).encode())
+                .unwrap()
+                .unwrap();
+        }
+        let ack = |id| {
+            let mut w = Writer::new();
+            w.varint(nids::play::serverbound::ACCEPT_TELEPORTATION);
+            w.varint(id);
+            let packet = server.serverbound(&w.data).unwrap().unwrap();
+            let mut r = Reader::new(&packet);
+            let id = r.varint().unwrap();
+            let play::Serverbound::AcceptTeleportation(p) =
+                play::Serverbound::decode(id, r.rest()).unwrap()
+            else {
+                panic!("expected teleport acknowledgement")
+            };
+            p
+        };
+        let p = ack(3);
+        assert_eq!(
+            (p.id, p.x, p.y, p.z, p.yaw, p.pitch),
+            (3, 11.5, -59.0, 13.25, 80.0, -90.0)
+        );
+        let p = ack(9);
+        assert_eq!(
+            (p.id, p.x, p.y, p.z, p.yaw, p.pitch),
+            (9, 11.5, -59.0, 13.25, 80.0, -90.0)
+        );
     }
 
     #[test]

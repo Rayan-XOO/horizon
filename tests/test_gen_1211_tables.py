@@ -7,6 +7,26 @@ from tools import gen_1211_tables as tables
 
 
 class BlockTagBundleTests(unittest.TestCase):
+    def test_ocean_floor_stops_at_solid_blocks_below_liquids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            kinds = {
+                "minecraft:stone": "minecraft:block",
+                "minecraft:oak_leaves": "minecraft:leaves",
+                "minecraft:water": "minecraft:liquid",
+                "minecraft:lava": "minecraft:liquid",
+            }
+            full = {name: kind != "minecraft:liquid" for name, kind in kinds.items()}
+            tags = tables.block_tag_bundle(Path(directory), kinds, kinds, full)
+
+        self.assertEqual(
+            json.loads(tags["minecraft:blocks_motion_in_heightmap"])["values"],
+            ["minecraft:oak_leaves", "minecraft:stone"],
+        )
+        self.assertEqual(
+            json.loads(tags["minecraft:blocks_motion_in_heightmap_no_leaves"])["values"],
+            ["minecraft:stone"],
+        )
+
     def test_chorus_uses_end_stone_for_its_native_support(self):
         with tempfile.TemporaryDirectory() as directory:
             blocks = {"minecraft:end_stone": {}, "minecraft:stone": {}}
@@ -19,6 +39,18 @@ class BlockTagBundleTests(unittest.TestCase):
                 json.loads(tags[f"minecraft:{name}"])["values"],
                 ["minecraft:end_stone"],
             )
+
+    def test_seagrass_excludes_magma_from_its_native_support(self):
+        with tempfile.TemporaryDirectory() as directory:
+            blocks = {"minecraft:magma_block": {}, "minecraft:stone": {}}
+            kinds = dict.fromkeys(blocks, "minecraft:block")
+            full = dict.fromkeys(blocks, True)
+            tags = tables.block_tag_bundle(Path(directory), blocks, kinds, full)
+
+        self.assertEqual(
+            json.loads(tags["minecraft:cannot_support_seagrass"])["values"],
+            ["minecraft:magma_block"],
+        )
 
     def test_bamboo_uses_the_legacy_planting_and_podzol_tags(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -224,6 +256,30 @@ class FeatureBundleTests(unittest.TestCase):
         # StateFacts reads the AIR bit from the behaviour row for world-surface heights.
         self.assertEqual(tables.behaviour_state(False, False, {}, air=True), [0, 2])
         self.assertEqual(tables.behaviour_state(False, False, {}, air=False), [0, 0])
+
+    def test_seagrass_live_survival_receives_its_base_classes_and_fluid(self):
+        self.assertEqual(
+            tables.TYPE_CLASSES["minecraft:seagrass"],
+            ["SeagrassBlock", "VegetationBlock", "Block"],
+        )
+        self.assertEqual(
+            tables.TYPE_CLASSES["minecraft:tall_seagrass"],
+            ["TallSeagrassBlock", "DoublePlantBlock", "VegetationBlock", "Block"],
+        )
+        for name, properties, expected in (
+            ("water", {"level": "0"}, [2, 8, False]),
+            ("water", {"level": "3"}, [1, 5, False]),
+            ("water", {"level": "8"}, [1, 8, True]),
+            ("tall_seagrass", {"half": "lower"}, [2, 8, False]),
+            ("tall_seagrass", {"half": "upper"}, [2, 8, False]),
+            ("seagrass", {}, [2, 8, False]),
+        ):
+            with self.subTest(name=name, properties=properties):
+                fluid = tables.seagrass_fluid_state(f"minecraft:{name}", properties)
+                self.assertEqual(
+                    tables.behaviour_state(False, name != "water", {}, air=False, fluid=fluid)[2:5],
+                    expected,
+                )
 
     def test_interactive_block_types_use_level_dispatch_classes(self):
         expected_classes = {
@@ -1372,6 +1428,37 @@ class OcclusionTests(unittest.TestCase):
             tables.shaped_skylight("minecraft:shulker_box", {"facing": "north"}, None), (1, False)
         )
 
+    def test_entity_bodies_use_their_vanilla_occlusion_and_light_flags(self):
+        cases = {
+            "minecraft:bed": (False, False, 0, True),
+            "minecraft:banner": (False, False, 0, True),
+            "minecraft:wall_banner": (False, False, 0, True),
+            "minecraft:skull": (False, False, 0, True),
+            "minecraft:wall_skull": (True, False, 0, True),
+            "minecraft:chest": (True, False, 1, False),
+            "minecraft:copper_chest": (True, False, 1, False),
+            "minecraft:shulker_box": (False, False, 1, False),
+            "minecraft:decorated_pot": (False, False, 1, False),
+            "minecraft:end_portal": (False, False, 0, True),
+        }
+        for kind, expected in cases.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(tables.entity_occlusion_facts(kind), expected)
+        self.assertEqual(
+            tables.entity_occlusion_facts("minecraft:chest", {"waterlogged": "false"}),
+            (True, False, 0, True),
+        )
+
+    def test_entity_occlusion_shape_uses_the_class_box_not_the_unit_cube(self):
+        chest = tables.unit_shape_cells("minecraft:chest", {"type": "single"}, "minecraft:chest")
+        self.assertFalse(chest[0][8][8])
+        self.assertTrue(chest[8][8][8])
+        self.assertFalse(tables.state_is_full(chest, False))
+        shulker = tables.unit_shape_cells(
+            "minecraft:shulker_box", {"facing": "up"}, "minecraft:shulker_box"
+        )
+        self.assertTrue(tables.state_is_full(shulker, False))
+
     def test_render_rule_matches_vanilla_skip_rendering_by_type(self):
         # `SkipRendering` answers 26.3's exporter from each block's class. A
         # glass block hides a face shared with another glass block; a pane and
@@ -1400,6 +1487,159 @@ class OcclusionTests(unittest.TestCase):
             "minecraft:wall", "minecraft:cobblestone_wall", True, False, False
         )
         self.assertEqual(post, (True, True, 15, False))
+
+
+class WallPickShapeTests(unittest.TestCase):
+    def test_a_wall_outline_uses_the_class_post_and_side_heights(self):
+        sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
+        post = [[0.25, 0.0, 0.25, 0.75, 1.0, 0.75]]
+        self.assertEqual(tables.wall_pick_shape({**sides, "up": "true"}), post)
+        self.assertEqual(tables.wall_pick_shape({**sides, "up": "false"}), [])
+        west_low = {**sides, "up": "false", "west": "low"}
+        expected = [[0.0, 0.0, 5 / 16, 11 / 16, 14 / 16, 11 / 16]]
+        self.assertEqual(tables.wall_pick_shape(west_low), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:wall", west_low, False, [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+            ),
+            expected,
+        )
+        north_tall = {**sides, "up": "true", "north": "tall"}
+        self.assertEqual(
+            tables.wall_pick_shape(north_tall),
+            post + [[5 / 16, 0.0, 0.0, 11 / 16, 1.0, 11 / 16]],
+        )
+
+
+class MultifacePickShapeTests(unittest.TestCase):
+    def test_a_multiface_outline_uses_one_sixteenth_face_per_direction(self):
+        sides = {
+            "down": "false",
+            "east": "false",
+            "north": "false",
+            "south": "false",
+            "up": "false",
+            "west": "false",
+        }
+        north = {**sides, "north": "true"}
+        expected = [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]]
+        self.assertEqual(tables.multiface_pick_shape(north), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:multiface",
+                north,
+                False,
+                [[0.0, 0.0, 1 / 160, 1.0, 1.0, 1 / 160]],
+                "minecraft:resin_clump",
+            ),
+            expected,
+        )
+        up = {**sides, "up": "true"}
+        self.assertEqual(
+            tables.multiface_pick_shape(up), [[0.0, 15 / 16, 0.0, 1.0, 1.0, 1.0]]
+        )
+        self.assertEqual(
+            tables.multiface_pick_shape(sides), [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        )
+
+
+class FenceGatePickShapeTests(unittest.TestCase):
+    def test_a_gate_outline_is_the_four_pixel_panel_not_its_posts(self):
+        north = {"facing": "north", "in_wall": "false", "open": "false"}
+        self.assertEqual(
+            tables.gate_pick_shape(north), [[0.0, 0.0, 6 / 16, 1.0, 1.0, 10 / 16]]
+        )
+        west_wall = {"facing": "west", "in_wall": "true", "open": "true"}
+        expected = [[6 / 16, 0.0, 0.0, 10 / 16, 13 / 16, 1.0]]
+        self.assertEqual(tables.gate_pick_shape(west_wall), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:fence_gate",
+                west_wall,
+                False,
+                [[0.875, 0.125, 0.4375, 1.0, 0.8125, 0.5625]],
+                "minecraft:oak_fence_gate",
+            ),
+            expected,
+        )
+
+
+class BarsPickShapeTests(unittest.TestCase):
+    def test_a_bars_outline_is_a_two_pixel_core_plus_connected_arms(self):
+        no_sides = {
+            "north": "false",
+            "east": "false",
+            "south": "false",
+            "west": "false",
+        }
+        core = [[7 / 16, 0.0, 7 / 16, 9 / 16, 1.0, 9 / 16]]
+        self.assertEqual(tables.bars_pick_shape(no_sides), core)
+        east = {**no_sides, "east": "true"}
+        expected = core + [[0.5, 0.0, 7 / 16, 1.0, 1.0, 9 / 16]]
+        self.assertEqual(tables.bars_pick_shape(east), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:iron_bars",
+                east,
+                False,
+                [[7 / 16, 0.0, 7 / 16, 9 / 16, 1.0, 9 / 16]],
+                "minecraft:iron_bars",
+            ),
+            expected,
+        )
+
+
+class FirePickShapeTests(unittest.TestCase):
+    def test_a_fire_outline_is_one_plate_per_burning_face(self):
+        cold = {"north": "false", "east": "false", "south": "false", "west": "false", "up": "false"}
+        plate = [[0.0, 0.0, 0.0, 1.0, 1 / 16, 1.0]]
+        self.assertEqual(tables.fire_pick_shape(cold), plate)
+        up = {**cold, "up": "true"}
+        self.assertEqual(
+            tables.fire_pick_shape(up), [[0.0, 15 / 16, 0.0, 1.0, 1.0, 1.0]]
+        )
+        north = {**cold, "north": "true"}
+        facing = [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]]
+        self.assertEqual(tables.fire_pick_shape(north), facing)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:fire",
+                north,
+                False,
+                [[0.0, 0.0, 1 / 160, 1.0, 1.4, 1 / 160]],
+                "minecraft:fire",
+            ),
+            facing,
+        )
+        self.assertEqual(tables.fire_pick_shape({}), plate)
+
+
+class MossyCarpetPickShapeTests(unittest.TestCase):
+    def test_a_mossy_carpet_outline_is_its_base_and_wall_strips(self):
+        sides = {"north": "none", "east": "none", "south": "none", "west": "none"}
+        base = [[0.0, 0.0, 0.0, 1.0, 1 / 16, 1.0]]
+        low = {**sides, "bottom": "true", "west": "low"}
+        self.assertEqual(
+            tables.mossy_carpet_pick_shape(low),
+            base + [[0.0, 0.0, 0.0, 1 / 16, 10 / 16, 1.0]],
+        )
+        tall = {**sides, "bottom": "false", "north": "tall"}
+        expected = [[0.0, 0.0, 0.0, 1.0, 1.0, 1 / 16]]
+        self.assertEqual(tables.mossy_carpet_pick_shape(tall), expected)
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:mossy_carpet",
+                tall,
+                False,
+                [[0.5 / 16, 0.0, 1 / 160, 1.0, 1.4, 1 / 160]],
+                "minecraft:pale_moss_carpet",
+            ),
+            expected,
+        )
+        self.assertEqual(
+            tables.mossy_carpet_pick_shape({**sides, "bottom": "false"}),
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        )
 
 
 if __name__ == "__main__":
