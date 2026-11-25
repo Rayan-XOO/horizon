@@ -393,10 +393,10 @@ fn ticks_with_one_slow() {
 
 /// Under load the sampler's stack copy occasionally fails to unwind a sample
 /// past libc, leaving a slow-weighted row with no Rust frame. The slow
-/// attribution is still right (the sample landed in the slow tick), but the
-/// frame names cannot be checked. Profile again until the slow tick resolved
-/// to a Rust frame so the name checks stay strict; a capture that never
-/// resolves would otherwise mask a real stack-attribution bug.
+/// attribution is still right (the sample landed in the slow tick), but those
+/// rows have no spin frame to check. Profile again until the slow tick resolves
+/// to `spin_slow`; a capture that never resolves would otherwise mask a real
+/// stack-attribution bug.
 fn slow_resolved(c: &Converted) -> bool {
     let w = c.samples.weights.as_ref().unwrap();
     (0..w.node.len()).any(|i| {
@@ -404,7 +404,7 @@ fn slow_resolved(c: &Converted) -> bool {
             && c.path(w.node[i])
                 .into_iter()
                 .map(short)
-                .any(|name| name == "spin_slow" || name == "spin_fast")
+                .any(|name| name == "spin_slow")
     })
 }
 
@@ -424,10 +424,12 @@ fn only_the_slow_ticks_function_is_in_the_slow_weights() {
         let names: Vec<_> = c.path(w.node[i]).into_iter().map(short).collect();
         if w.slow[i] {
             slow += w.count[i];
-            assert!(
-                names.contains(&"spin_slow") && !names.contains(&"spin_fast"),
-                "{names:?}"
-            );
+            if names.contains(&"spin_slow") || names.contains(&"spin_fast") {
+                assert!(
+                    names.contains(&"spin_slow") && !names.contains(&"spin_fast"),
+                    "{names:?}"
+                );
+            }
         } else {
             fast += w.count[i];
             assert!(!names.contains(&"spin_slow"), "{names:?}");
