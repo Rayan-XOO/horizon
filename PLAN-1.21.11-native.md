@@ -5849,3 +5849,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: `AbstractCauldronBlock.getShape` возвращает один и тот же `SHAPE` для `cauldron`, `lava_cauldron` и обоих `layered_cauldron` на всех уровнях; жидкость есть только в модели и в `getEntityInsideCollisionShape`.
 - `gen_1211_tables.py`: `CAULDRON_KINDS`/`cauldron_pick_shape` с каноническими 15 блоками `SHAPE`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 7 расхождений (3 `water_cauldron`, 3 `powder_snow_cauldron`, 1 `lava_cauldron`), `block-physics.json` не тронут.
 - Собственный grid-зонд: 116 расхождений (было 123, −7); счёт основного зонда из плана: 143 → 136. Тесты `tests.test_gen_1211_tables` 145/145 (новый `CauldronPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 113 (25.11.2026, 7.2/7.3 — яйцо дракона и порошковый снег)
+- Java-зонд 1.21.11: `DragonEggBlock.SHAPE = Block.column(14,0,16)`, `PowderSnowBlock` не переопределяет `getShape` (единичный куб); модели дают сужающееся яйцо и тонкие грани снега, а контур должен быть сплошным.
+- `gen_1211_tables.py`: `DRAGON_EGG_KINDS`/`dragon_egg_pick_shape` и `POWDER_SNOW_KINDS`/`powder_snow_pick_shape`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 2 состояния, `block-physics.json` не тронут.
+- Собственный grid-зонд: 114 расхождений (было 116, −2); счёт основного зонда из плана: 136 → 134. Тесты `tests.test_gen_1211_tables` 146/146 (новый `DragonEggAndPowderSnowPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет. Остаток — в основном формы с `getOffset(BlockPos.ZERO)`, статической таблицей не описываются.

@@ -2439,5 +2439,29 @@ class CauldronPickShapeTests(unittest.TestCase):
                 self.assertNotIn(liquid, outline)
 
 
+class DragonEggAndPowderSnowPickShapeTests(unittest.TestCase):
+    def test_the_model_is_not_the_pick_shape_for_these_two_blocks(self):
+        egg_model = [
+            [0.375, 0.9375, 0.375, 0.625, 1.0, 0.625],
+            [0.1875, 0.0, 0.1875, 0.8125, 0.8125, 0.8125],
+        ]
+        egg = [[1.0 / 16, 0.0, 1.0 / 16, 15.0 / 16, 1.0, 15.0 / 16]]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:dragon_egg", {}, False, egg_model, "minecraft:dragon_egg"
+            ),
+            egg,
+        )
+
+        snow_model = [[0.0, 0.0, 0.0, 1.0, 0.000125, 1.0]]
+        snow = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:powder_snow", {}, False, snow_model, "minecraft:powder_snow"
+            ),
+            snow,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

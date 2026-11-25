@@ -2358,6 +2358,22 @@ def flower_pot_pick_shape():
     return column_box(6, 0, 6)
 
 
+DRAGON_EGG_KINDS = {"minecraft:dragon_egg"}
+POWDER_SNOW_KINDS = {"minecraft:powder_snow"}
+
+
+def dragon_egg_pick_shape():
+    """`DragonEggBlock.SHAPE = Block.column(14, 0, 16)`; the model's tapered
+    segments are only the drawn egg."""
+    return column_box(14, 0, 16)
+
+
+def powder_snow_pick_shape():
+    """`PowderSnowBlock` leaves `getShape` at the default unit cube; neither
+    the thin model faces nor the 0.9-high falling collision shape apply."""
+    return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+
+
 CAULDRON_KINDS = {
     "minecraft:cauldron",
     "minecraft:layered_cauldron",
@@ -2514,6 +2530,10 @@ def special_pick_shape(kind, name, properties):
         return chorus_flower_pick_shape()
     if kind in CAULDRON_KINDS:
         return cauldron_pick_shape()
+    if kind in DRAGON_EGG_KINDS:
+        return dragon_egg_pick_shape()
+    if kind in POWDER_SNOW_KINDS:
+        return powder_snow_pick_shape()
     return class_pick_shape(name, properties)
 
 
@@ -2561,6 +2581,8 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         or kind in END_ROD_KINDS
         or kind in CHORUS_FLOWER_KINDS
         or kind in CAULDRON_KINDS
+        or kind in DRAGON_EGG_KINDS
+        or kind in POWDER_SNOW_KINDS
     ):
         return special_pick_shape(kind, name, properties)
     if kind in UNIT_SHAPE_TYPES:
