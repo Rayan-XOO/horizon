@@ -2061,6 +2061,19 @@ def _empty_grid(sizes):
     return [[[False] * sizes[2] for _ in range(sizes[1])] for _ in range(sizes[0])]
 
 
+def unit_shape_cells(kind, properties, name=None):
+    cells = _empty_grid([16, 16, 16])
+    for box in unit_shape_get_shape(kind, properties, name):
+        _fill_cells(cells, box)
+    return cells
+
+
+def occlusion_cells(kind, models, assets, name, properties):
+    if kind in UNIT_SHAPE_TYPES:
+        return unit_shape_cells(kind, properties, name)
+    return collision_cells(kind, models, assets, name, properties)
+
+
 def _sided_collision(properties, post, arm):
     """A fence or wall collision: the 1.5-block post and a full-height arm to
     every edge it connects to.  Vanilla's connected collision is taller than
@@ -2174,6 +2187,38 @@ UNIT_SHAPE_TYPES = {
     "minecraft:wither_wall_skull",
     "minecraft:end_portal",
 }
+OCCLUDING_ENTITY_TYPES = {
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:ender_chest",
+    "minecraft:copper_chest",
+    "minecraft:weathering_copper_chest",
+    "minecraft:wall_skull",
+    "minecraft:player_wall_head",
+    "minecraft:piglinwallskull",
+    "minecraft:wither_wall_skull",
+}
+SKYLIGHT_BLOCKING_ENTITY_TYPES = {
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:ender_chest",
+    "minecraft:copper_chest",
+    "minecraft:weathering_copper_chest",
+    "minecraft:shulker_box",
+    "minecraft:decorated_pot",
+}
+
+
+def entity_occlusion_facts(kind, properties=None):
+    can_occlude = kind in OCCLUDING_ENTITY_TYPES
+    skylight_down = kind not in SKYLIGHT_BLOCKING_ENTITY_TYPES
+    if (
+        kind in SKYLIGHT_BLOCKING_ENTITY_TYPES
+        and properties
+        and properties.get("waterlogged") == "false"
+    ):
+        skylight_down = True
+    return can_occlude, False, 0 if skylight_down else 1, skylight_down
 
 
 def state_model_is_full(models, assets, name, properties, kind=None):
@@ -2693,9 +2738,14 @@ def main():
             sky = shaped_skylight(
                 kind, properties, state_shape_sky(models, assets, name, properties)
             )
-        can_occlude, solid_render, dampening, skylight_down = occlusion_facts(
-            kind, name, is_full, liquid, leaves
-        )
+        if kind in UNIT_SHAPE_TYPES:
+            can_occlude, solid_render, dampening, skylight_down = entity_occlusion_facts(
+                kind, properties
+            )
+        else:
+            can_occlude, solid_render, dampening, skylight_down = occlusion_facts(
+                kind, name, is_full, liquid, leaves
+            )
         if sky is not None:
             dampening, skylight_down = sky
         facts.append(
@@ -2704,7 +2754,7 @@ def main():
                 "emission": emission,
                 "dampening": dampening,
                 "skylight_down": skylight_down,
-                "shape_occlusion": is_full,
+                "shape_occlusion": False if kind in UNIT_SHAPE_TYPES else is_full,
                 "can_occlude": can_occlude,
                 "solid_render": solid_render,
                 "hardness": HARDNESS.get(name, 0.0 if plant else 0.6),
@@ -2895,7 +2945,7 @@ def main():
         if not can_occlude_by_block[name]:
             occlusion_cached.append(0)
             continue
-        cells = collision_cells(kind, models, assets, name, properties)
+        cells = occlusion_cells(kind, models, assets, name, properties)
         if cells is None:
             occlusion_cached.append(1)
             continue

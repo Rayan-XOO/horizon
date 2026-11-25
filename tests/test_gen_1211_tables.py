@@ -1372,6 +1372,37 @@ class OcclusionTests(unittest.TestCase):
             tables.shaped_skylight("minecraft:shulker_box", {"facing": "north"}, None), (1, False)
         )
 
+    def test_entity_bodies_use_their_vanilla_occlusion_and_light_flags(self):
+        cases = {
+            "minecraft:bed": (False, False, 0, True),
+            "minecraft:banner": (False, False, 0, True),
+            "minecraft:wall_banner": (False, False, 0, True),
+            "minecraft:skull": (False, False, 0, True),
+            "minecraft:wall_skull": (True, False, 0, True),
+            "minecraft:chest": (True, False, 1, False),
+            "minecraft:copper_chest": (True, False, 1, False),
+            "minecraft:shulker_box": (False, False, 1, False),
+            "minecraft:decorated_pot": (False, False, 1, False),
+            "minecraft:end_portal": (False, False, 0, True),
+        }
+        for kind, expected in cases.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(tables.entity_occlusion_facts(kind), expected)
+        self.assertEqual(
+            tables.entity_occlusion_facts("minecraft:chest", {"waterlogged": "false"}),
+            (True, False, 0, True),
+        )
+
+    def test_entity_occlusion_shape_uses_the_class_box_not_the_unit_cube(self):
+        chest = tables.unit_shape_cells("minecraft:chest", {"type": "single"}, "minecraft:chest")
+        self.assertFalse(chest[0][8][8])
+        self.assertTrue(chest[8][8][8])
+        self.assertFalse(tables.state_is_full(chest, False))
+        shulker = tables.unit_shape_cells(
+            "minecraft:shulker_box", {"facing": "up"}, "minecraft:shulker_box"
+        )
+        self.assertTrue(tables.state_is_full(shulker, False))
+
     def test_render_rule_matches_vanilla_skip_rendering_by_type(self):
         # `SkipRendering` answers 26.3's exporter from each block's class. A
         # glass block hides a face shared with another glass block; a pane and

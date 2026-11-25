@@ -5604,3 +5604,8 @@ esources loaded in 2.2s; 29671
 - 8.2 (25.11): 1.21.11 экспортирует имена configured features в реестр команд. Существующие данные компонентов сохранены.
 - В release-окне `/place feature minecraft:chorus_plant` вырос на end stone и отказал на обычном камне. Horizon прочитал цветок возраста 5, записанный Java в этот же мир.
 - Тесты таблиц 100/100. Имена установлены в общий пакет; кадры `.local/native-window-1.21.11-zer7y0qs`.
+
+## Прогон main 75 (25.11.2026, 7.2/7.3 — окклюдаторы-сущности)
+- Java-зонд 1.21.11 по 29671 состоянию показал: `UNIT_SHAPE_TYPES` давал сундукам/кроватям/баннерам/головам/шалкерам/горшку/порталу full-cube `can_occlude`/`solid_render`, скрывая чужие грани пустой моделью.
+- `gen_1211_tables.py`: `occlusion.nbt` берёт class-бокс из `unit_shape_get_shape`, флаги и свет — `entity_occlusion_facts`; для сундуков учтён `waterlogged=false`. После регенерации целевые флаги совпали с Java (0 расхождений `solid_render`/`skylight_down`), `block-physics.json` не тронут.
+- Тесты `tests.test_gen_1211_tables` 102/102, `model_audit` — 0 hole-side; регенерация ресурсов 1.21.11 изменила только `gameplay-facts.json` и `occlusion.nbt`.
