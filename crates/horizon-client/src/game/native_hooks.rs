@@ -10837,6 +10837,8 @@ impl Game<'_> {
     ) -> Option<R> {
         let mut canceled = false;
         self.native_gui_layer_pre(layer, batch, &mut canceled);
+        // An SDK mod may hide the layer (`hud.hide_layer`); a running mod's hide wins.
+        canceled = canceled || self.sdk_layer_hidden(layer);
         let drawn = (!canceled).then(|| draw(self, batch));
         self.native_gui_layer_post(layer, batch);
         drawn.inspect(|_| self.sdk_draw_hud_layer(layer, batch))

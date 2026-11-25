@@ -303,6 +303,70 @@ pub mod hud {
     pub fn clear() {
         super::__host::with(|s| s.panel = None);
     }
+
+    /// One vanilla HUD layer a mod may hide for a frame, by its vanilla
+    /// layer id (the same ids the game's `Gui` layers carry). Only these
+    /// draw through the mod-visible path; other layers are ignored.
+    #[derive(
+        serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+    )]
+    pub enum VanillaLayer {
+        /// The boss bar column (`BossHealthOverlay`).
+        BossOverlay,
+        /// The chat and its input line (`ChatComponent`).
+        Chat,
+        /// The crosshair (`Gui.renderCrosshair`).
+        Crosshair,
+        /// Status effect icons (`Gui.renderEffects`).
+        Effects,
+        /// The hotbar and its selection (`Gui.renderItemHotbar`).
+        Hotbar,
+        /// The health, armor, food and air rows (`Gui.renderPlayerHealth`).
+        PlayerHealth,
+        /// The sidebar objective (`Gui.renderScoreboardSidebar`).
+        ScoreboardSidebar,
+        /// The server tab list (`PlayerTabOverlay`).
+        TabList,
+        /// The title and subtitle (`Gui.renderTitle`).
+        Title,
+    }
+
+    impl VanillaLayer {
+        /// The vanilla layer id this maps to (the game's `gui_layer` name).
+        pub fn id(self) -> &'static str {
+            match self {
+                VanillaLayer::BossOverlay => "minecraft:boss_overlay",
+                VanillaLayer::Chat => "minecraft:chat",
+                VanillaLayer::Crosshair => "minecraft:crosshair",
+                VanillaLayer::Effects => "minecraft:effects",
+                VanillaLayer::Hotbar => "minecraft:hotbar",
+                VanillaLayer::PlayerHealth => "minecraft:player_health",
+                VanillaLayer::ScoreboardSidebar => "minecraft:scoreboard_sidebar",
+                VanillaLayer::TabList => "minecraft:tab_list",
+                VanillaLayer::Title => "minecraft:title",
+            }
+        }
+    }
+
+    /// Hide one vanilla HUD layer for this frame, so a mod can draw its own
+    /// bars, list or chat in its place. Call every frame from `Mod::frame`;
+    /// a frame without a call lets the game draw the layer again. A running
+    /// mod that hides a layer has the last word over one that shows it.
+    pub fn hide_layer(layer: VanillaLayer) {
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::HudLayerVisible { layer: layer.id().to_owned(), visible: false })
+        });
+    }
+
+    /// Keep one vanilla HUD layer drawn for this frame (the default). Lets a
+    /// mod turn a layer back on after hiding it, within the same frame.
+    pub fn show_layer(layer: VanillaLayer) {
+        super::__host::with(|s| {
+            s.out
+                .push(super::__host::Output::HudLayerVisible { layer: layer.id().to_owned(), visible: true })
+        });
+    }
 }
 
 /// The system clipboard (`KeyboardHandler.getClipboard`/`setClipboard`), as
@@ -674,6 +738,50 @@ pub mod net {
             action_bar: None,
         })
     }
+
+    /// The world border the server set for this player (its `WorldBorder`
+    /// packets, vanilla's blue or red wall): the centre, the size in blocks
+    /// right now and the size it is growing or shrinking to, with the
+    /// direction and the ticks left in that change.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct WorldBorder {
+        /// Centre x and z in blocks.
+        pub center: [f64; 2],
+        /// `getSize`: the size in blocks right now (partial-tick smoothed).
+        pub size: f64,
+        /// `getLerpTarget`: the size the border is moving to, `size` when
+        /// the border is still.
+        pub target_size: f64,
+        /// Ticks left in the size change, 0 when the border is still.
+        pub remaining_ticks: i64,
+        /// "stationary", "growing" or "shrinking" (`getStatus`).
+        pub status: String,
+    }
+
+    /// The server's settings for this player that a HUD or command mod
+    /// reads: the permission level, the difficulty and the world border.
+    /// Every field is the server's, not the client's own menu.
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub struct ServerInfo {
+        /// The player's command permission level the server gave them
+        /// (`EntityEvent` 24..28, vanilla's 0 none .. 4 the highest, the
+        /// level `/op` grants: `PlayerList.isOp` / `getPermissionLevel`).
+        pub permission: u8,
+        /// Difficulty: 0 peaceful, 1 easy, 2 normal, 3 hard (`SetDifficulty`).
+        pub difficulty: u8,
+        /// Whether the difficulty is locked (`SetDifficulty`, `/difficulty`
+        /// fails until it is unlocked).
+        pub difficulty_locked: bool,
+        /// The world border, or `None` before the client has loaded a level.
+        pub border: Option<WorldBorder>,
+    }
+
+    /// The server settings this player is under right now: permission,
+    /// difficulty and world border. `None` with no world behind the player
+    /// (the title, a menu). Read in any callback.
+    pub fn server_info() -> Option<ServerInfo> {
+        super::wire::lookup(super::wire::SERVER_INFO_READ, &()).flatten()
+    }
 }
 
 pub mod ui {
@@ -1025,6 +1133,30 @@ pub mod render {
     /// Call this every frame from `Mod::frame`; `None` restores vanilla colours.
     pub fn entity_tint(entity_id: u32, color: Option<u32>) {
         super::__host::with(|s| s.out.push(super::__host::Output::EntityTint { entity_id, color }));
+    }
+
+    /// Draw one more model layer over an entity this frame, with the entity's pose.
+    /// `model` is a model name from the active packs, `texture` an overlay texture path.
+    /// `color` is `0xAARRGGBB`, or `None` for white. Call this every frame from
+    /// `Mod::frame`; layers stop when the mod stops asking. Up to 16 per mod and frame.
+    pub fn entity_layer(entity_id: u32, model: &str, texture: &str, color: Option<u32>, full_bright: bool) {
+        if model.is_empty()
+            || texture.is_empty()
+            || model.len() > super::__host::LAYER_NAME_MAX
+            || texture.len() > super::__host::LAYER_NAME_MAX
+        {
+            ::log::warn!("entity layer names over {} bytes, ignored", super::__host::LAYER_NAME_MAX);
+            return;
+        }
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::EntityLayer {
+                entity_id,
+                model: model.to_owned(),
+                texture: texture.to_owned(),
+                color,
+                full_bright,
+            });
+        });
     }
 }
 
@@ -1401,6 +1533,7 @@ pub mod __host {
     pub const FLYING_SPEED_MAX: f32 = 50.0;
     pub const NAME_TAG_CHARS: usize = 256;
     pub const PARTICLE_NAME_MAX: usize = 128;
+    pub const LAYER_NAME_MAX: usize = 128;
 
     /// The mod's calls.
     pub struct Exports {
@@ -1557,6 +1690,17 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
+        /// `render.entity_layer`: one more model layer over an entity this frame.
+        EntityLayer {
+            entity_id: u32,
+            model: String,
+            texture: String,
+            color: Option<u32>,
+            full_bright: bool,
+        },
+        /// `hud.hide_layer`/`hud.show_layer`: whether one vanilla HUD layer
+        /// (by its `gui_layer` id) is drawn this frame.
+        HudLayerVisible { layer: String, visible: bool },
     }
 
     #[derive(Default)]
@@ -1654,6 +1798,8 @@ pub mod wire {
     pub const TITLES_READ: u32 = 12;
     #[doc(hidden)]
     pub const BLOCK_READ: u32 = 13;
+    #[doc(hidden)]
+    pub const SERVER_INFO_READ: u32 = 14;
 
     pub type ReplyFn = extern "C" fn(ctx: *mut c_void, bytes: *const u8, len: usize);
     /// Host lookups over postcard. Kinds 0 and 1 query atlas sprites, 2 and 3
@@ -1661,7 +1807,8 @@ pub mod wire {
     /// effects, the server player list, hand animation state and the sidebar
     /// scoreboard, kind 10 the server address, kind 11 the boss bars shown,
     /// kind 12 the title, subtitle and action bar, kind 13 one block of the
-    /// loaded world.
+    /// loaded world, kind 14 the server settings (permission, difficulty and
+    /// world border).
     pub type AtlasFn =
         extern "C" fn(ctx: *mut c_void, kind: u32, req: *const u8, len: usize, reply: ReplyFn, reply_ctx: *mut c_void);
 
@@ -2150,6 +2297,10 @@ mod tests {
         render::entity_scale(11, Some(1.5));
         render::entity_tint(7, None);
         render::entity_tint(12, Some(0x80FF_8040));
+        let long = "x".repeat(__host::LAYER_NAME_MAX + 1);
+        render::entity_layer(13, "", "entity/cape", None, false);
+        render::entity_layer(13, "humanoid", &long, None, false);
+        render::entity_layer(13, "humanoid", "entity/cape", Some(0x40FF_0080), true);
         let out = __host::with(|s| s.out.clone());
         assert_eq!(
             out,
@@ -2169,6 +2320,13 @@ mod tests {
                 __host::Output::RenderScale { entity_id: 11, scale: Some(1.5) },
                 __host::Output::EntityTint { entity_id: 7, color: None },
                 __host::Output::EntityTint { entity_id: 12, color: Some(0x80FF_8040) },
+                __host::Output::EntityLayer {
+                    entity_id: 13,
+                    model: "humanoid".to_owned(),
+                    texture: "entity/cape".to_owned(),
+                    color: Some(0x40FF_0080),
+                    full_bright: true,
+                },
             ]
         );
         for want in &out {
