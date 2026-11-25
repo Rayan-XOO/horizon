@@ -512,6 +512,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::SCOREBOARD_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_scoreboard()).unwrap_or_default();
             }
+            wire::TEAMS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_teams()).unwrap_or_default();
+            }
             wire::SERVER_ADDRESS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_server_address())
                     .unwrap_or_default();
