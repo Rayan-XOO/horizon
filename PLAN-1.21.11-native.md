@@ -1237,8 +1237,8 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
-- Прогон 119 (9.4 торговля с жителем: клик агента в окне 774). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет (в слиянии master к SDK-документации).
-  `use-entity ID` поворачивал вид через `face_point`, но `mob_hit()` брал `tick_mob` — луч, кэшированный тиком до поворота, — и `remote_use_entity` не находил моба, торговля не открывалась (`.local/net-r94-*` `screen:playing`).
+- Прогон 119 (9.4 торговля с жителем: клик агента в окне 774). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
+  `use-entity ID` поворачивал вид через `face_point`, но `mob_hit()` брал `tick_mob`, луч кэшированный тиком до поворота, поэтому `remote_use_entity` не находил моба и торговля не открывалась (`.local/net-r94-*`, `screen:playing`).
   Новый `Game::mob_hit_now()` целится по текущему виду; `use-entity ID` берёт его после поворота. `game::agent::tests` 8/8, включая новый `a_fresh_aim_follows_the_turned_view`; `cargo check -p horizon-client --lib` зелёный.
 - Прогон 118 (8.1/8.3: снаряжение оседланного маунта у 774-гостя). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет (в слиянии master разрешены `Output::HudLayerVisible`+`EntityLayer` и `hidden_layers`+`entity_layers`; сохранены оба).
   У 26.3 в `set_equipment` есть слот седла (7), а у 1.21.11 (протокол 774) его нет: гость читал слот 7 как чужой и разъезжался по остальным слоям. Теперь серверная половина 774 выбрасывает слот 7 и не шлёт пакет, если в нём только седло.
