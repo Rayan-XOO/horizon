@@ -1483,6 +1483,52 @@ mod tests {
         assert_eq!(team_to_client(&pinned(None)).unwrap(), native(21));
     }
 
+    #[test]
+    fn non_swing_animate_actions_keep_their_774_numbers_in_both_directions() {
+        use ids::play::clientbound as cb;
+
+        // 26.3 ClientboundAnimatePacket: WAKE_UP 0, CRITICAL_HIT 1,
+        // MAGIC_CRITICAL_HIT 2. 1.21.11 inserts the two swings and uses
+        // WAKE_UP 2, CRITICAL_HIT 4, MAGIC_CRITICAL_HIT 5 instead.
+        let actions = [(2, 0), (4, 1), (5, 2), (7, 7)];
+        let n = Native774::new();
+        n.set_reading(State::Play);
+        for (native_action, pinned_action) in actions {
+            let mut payload = Writer::new();
+            payload.varint(42);
+            payload.u8(native_action);
+            let (id, body) = n
+                .clientbound(nids::play::clientbound::ANIMATE, &payload.data)
+                .unwrap()
+                .unwrap();
+            assert_eq!(id, cb::ANIMATE, "native action {native_action}");
+            let mut r = Reader::new(&body);
+            assert_eq!(r.varint().unwrap(), 42);
+            assert_eq!(r.u8().unwrap(), pinned_action);
+            assert_eq!(r.remaining(), 0);
+        }
+
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        for (native_action, pinned_action) in actions {
+            let packet = play::Clientbound::Animate(play::Animate {
+                id: 42,
+                action: pinned_action,
+            })
+            .encode();
+            let served = server.serving_clientbound(&packet).unwrap().unwrap();
+            let mut r = Reader::new(&served);
+            assert_eq!(
+                r.varint().unwrap(),
+                nids::play::clientbound::ANIMATE,
+                "pinned action {pinned_action}"
+            );
+            assert_eq!(r.varint().unwrap(), 42);
+            assert_eq!(r.u8().unwrap(), native_action);
+            assert_eq!(r.remaining(), 0);
+        }
+    }
+
     /// Every packet 1.21.11 can send or receive has a pinned counterpart: a
     /// container or recipe book packet with none would be dropped silently
     /// in native mode (`clientbound`/`serverbound` return `None`).

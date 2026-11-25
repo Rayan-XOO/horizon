@@ -5824,3 +5824,9 @@ esources loaded in 2.2s; 29671
 - `gen_1211_tables.py`: `sculk_shrieker_pick_shape` для типа `minecraft:sculk_shrieker`, подключён в `special_pick_shape` и `outline_for_state`; регенерация меняет 8 состояний, `block-physics.json` не тронут.
 - Собственный grid-зонд: 177 расхождений (было 185, −8); счёт основного зонда из плана: 205 → 197.
 - Тесты `tests.test_gen_1211_tables` 139/139 (новый `SculkShriekerPickShapeTests`) после регенерации; 26.3 не задет.
+
+## Прогресс lane-qa — прогон 61 (25.11.2026, регрессия 26.3 и 774 animate)
+- Слиты `master`, `lane-net`, `lane-codex` (только fast-forward); незакоммиченных правок не было, `check_public_tree.py` зелёный.
+- Полный `cargo test --workspace --offline -j 6`: 252 цели, 10522 passed, 0 failed; `HORIZON_GAME_VERSION= python3 -m unittest discover -s tests` — 1110, OK (skipped=8) (`.local/qa-r61-workspace.log`, `.local/qa-r61-python.log`).
+- По константам `ClientboundAnimatePacket` 26.3 (WAKE_UP 0, CRITICAL 1, MAGIC 2) и 1.21.11 (2, 4, 5) добавлен тест `non_swing_animate_actions_keep_774_numbers_in_both_directions`: не-swing-действия и неизвестное 7 проходят в обе стороны через полный dispatch, 1/1.
+- Игровые процессы не запускались, порты не трогались. «ВСЁ ГОТОВО» не пишу.
