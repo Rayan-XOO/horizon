@@ -137,6 +137,7 @@ Android-библиотеки, там будет написано почему о
 - `render::entity_outline(id, Some(color))` задаёт свечение одной сущности на кадр, `None` снимает его.
 - SDK 0.3 добавляет метки на мире на кадр: `render::block_highlight(pos, argb, width)` рисует контур одного блока по форме его выделения, ширина ограничена 0.5..4 пикселя; `render::light_marker(pos, block, sky)` показывает числа block light и sky light у блока рядом с теми, что рисует F3. Значения света больше 15 уменьшаются до 15, вызов без обоих чисел ничего не рисует. Метки нужно задавать каждый кадр из `Mod::frame`; на один мод действует предел 64 контура и 64 числа света за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.3 добавляет имя сущности и частицы на кадр: `render::name_tag(id, Some(visible), Some(text))` показывает или скрывает табличку и меняет её текст, вызов с обоими `None` ничего не меняет, текст обрезается до 256 символов. `render::particle("mymod:spark", at, velocity)` создаёт одну частицу из `assets/mymod/particles/spark.json` внутри `.hnmod`; имя имеет вид `namespace:path` и не длиннее 128 байт, координаты и скорость должны быть конечными. На мод не более 32 частиц за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
+- SDK 0.3 добавляет `render::entity_scale(id, Some(factor))`: размер модели сущности меняется только в отрисовке, множитель ограничен 0.01..100, `None` возвращает ванильный размер, нечисловые значения игнорируются. Размеры, столкновения и состояние на сервере не меняются.
 - SDK 0.3 добавляет второй проход: `render::set_hand_post` вместе с `set_hand_post_params`, `set_hand_post_data` и `clear_hand_post`. Он рисуется после руки и предмета, до контуров сущностей, пост-эффектов и HUD. Обычный `render::set_post` рисуется после мира, до руки. Порядок проходов фиксирован: мир, первый проход, рука, второй проход, контуры, пост-эффекты, HUD.
 
 ### Ограничения
@@ -210,7 +211,9 @@ and 64 markers per frame. It can also change one entity's name tag for a frame w
 `render::name_tag(id, Some(visible), Some(text))`, and spawn its own particle with
 `render::particle("mymod:spark", at, velocity)` from `assets/mymod/particles/spark.json` in its `.hnmod`.
 Names are `namespace:path` within 128 bytes, numbers must be finite, tag text is cut to 256 characters,
-and each mod is capped at 32 particles a frame. SDK 0.3 also adds a second pass:
+and each mod is capped at 32 particles a frame. `render::entity_scale(id, Some(factor))` changes only the drawn model
+of one entity, with the factor clamped to 0.01..100; `None` restores vanilla and non-finite values are ignored.
+Hitboxes and server state stay unchanged. SDK 0.3 also adds a second pass:
 `render::set_hand_post` with `set_hand_post_params`, `set_hand_post_data` and `clear_hand_post`. It draws after the hand
 and held item, before entity outlines, post effects and the HUD. The usual `render::set_post` draws after the world and
 before the hand. The order is fixed: world, first pass, hand, second pass, outlines, post effects, HUD.

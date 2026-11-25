@@ -78,9 +78,10 @@ pub(super) struct SdkMod {
     /// Block outlines and light numbers asked for this frame.
     highlights: Vec<NativeBlockRim>,
     light_markers: Vec<SdkLightMarker>,
-    /// Name tags and particles asked for this frame.
+    /// Name tags, particles and render scales asked for this frame.
     name_tags: BTreeMap<u32, SdkNameTag>,
     particles: Vec<SdkParticle>,
+    render_scales: BTreeMap<u32, f32>,
     // input waiting for its next call
     pending: Input,
 }
@@ -170,6 +171,7 @@ pub(super) fn open(
             light_markers: Vec::new(),
             name_tags: BTreeMap::new(),
             particles: Vec::new(),
+            render_scales: BTreeMap::new(),
             pending: Input::default(),
         })
     });
@@ -613,6 +615,18 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 with_mod(id, |m| {
                     if m.particles.len() < PARTICLES_PER_MOD {
                         m.particles.push(SdkParticle { name, at, velocity });
+                    }
+                });
+            }
+            host::Output::RenderScale { entity_id, scale } => {
+                with_mod(id, |m| {
+                    match scale {
+                        Some(value) => {
+                            m.render_scales.insert(entity_id, value);
+                        }
+                        None => {
+                            m.render_scales.remove(&entity_id);
+                        }
                     }
                 });
             }
@@ -1732,6 +1746,7 @@ impl Game<'_> {
                 m.light_markers.clear();
                 m.name_tags.clear();
                 m.particles.clear();
+                m.render_scales.clear();
             });
         }
         for id in ids() {
@@ -1740,6 +1755,16 @@ impl Game<'_> {
             if on && self.native_on(&id) {
                 call(self, &id, Call::Frame(elapsed.as_secs_f32()));
             }
+        }
+        horizon_client::sdk_visuals::clear();
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started == Some(true) {
+                    for (&entity_id, &scale) in &m.render_scales {
+                        horizon_client::sdk_visuals::set(entity_id, scale);
+                    }
+                }
+            });
         }
         self.sdk_particles();
     }
