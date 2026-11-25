@@ -5844,3 +5844,8 @@ esources loaded in 2.2s; 29671
 - Java-зонд 1.21.11: `GrindstoneBlock.getShape` строится через `rotateAttachFace`; у настенных состояний модель смотрит на противоположную от `FACING` сторону, поэтому ванильный контур — зеркало модели по оси, перпендикулярной стене (по Z для north/south, по X для east/west). Пол и потолок совпадают с моделью.
 - `gen_1211_tables.py`: `GRINDSTONE_KINDS`/`grindstone_pick_shape`, вызов в начале `outline_for_state`; регенерация меняет 4 состояния `face=wall`, `block-physics.json` не тронут.
 - Собственный grid-зонд: 123 расхождения (было 127, −4); счёт основного зонда из плана: 147 → 143. Тесты `tests.test_gen_1211_tables` 144/144 (новый `GrindstonePickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
+
+## Прогон main 112 (25.11.2026, 7.2/7.3 — контур наполненных котлов)
+- Java-зонд 1.21.11: `AbstractCauldronBlock.getShape` возвращает один и тот же `SHAPE` для `cauldron`, `lava_cauldron` и обоих `layered_cauldron` на всех уровнях; жидкость есть только в модели и в `getEntityInsideCollisionShape`.
+- `gen_1211_tables.py`: `CAULDRON_KINDS`/`cauldron_pick_shape` с каноническими 15 блоками `SHAPE`, подключены в `special_pick_shape` и `outline_for_state`; регенерация меняет 7 расхождений (3 `water_cauldron`, 3 `powder_snow_cauldron`, 1 `lava_cauldron`), `block-physics.json` не тронут.
+- Собственный grid-зонд: 116 расхождений (было 123, −7); счёт основного зонда из плана: 143 → 136. Тесты `tests.test_gen_1211_tables` 145/145 (новый `CauldronPickShapeTests`), `check_public_tree.py` зелёный; 26.3 не задет.
