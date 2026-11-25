@@ -46,6 +46,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 25.11.2026: демо получило `horizon-native.json`; smoke теперь упаковывает его хостовую библиотеку в `.hnmod` и проверяет бандл через `cargo horizon-mod check`. Это только проверка формата на хосте, не сборка под телефон. 4 теста демо зелёные.
 - 25.11.2026: слияние lane-net: сохранены Network/Clipboard Input и Output в первом порядке, хостовые тесты обеих веток собраны в одном модуле, дубли вариантов Output убраны. 12 тестов SDK зелёные.
 - 25.11.2026: слияние lane-codex: восстановлены варианты Output для `chat.tell`, `net.send`, `net.send_raw` и `clipboard.set`, потерянные при автослиянии; хостовые тесты codex и net остались вместе. 12 тестов SDK зелёные.
+- 25.11.2026: в `wire_v1.rs` проверен проход `block_highlight` и `light_marker` через вызов wire v1: мод публикует оба оверлея, игра получает их как Output. 10 тестов wire v1 зелёные.
 
 ## Прогресс lane-net (net)
 
