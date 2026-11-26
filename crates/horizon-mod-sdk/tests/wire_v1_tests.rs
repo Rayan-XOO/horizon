@@ -211,6 +211,22 @@ const LAYER_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const PART_POSE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::entity_part_pose(41, "right_arm", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5, 2.0, 0.5]);
+        render::entity_part_pose(42, "head", [0.0; 9]);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -1816,6 +1832,26 @@ fn a_v1_frame_publishes_entity_layers() {
         texture: "entity/cape".to_owned(),
         color: None,
         full_bright: false,
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_named_entity_part_poses() {
+    let reply = call_with(
+        &PART_POSE_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::EntityPartPose {
+        entity_id: 41,
+        part: "right_arm".to_owned(),
+        pose: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5, 2.0, 0.5],
+    }));
+    assert!(reply.out.contains(&__host::Output::EntityPartPose {
+        entity_id: 42,
+        part: "head".to_owned(),
+        pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
     }));
 }
 
