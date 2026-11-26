@@ -11535,15 +11535,17 @@ impl Renderer {
             }
         }
         if !frame.title && !hand_in_world {
+            let color = world_view.texture();
+            let size = color.size();
             native_render::native_translucent_drawn_call(
                 &self.device,
                 &self.queue,
                 &mut encoder,
-                &target_texture,
-                &view_target,
+                color,
+                world_view,
                 self.output.frame.format,
-                &self.depth,
-                [self.config.width, self.config.height],
+                world_depth,
+                [size.width, size.height],
                 frame.camera,
             );
         }
