@@ -4325,6 +4325,42 @@ fn a_window_cannot_set_a_players_tab_name() {
 }
 
 #[test]
+fn a_server_mod_sets_one_players_tab_header_and_footer() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::set_list_header_footer(
+                0x1234,
+                Some("Welcome"),
+                Some("Ready")
+            ));
+            assert!(net::set_list_header_footer(0x1234, None, Some("")));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &LIST,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerListHeaderFooter {
+                player: 0x1234,
+                header: Some("Welcome".into()),
+                footer: Some("Ready".into()),
+            },
+            __host::Output::ServerListHeaderFooter {
+                player: 0x1234,
+                header: None,
+                footer: Some(String::new()),
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_window_queues_no_answer_to_a_player() {
     const ANSWER: __host::Exports = __host::Exports {
         tick: |_| {

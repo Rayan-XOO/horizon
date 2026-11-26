@@ -2137,8 +2137,7 @@ pub mod __host {
         pub carried: bool,
         /// Whether the local player flies (creative flight, or a spectator).
         pub flying: bool,
-        /// Which server the player is on (`chat.tell`): none, the world's own
-        /// on the server thread, or a dedicated one.
+        /// Which server the player is on (`chat.tell`): none, own, or dedicated.
         pub server: super::Server,
         /// The player's round trip to the server, milliseconds
         /// (`game.latency`); none until the server samples it.
@@ -2231,8 +2230,7 @@ pub mod __host {
             hand: super::render::Hand,
             pose: [f32; 7],
         },
-        /// The WGSL pass after the first-person hand. `source` is None when the game already has it,
-        /// `data` None when it already has those words, `clear` when the mod took the pass away.
+        /// WGSL pass after the hand: `clear` takes it away, `None` keeps the game's.
         HandPost {
             hash: u64,
             source: Option<String>,
@@ -2247,8 +2245,7 @@ pub mod __host {
             entity_id: u32,
             color: Option<u32>,
         },
-        /// `chat.tell`: every player, or `target`'s only, send `text`: a
-        /// command when it starts with `/`.
+        /// `chat.tell`: send `text` to everyone or `target`; `/` runs a command.
         Tell {
             target: Option<String>,
             text: String,
@@ -2322,8 +2319,7 @@ pub mod __host {
             hand: super::render::Hand,
             visible: bool,
         },
-        /// `chat.intercept`: the answer for the line the player is sending:
-        /// send it as typed, cancel it, or send `text` instead.
+        /// `chat.intercept`: send the typed line, cancel it, or send `text`.
         ChatAct {
             action: super::chat::Action,
         },
@@ -2342,8 +2338,7 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
-        /// `hud.hide_layer`/`hud.show_layer`: whether one vanilla HUD layer
-        /// (by its `gui_layer` id) is drawn this frame.
+        /// `hud.hide_layer`/`show_layer`: one vanilla HUD layer by `gui_layer` id.
         HudLayerVisible {
             layer: String,
             visible: bool,
@@ -2378,8 +2373,7 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
-        /// `net.send_to_player`: one clientbound plugin channel packet to one
-        /// player, from a server-side mod.
+        /// `net.send_to_player`: one clientbound plugin packet to one player.
         ServerPlugin {
             player: u128,
             channel: String,
@@ -2399,11 +2393,16 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
-        /// `net.set_list_name`: one player's tab-list name, or `None` to show
-        /// their nickname or profile name again. Server half only.
+        /// `net.set_list_name`: one player's tab-list name, `None` shows their nickname again.
         ServerListName {
             player: u128,
             name: Option<String>,
+        },
+        /// `net.set_list_header_footer`: one player's tab header and footer.
+        ServerListHeaderFooter {
+            player: u128,
+            header: Option<String>,
+            footer: Option<String>,
         },
     }
 
@@ -3508,10 +3507,8 @@ mod tests {
         assert!(state(|s| s.out.is_empty()));
         assert!(net::send("cells:state", &[0; net::MOD_NET_DATA_SIZE]));
         let out = state(|s| std::mem::take(&mut s.out));
-        assert!(
-            matches!(&out[..], [__host::Output::ModNet { data, .. }]
-                if data.len() == net::MOD_NET_DATA_SIZE)
-        );
+        assert!(matches!(&out[..], [__host::Output::ModNet { data, .. }]
+                if data.len() == net::MOD_NET_DATA_SIZE));
     }
 
     /// A window's plugin packets fit vanilla's serverbound cap: a bigger
@@ -3530,10 +3527,8 @@ mod tests {
             &[7; net::SERVERBOUND_PAYLOAD_SIZE]
         ));
         let out = state(|s| std::mem::take(&mut s.out));
-        assert!(
-            matches!(&out[..], [__host::Output::RawNet { data, .. }]
-                if data.len() == net::SERVERBOUND_PAYLOAD_SIZE)
-        );
+        assert!(matches!(&out[..], [__host::Output::RawNet { data, .. }]
+                if data.len() == net::SERVERBOUND_PAYLOAD_SIZE));
         let names: Vec<String> = (0..128).map(|i| format!("cells:{:0250}", i)).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         assert!(!net::register_channels(&names));
@@ -3600,6 +3595,34 @@ mod tests {
                 __host::Output::ServerListName {
                     player: 0x1234,
                     name: None,
+                },
+            ]
+        );
+    }
+
+    /// A server half changes one player's tab lines and clears the header.
+    #[test]
+    fn set_list_header_footer_queues_the_tab_lines_and_their_reset() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::set_list_header_footer(
+            0x1234,
+            Some("Welcome"),
+            Some("Ready")
+        ));
+        assert!(net::set_list_header_footer(0x1234, None, Some("")));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerListHeaderFooter {
+                    player: 0x1234,
+                    header: Some("Welcome".into()),
+                    footer: Some("Ready".into()),
+                },
+                __host::Output::ServerListHeaderFooter {
+                    player: 0x1234,
+                    header: None,
+                    footer: Some(String::new()),
                 },
             ]
         );
@@ -4338,10 +4361,7 @@ mod tests {
         let first = __host::with(|s| s.hud_post_data.as_ref().unwrap().1);
         assert_eq!(first, 1);
         render::set_hud_post_data(&[3, 5]);
-        assert_eq!(
-            __host::with(|s| s.hud_post_data.as_ref().unwrap().1),
-            first
-        );
+        assert_eq!(__host::with(|s| s.hud_post_data.as_ref().unwrap().1), first);
         render::set_hud_post_data(&[5, 3]);
         assert_eq!(
             __host::with(|s| s.hud_post_data.as_ref().unwrap().1),

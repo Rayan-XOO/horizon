@@ -922,12 +922,10 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 }
             }
             host::Output::ServerListName { player, name } => {
-                if !game.native_window() {
-                    let name = name.map(Text::literal);
-                    if !game.native_set_list_name(player, name.as_ref()) {
-                        log::debug!("[mod {id}] set_list_name: no player {player:032x} is on");
-                    }
-                }
+                game.sdk_set_list_name(id, player, name.map(Text::literal));
+            }
+            other @ host::Output::ServerListHeaderFooter { .. } => {
+                game.sdk_set_list_header_footer(id, other);
             }
             host::Output::Clipboard { text } => {
                 use horizon_client::clipboard::Clipboard;
@@ -2281,9 +2279,11 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Off => 1,
         };
         last_glint(ids().into_iter().rev().map(|id| {
-            with_mod(&id, |m| (m.started == Some(true)).then_some(m.item_glint[i]))
-                .flatten()
-                .flatten()
+            with_mod(&id, |m| {
+                (m.started == Some(true)).then_some(m.item_glint[i])
+            })
+            .flatten()
+            .flatten()
         }))
     }
 

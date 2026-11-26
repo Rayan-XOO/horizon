@@ -313,7 +313,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 26.11.2026 net: серверные ответы больше не рапортуют об успехе в окне игрока. Хост молча выбрасывал `Output::ServerPlugin` от клиентской половины, поэтому `send_to_player`, `send_to_players`, broadcast и объявления каналов теперь проверяют новую выборку `SERVER_MODE_READ = 42` (`net::server_mode()`) и возвращают false без пакета. Старый хост без выборки отвечает true, прежний вызов на нём работает; ABI 4 / wire v1 не тронуты.
   Тесты wire v1 на окно и старый хост, 92 теста SDK зелёные, clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, smoke `.hnmod`, docs ru+en.
 - 26.11.2026 net: сообщения `net::send` от клиентской половины теперь слышит и серверная половина SDK-мода. Хост раньше отдавал чужой канал `mod_id:name` только нативным модам, а `from_client` пропускал всё, кроме служебного `sdk_work`; теперь не-work канал с namespace мода идёт в тот же `Call::ServerPluginMessage` opted-in половины, ответ - через `net::send_to_player`. ABI 4 / wire v1 не тронуты.
-  Docs ru+en уточняют маршрут; 92 теста SDK и `cargo check -p horizon-client --lib --no-default-features` зелёные.
+   Docs ru+en уточняют маршрут; 92 теста SDK и `cargo check -p horizon-client --lib --no-default-features` зелёные.
+- 26.11.2026 net: серверная половина получила `net::set_list_header_footer(player, header, footer)` - строки над и под таб-листом одного игрока (`setPlayerListHeaderFooter`), `None` или пустая строка убирает строку. Хост шлёт `ClientboundTabListPacket` через существующий `native_tab_list`, в окне игрока вызов возвращает false. Новый вариант `Output` добавлен в конец, ABI 4 / wire v1 не тронуты. Тесты SDK (queue/reset и wire v1), clippy SDK, `cargo check -p horizon-client --lib --no-default-features` и docs ru+en обновлены, зелёные.
 
 
 ## Обновление снимка SDK для horizon-mods-port

@@ -276,6 +276,27 @@ pub fn set_list_name(player: u128, name: Option<&str>) -> bool {
     })
 }
 
+/// Sets the lines above and below one connected player's tab list, the server
+/// half's side of `ClientboundTabListPacket` (Bukkit's
+/// `setPlayerListHeaderFooter`). A line is plain text; `None` or an empty
+/// string clears that line. Only this player's tab list changes, and the lines
+/// stay until a mod sets them again or the server stops. The `player` is the
+/// UUID [`server_players`] and `server_plugin_message` carry. False in a
+/// player's window, where no server half can change another player's list.
+pub fn set_list_header_footer(player: u128, header: Option<&str>, footer: Option<&str>) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerListHeaderFooter {
+            player,
+            header: header.map(str::to_owned),
+            footer: footer.map(str::to_owned),
+        });
+        true
+    })
+}
+
 /// The host lookup that answers [`player_channels`] from a server half.
 pub const PLAYER_CHANNELS_READ: u32 = 39;
 
