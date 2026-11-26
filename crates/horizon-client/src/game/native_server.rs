@@ -18,6 +18,7 @@ use horizon_client::{
     server::user_lists::{NameAndId, WhiteEntry},
     text::Text,
 };
+use horizon_mod_sdk::__host as host;
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, path::PathBuf};
@@ -639,6 +640,33 @@ impl Game<'_> {
         host.hub
             .set_list_name(uuid, name.map(|t| component_nbt(&t.component())));
         true
+    }
+    /// An SDK server half's `set_list_name` output: rename one connected
+    /// player's tab entry, never from a player window.
+    pub(super) fn sdk_set_list_name(&mut self, id: &str, player: u128, name: Option<Text>) {
+        if !self.native_window() && !self.native_set_list_name(player, name.as_ref()) {
+            log::debug!("[mod {id}] set_list_name: no player {player:032x} is on");
+        }
+    }
+    /// An SDK server half's `set_list_header_footer` output: the lines over
+    /// and under one connected player's tab list, never from a player window.
+    pub(super) fn sdk_set_list_header_footer(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerListHeaderFooter {
+            player,
+            header,
+            footer,
+        } = output
+        else {
+            return;
+        };
+        let header = Text::literal(header.unwrap_or_default());
+        let footer = Text::literal(footer.unwrap_or_default());
+        if !self.native_tab_list(player, &header, &footer) {
+            log::debug!("[mod {id}] set_list_header_footer: no player {player:032x} is on");
+        }
     }
     /// Shows `name` (styled text) for that player in chat in place of their
     /// nickname or name, as Bukkit's `Player.setDisplayName`: their chat

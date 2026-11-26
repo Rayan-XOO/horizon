@@ -256,6 +256,47 @@ pub fn server_players() -> Vec<ServerPlayer> {
     wire::lookup(SERVER_PLAYERS_READ, &()).unwrap_or_default()
 }
 
+/// Sets one connected player's tab-list name, the server half's side of
+/// `Player.setPlayerListName` (Bukkit's `setPlayerListName`): the name the tab
+/// list draws in place of their nickname or profile name, and `None` shows
+/// that name again. Only the tab list changes; chat keeps the display name
+/// set by other hooks. The game keeps the name until a mod sets it again or
+/// the server stops, also when the player leaves and comes back. The `player`
+/// is the UUID [`server_players`] and `server_plugin_message` carry. False in
+/// a player's window, where no server half can name another player.
+pub fn set_list_name(player: u128, name: Option<&str>) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    let name = name.map(str::to_owned);
+    crate::__host::with(|s| {
+        s.out
+            .push(crate::__host::Output::ServerListName { player, name });
+        true
+    })
+}
+
+/// Sets the lines above and below one connected player's tab list, the server
+/// half's side of `ClientboundTabListPacket` (Bukkit's
+/// `setPlayerListHeaderFooter`). A line is plain text; `None` or an empty
+/// string clears that line. Only this player's tab list changes, and the lines
+/// stay until a mod sets them again or the server stops. The `player` is the
+/// UUID [`server_players`] and `server_plugin_message` carry. False in a
+/// player's window, where no server half can change another player's list.
+pub fn set_list_header_footer(player: u128, header: Option<&str>, footer: Option<&str>) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerListHeaderFooter {
+            player,
+            header: header.map(str::to_owned),
+            footer: footer.map(str::to_owned),
+        });
+        true
+    })
+}
+
 /// The host lookup that answers [`player_channels`] from a server half.
 pub const PLAYER_CHANNELS_READ: u32 = 39;
 
@@ -313,6 +354,18 @@ pub fn server_chat() -> Vec<ServerChatLine> {
 
 /// The host lookup that answers [`server_mode`].
 pub const SERVER_MODE_READ: u32 = 42;
+
+/// The host lookup that answers [`serverbound_ready`].
+pub const SERVERBOUND_READY_READ: u32 = 43;
+
+/// Whether this window is in a server's play state and can send it play
+/// packets now: connected, past login and not being reconfigured. A mod calls
+/// this before queuing a plugin packet; the host drops a packet sent while
+/// the connection is still joining. A host without this lookup reports true,
+/// so a mod built against this SDK keeps sending on older games.
+pub fn serverbound_ready() -> bool {
+    wire::lookup(SERVERBOUND_READY_READ, &()).unwrap_or(true)
+}
 
 /// Whether this mod's half runs on the game's server side rather than in
 /// a player's window, the same test the host uses when it sends a

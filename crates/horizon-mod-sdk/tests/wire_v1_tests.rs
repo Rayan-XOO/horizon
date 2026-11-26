@@ -197,6 +197,27 @@ const GLINT_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const KEYS_AND_CLAIMS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        input::register_key("fp_action", "Wave", "key.keyboard.v");
+        input::register_key("fp_action", "Inspect", "key.keyboard.i");
+        input::register_key("fp_action", "Inspect", "key.keyboard.i");
+        input::register_key("fp_other", "Swap", "key.keyboard.g");
+        let ids: Vec<String> = (0..70).map(|i| format!("minecraft:item{i}")).collect();
+        input::claim_items(&ids);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const SERVER_CHAT_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -551,6 +572,67 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
         assert!(!net::send_raw("my:channel", &[0; 32_768]));
         assert!(net::register_channel("cells:ready"));
         clipboard::set("copy");
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
+const WAITING_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(!net::serverbound_ready());
+        assert!(!net::send("cells:state", &[1]));
+        assert!(!net::send_raw("my:channel", &[2]));
+        assert!(!net::register_channel("cells:ready"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
+const UNREGISTER_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(net::unregister_channel("cells:ready"));
+        assert!(net::unregister_channels(&["cells:state", "cells:recipe"]));
+        assert!(!net::unregister_channels(&[]));
+        assert!(!net::unregister_channel("horizon:mod_net"));
+        assert!(!net::unregister_channel("nocolon"));
+        assert!(!net::unregister_channel(&"a".repeat(257)));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
+const REGISTER_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(net::register_channels(&["mymod:ready", "mymod:state"]));
+        assert!(!net::register_channels(&[]));
+        assert!(!net::register_channels(&["horizon:mod_net"]));
+        assert!(!net::register_channels(&["nocolon"]));
+        let long = "a".repeat(257);
+        assert!(!net::register_channels(&[&long]));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -1803,6 +1885,7 @@ extern "C" fn atlas(
             postcard::to_allocvec(&(action == "key.attack")).unwrap()
         }
         net::SERVER_MODE_READ => postcard::to_allocvec(&true).unwrap(),
+        net::SERVERBOUND_READY_READ => postcard::to_allocvec(&true).unwrap(),
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
@@ -1824,6 +1907,22 @@ extern "C" fn client_window_atlas(
     }
 }
 
+extern "C" fn not_joined_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVERBOUND_READY_READ {
+        let out = postcard::to_allocvec(&false).unwrap();
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
 extern "C" fn old_host_atlas(
     ctx: *mut c_void,
     kind: u32,
@@ -1832,7 +1931,7 @@ extern "C" fn old_host_atlas(
     reply: wire::ReplyFn,
     reply_ctx: *mut c_void,
 ) {
-    if kind == net::SERVER_MODE_READ {
+    if matches!(kind, net::SERVER_MODE_READ | net::SERVERBOUND_READY_READ) {
         let out: [u8; 0] = [];
         reply(reply_ctx, out.as_ptr(), 0);
     } else if matches!(
@@ -2070,6 +2169,96 @@ fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
         wire::VERSION,
     );
     assert_eq!(CHAT.with(|c| c.borrow().clone()), ["Alice: hello"]);
+}
+
+#[test]
+fn a_tick_reads_block_and_texture_sprites_through_the_atlas() {
+    use horizon_mod_sdk::atlas;
+
+    fn sprite() -> atlas::Sprite {
+        atlas::Sprite {
+            array: 1,
+            layer: 7,
+            animated: false,
+            cutout: true,
+        }
+    }
+
+    extern "C" fn sprites_atlas(
+        _ctx: *mut c_void,
+        kind: u32,
+        req: *const u8,
+        len: usize,
+        reply: wire::ReplyFn,
+        reply_ctx: *mut c_void,
+    ) {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let names: Vec<String> = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[0], "minecraft:stone");
+        assert_eq!(names[1], "missing");
+        let out = match kind {
+            0 => postcard::to_allocvec(&vec![
+                Some(atlas::BlockFaces {
+                    sides: vec![vec![atlas::Face {
+                        sprite: sprite(),
+                        rect: (0.0, 0.0, 1.0, 1.0),
+                        inset: 0.5,
+                        uv: (0.0, 0.0, 1.0, 1.0, 2.0, 2.0),
+                        tint: atlas::Tint::Fixed(0x112233),
+                        translucent: false,
+                    }]],
+                    particle: Some(sprite()),
+                    cube: true,
+                }),
+                None,
+            ])
+            .unwrap(),
+            1 => postcard::to_allocvec(&vec![Some(sprite()), None]).unwrap(),
+            _ => vec![0],
+        };
+        reply(reply_ctx, out.as_ptr(), out.len());
+    }
+
+    const SPRITES: __host::Exports = __host::Exports {
+        tick: |_| {
+            let names = vec!["minecraft:stone".to_owned(), "missing".to_owned()];
+            let blocks = atlas::block_sprites(&names);
+            assert_eq!(blocks.len(), 2);
+            assert!(blocks[1].is_none());
+            let block = blocks[0].as_ref().unwrap();
+            assert!(block.cube);
+            assert_eq!(block.particle, Some(sprite()));
+            assert_eq!(block.sides.len(), 1);
+            assert_eq!(block.sides[0].len(), 1);
+            assert_eq!(block.sides[0][0].sprite, sprite());
+            assert_eq!(block.sides[0][0].rect, (0.0, 0.0, 1.0, 1.0));
+            assert_eq!(block.sides[0][0].inset, 0.5);
+            assert_eq!(block.sides[0][0].uv, (0.0, 0.0, 1.0, 1.0, 2.0, 2.0));
+            assert_eq!(block.sides[0][0].tint, atlas::Tint::Fixed(0x112233));
+            assert!(!block.sides[0][0].translucent);
+
+            let textures = atlas::texture_sprites(&names);
+            assert_eq!(textures, vec![Some(sprite()), None]);
+            assert_eq!(atlas::resources_version(), 17);
+        },
+        ..EXPORTS
+    };
+    let bytes = postcard::to_allocvec(&request(Call::Tick(1), Input::default())).unwrap();
+    let mut out = Vec::new();
+    let call = SdkCall {
+        version: wire::VERSION,
+        req: bytes.as_ptr(),
+        len: bytes.len(),
+        reply: take,
+        reply_ctx: (&raw mut out).cast(),
+        atlas: sprites_atlas,
+        atlas_ctx: std::ptr::null_mut(),
+        atlas_version: 17,
+    };
+    wire::serve(&SPRITES, &call);
+    let reply: wire::Reply = postcard::from_bytes(&out).unwrap();
+    assert!(!reply.panicked);
 }
 
 #[allow(dead_code)]
@@ -2829,6 +3018,89 @@ fn a_frame_publishes_network_and_clipboard_requests() {
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
     }));
+}
+
+#[test]
+fn a_connection_still_joining_queues_no_plugin_packets() {
+    use horizon_mod_sdk::Server;
+
+    __host::with(|s| {
+        s.snapshot.server = Server::Integrated;
+        s.snapshot.mod_net = true;
+    });
+    let reply = call_with_atlas(
+        &WAITING_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        not_joined_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
+fn an_old_host_keeps_sending_plugin_packets_before_join() {
+    use horizon_mod_sdk::Server;
+
+    __host::with(|s| {
+        s.snapshot.server = Server::Integrated;
+        s.snapshot.mod_net = true;
+    });
+    let reply = call_with_atlas(
+        &NET_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::ModNet {
+        channel: "cells:state".into(),
+        data: vec![1],
+    }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "my:channel".into(),
+        data: vec![2],
+    }));
+}
+
+#[test]
+fn a_frame_withdraws_registered_channels_from_the_server() {
+    __host::with(|s| s.snapshot.server = Server::Integrated);
+    let reply = call_with(
+        &UNREGISTER_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        reply.out,
+        [
+            __host::Output::RawNet {
+                channel: "minecraft:unregister".into(),
+                data: b"cells:ready\0".to_vec(),
+            },
+            __host::Output::RawNet {
+                channel: "minecraft:unregister".into(),
+                data: b"cells:state\0cells:recipe\0".to_vec(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_frame_registers_several_plugin_channels_with_one_packet() {
+    __host::with(|s| s.snapshot.server = Server::Integrated);
+    let reply = call_with(
+        &REGISTER_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        reply.out,
+        [__host::Output::RawNet {
+            channel: "minecraft:register".into(),
+            data: b"mymod:ready\0mymod:state\0".to_vec(),
+        }]
+    );
 }
 
 #[test]
@@ -4258,6 +4530,111 @@ fn a_server_mod_answers_a_players_plugin_message() {
 }
 
 #[test]
+fn a_server_mod_sets_one_players_tab_name() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::set_list_name(0x1234, Some("[ADMIN] Bob")));
+            assert!(net::set_list_name(0x1234, None));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &LIST,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerListName {
+                player: 0x1234,
+                name: Some("[ADMIN] Bob".into()),
+            },
+            __host::Output::ServerListName {
+                player: 0x1234,
+                name: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_window_cannot_set_a_players_tab_name() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| assert!(!net::set_list_name(0x1234, Some("Bob"))),
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &LIST,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+        client_window_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
+fn a_server_mod_sets_one_players_tab_header_and_footer() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::set_list_header_footer(
+                0x1234,
+                Some("Welcome"),
+                Some("Ready")
+            ));
+            assert!(net::set_list_header_footer(0x1234, None, Some("")));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &LIST,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerListHeaderFooter {
+                player: 0x1234,
+                header: Some("Welcome".into()),
+                footer: Some("Ready".into()),
+            },
+            __host::Output::ServerListHeaderFooter {
+                player: 0x1234,
+                header: None,
+                footer: Some(String::new()),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_window_cannot_set_a_players_tab_header_or_footer() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(!net::server_mode());
+            assert!(!net::set_list_header_footer(
+                0x1234,
+                Some("Welcome"),
+                Some("Ready")
+            ));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &LIST,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+        client_window_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
 fn a_window_queues_no_answer_to_a_player() {
     const ANSWER: __host::Exports = __host::Exports {
         tick: |_| {
@@ -4333,6 +4710,38 @@ fn plugin_channel_rules_reject_bad_addresses_and_oversized_payloads() {
 }
 
 #[test]
+fn mod_net_messages_are_checked_for_channel_and_size() {
+    assert!(net::valid_mod_net_message("mymod:state", &[]));
+    assert!(net::valid_mod_net_message(
+        "mymod:state",
+        &[0; net::MOD_NET_DATA_SIZE]
+    ));
+    assert!(net::valid_mod_net_message(
+        &format!("{}:b/c.d-e_9", "a".repeat(64)),
+        &[]
+    ));
+    assert!(!net::valid_mod_net_message(
+        "mymod:state",
+        &[0; net::MOD_NET_DATA_SIZE + 1]
+    ));
+    assert!(!net::valid_mod_net_message(
+        &format!("{}:state", "a".repeat(65)),
+        &[]
+    ));
+    assert!(!net::valid_mod_net_message(
+        &format!("mymod:{}", "b".repeat(65)),
+        &[]
+    ));
+    assert!(!net::valid_mod_net_message("minecraft:state", &[]));
+    assert!(!net::valid_mod_net_message("horizon:state", &[]));
+    assert!(!net::valid_mod_net_message("mymod", &[]));
+    assert!(!net::valid_mod_net_message("mymod:", &[]));
+    assert!(!net::valid_mod_net_message(":state", &[]));
+    assert!(!net::valid_mod_net_message("MyMod:state", &[]));
+    assert!(!net::valid_mod_net_message("mymod:st:ate", &[]));
+}
+
+#[test]
 fn a_server_mod_broadcasts_a_plugin_message_to_the_connected_players() {
     const BROADCAST: __host::Exports = __host::Exports {
         tick: |_| {
@@ -4386,6 +4795,10 @@ fn a_server_mod_announces_plugin_channels_to_players() {
                 &["mymod:state", "mymod:ready"]
             ));
             assert!(net::server_unregister_channel(player, "mymod:state"));
+            assert!(net::server_unregister_channels(
+                &[player, player],
+                &["mymod:ready", "mymod:state"]
+            ));
             assert!(!net::server_register_channel(player, "horizon:mod_net"));
             assert!(!net::server_register_channels(&[], &["mymod:state"]));
             assert!(!net::server_register_channels(&[player], &[]));
@@ -4412,7 +4825,58 @@ fn a_server_mod_announces_plugin_channels_to_players() {
                 channel: "minecraft:unregister".into(),
                 data: b"mymod:state\0".to_vec(),
             },
+            __host::Output::ServerPlugin {
+                player,
+                channel: "minecraft:unregister".into(),
+                data: b"mymod:ready\0mymod:state\0".to_vec(),
+            },
         ]
+    );
+}
+
+#[test]
+fn a_frame_rebinds_a_named_key_and_caps_item_claims() {
+    __host::with(|s| {
+        s.keys.clear();
+        s.claims.clear();
+    });
+    let reply = call_with(
+        &KEYS_AND_CLAIMS_EXPORTS,
+        &request(Call::Frame(0.0), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.keys,
+        vec![
+            __host::ModKey {
+                name: "fp_action".into(),
+                label: "Inspect".into(),
+                key: "key.keyboard.i".into(),
+            },
+            __host::ModKey {
+                name: "fp_other".into(),
+                label: "Swap".into(),
+                key: "key.keyboard.g".into(),
+            },
+        ]
+    );
+    assert_eq!(reply.claims.len(), 64);
+    assert_eq!(
+        reply.claims.first().map(String::as_str),
+        Some("minecraft:item0")
+    );
+    assert_eq!(
+        reply.claims.last().map(String::as_str),
+        Some("minecraft:item63")
+    );
+    assert_eq!(
+        reply
+            .out
+            .iter()
+            .filter(|out| **out == __host::Output::Keys)
+            .count(),
+        3
     );
 }
 
@@ -4446,4 +4910,569 @@ fn an_old_host_has_no_broadcast_chat_to_report() {
     );
     assert!(!reply.panicked);
     assert!(CALLS.with(|c| c.borrow().is_empty()));
+}
+
+#[test]
+fn a_frame_clamps_shake_and_drops_refused_strengths() {
+    const SHAKE: __host::Exports = __host::Exports {
+        frame: |_| {
+            render::shake(2.5, 90.0);
+            render::shake(f32::NAN, 1.0);
+            render::shake(0.5, 0.0);
+            render::shake(-1.0, 2.0);
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &SHAKE,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    let shakes: Vec<_> = reply
+        .out
+        .iter()
+        .filter_map(|out| match out {
+            __host::Output::Shake { strength, seconds } => Some((*strength, *seconds)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shakes, [(1.0, 60.0)]);
+}
+
+#[test]
+fn a_frame_reads_whether_the_server_takes_mod_messages() {
+    use horizon_mod_sdk::net;
+
+    thread_local! {
+        static SEEN: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    }
+    const AVAILABLE: __host::Exports = __host::Exports {
+        frame: |_| SEEN.with(|seen| seen.borrow_mut().push(net::available())),
+        ..EXPORTS
+    };
+    SEEN.with(|seen| seen.borrow_mut().clear());
+    __host::with(|s| s.snapshot.mod_net = true);
+    let first = call_with(
+        &AVAILABLE,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    __host::with(|s| s.snapshot.mod_net = false);
+    let second = call_with(
+        &AVAILABLE,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!first.panicked && !second.panicked);
+    assert_eq!(SEEN.with(|seen| seen.borrow().clone()), [true, false]);
+}
+
+#[test]
+fn a_frame_reads_the_cursor_of_the_mods_screen() {
+    use horizon_mod_sdk::ui;
+
+    thread_local! {
+        static SEEN: RefCell<Vec<Option<ui::Point>>> = const { RefCell::new(Vec::new()) };
+    }
+    const CURSOR: __host::Exports = __host::Exports {
+        frame: |_| SEEN.with(|seen| seen.borrow_mut().push(ui::cursor())),
+        ..EXPORTS
+    };
+    SEEN.with(|seen| seen.borrow_mut().clear());
+    let shown = request(
+        Call::Frame(0.1),
+        Input {
+            cursor: Some(Some(ui::Point { x: 12.0, y: 34.0 })),
+            ..Input::default()
+        },
+    );
+    let hidden = request(
+        Call::Frame(0.2),
+        Input {
+            cursor: Some(None),
+            ..Input::default()
+        },
+    );
+    let first = call_with(&CURSOR, &shown, wire::VERSION);
+    let second = call_with(&CURSOR, &hidden, wire::VERSION);
+    assert!(!first.panicked && !second.panicked);
+    assert_eq!(
+        SEEN.with(|seen| seen.borrow().clone()),
+        [Some(ui::Point { x: 12.0, y: 34.0 }), None]
+    );
+}
+
+#[test]
+fn a_tick_drains_typed_characters_once() {
+    use horizon_mod_sdk::input;
+
+    const TYPED: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert_eq!(
+                input::poll_typed(),
+                [
+                    input::Typed::Text("hi".into()),
+                    input::Typed::Key("key.keyboard.enter".into()),
+                ]
+            );
+            assert!(input::poll_typed().is_empty());
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &TYPED,
+        &request(
+            Call::Tick(3),
+            Input {
+                typed: vec![
+                    input::Typed::Text("hi".into()),
+                    input::Typed::Key("key.keyboard.enter".into()),
+                ],
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+}
+
+#[test]
+fn a_frame_sends_sound_commands_and_clamped_player_motion() {
+    const ACTIONS: __host::Exports = __host::Exports {
+        init: || Ok(Registration::new().on_frame()),
+        tick: |_| {},
+        frame: |_| {
+            world::run_commands(&[]);
+            world::run_commands(&["say hi".into(), "give @s stone".into()]);
+            world::play_sound("minecraft:click", Some((1.0, 2.0, 3.0)), 99.0, f32::NAN);
+            world::play_sound("minecraft:click", None, -1.0, 9.0);
+            world::push_player(100.0, f32::NAN, -9.0);
+            world::push_player(100.0, -0.25, 0.0);
+            assert!(world::carry_player(-100.0, 0.0, 0.0, -100.0));
+            world::carry_player(0.0, 0.0, 0.0, f32::NAN);
+            assert!(!world::carry_player(f32::NAN, 0.0, 0.0, 0.0));
+            world::set_flying_speed(Some(999.0));
+        },
+        command: |_, _| Ok(None),
+        chat: |_| {},
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
+        server_plugin_message: |_, _, _| {},
+        incoming_chat: |_| {},
+    };
+    __host::with(|s| {
+        s.out.clear();
+        s.flying_speed = None;
+        s.snapshot.carried = true;
+    });
+    let reply = call_with(
+        &ACTIONS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(reply.flying_speed, Some(__host::FLYING_SPEED_MAX));
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::Commands {
+                commands: vec!["say hi".into(), "give @s stone".into()],
+            },
+            __host::Output::Sound {
+                event: "minecraft:click".into(),
+                at: Some([1.0, 2.0, 3.0]),
+                volume: 16.0,
+                pitch: 1.0,
+            },
+            __host::Output::Sound {
+                event: "minecraft:click".into(),
+                at: None,
+                volume: 0.0,
+                pitch: 4.0,
+            },
+            __host::Output::Push {
+                velocity: [4.0, -0.25, 0.0],
+            },
+            __host::Output::Carry {
+                delta: [0.0, 0.0, 0.0],
+                turn: 0.0,
+            },
+        ]
+    );
+    const NO_SPEED: __host::Exports = __host::Exports {
+        frame: |_| world::set_flying_speed(None),
+        ..ACTIONS
+    };
+    let cleared = call_with(
+        &NO_SPEED,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!cleared.panicked);
+    assert_eq!(cleared.flying_speed, None);
+}
+
+#[test]
+fn a_frame_sends_block_edits_and_column_reads() {
+    const BLOCKS: __host::Exports = __host::Exports {
+        init: || Ok(Registration::new().on_frame()),
+        tick: |_| {},
+        frame: |_| {
+            let edit = world::BlockEdit {
+                palette: vec!["minecraft:stone".into()],
+                filters: vec![],
+                runs: vec![world::BlockRun {
+                    x: 1,
+                    y: 2,
+                    z: 3,
+                    height: 2,
+                    surface: Some(world::Heightmap::MotionBlocking),
+                    block: 0,
+                    only: None,
+                }],
+            };
+            world::edit_blocks(&edit);
+            let mut bad = edit.clone();
+            bad.runs[0].block = 1;
+            world::edit_blocks(&bad);
+            world::surface_height(7, &[(1, 2)], world::Heightmap::MotionBlocking);
+            world::read_columns(9, &[(3, 4)], world::Heightmap::OceanFloor, 2, 5);
+            assert_eq!(
+                world::poll_surface_heights(),
+                [world::SurfaceHeights {
+                    tag: 7,
+                    heights: vec![Some(64), None],
+                }]
+            );
+            assert!(world::poll_surface_heights().is_empty());
+            assert_eq!(
+                world::poll_columns(),
+                [world::ColumnBlocks {
+                    tag: 9,
+                    palette: vec!["minecraft:stone".into()],
+                    bases: vec![Some(40)],
+                    blocks: vec![0, 1],
+                    tints: vec![0x112233],
+                }]
+            );
+            assert!(world::poll_columns().is_empty());
+        },
+        command: |_, _| Ok(None),
+        chat: |_| {},
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
+        server_plugin_message: |_, _, _| {},
+        incoming_chat: |_| {},
+    };
+    __host::with(|s| {
+        s.out.clear();
+        s.surface.clear();
+        s.columns.clear();
+    });
+    let reply = call_with(
+        &BLOCKS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                surface: vec![world::SurfaceHeights {
+                    tag: 7,
+                    heights: vec![Some(64), None],
+                }],
+                columns: vec![world::ColumnBlocks {
+                    tag: 9,
+                    palette: vec!["minecraft:stone".into()],
+                    bases: vec![Some(40)],
+                    blocks: vec![0, 1],
+                    tints: vec![0x112233],
+                }],
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::Edit {
+                edit: world::BlockEdit {
+                    palette: vec!["minecraft:stone".into()],
+                    filters: vec![],
+                    runs: vec![world::BlockRun {
+                        x: 1,
+                        y: 2,
+                        z: 3,
+                        height: 2,
+                        surface: Some(world::Heightmap::MotionBlocking),
+                        block: 0,
+                        only: None,
+                    }],
+                },
+            },
+            __host::Output::Surface {
+                tag: 7,
+                columns: vec![(1, 2)],
+                heightmap: world::Heightmap::MotionBlocking,
+            },
+            __host::Output::Columns {
+                tag: 9,
+                columns: vec![(3, 4)],
+                heightmap: world::Heightmap::OceanFloor,
+                below: 2,
+                above: 5,
+            },
+        ]
+    );
+    __host::with(|s| {
+        assert!(s.surface.is_empty());
+        assert!(s.columns.is_empty());
+    });
+}
+
+#[test]
+fn a_frame_reads_the_view_hit_up_to_the_asked_distance() {
+    thread_local! {
+        static SEEN: RefCell<Vec<Option<world::Hit>>> = const { RefCell::new(Vec::new()) };
+    }
+    const RAYCAST: __host::Exports = __host::Exports {
+        frame: |_| {
+            SEEN.with(|seen| seen.borrow_mut().push(world::raycast(5.0)));
+            SEEN.with(|seen| seen.borrow_mut().push(world::raycast(1.0)));
+        },
+        ..EXPORTS
+    };
+    let hit = world::Hit {
+        block_x: 1,
+        block_y: 64,
+        block_z: -3,
+        x: 1.5,
+        y: 64.5,
+        z: -2.5,
+        block: "minecraft:stone".into(),
+    };
+    SEEN.with(|seen| seen.borrow_mut().clear());
+    __host::with(|s| s.snapshot.view_hit = Some((3.0, hit.clone())));
+    let near = call_with(
+        &RAYCAST,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!near.panicked);
+    assert_eq!(
+        SEEN.with(|seen| seen.borrow().clone()),
+        [Some(hit.clone()), None]
+    );
+    __host::with(|s| s.snapshot.view_hit = None);
+    let none = call_with(
+        &RAYCAST,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!none.panicked);
+    assert_eq!(SEEN.with(|seen| seen.borrow()[2..].to_vec()), [None, None]);
+}
+
+#[test]
+fn a_frame_can_clear_its_hud_panel_and_add_a_local_chat_line() {
+    const SET: __host::Exports = __host::Exports {
+        init: || Ok(Registration::new()),
+        tick: |_| {},
+        frame: |_| {
+            hud::set_panel(
+                hud::Corner::BottomRight,
+                &[hud::Line {
+                    text: "on".into(),
+                    color: 0xff_ff_ff,
+                }],
+            );
+        },
+        command: |_, _| Ok(None),
+        chat: |_| {},
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
+        server_plugin_message: |_, _, _| {},
+        incoming_chat: |_| {},
+    };
+    const CLEAR: __host::Exports = __host::Exports {
+        frame: |_| {
+            chat::client("local note");
+            hud::clear();
+        },
+        ..SET
+    };
+    __host::with(|s| {
+        s.panel = None;
+        s.out.clear();
+        s.name = "Demo".into();
+    });
+    let set = call_with(
+        &SET,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!set.panicked);
+    let (corner, lines) = set.panel.expect("panel before clear");
+    assert_eq!(corner, hud::Corner::BottomRight);
+    assert_eq!(
+        lines,
+        [hud::Line {
+            text: "on".into(),
+            color: 0xff_ff_ff,
+        }]
+    );
+    let clear = call_with(
+        &CLEAR,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!clear.panicked);
+    assert_eq!(clear.panel, None);
+    assert_eq!(
+        clear.out,
+        [__host::Output::Chat {
+            name: "Demo".into(),
+            text: "local note".into(),
+        }]
+    );
+}
+
+#[test]
+fn storage_round_trips_keys_and_refuses_paths_outside_its_dir() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    const STORAGE: __host::Exports = __host::Exports {
+        init: || Ok(Registration::new()),
+        tick: |_| {},
+        frame: |_| {},
+        command: |_, _| Ok(None),
+        chat: |_| {},
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
+        server_plugin_message: |_, _, _| {},
+        incoming_chat: |_| {},
+    };
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("horizon-sdk-storage-{}-{n}", std::process::id()));
+    let outside = format!("horizon-sdk-outside-{}-{n}", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let init = call_with(
+        &STORAGE,
+        &request(
+            Call::Init {
+                id: "store".into(),
+                name: "Store".into(),
+                data_dir: dir.to_string_lossy().into_owned(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert!(!init.panicked);
+    assert_eq!(horizon_mod_sdk::storage::set("a.b-c_d", b"first"), Ok(()));
+    assert_eq!(
+        horizon_mod_sdk::storage::set("a.b-c_d", b"second"),
+        Ok(())
+    );
+    assert_eq!(
+        horizon_mod_sdk::storage::get("a.b-c_d"),
+        Some(b"second".to_vec())
+    );
+    assert!(horizon_mod_sdk::storage::set("A", b"bad").is_err());
+    assert!(horizon_mod_sdk::storage::set(".", b"bad").is_err());
+    assert!(horizon_mod_sdk::storage::set("..", b"bad").is_err());
+    assert!(horizon_mod_sdk::storage::set(&format!("../{outside}"), b"bad").is_err());
+    assert!(horizon_mod_sdk::storage::get("../escape").is_none());
+    assert!(!dir.parent().expect("temp dir parent").join(&outside).exists());
+    horizon_mod_sdk::storage::delete("a.b-c_d");
+    assert_eq!(horizon_mod_sdk::storage::get("a.b-c_d"), None);
+    horizon_mod_sdk::storage::delete("../escape");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn screen_open_refresh_and_close_are_reported_once() {
+    use horizon_mod_sdk::{input, ui};
+
+    const OPEN: __host::Exports = __host::Exports {
+        frame: |_| {
+            ui::show(&[ui::Draw::Text((
+                "Open".into(),
+                ui::Point { x: 1.0, y: 2.0 },
+                0xff_ff_ff,
+                false,
+            ))]);
+        },
+        ..EXPORTS
+    };
+    const REFRESH: __host::Exports = __host::Exports {
+        frame: |_| {
+            ui::show(&[ui::Draw::Fill((ui::Rect::default(), 0x11_22_33))]);
+        },
+        ..EXPORTS
+    };
+    const CLOSE: __host::Exports = __host::Exports {
+        frame: |_| ui::close(),
+        ..EXPORTS
+    };
+    __host::with(|s| {
+        s.screen = None;
+        s.out.clear();
+        s.typed = vec![input::Typed::Text("stale".into())];
+    });
+    let opened = call_with(
+        &OPEN,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!opened.panicked);
+    assert_eq!(
+        opened.out,
+        [__host::Output::Screen { open: true }]
+    );
+    assert_eq!(
+        opened.screen,
+        Some(vec![ui::Draw::Text((
+            "Open".into(),
+            ui::Point { x: 1.0, y: 2.0 },
+            0xff_ff_ff,
+            false,
+        ))])
+    );
+    let refreshed = call_with(
+        &REFRESH,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!refreshed.panicked);
+    assert!(refreshed.out.is_empty());
+    assert_eq!(
+        refreshed.screen,
+        Some(vec![ui::Draw::Fill((ui::Rect::default(), 0x11_22_33))])
+    );
+    let closed = call_with(
+        &CLOSE,
+        &request(Call::Frame(0.3), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!closed.panicked);
+    assert_eq!(closed.out, [__host::Output::Screen { open: false }]);
+    assert_eq!(closed.screen, None);
+    __host::with(|s| assert!(s.typed.is_empty()));
+    let again = call_with(
+        &CLOSE,
+        &request(Call::Frame(0.4), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!again.panicked);
+    assert!(again.out.is_empty());
 }

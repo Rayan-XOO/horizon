@@ -294,6 +294,9 @@ impl Mod for FirstPersonDemo {
         for layer in 0..2 {
             render::item_part_pose(render::Hand::Main, layer, item_layer_pose(pose.item, layer));
         }
+        if self.action == Action::Inspect {
+            render::item_glint(render::Hand::Main, Some(true));
+        }
         if let Some(frame) = input::hand_frame() {
             let off = offhand_pose(&frame);
             render::hand_pose(render::Hand::Off, pose_array(off.arm));

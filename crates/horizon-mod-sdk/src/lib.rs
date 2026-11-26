@@ -771,11 +771,11 @@ pub mod net {
     pub fn available() -> bool {
         super::__host::with(|s| s.snapshot.mod_net)
     }
-    /// Sends `data` on `mod_id:name` (at most 30 000 bytes) to the server's
-    /// mods via `horizon:mod_net`; false for a bad channel, size or server.
+    /// Sends `data` on `mod_id:name` (at most 30 000 bytes) to the server's mods
+    /// via `horizon:mod_net`; false for a bad channel, size, server or play state.
     pub fn send(channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
-        if !valid_mod_net_message(&channel, &data) {
+        if !valid_mod_net_message(&channel, &data) || !crate::net::serverbound_ready() {
             return false;
         }
         super::__host::with(|s| {
@@ -787,13 +787,14 @@ pub mod net {
         })
     }
     /// Sends `data` on `channel` (`namespace:path`, at most 32 767 bytes) as a
-    /// plain serverbound plugin channel packet (`ServerboundCustomPayloadPacket`,
-    /// Bukkit's `sendPluginMessage`), refused for a bad channel, an oversized
-    /// payload or no server. The 1 MiB cap belongs to clientbound answers.
+    /// plain serverbound plugin channel packet, refused for a bad channel, an
+    /// oversized payload, no server or a connection still joining/reconfiguring.
+    /// The 1 MiB cap belongs to clientbound answers.
     pub fn send_raw(channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
         super::__host::with(|s| {
             if s.snapshot.server == super::Server::None
+                || !crate::net::serverbound_ready()
                 || !valid_serverbound_payload(&channel, &data)
             {
                 return false;
@@ -804,12 +805,10 @@ pub mod net {
     }
 
     /// Announces `channels` to the server as a `minecraft:register` plugin
-    /// message, the NUL-separated names Bukkit, Fabric and proxies use. Call
-    /// it once after connecting, from a window's mod, so a server that only
-    /// answers registered channels starts sending to `send_raw`'s channels.
-    /// Each name is a `namespace:path` channel of at most 256 bytes, not one
-    /// of Horizon's own `horizon:*` channels. False with no server behind the
-    /// player, with an empty list or a bad name; nothing is queued then.
+    /// message, the NUL-separated names Bukkit, Fabric and proxies use: a
+    /// server that only answers registered channels then sends to `send_raw`.
+    /// Each name is `namespace:path` up to 256 bytes, outside `horizon:*`.
+    /// False with no server, an empty list or a bad name; nothing is queued.
     pub fn register_channels(channels: &[&str]) -> bool {
         registration_packet(channels, true)
     }
@@ -1846,8 +1845,7 @@ pub mod __host {
         pub carried: bool,
         /// Whether the local player flies (creative flight, or a spectator).
         pub flying: bool,
-        /// Which server the player is on (`chat.tell`): none, the world's own
-        /// on the server thread, or a dedicated one.
+        /// Which server the player is on (`chat.tell`): none, own, or dedicated.
         pub server: super::Server,
         /// The player's round trip to the server, milliseconds
         /// (`game.latency`); none until the server samples it.
@@ -1940,8 +1938,7 @@ pub mod __host {
             hand: super::render::Hand,
             pose: [f32; 7],
         },
-        /// The WGSL pass after the first-person hand. `source` is None when the game already has it,
-        /// `data` None when it already has those words, `clear` when the mod took the pass away.
+        /// WGSL pass after the hand: `clear` takes it away, `None` keeps the game's.
         HandPost {
             hash: u64,
             source: Option<String>,
@@ -1956,8 +1953,7 @@ pub mod __host {
             entity_id: u32,
             color: Option<u32>,
         },
-        /// `chat.tell`: every player, or `target`'s only, send `text`: a
-        /// command when it starts with `/`.
+        /// `chat.tell`: send `text` to everyone or `target`; `/` runs a command.
         Tell {
             target: Option<String>,
             text: String,
@@ -2031,8 +2027,7 @@ pub mod __host {
             hand: super::render::Hand,
             visible: bool,
         },
-        /// `chat.intercept`: the answer for the line the player is sending:
-        /// send it as typed, cancel it, or send `text` instead.
+        /// `chat.intercept`: send the typed line, cancel it, or send `text`.
         ChatAct {
             action: super::chat::Action,
         },
@@ -2051,8 +2046,7 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
-        /// `hud.hide_layer`/`hud.show_layer`: whether one vanilla HUD layer
-        /// (by its `gui_layer` id) is drawn this frame.
+        /// `hud.hide_layer`/`show_layer`: one vanilla HUD layer by `gui_layer` id.
         HudLayerVisible {
             layer: String,
             visible: bool,
@@ -2087,8 +2081,7 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
-        /// `net.send_to_player`: one clientbound plugin channel packet to one
-        /// player, from a server-side mod.
+        /// `net.send_to_player`: one clientbound plugin packet to one player.
         ServerPlugin {
             player: u128,
             channel: String,
@@ -2117,6 +2110,17 @@ pub mod __host {
             data: Option<Vec<u32>>,
             no_data: bool,
             clear: bool,
+        },
+        /// `net.set_list_name`: one player's tab-list name, `None` shows their nickname again.
+        ServerListName {
+            player: u128,
+            name: Option<String>,
+        },
+        /// `net.set_list_header_footer`: one player's tab header and footer.
+        ServerListHeaderFooter {
+            player: u128,
+            header: Option<String>,
+            footer: Option<String>,
         },
     }
 
@@ -3324,6 +3328,56 @@ mod tests {
                 target: None,
                 text: "hi".into()
             }]
+        );
+    }
+
+    /// A server half changes one player's tab name and clears it with None.
+    #[test]
+    fn set_list_name_queues_the_tab_name_and_its_reset() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::set_list_name(0x1234, Some("[ADMIN] Bob")));
+        assert!(net::set_list_name(0x1234, None));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerListName {
+                    player: 0x1234,
+                    name: Some("[ADMIN] Bob".into()),
+                },
+                __host::Output::ServerListName {
+                    player: 0x1234,
+                    name: None,
+                },
+            ]
+        );
+    }
+
+    /// A server half changes one player's tab lines and clears the header.
+    #[test]
+    fn set_list_header_footer_queues_the_tab_lines_and_their_reset() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::set_list_header_footer(
+            0x1234,
+            Some("Welcome"),
+            Some("Ready")
+        ));
+        assert!(net::set_list_header_footer(0x1234, None, Some("")));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerListHeaderFooter {
+                    player: 0x1234,
+                    header: Some("Welcome".into()),
+                    footer: Some("Ready".into()),
+                },
+                __host::Output::ServerListHeaderFooter {
+                    player: 0x1234,
+                    header: None,
+                    footer: Some(String::new()),
+                },
+            ]
         );
     }
 

@@ -508,6 +508,15 @@ impl Game<'_> {
         })
     }
 
+    /// `net::serverbound_ready`: the play-state test the native packet sender
+    /// uses, so a mod does not queue a packet the host would drop while the
+    /// connection joins or reconfigures.
+    pub(in crate::game) fn sdk_serverbound_ready(&self) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|r| r.joined && r.reconfiguring.is_none())
+    }
+
     /// `net::boss_bars`: the boss bars the client shows this player, in the
     /// order the server added them, with the progress the HUD draws.
     pub(in crate::game) fn sdk_boss_bars(&self) -> Vec<horizon_mod_sdk::net::BossBar> {
