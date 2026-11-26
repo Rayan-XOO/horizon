@@ -748,6 +748,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             net::SERVER_MODE_READ => {
                 return postcard::to_allocvec(&!live.borrow().native_window()).unwrap_or_default();
             }
+            net::SERVERBOUND_READY_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_serverbound_ready())
+                    .unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();
@@ -2708,16 +2712,12 @@ impl Game<'_> {
         }
     }
 
-    /// `net.send_raw`: one serverbound plugin channel packet, as a mod's
-    /// `native_send_custom_payload` would send it (the channel rules and the
-    /// 32 767 byte cap are vanilla's `ServerboundCustomPayloadPacket`), to the
-    /// server this window is on. Not when the game runs a server.
+    /// `net.send_raw`: one serverbound plugin channel packet to the server this
+    /// window is on, with the channel rules and 32 767 byte cap of vanilla's
+    /// `ServerboundCustomPayloadPacket`. Not when the game runs a server.
     fn sdk_send_raw(&mut self, channel: &str, data: &[u8]) {
         if !net::valid_serverbound_payload(channel, data) {
-            log::debug!(
-                "[sdk net] the channel {channel:?} or its {} bytes are not a serverbound plugin channel payload",
-                data.len()
-            );
+            log::debug!("[sdk net] bad packet {channel:?} ({} bytes)", data.len());
             return;
         }
         if let Err(e) = self.native_send_packet(

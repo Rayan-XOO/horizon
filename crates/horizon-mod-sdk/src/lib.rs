@@ -771,11 +771,11 @@ pub mod net {
     pub fn available() -> bool {
         super::__host::with(|s| s.snapshot.mod_net)
     }
-    /// Sends `data` on `mod_id:name` (at most 30 000 bytes) to the server's
-    /// mods via `horizon:mod_net`; false for a bad channel, size or server.
+    /// Sends `data` on `mod_id:name` (at most 30 000 bytes) to the server's mods
+    /// via `horizon:mod_net`; false for a bad channel, size, server or play state.
     pub fn send(channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
-        if !valid_mod_net_message(&channel, &data) {
+        if !valid_mod_net_message(&channel, &data) || !crate::net::serverbound_ready() {
             return false;
         }
         super::__host::with(|s| {
@@ -787,13 +787,14 @@ pub mod net {
         })
     }
     /// Sends `data` on `channel` (`namespace:path`, at most 32 767 bytes) as a
-    /// plain serverbound plugin channel packet (`ServerboundCustomPayloadPacket`,
-    /// Bukkit's `sendPluginMessage`), refused for a bad channel, an oversized
-    /// payload or no server. The 1 MiB cap belongs to clientbound answers.
+    /// plain serverbound plugin channel packet, refused for a bad channel, an
+    /// oversized payload, no server or a connection still joining/reconfiguring.
+    /// The 1 MiB cap belongs to clientbound answers.
     pub fn send_raw(channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
         super::__host::with(|s| {
             if s.snapshot.server == super::Server::None
+                || !crate::net::serverbound_ready()
                 || !valid_serverbound_payload(&channel, &data)
             {
                 return false;
@@ -804,12 +805,10 @@ pub mod net {
     }
 
     /// Announces `channels` to the server as a `minecraft:register` plugin
-    /// message, the NUL-separated names Bukkit, Fabric and proxies use. Call
-    /// it once after connecting, from a window's mod, so a server that only
-    /// answers registered channels starts sending to `send_raw`'s channels.
-    /// Each name is a `namespace:path` channel of at most 256 bytes, not one
-    /// of Horizon's own `horizon:*` channels. False with no server behind the
-    /// player, with an empty list or a bad name; nothing is queued then.
+    /// message, the NUL-separated names Bukkit, Fabric and proxies use: a
+    /// server that only answers registered channels then sends to `send_raw`.
+    /// Each name is `namespace:path` up to 256 bytes, outside `horizon:*`.
+    /// False with no server, an empty list or a bad name; nothing is queued.
     pub fn register_channels(channels: &[&str]) -> bool {
         registration_packet(channels, true)
     }
