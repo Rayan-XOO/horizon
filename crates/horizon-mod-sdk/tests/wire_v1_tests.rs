@@ -4058,3 +4058,47 @@ fn plugin_channel_rules_reject_bad_addresses_and_oversized_payloads() {
         &[0; (1 << 20) + 1]
     ));
 }
+
+#[test]
+fn a_server_mod_broadcasts_a_plugin_message_to_the_connected_players() {
+    const BROADCAST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::broadcast_to_players("mymod:state", b"hi"));
+            assert!(!net::broadcast_to_players("horizon:mod_net", b"no"));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &BROADCAST,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+        server_players_atlas,
+    );
+    assert!(!reply.panicked);
+    for player in [0x1234_u128, 0xabcd_u128] {
+        assert!(reply.out.contains(&__host::Output::ServerPlugin {
+            player,
+            channel: "mymod:state".into(),
+            data: b"hi".to_vec(),
+        }));
+    }
+    assert_eq!(reply.out.len(), 2);
+}
+
+#[test]
+fn an_old_host_has_no_players_to_broadcast_to() {
+    const BROADCAST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(!net::broadcast_to_players("mymod:state", b"hi"));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &BROADCAST,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}

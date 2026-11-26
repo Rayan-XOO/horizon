@@ -648,11 +648,16 @@ fn catalog_matches_hook_points() {
                 .next()
         })
         .collect();
-    // Hook points that are free functions in other crates.
+    // Hook points that are free functions in other crates. A `native_*_call`
+    // function builds the hook's argument and calls the hook; it is a frame
+    // helper, not a hook a mod can listen to, so it has no catalog entry.
     let free_hooks = |source: &'static str| -> BTreeSet<&'static str> {
         source
             .lines()
-            .filter_map(|line| line.strip_prefix("pub fn native_")?.split('(').next())
+            .filter_map(|line| {
+                let name = line.strip_prefix("pub fn native_")?.split('(').next()?;
+                (!name.ends_with("_call")).then_some(name)
+            })
             .collect()
     };
     // The renderer's (`horizon_client_render::gfx::native_render`).
