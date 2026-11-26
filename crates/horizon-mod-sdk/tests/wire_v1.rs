@@ -84,6 +84,41 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const WORLD_POST_SOURCE: &str = "fn world_pass() {}";
+
+const WORLD_POST_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        let mut params = [0.0; __host::POST_PARAMS];
+        params[0] = 0.125;
+        params[1] = f32::NAN;
+        render::set_post(WORLD_POST_SOURCE);
+        render::set_params(&params);
+        render::set_data(&[3, 5, 8]);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
+const CLEAR_WORLD_POST_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| render::clear_post(),
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
 const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -1635,6 +1670,73 @@ fn a_call_from_another_wire_version_never_runs_the_mod() {
     let reply = call(&request(Call::Tick(1), Input::default()), wire::VERSION + 1);
     assert!(reply.panicked);
     assert!(CALLS.with(|c| c.borrow().is_empty()));
+}
+
+#[test]
+fn a_frame_publishes_the_world_pass_and_can_take_it_away() {
+    __host::with(|s| {
+        s.post_source = None;
+        s.post_params = None;
+        s.post_data = None;
+    });
+    let init = call_with(
+        &WORLD_POST_EXPORTS,
+        &request(
+            Call::Init {
+                id: "world-pass".into(),
+                name: "World pass".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert_eq!(init.init, Some(Ok(Registration::new().on_frame())));
+
+    let first = call_with(
+        &WORLD_POST_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let post = first.post.expect("a world pass");
+    assert_ne!(post.hash, 0);
+    assert_eq!(post.source.as_deref(), Some(WORLD_POST_SOURCE));
+    let params = post.params.expect("world pass params");
+    assert_eq!(params[0], 0.125);
+    assert_eq!(params[1], 0.0);
+    assert_eq!(post.data.as_deref(), Some(&[3, 5, 8][..]));
+    assert_eq!(post.data_version, 1);
+    assert!(!post.no_data);
+
+    let again = call_with(
+        &WORLD_POST_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                post_have: (post.hash, post.data_version),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    let again = again.post.expect("a world pass after the frame");
+    assert_eq!(again.hash, post.hash);
+    assert!(again.source.is_none());
+    assert!(again.data.is_none());
+    assert!(!again.no_data);
+
+    let cleared = call_with(
+        &CLEAR_WORLD_POST_EXPORTS,
+        &request(
+            Call::Frame(0.3),
+            Input {
+                post_have: (post.hash, post.data_version),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(cleared.post.is_none());
 }
 
 fn hand_post(reply: &wire::Reply) -> &__host::Output {
