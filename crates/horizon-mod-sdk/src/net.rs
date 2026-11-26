@@ -355,6 +355,18 @@ pub fn server_chat() -> Vec<ServerChatLine> {
 /// The host lookup that answers [`server_mode`].
 pub const SERVER_MODE_READ: u32 = 42;
 
+/// The host lookup that answers [`serverbound_ready`].
+pub const SERVERBOUND_READY_READ: u32 = 43;
+
+/// Whether this window is in a server's play state and can send it play
+/// packets now: connected, past login and not being reconfigured. A mod calls
+/// this before queuing a plugin packet; the host drops a packet sent while
+/// the connection is still joining. A host without this lookup reports true,
+/// so a mod built against this SDK keeps sending on older games.
+pub fn serverbound_ready() -> bool {
+    wire::lookup(SERVERBOUND_READY_READ, &()).unwrap_or(true)
+}
+
 /// Whether this mod's half runs on the game's server side rather than in
 /// a player's window, the same test the host uses when it sends a
 /// `ServerPlugin` answer to a player. Server-only calls such as

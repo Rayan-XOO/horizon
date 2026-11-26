@@ -583,6 +583,25 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const WAITING_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(!net::serverbound_ready());
+        assert!(!net::send("cells:state", &[1]));
+        assert!(!net::send_raw("my:channel", &[2]));
+        assert!(!net::register_channel("cells:ready"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const UNREGISTER_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -1866,6 +1885,7 @@ extern "C" fn atlas(
             postcard::to_allocvec(&(action == "key.attack")).unwrap()
         }
         net::SERVER_MODE_READ => postcard::to_allocvec(&true).unwrap(),
+        net::SERVERBOUND_READY_READ => postcard::to_allocvec(&true).unwrap(),
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
@@ -1887,6 +1907,22 @@ extern "C" fn client_window_atlas(
     }
 }
 
+extern "C" fn not_joined_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVERBOUND_READY_READ {
+        let out = postcard::to_allocvec(&false).unwrap();
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
 extern "C" fn old_host_atlas(
     ctx: *mut c_void,
     kind: u32,
@@ -1895,7 +1931,7 @@ extern "C" fn old_host_atlas(
     reply: wire::ReplyFn,
     reply_ctx: *mut c_void,
 ) {
-    if kind == net::SERVER_MODE_READ {
+    if matches!(kind, net::SERVER_MODE_READ | net::SERVERBOUND_READY_READ) {
         let out: [u8; 0] = [];
         reply(reply_ctx, out.as_ptr(), 0);
     } else if matches!(
@@ -2981,6 +3017,49 @@ fn a_frame_publishes_network_and_clipboard_requests() {
     }));
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
+    }));
+}
+
+#[test]
+fn a_connection_still_joining_queues_no_plugin_packets() {
+    use horizon_mod_sdk::Server;
+
+    __host::with(|s| {
+        s.snapshot.server = Server::Integrated;
+        s.snapshot.mod_net = true;
+    });
+    let reply = call_with_atlas(
+        &WAITING_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        not_joined_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
+fn an_old_host_keeps_sending_plugin_packets_before_join() {
+    use horizon_mod_sdk::Server;
+
+    __host::with(|s| {
+        s.snapshot.server = Server::Integrated;
+        s.snapshot.mod_net = true;
+    });
+    let reply = call_with_atlas(
+        &NET_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::ModNet {
+        channel: "cells:state".into(),
+        data: vec![1],
+    }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "my:channel".into(),
+        data: vec![2],
     }));
 }
 
