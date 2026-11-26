@@ -2312,6 +2312,8 @@ API 647 adds the render hook point `native_hud_post(hud)`, after the HUD and men
 
 API 648 adds the render hook point `native_translucent_drawn(translucent)`, after translucent terrain, particles and weather, before the hand (`TranslucentDrawn`). It holds the device, queue and encoder, the frame's colour target (copy it out before sampling it), its view and format, the world's depth, its size and the camera's position. Bundles need "hooks": 648.
 
+API 649 adds the render hook point `native_world_pre(pre)`, before the world is drawn (`WorldPreDrawn`). Its colour target holds the frame's clear colour; set `skip_sky` to draw without the game's sky. Bundles need "hooks": 649.
+
 ## What the launcher does
 
 **Developing a mod?** Run `horizon-launcher settings native-profile dev` once, or pick "Dev build" in the Mods page's
@@ -5188,6 +5190,10 @@ player whose state is (inside `native_perform_command`): call them from a menu h
 `Game` methods, which a bundle targets as `horizon_client_render::gfx::native_render::native_<name>`. They run on the
 render thread with the frame's wgpu objects; what a mod draws there shows in that frame.
 
+- `native_world_pre(pre)`: the world is about to be drawn, with the frame's colour target still holding its clear
+  colour and the depth from the last frame. `WorldPreDrawn` holds the device, queue and encoder, the target and its
+  view and format, the depth, its size and the camera's position. Set `skip_sky` to keep the game's sky and celestial
+  bodies from drawing over the pass; terrain still draws over it. Not called on the title screen's panorama. API 649.
 - `native_world_drawn(world)`: the world is drawn (sky, terrain, entities, particles, weather and the world post pass),
   the first-person hand, the HUD and screens not yet. `WorldDrawn` holds the device, queue and encoder, the frame's
   colour target (copy it out before sampling it), the world's reversed depth and its size, the camera's position and

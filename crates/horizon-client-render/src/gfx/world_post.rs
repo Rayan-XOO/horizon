@@ -17,6 +17,7 @@ const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 struct WorldTarget {
     size: [u32; 2],
+    color_texture: wgpu::Texture,
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
     group: wgpu::BindGroup,
@@ -537,8 +538,8 @@ impl Post {
             let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC;
-            let color = make_tex("Scaled world", size, self.format, sampled)
-                .create_view(&Default::default());
+            let color_texture = make_tex("Scaled world", size, self.format, sampled);
+            let color = color_texture.create_view(&Default::default());
             // TEXTURE_BINDING: occlusion culling and TAA read it.
             let depth = make_tex(
                 "Scaled world depth",
@@ -592,6 +593,7 @@ impl Post {
             });
             WorldTarget {
                 size,
+                color_texture,
                 color,
                 depth,
                 group,
@@ -618,6 +620,11 @@ impl Post {
     /// The size of the world's own target, when it has one.
     pub fn size(&self) -> Option<[u32; 2]> {
         self.target.as_ref().map(|t| t.size)
+    }
+
+    /// The world's own colour texture, for a mod's pass before the world is drawn.
+    pub fn texture(&self) -> Option<&wgpu::Texture> {
+        self.target.as_ref().map(|t| &t.color_texture)
     }
 
     /// Bindings that copy (or anti-alias) `view` onto the screen in `finish_with`.

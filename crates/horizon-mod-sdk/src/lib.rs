@@ -1280,299 +1280,8 @@ pub mod ui {
     }
 }
 
-pub mod render {
-    use std::sync::Arc;
-
-    /// The hand a first-person pose belongs to.
-    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Hand {
-        Main,
-        Off,
-    }
-
-    /// First-person pose values: x, y, z in blocks, pitch, yaw, roll in degrees, scale as a factor.
-    /// Values outside the game's bounds, or not finite, become the identity.
-    pub type Pose = [f32; 7];
-
-    #[path = "poses.rs"]
-    mod poses;
-    pub use poses::*;
-
-    pub fn set_post(wgsl: &str) {
-        if wgsl.len() > super::__host::POST_SOURCE {
-            ::log::warn!(
-                "post pass over {} KiB, ignored",
-                super::__host::POST_SOURCE >> 10
-            );
-            return;
-        }
-        super::__host::with(|s| {
-            if s.post_source
-                .as_ref()
-                .is_some_and(|(src, _)| **src == *wgsl)
-            {
-                return;
-            }
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            s.id.hash(&mut h);
-            wgsl.hash(&mut h);
-            s.post_source = Some((Arc::from(wgsl), h.finish()));
-        });
-    }
-    pub fn set_params(params: &[f32]) {
-        let mut p = [0.0; super::__host::POST_PARAMS];
-        for (to, from) in p.iter_mut().zip(params) {
-            *to = if from.is_finite() { *from } else { 0.0 };
-        }
-        super::__host::with(|s| s.post_params = Some(p));
-    }
-    pub fn clear_post() {
-        super::__host::with(|s| {
-            s.post_source = None;
-            s.post_params = None;
-            s.post_data = None;
-        });
-    }
-    pub fn set_data(words: &[u32]) {
-        if words.len() > super::__host::POST_DATA_WORDS {
-            ::log::warn!(
-                "post pass data over {} KiB, ignored",
-                (super::__host::POST_DATA_WORDS * 4) >> 10
-            );
-            return;
-        }
-        super::__host::with(|s| {
-            if s.post_data.as_ref().is_some_and(|(d, _)| **d == *words) {
-                return;
-            }
-            let version = s.post_data.as_ref().map_or(1, |(_, v)| v + 1);
-            s.post_data = Some((Arc::from(words), version));
-        });
-    }
-    pub fn shake(strength: f32, seconds: f32) {
-        if strength.is_finite() && seconds.is_finite() && strength > 0.0 && seconds > 0.0 {
-            super::__host::with(|s| {
-                s.out.push(super::__host::Output::Shake {
-                    strength: strength.min(1.0),
-                    seconds: seconds.min(60.0),
-                })
-            });
-        }
-    }
-
-    /// A WGSL pass over the frame after the first-person hand and before entity outlines
-    /// and the HUD. Same source rules as [`set_post`].
-    pub fn set_hand_post(wgsl: &str) {
-        if wgsl.len() > super::__host::POST_SOURCE {
-            ::log::warn!(
-                "post pass over {} KiB, ignored",
-                super::__host::POST_SOURCE >> 10
-            );
-            return;
-        }
-        super::__host::with(|s| {
-            if s.hand_post_source
-                .as_ref()
-                .is_some_and(|(src, _)| **src == *wgsl)
-            {
-                return;
-            }
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            s.id.hash(&mut h);
-            wgsl.hash(&mut h);
-            s.hand_post_source = Some((Arc::from(wgsl), h.finish()));
-        });
-    }
-
-    /// The 16 parameters of the pass after the hand.
-    pub fn set_hand_post_params(params: &[f32]) {
-        let mut p = [0.0; super::__host::POST_PARAMS];
-        for (to, from) in p.iter_mut().zip(params) {
-            *to = if from.is_finite() { *from } else { 0.0 };
-        }
-        super::__host::with(|s| s.hand_post_params = Some(p));
-    }
-
-    /// Words the pass after the hand reads, versioned like [`set_data`].
-    pub fn set_hand_post_data(words: &[u32]) {
-        if words.len() > super::__host::POST_DATA_WORDS {
-            ::log::warn!(
-                "post pass data over {} KiB, ignored",
-                (super::__host::POST_DATA_WORDS * 4) >> 10
-            );
-            return;
-        }
-        super::__host::with(|s| {
-            if s.hand_post_data
-                .as_ref()
-                .is_some_and(|(d, _)| **d == *words)
-            {
-                return;
-            }
-            let version = s.hand_post_data.as_ref().map_or(1, |(_, v)| v + 1);
-            s.hand_post_data = Some((Arc::from(words), version));
-        });
-    }
-
-    /// Take the pass after the hand away.
-    pub fn clear_hand_post() {
-        super::__host::with(|s| {
-            s.hand_post_source = None;
-            s.hand_post_params = None;
-            s.hand_post_data = None;
-        });
-    }
-
-    #[path = "hud_passes.rs"]
-    mod hud_passes;
-    pub use hud_passes::{
-        clear_hud_post, clear_hud_pre, clear_translucent, set_hud_post, set_hud_post_data,
-        set_hud_post_params, set_hud_pre, set_hud_pre_data, set_hud_pre_params, set_translucent,
-        set_translucent_data, set_translucent_params,
-    };
-
-    /// Draw a depth-tested outline around one block this frame, in its selection shape.
-    /// `width` is in pixels, kept between 0.5 and 4. Blocks far from the player are skipped.
-    pub fn block_highlight(pos: [i32; 3], argb: u32, width: f32) {
-        let width = if width.is_finite() {
-            width.clamp(0.5, 4.0)
-        } else {
-            1.0
-        };
-        super::__host::with(|s| {
-            s.out
-                .push(super::__host::Output::BlockHighlight { pos, argb, width })
-        });
-    }
-
-    /// Draw a block light number, a sky light number, or both at one block this frame.
-    /// Values are clamped to 0..15; no marker is queued when neither is given.
-    pub fn light_marker(pos: [i32; 3], block: Option<u8>, sky: Option<u8>) {
-        let block = block.map(|v| v.min(15));
-        let sky = sky.map(|v| v.min(15));
-        if block.is_none() && sky.is_none() {
-            return;
-        }
-        super::__host::with(|s| {
-            s.out
-                .push(super::__host::Output::LightMarker { pos, block, sky })
-        });
-    }
-
-    /// Override one entity's name tag this frame. `visible` shows or hides it,
-    /// `text` replaces its words. The mod's own text is cut to 256 characters.
-    /// A call with neither value does nothing.
-    pub fn name_tag(entity_id: u32, visible: Option<bool>, text: Option<String>) {
-        let text = text.map(|t| {
-            t.chars()
-                .take(super::__host::NAME_TAG_CHARS)
-                .collect::<String>()
-        });
-        if visible.is_none() && text.is_none() {
-            return;
-        }
-        super::__host::with(|s| {
-            s.out.push(super::__host::Output::NameTag {
-                entity_id,
-                visible,
-                text,
-            })
-        });
-    }
-
-    /// Spawn one of the mod's own particles in the client's loaded world, like
-    /// `assets/<namespace>/particles/<path>.json` in its `.hnmod`. `name` is
-    /// `namespace:path`; `at` and `velocity` must be finite. False when the
-    /// name is malformed or too long, or a number is not finite.
-    pub fn particle(name: &str, at: [f64; 3], velocity: [f64; 3]) -> bool {
-        let mut parts = name.split(':');
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some(ns), Some(path), None) if !ns.is_empty() && !path.is_empty() => {}
-            _ => return false,
-        }
-        if name.len() > super::__host::PARTICLE_NAME_MAX
-            || !at.into_iter().chain(velocity).all(f64::is_finite)
-        {
-            return false;
-        }
-        let name = name.to_owned();
-        super::__host::with(|s| {
-            s.out
-                .push(super::__host::Output::Particle { name, at, velocity })
-        });
-        true
-    }
-
-    /// Draw one entity's model bigger or smaller this frame, without changing
-    /// its size in the world. `scale` is a positive factor clamped to 0.01..100;
-    /// a non-finite number is ignored, `None` goes back to vanilla's scale.
-    pub fn entity_scale(entity_id: u32, scale: Option<f32>) {
-        let Some(scale) = scale else {
-            super::__host::with(|s| {
-                s.out.push(super::__host::Output::RenderScale {
-                    entity_id,
-                    scale: None,
-                })
-            });
-            return;
-        };
-        if !scale.is_finite() {
-            return;
-        }
-        let scale = scale.clamp(0.01, 100.0);
-        super::__host::with(|s| {
-            s.out.push(super::__host::Output::RenderScale {
-                entity_id,
-                scale: Some(scale),
-            })
-        });
-    }
-
-    /// Replace one entity's model colour this frame without changing its size,
-    /// hitbox or state. `color` is `0xAARRGGBB`; the alpha is the model's alpha.
-    /// Call this every frame from `Mod::frame`; `None` restores vanilla colours.
-    pub fn entity_tint(entity_id: u32, color: Option<u32>) {
-        super::__host::with(|s| {
-            s.out
-                .push(super::__host::Output::EntityTint { entity_id, color })
-        });
-    }
-
-    /// Draw one more model layer over an entity this frame, with the entity's pose.
-    /// `model` is a model name from the active packs, `texture` an overlay texture path.
-    /// `color` is `0xAARRGGBB`, or `None` for white. Call this every frame from
-    /// `Mod::frame`; layers stop when the mod stops asking. Up to 16 per mod and frame.
-    pub fn entity_layer(
-        entity_id: u32,
-        model: &str,
-        texture: &str,
-        color: Option<u32>,
-        full_bright: bool,
-    ) {
-        if model.is_empty()
-            || texture.is_empty()
-            || model.len() > super::__host::LAYER_NAME_MAX
-            || texture.len() > super::__host::LAYER_NAME_MAX
-        {
-            ::log::warn!(
-                "entity layer names over {} bytes, ignored",
-                super::__host::LAYER_NAME_MAX
-            );
-            return;
-        }
-        super::__host::with(|s| {
-            s.out.push(super::__host::Output::EntityLayer {
-                entity_id,
-                model: model.to_owned(),
-                texture: texture.to_owned(),
-                color,
-                full_bright,
-            });
-        });
-    }
-}
+#[path = "render/mod.rs"]
+pub mod render;
 
 pub mod world {
     /// How long the local player has gone without sleeping, in game ticks
@@ -2392,6 +2101,16 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
+        /// `render.set_world_pre`: the pass before the world, published every frame.
+        WorldPre {
+            hash: u64,
+            source: Option<String>,
+            params: Option<[f32; POST_PARAMS]>,
+            data_version: u64,
+            data: Option<Vec<u32>>,
+            no_data: bool,
+            clear: bool,
+        },
         /// `net.set_list_name`: one player's tab-list name, `None` shows their nickname again.
         ServerListName {
             player: u128,
@@ -2446,6 +2165,12 @@ pub mod __host {
         pub translucent_data: Option<(Arc<[u32]>, u64)>,
         /// What the game was last told about that pass, so only changes cross the wire.
         pub translucent_sent: Option<(u64, u64)>,
+        /// The pass over the frame before the world.
+        pub world_pre_source: Option<(Arc<str>, u64)>,
+        pub world_pre_params: Option<[f32; POST_PARAMS]>,
+        pub world_pre_data: Option<(Arc<[u32]>, u64)>,
+        /// What the game was last told about that pass, so only changes cross the wire.
+        pub world_pre_sent: Option<(u64, u64)>,
         pub surface: Vec<world::SurfaceHeights>,
         pub columns: Vec<world::ColumnBlocks>,
         pub flying_speed: Option<f32>,
@@ -3018,6 +2743,35 @@ pub mod wire {
                         clear: true,
                     });
                     s.translucent_sent = None;
+                }
+                let sent = s.world_pre_sent;
+                if let Some((src, hash)) = &s.world_pre_source {
+                    let data_version = s.world_pre_data.as_ref().map_or(0, |(_, v)| *v);
+                    reply.out.push(__host::Output::WorldPre {
+                        hash: *hash,
+                        source: (Some(*hash) != sent.map(|(h, _)| h)).then(|| src.to_string()),
+                        params: s.world_pre_params,
+                        data_version,
+                        data: s
+                            .world_pre_data
+                            .as_ref()
+                            .filter(|(_, v)| Some(*v) != sent.map(|(_, v)| v))
+                            .map(|(d, _)| d.to_vec()),
+                        no_data: s.world_pre_data.is_none(),
+                        clear: false,
+                    });
+                    s.world_pre_sent = Some((*hash, data_version));
+                } else if sent.is_some() {
+                    reply.out.push(__host::Output::WorldPre {
+                        hash: 0,
+                        source: None,
+                        params: None,
+                        data_version: 0,
+                        data: None,
+                        no_data: true,
+                        clear: true,
+                    });
+                    s.world_pre_sent = None;
                 }
             }
         });
@@ -4372,6 +4126,44 @@ mod tests {
             assert!(s.hud_post_source.is_none());
             assert!(s.hud_post_params.is_none());
             assert!(s.hud_post_data.is_none());
+        });
+    }
+
+    #[test]
+    fn the_pass_before_the_world_limits_its_inputs_and_clears() {
+        render::set_world_pre(&"x".repeat(__host::POST_SOURCE + 1));
+        render::set_world_pre_data(&vec![7; __host::POST_DATA_WORDS + 1]);
+        render::set_world_pre_params(&[f32::NAN, f32::INFINITY, 1.5]);
+        let (source, params, data) = __host::with(|s| {
+            (
+                s.world_pre_source.as_ref().map(|(src, _)| src.to_string()),
+                s.world_pre_params,
+                s.world_pre_data.as_ref().map(|(d, v)| (d.to_vec(), *v)),
+            )
+        });
+        assert!(source.is_none() && data.is_none());
+        assert_eq!(params.unwrap()[..3], [0.0, 0.0, 1.5]);
+
+        render::set_world_pre("fn tint() {}");
+        render::set_world_pre_data(&[3, 5]);
+        let first = __host::with(|s| s.world_pre_data.as_ref().unwrap().1);
+        assert_eq!(first, 1);
+        render::set_world_pre_data(&[3, 5]);
+        assert_eq!(
+            __host::with(|s| s.world_pre_data.as_ref().unwrap().1),
+            first
+        );
+        render::set_world_pre_data(&[5, 3]);
+        assert_eq!(
+            __host::with(|s| s.world_pre_data.as_ref().unwrap().1),
+            first + 1
+        );
+
+        render::clear_world_pre();
+        __host::with(|s| {
+            assert!(s.world_pre_source.is_none());
+            assert!(s.world_pre_params.is_none());
+            assert!(s.world_pre_data.is_none());
         });
     }
 }

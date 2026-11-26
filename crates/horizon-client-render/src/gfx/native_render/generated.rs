@@ -39,6 +39,11 @@ pub trait RenderHooks: Send + Sync {
     fn translucent_drawn(&self, event: &mut TranslucentDrawnEvent<'_, '_>) {
         let _ = event;
     }
+    /// The world is about to be drawn (see [`WorldPreDrawn`]). Not called on the title screen's
+    /// panorama. A mod's full-screen pass here becomes the background the world draws over.
+    fn world_pre(&self, event: &mut WorldPreEvent<'_, '_>) {
+        let _ = event;
+    }
 }
 /// What [`RenderHooks::world_drawn`] is told. Fields may be added: the struct is `#[non_exhaustive]`.
 #[non_exhaustive]
@@ -118,5 +123,16 @@ pub fn dispatch_translucent_drawn(
     let mut event = TranslucentDrawnEvent { translucent };
     for mod_hook in mods {
         mod_hook.translucent_drawn(&mut event);
+    }
+}
+/// What [`RenderHooks::world_pre`] is told. Fields may be added: the struct is `#[non_exhaustive]`.
+#[non_exhaustive]
+pub struct WorldPreEvent<'a, 'b> {
+    pub pre: &'a mut WorldPreDrawn<'b>,
+}
+pub fn dispatch_world_pre(mods: &[&dyn RenderHooks], pre: &mut WorldPreDrawn<'_>) {
+    let mut event = WorldPreEvent { pre };
+    for mod_hook in mods {
+        mod_hook.world_pre(&mut event);
     }
 }

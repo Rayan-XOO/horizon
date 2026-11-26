@@ -62,6 +62,7 @@ mod crumbling_tests;
 mod entity_batch;
 mod entity_outline;
 mod fluid;
+mod gfx_helpers;
 #[cfg(test)]
 mod inter_stage_tests;
 mod section_fade;
@@ -86,61 +87,8 @@ use section_fade::{
 };
 pub use view::{View, ViewSet};
 
-/// Window.getAppropriateLineWidth, in framebuffer pixels.
-pub fn outline_width(width: u32) -> f32 {
-    2.5f32.max(width as f32 / 1920.0 * 2.5)
-}
-
-/// ScreenSize, stroke width and ProjectionType.PERSPECTIVE layering.
-pub fn outline_params(width: u32, height: u32) -> [f32; 4] {
-    [
-        width as f32,
-        height.max(1) as f32,
-        outline_width(width),
-        1.0 - 1.0 / 4096.0,
-    ]
-}
-
-/// Camera-relative segment endpoints; no shape expansion in vanilla 26.3.
-pub fn outline_vertices(edges: &[[f64; 6]], camera: glam::DVec3) -> Vec<[f32; 6]> {
-    let mut out = Vec::with_capacity(edges.len());
-    outline_vertices_into(edges, camera, &mut out);
-    out
-}
-
-fn outline_vertices_into(edges: &[[f64; 6]], camera: glam::DVec3, out: &mut Vec<[f32; 6]>) {
-    let camera = camera.to_array();
-    out.clear();
-    out.extend(
-        edges
-            .iter()
-            .map(|e| std::array::from_fn(|i| (e[i] - camera[i % 3]) as f32)),
-    );
-}
-
-/// Whether the renderer should initialize its occlusion culling pass (`cull`).
-///
-/// Software adapters spend more time running the culling pass than drawing
-/// the sections it removes. Keep the pass available for explicit A/B checks,
-/// while leaving hardware adapters on the existing default.
-fn occlusion_culling_requested(info: &wgpu::AdapterInfo, env: Option<&str>) -> bool {
-    env != Some("0") && (env.is_some() || info.device_type != wgpu::DeviceType::Cpu)
-}
-
-/// `DrawableGizmoPrimitives.getGroup`: a line whose ARGB alpha is 255 joins the
-/// opaque group, drawn with `RenderTypes.lines` (depth written); the rest
-/// with `RenderTypes.linesTranslucentNoDepthWrite`.
-fn debug_line_opaque(line: &[f32; 8]) -> bool {
-    line[6].to_bits() >> 24 == 0xFF
-}
-
-/// The depth-tested gizmo lines in their upload order: the opaque group first,
-/// then the translucent one, each in submission order.
-fn debug_lines_opaque_first(lines: &[[f32; 8]]) -> impl Iterator<Item = &[f32; 8]> {
-    let opaque = lines.iter().filter(|l| debug_line_opaque(l));
-    opaque.chain(lines.iter().filter(|l| !debug_line_opaque(l)))
-}
-
+pub(crate) use gfx_helpers::*;
+pub use gfx_helpers::{outline_params, outline_vertices, outline_width};
 /// Whether Translucent Batching is offered (`graphics::offer_translucent_batching`): where
 /// indirect multi-draws (`multi_draw`) take its batches, but not OpenGL's, which loop over
 /// their entries on the CPU (and without them every section is a call of its own anyway).
@@ -10068,6 +10016,27 @@ impl Renderer {
         };
         let clear = linear_blend::stored_clear(clear, self.output.frame.linear_light);
         let sky_visible = sky_open(frame);
+        let world_pre_size = self
+            .world_post
+            .size()
+            .unwrap_or([self.config.width, self.config.height]);
+        let world_pre_texture = self
+            .world_post
+            .texture()
+            .cloned()
+            .unwrap_or_else(|| target_texture.clone());
+        let world_pre_skip_sky = !frame.title
+            && native_render::native_world_pre_call(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &world_pre_texture,
+                world_view,
+                self.output.frame.format,
+                world_depth,
+                world_pre_size,
+                frame.camera,
+            );
         laps.lap("r_world_pass");
         // One of Horizon's own packs: this frame's inputs; in a timed frame its sky draws in a
         // pass of its own, so that it has a time of its own.
@@ -10091,8 +10060,11 @@ impl Renderer {
             );
             if let Some(t) = &mut native.timing {
                 t.begin(&self.device, &self.queue);
-                native_sky_pass =
-                    native.sky.is_some() && t.recording() && sky_visible && frame.skybox;
+                native_sky_pass = native.sky.is_some()
+                    && t.recording()
+                    && sky_visible
+                    && frame.skybox
+                    && !world_pre_skip_sky;
             }
         }
         // One of Horizon's own packs with `[shadow]`: the solid terrain the light sees, from the
@@ -10439,7 +10411,7 @@ impl Renderer {
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: if native_sky_pass {
+                    load: if native_sky_pass || world_pre_skip_sky {
                         wgpu::LoadOp::Load
                     } else {
                         wgpu::LoadOp::Clear(clear)
@@ -10476,7 +10448,9 @@ impl Renderer {
             );
             pass.set_bind_group(0, &self.group, &[]);
             pack_frame(&mut pass);
-            if frame.title || (sky_visible && (frame.skybox || frame.end_sky)) {
+            if !world_pre_skip_sky
+                && (frame.title || (sky_visible && (frame.skybox || frame.end_sky)))
+            {
                 pass.stage(self.own_timing.as_mut(), "sky");
                 if !frame.title && frame.skybox && !pack_draws_sky && !native_sky_pass {
                     match self
@@ -12316,7 +12290,17 @@ impl Renderer {
         }
         // GameRenderer.render: the SDK's pass just before the HUD and its backdrop.
         if overlay.real && !frame.title {
-            native_render::native_hud_pre_call(&self.device, &self.queue, &mut *encoder, target_texture, view_target, self.output.frame.overlay_format, &self.depth, [self.config.width, self.config.height], frame.camera);
+            native_render::native_hud_pre_call(
+                &self.device,
+                &self.queue,
+                &mut *encoder,
+                target_texture,
+                view_target,
+                self.output.frame.overlay_format,
+                &self.depth,
+                [self.config.width, self.config.height],
+                frame.camera,
+            );
         }
         if layered && let Some(hdr) = &self.hdr {
             hdr.keep_world(encoder, timing.as_mut());
@@ -12438,7 +12422,21 @@ impl Renderer {
         );
         // GameRenderer.render: the SDK's pass just after the HUD and menus.
         if overlay.real && !frame.title {
-            native_render::native_hud_post_call(&self.device, &self.queue, &mut *encoder, hud_texture.unwrap_or(target_texture), hud_target, if hud_texture.is_some() { hud_coverage::HUD_FORMAT } else { self.output.frame.overlay_format }, &self.depth, [self.config.width, self.config.height], frame.camera);
+            native_render::native_hud_post_call(
+                &self.device,
+                &self.queue,
+                &mut *encoder,
+                hud_texture.unwrap_or(target_texture),
+                hud_target,
+                if hud_texture.is_some() {
+                    hud_coverage::HUD_FORMAT
+                } else {
+                    self.output.frame.overlay_format
+                },
+                &self.depth,
+                [self.config.width, self.config.height],
+                frame.camera,
+            );
         }
         if overlay.real {
             self.own_timing = timing;
