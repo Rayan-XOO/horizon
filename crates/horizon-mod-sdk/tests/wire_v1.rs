@@ -491,6 +491,31 @@ const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
 };
 
+const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let channels = net::channels().join(",");
+        let entities = net::entities()
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}:{}@{:.1},{:.1},{:.1}",
+                    e.id, e.kind, e.position[0], e.position[1], e.position[2]
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        chat::show(&format!("{channels}|{entities}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
 const HUD_LAYERS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -973,6 +998,30 @@ extern "C" fn atlas(
             secure_chat: true,
         }))
         .unwrap(),
+        wire::CHANNELS_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&vec![
+                "fabric:registry/sync".to_owned(),
+                "voxy:info".to_owned(),
+            ])
+            .unwrap()
+        }
+        wire::ENTITIES_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&vec![
+                net::Entity {
+                    id: 7,
+                    kind: "minecraft:item".into(),
+                    position: [-2.0, 70.5, 9.0],
+                },
+                net::Entity {
+                    id: 42,
+                    kind: "minecraft:zombie".into(),
+                    position: [1.5, 64.0, -3.5],
+                },
+            ])
+            .unwrap()
+        }
         wire::STAT_READ => {
             let (kind, key): (String, String) = postcard::from_bytes(query).unwrap();
             let value = (kind == "minecraft:custom" && key == "minecraft:jump").then_some(42);
@@ -1102,6 +1151,22 @@ extern "C" fn atlas(
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
+}
+
+extern "C" fn old_host_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == wire::CHANNELS_READ || kind == wire::ENTITIES_READ {
+        let out = [0u8];
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
 }
 
 fn call_with(exports: &__host::Exports, req: &Request, version: u32) -> wire::Reply {
@@ -1903,6 +1968,36 @@ fn a_frame_reads_the_connection_facts() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "10|6|true"
+    )));
+}
+
+#[test]
+fn a_frame_reads_registered_channels_and_tracked_entities() {
+    let reply = call_with(
+        &SERVER_STATE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "fabric:registry/sync,voxy:info|7:minecraft:item@-2.0,70.5,9.0;42:minecraft:zombie@1.5,64.0,-3.5"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_channels_or_tracked_entities_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_STATE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "|"
     )));
 }
 
