@@ -57,6 +57,7 @@ const READ_COLUMNS: usize = 3000;
 const HIGHLIGHTS_PER_MOD: usize = 64;
 const LIGHT_MARKERS_PER_MOD: usize = 64;
 const PARTICLES_PER_MOD: usize = 32;
+const SERVER_CHAT_LINES: usize = 64;
 const LAYERS_PER_MOD: usize = 16;
 const PART_POSES_PER_MOD: usize = 64;
 const PART_POSES_PER_ENTITY: usize = 32;
@@ -67,6 +68,7 @@ static COMMANDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 thread_local! {
     static MODS: RefCell<Vec<SdkMod>> = const { RefCell::new(Vec::new()) };
     static SERVER: RefCell<Server> = RefCell::new(Server::default());
+    static SERVER_CHAT: RefCell<VecDeque<net::ServerChatLine>> = const { RefCell::new(VecDeque::new()) };
     static SHAKE: RefCell<Shake> = RefCell::new(Shake::default());
 }
 
@@ -735,6 +737,12 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             net::LATENCY_HISTORY_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_latency_history())
                     .unwrap_or_default();
+            }
+            net::SERVER_CHAT_READ => {
+                return postcard::to_allocvec(&server_chat_rows()).unwrap_or_default();
+            }
+            net::SERVER_MODE_READ => {
+                return postcard::to_allocvec(&!live.borrow().native_window()).unwrap_or_default();
             }
             _ => {}
         }
@@ -1688,6 +1696,31 @@ pub(super) fn from_client(game: &mut Game<'_>, player: u128, channel: &str, data
     // (`dispatch_net_from_client`, called beside this) and must not be fed
     // to the work parser, which would read their first byte as a request kind.
     let Some(id) = sdk_mod_on_path(channel, WORK) else {
+        // A mod's own `mod_id:name` message is its client half talking to the
+        // server half (`net::send`). The SDK's server-plugin hook is the same
+        // callback a plain plugin packet reaches, so an opted-in half can
+        // hear it and answer with `net::send_to_player`.
+        if game.native_window() {
+            return;
+        }
+        let Some(id) = channel.split_once(':').map(|(id, _)| id) else {
+            return;
+        };
+        let wants = with_mod(id, |m| {
+            m.started == Some(true) && m.lib.wants_server_plugin_messages()
+        })
+        .unwrap_or(false);
+        if wants {
+            let _ = call(
+                game,
+                id,
+                Call::ServerPluginMessage {
+                    player,
+                    channel: channel.to_owned(),
+                    data: data.to_vec(),
+                },
+            );
+        }
         return;
     };
     if game.native_window() || !game.native_on(id) {
@@ -1707,7 +1740,7 @@ pub(super) fn from_client(game: &mut Game<'_>, player: u128, channel: &str, data
 /// routed before this hook, and the SDK's `sdk_work` path never reaches here,
 /// so the mod sees only a plain plugin channel packet.
 pub(super) fn client_payload(game: &mut Game<'_>, player: u128, channel: &str, data: &[u8]) {
-    if game.native_window() || !net::valid_plugin_payload(channel, data) {
+    if game.native_window() || !net::valid_serverbound_payload(channel, data) {
         return;
     }
     let wants: Vec<String> = ids()
@@ -1739,6 +1772,35 @@ fn uuid(u: u128) -> String {
         &h[16..20],
         &h[20..32]
     )
+}
+
+/// Keeps a chat message the server just broadcast for the SDK's
+/// `net::server_chat()` lookup. Only messages that reached the players are
+/// kept; the oldest line falls out once the journal is full.
+pub(super) fn server_chat_received(player: u128, name: &str, permission: u8, text: &str) {
+    SERVER_CHAT.with(|lines| {
+        let mut lines = lines.borrow_mut();
+        if lines.len() == SERVER_CHAT_LINES {
+            lines.pop_front();
+        }
+        lines.push_back(net::ServerChatLine {
+            uuid: player,
+            name: name.to_owned(),
+            permission,
+            text: text.to_owned(),
+        });
+    });
+}
+
+/// A new world starts a new journal: chat from the last one is not a server
+/// half's to read.
+pub(super) fn server_chat_clear() {
+    SERVER_CHAT.with(|lines| lines.borrow_mut().clear());
+}
+
+/// The host's answer to `net::server_chat()`, oldest line first.
+fn server_chat_rows() -> Vec<net::ServerChatLine> {
+    SERVER_CHAT.with(|lines| lines.borrow().iter().cloned().collect())
 }
 
 /// The `level_tick_post` hook: the requests of the players in this level, and the answers that fit.
@@ -2640,12 +2702,12 @@ impl Game<'_> {
 
     /// `net.send_raw`: one serverbound plugin channel packet, as a mod's
     /// `native_send_custom_payload` would send it (the channel rules and the
-    /// 1 MiB cap are vanilla's, `ClientboundCustomPayloadPacket`/`ServerboundCustomPayloadPacket`),
-    /// to the server this window is on. Not when the game runs a server.
+    /// 32 767 byte cap are vanilla's `ServerboundCustomPayloadPacket`), to the
+    /// server this window is on. Not when the game runs a server.
     fn sdk_send_raw(&mut self, channel: &str, data: &[u8]) {
-        if !net::valid_plugin_payload(channel, data) {
+        if !net::valid_serverbound_payload(channel, data) {
             log::debug!(
-                "[sdk net] the channel {channel:?} or its {} bytes are not a plugin channel payload",
+                "[sdk net] the channel {channel:?} or its {} bytes are not a serverbound plugin channel payload",
                 data.len()
             );
             return;
@@ -3074,6 +3136,33 @@ mod tests {
         assert_eq!(super::sdk_mod_on_path("mymod:sdk_work2", super::WORK), None);
         // No namespace: not a mod message at all.
         assert_eq!(super::sdk_mod_on_path("sdk_work", super::WORK), None);
+    }
+
+    /// `net::server_chat()` reads only chat that reached the players: the
+    /// host keeps the last 64 lines in order and forgets them with the world.
+    #[test]
+    fn the_server_chat_journal_keeps_broadcast_lines_in_order() {
+        super::server_chat_clear();
+        super::server_chat_received(1, "Alice", 4, "one");
+        super::server_chat_received(2, "Bob", 0, "two");
+        let rows = super::server_chat_rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].uuid, 1);
+        assert_eq!(rows[0].name, "Alice");
+        assert_eq!(rows[0].permission, 4);
+        assert_eq!(rows[0].text, "one");
+        assert_eq!(rows[1].text, "two");
+
+        for i in 0..=super::SERVER_CHAT_LINES {
+            super::server_chat_received(3, "Carol", 1, &format!("line {i}"));
+        }
+        let rows = super::server_chat_rows();
+        assert_eq!(rows.len(), super::SERVER_CHAT_LINES);
+        assert_eq!(rows[0].text, "line 1");
+        assert_eq!(rows.last().unwrap().text, "line 64");
+
+        super::server_chat_clear();
+        assert!(super::server_chat_rows().is_empty());
     }
 
     /// `clipboard::get` reports what Ctrl+V pastes: the live clipboard read,

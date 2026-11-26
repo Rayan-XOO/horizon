@@ -2,6 +2,38 @@
 use crate::{__host, wire};
 use serde::{Deserialize, Serialize};
 
+/// Vanilla's `ServerboundCustomPayloadPacket.MAX_PAYLOAD_SIZE`: the most a
+/// window can put in one plugin channel packet to a server.
+pub const SERVERBOUND_PAYLOAD_SIZE: usize = 32_767;
+
+/// The channel and payload rules of a packet a window sends to the server,
+/// used by `net::send_raw` and channel announcements. A bigger packet would
+/// disconnect the player on a vanilla server, so it is refused here. The
+/// clientbound answers of `net::send_to_player` keep the 1 MiB cap.
+pub fn valid_serverbound_payload(channel: &str, data: &[u8]) -> bool {
+    data.len() <= SERVERBOUND_PAYLOAD_SIZE && crate::net::valid_plugin_payload(channel, data)
+}
+
+/// Bytes of one `net::send` message, Horizon's `mod_net::MAX_DATA` limit.
+pub const MOD_NET_DATA_SIZE: usize = 30_000;
+
+/// The channel and size rules of a `net::send` message, checked again by the
+/// host. Without this check the SDK reports success and the host then drops
+/// a bad channel or an oversized payload.
+pub fn valid_mod_net_message(channel: &str, data: &[u8]) -> bool {
+    let Some((id, name)) = channel.split_once(':') else {
+        return false;
+    };
+    let id_ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    let name_ok = |b: u8| id_ok(b) || matches!(b, b'.' | b'/' | b'-');
+    data.len() <= MOD_NET_DATA_SIZE
+        && (1..=64).contains(&id.len())
+        && (1..=64).contains(&name.len())
+        && !matches!(id, "minecraft" | "horizon")
+        && id.bytes().all(id_ok)
+        && name.bytes().all(name_ok)
+}
+
 /// One row of a tab list as the overlay draws it, with the score column
 /// and the ping icon: what a HUD mod needs to redraw the list itself when
 /// it hides the vanilla one with `hud::hide_layer(VanillaLayer::TabList)`.
@@ -251,6 +283,49 @@ pub fn latency_history() -> Vec<i32> {
     wire::lookup(LATENCY_HISTORY_READ, &()).unwrap_or_default()
 }
 
+/// The host lookup that answers [`server_chat`] from a server half.
+pub const SERVER_CHAT_READ: u32 = 41;
+
+/// One chat message a player sent on the server a mod's server half runs on,
+/// after the secure-chat chain, the chat filter and native mods let it through
+/// and broadcast it to everyone (the game keeps the last 64 for mods).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ServerChatLine {
+    /// The sender's UUID as 16 bytes in network order, the same value
+    /// `server_plugin_message` receives and `send_to_player` takes.
+    pub uuid: u128,
+    /// The profile name the server has for the sender.
+    pub name: String,
+    /// The sender's operator level, 0 to 4.
+    pub permission: u8,
+    /// The message the player sent, without the `<name>` prefix.
+    pub text: String,
+}
+
+/// The last chat messages players sent on this server, oldest first, as the
+/// server broadcast them: a server half reads this to log chat, feed its own
+/// filters or answer a word without waiting for a plugin channel message.
+/// Cancelled messages and commands are not in the list. Empty in a client
+/// window and on an old host without this lookup. Read in any callback.
+pub fn server_chat() -> Vec<ServerChatLine> {
+    wire::lookup(SERVER_CHAT_READ, &()).unwrap_or_default()
+}
+
+/// The host lookup that answers [`server_mode`].
+pub const SERVER_MODE_READ: u32 = 42;
+
+/// Whether this mod's half runs on the game's server side rather than in
+/// a player's window, the same test the host uses when it sends a
+/// `ServerPlugin` answer to a player. Server-only calls such as
+/// [`crate::net::send_to_player`], [`send_to_players`] and
+/// [`broadcast_to_players`] return false in a window instead of reporting
+/// success for a packet the host would drop. A host without this lookup
+/// reports true, so a mod built against this SDK still works on it as
+/// before. Read in any callback.
+pub fn server_mode() -> bool {
+    wire::lookup(SERVER_MODE_READ, &()).unwrap_or(true)
+}
+
 /// The entities the server has added to this client level and still
 /// tracks, sorted by id so a read is stable across frames: a minimap
 /// radar, a per-mob health bar or a party list reads what the server
@@ -273,13 +348,17 @@ pub fn entities() -> Vec<Entity> {
 
 /// Sends the same plain clientbound plugin channel packet to each player in
 /// `players`, the UUIDs [`crate::net::server_players`] uses. Each UUID gets
-/// one packet, even when it appears twice in the list.
-/// False with an empty list, a bad channel or a payload over 1 MiB, with
-/// nothing queued then; a player who left before the tick gets nothing.
+/// one packet unless the UUID repeats in the list.
+/// False in a player's window, with an empty list, a bad channel or a
+/// payload over 1 MiB, with nothing queued then; a player who left before
+/// the tick gets nothing.
 /// This uses the same host output as [`crate::net::send_to_player`], so no
 /// wire or ABI version changes and older mods are unaffected.
 pub fn send_to_players(players: &[u128], channel: &str, data: &[u8]) -> bool {
-    if players.is_empty() || !crate::net::valid_plugin_payload(channel, data) {
+    if !server_mode()
+        || players.is_empty()
+        || !crate::net::valid_plugin_payload(channel, data)
+    {
         return false;
     }
     let (channel, data) = (channel.to_owned(), data.to_vec());
@@ -312,4 +391,51 @@ pub fn broadcast_to_players(channel: &str, data: &[u8]) -> bool {
         .map(|player| player.uuid)
         .collect();
     send_to_players(&players, channel, data)
+}
+
+fn registration_payload(channels: &[&str]) -> Option<Vec<u8>> {
+    if channels.is_empty() {
+        return None;
+    }
+    let mut data = Vec::new();
+    for channel in channels {
+        if channel.len() > 256 || !crate::net::valid_plugin_payload(channel, &[]) {
+            return None;
+        }
+        data.extend_from_slice(channel.as_bytes());
+        data.push(0);
+    }
+    (data.len() <= (1 << 20)).then_some(data)
+}
+
+/// Announces `channels` to each player with a clientbound `minecraft:register`
+/// packet, the NUL-separated form Bukkit and Fabric servers use to tell a
+/// client which plugin channels they answer on. The UUIDs are the ones from
+/// [`crate::net::server_players`] and `Mod::server_plugin_message`.
+/// False with no players, an empty list, a bad name or a packet over 1 MiB,
+/// with nothing queued then; repeated UUIDs get one packet.
+pub fn server_register_channels(players: &[u128], channels: &[&str]) -> bool {
+    let Some(data) = registration_payload(channels) else {
+        return false;
+    };
+    send_to_players(players, "minecraft:register", &data)
+}
+
+/// Withdraws `channels` from each player with `minecraft:unregister`, in the
+/// same form as [`server_register_channels`]. False for the same reasons.
+pub fn server_unregister_channels(players: &[u128], channels: &[&str]) -> bool {
+    let Some(data) = registration_payload(channels) else {
+        return false;
+    };
+    send_to_players(players, "minecraft:unregister", &data)
+}
+
+/// Announces one channel to one player. See [`server_register_channels`].
+pub fn server_register_channel(player: u128, channel: &str) -> bool {
+    server_register_channels(&[player], &[channel])
+}
+
+/// Withdraws one channel from one player. See [`server_unregister_channels`].
+pub fn server_unregister_channel(player: u128, channel: &str) -> bool {
+    server_unregister_channels(&[player], &[channel])
 }

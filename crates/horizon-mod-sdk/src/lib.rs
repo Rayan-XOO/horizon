@@ -739,8 +739,9 @@ pub mod input {
 /// `namespace:path` channel any server takes, a vanilla one included. Both
 /// reach the server's mods: `net::send` a Horizon server's mod-message
 /// halves, `net::send_raw` their plugin channel hook. A window sends; a
-/// server half receives them in `Mod::server_plugin_message` and answers
-/// with `net::send_to_player`. `register_channel` announces a channel the
+/// server half that opted into `Mod::wants_server_plugin_messages`
+/// receives them in `Mod::server_plugin_message` and answers with
+/// `net::send_to_player`. `register_channel` announces a channel the
 /// same way, so the server knows a `send_raw` answer is expected.
 pub mod net {
     pub use crate::net_rows::*;
@@ -770,13 +771,13 @@ pub mod net {
     pub fn available() -> bool {
         super::__host::with(|s| s.snapshot.mod_net)
     }
-    /// Sends `data` on `channel` (`mod_id:name`, at most 30 000 bytes) to the
-    /// server's mods, through `horizon:mod_net` (32 messages a tick). False
-    /// when the server carries no mod messages (a vanilla server, or one still
-    /// connecting), for a bad channel or size, or with no server behind the
-    /// player: then `send_raw` on a channel of your own is the way.
+    /// Sends `data` on `mod_id:name` (at most 30 000 bytes) to the server's
+    /// mods via `horizon:mod_net`; false for a bad channel, size or server.
     pub fn send(channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
+        if !valid_mod_net_message(&channel, &data) {
+            return false;
+        }
         super::__host::with(|s| {
             if !s.snapshot.mod_net || s.snapshot.server == super::Server::None {
                 return false;
@@ -785,16 +786,16 @@ pub mod net {
             true
         })
     }
-    /// Sends `data` on `channel` (`namespace:path`, at most 1 MiB) as a plain
-    /// serverbound plugin channel message, on any server (vanilla's
-    /// `ServerboundCustomPayloadPacket`, Bukkit's `sendPluginMessage`): no
-    /// count and no answer, the bytes are yours to get right, and `channel`
-    /// is the server's to have registered. False for a bad channel or size,
-    /// or with no server behind the player.
+    /// Sends `data` on `channel` (`namespace:path`, at most 32 767 bytes) as a
+    /// plain serverbound plugin channel packet (`ServerboundCustomPayloadPacket`,
+    /// Bukkit's `sendPluginMessage`), refused for a bad channel, an oversized
+    /// payload or no server. The 1 MiB cap belongs to clientbound answers.
     pub fn send_raw(channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
         super::__host::with(|s| {
-            if s.snapshot.server == super::Server::None || !valid_plugin_payload(&channel, &data) {
+            if s.snapshot.server == super::Server::None
+                || !valid_serverbound_payload(&channel, &data)
+            {
                 return false;
             }
             s.out.push(super::__host::Output::RawNet { channel, data });
@@ -857,9 +858,13 @@ pub mod net {
     /// `sendPluginMessage`), from a server half inside
     /// [`Mod::server_plugin_message`]. The `player` is the UUID the hook
     /// received, as 16 bytes in network order. False for a bad channel or
-    /// size; the host drops the packet if that player is gone.
+    /// size, or when this half runs in a window; the host drops the packet
+    /// if that player is gone.
     pub fn send_to_player(player: u128, channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
+        if !crate::net::server_mode() {
+            return false;
+        }
         super::__host::with(|s| {
             if !valid_plugin_payload(&channel, &data) {
                 return false;
@@ -3482,6 +3487,53 @@ mod tests {
         );
     }
 
+    /// Mod messages are checked before queueing, so a call that reports
+    /// success is not dropped by the host later.
+    #[test]
+    fn mod_net_messages_are_checked_before_queueing() {
+        state(|s| {
+            s.snapshot.server = Server::Integrated;
+            s.snapshot.mod_net = true;
+        });
+        assert!(!net::send("Bad:id", &[1]));
+        assert!(!net::send("minecraft:state", &[1]));
+        assert!(!net::send("cells:", &[1]));
+        assert!(!net::send("cells:state", &[0; net::MOD_NET_DATA_SIZE + 1]));
+        assert!(state(|s| s.out.is_empty()));
+        assert!(net::send("cells:state", &[0; net::MOD_NET_DATA_SIZE]));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert!(
+            matches!(&out[..], [__host::Output::ModNet { data, .. }]
+                if data.len() == net::MOD_NET_DATA_SIZE)
+        );
+    }
+
+    /// A window's plugin packets fit vanilla's serverbound cap: a bigger
+    /// payload is refused, the full limit still goes out, and a channel
+    /// announcement past the same cap queues nothing.
+    #[test]
+    fn raw_packets_fit_the_serverbound_payload_limit() {
+        state(|s| s.snapshot.server = Server::Integrated);
+        assert!(!net::send_raw(
+            "cells:state",
+            &[0; net::SERVERBOUND_PAYLOAD_SIZE + 1]
+        ));
+        assert!(state(|s| s.out.is_empty()));
+        assert!(net::send_raw(
+            "cells:state",
+            &[7; net::SERVERBOUND_PAYLOAD_SIZE]
+        ));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert!(
+            matches!(&out[..], [__host::Output::RawNet { data, .. }]
+                if data.len() == net::SERVERBOUND_PAYLOAD_SIZE)
+        );
+        let names: Vec<String> = (0..128).map(|i| format!("cells:{:0250}", i)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert!(!net::register_channels(&names));
+        assert!(state(|s| s.out.is_empty()));
+    }
+
     /// A mod tells the server which plugin channels it answers on, in one
     /// packet per announcement, with the same names the host keeps.
     #[test]
@@ -4112,6 +4164,120 @@ mod tests {
             assert_eq!(got[0].name.as_deref(), Some("Biter"));
             assert_eq!(got[1].id, 44);
             assert_eq!(got[1].name, None);
+        });
+
+        ANSWER.with(|a| a.borrow_mut().clear());
+        run_once();
+        SEEN.with(|s| assert!(s.borrow().is_empty()));
+    }
+
+    /// `net::server_chat()` reads the host lookup (kind 41): a server half
+    /// sees exactly the lines the host kept from players' chat, and an empty
+    /// answer (a client window, an old host or a quiet server) reads as empty.
+    #[test]
+    fn server_chat_lines_reach_the_mod_through_the_host_lookup() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static SEEN: RefCell<Vec<super::net::ServerChatLine>> = const { RefCell::new(Vec::new()) };
+            static ANSWER: RefCell<Vec<super::net::ServerChatLine>> = const { RefCell::new(Vec::new()) };
+        }
+
+        extern "C" fn lookup(
+            _ctx: *mut std::ffi::c_void,
+            kind: u32,
+            _req: *const u8,
+            _len: usize,
+            reply: super::wire::ReplyFn,
+            reply_ctx: *mut std::ffi::c_void,
+        ) {
+            let out = if kind == super::net::SERVER_CHAT_READ {
+                postcard::to_allocvec(&ANSWER.with(|a| a.borrow().clone())).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            reply(reply_ctx, out.as_ptr(), out.len());
+        }
+        fn init() -> Result<super::Registration, String> {
+            Ok(super::Registration::new())
+        }
+        fn noop_u64(_: u64) {}
+        fn noop_f32(_: f32) {}
+        fn noop_command(_: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn noop_str(_: &str) {}
+        fn noop_plugin(_: &str, _: &[u8]) {}
+        fn noop_chat_info(_: super::chat::ChatLine) {}
+        fn frame(_: f32) {
+            SEEN.with(|s| *s.borrow_mut() = super::net::server_chat());
+        }
+        let exports = super::__host::Exports {
+            init,
+            tick: noop_u64,
+            frame,
+            command: noop_command,
+            chat: noop_str,
+            player_chat: noop_str,
+            plugin_message: noop_plugin,
+            chat_info: noop_chat_info,
+            disconnect: noop_str,
+            server_plugin_message: |_, _, _| {},
+            incoming_chat: noop_str,
+        };
+
+        let run_once = || {
+            let req = postcard::to_allocvec(&super::wire::Request {
+                call: super::wire::Call::Frame(0.0),
+                input: super::wire::Input::default(),
+            })
+            .unwrap();
+            let mut out: Vec<u8> = Vec::new();
+            extern "C" fn take(ctx: *mut std::ffi::c_void, bytes: *const u8, len: usize) {
+                // SAFETY: `ctx` is the caller's Vec, `bytes` live for the call.
+                unsafe {
+                    (*ctx.cast::<Vec<u8>>())
+                        .extend_from_slice(std::slice::from_raw_parts(bytes, len));
+                }
+            }
+            let call = super::wire::SdkCall {
+                version: super::wire::VERSION,
+                req: req.as_ptr(),
+                len: req.len(),
+                reply: take,
+                reply_ctx: (&raw mut out).cast(),
+                atlas: lookup,
+                atlas_ctx: std::ptr::null_mut(),
+                atlas_version: 0,
+            };
+            super::wire::serve(&exports, &call);
+        };
+
+        ANSWER.with(|a| {
+            *a.borrow_mut() = vec![
+                super::net::ServerChatLine {
+                    uuid: 7,
+                    name: "Alice".into(),
+                    permission: 4,
+                    text: "hello".into(),
+                },
+                super::net::ServerChatLine {
+                    uuid: 8,
+                    name: "Bob".into(),
+                    permission: 0,
+                    text: "world".into(),
+                },
+            ]
+        });
+        run_once();
+        SEEN.with(|s| {
+            let got = s.borrow();
+            assert_eq!(got.len(), 2);
+            assert_eq!(got[0].uuid, 7);
+            assert_eq!(got[0].name, "Alice");
+            assert_eq!(got[0].permission, 4);
+            assert_eq!(got[0].text, "hello");
+            assert_eq!(got[1].text, "world");
         });
 
         ANSWER.with(|a| a.borrow_mut().clear());

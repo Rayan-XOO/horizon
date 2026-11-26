@@ -1237,6 +1237,9 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 120 (25.11, mod ABI/SDK: серверная половина читает чат игроков). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
+  Серверная половина SDK не слышала обычный чат: нативные хуки `native_player_chat*` есть, а моду только plugin-пакеты. Теперь `HostEvent::PlayerChat` после broadcast кладёт строку в журнал хоста (до 64, с UUID, именем, правом и текстом), а `net::server_chat()` читает его новым lookup 41; отменённые строки и команды не попадают, новая игра очищает журнал.
+  Новый lookup добавлен в конец, ABI 4 и wire v1 не тронуты: старый хост отдаёт пустой список. Тесты: SDK 41/41, включая `server_chat_lines_reach_the_mod_through_the_host_lookup`; `sdk_mods::tests::the_server_chat_journal_keeps_broadcast_lines_in_order` 1/1; документация `android-mods.md` обновлена.
 - Прогон 119 (9.4 торговля с жителем: клик агента в окне 774). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
   `use-entity ID` поворачивал вид через `face_point`, но `mob_hit()` брал `tick_mob`, луч кэшированный тиком до поворота, поэтому `remote_use_entity` не находил моба и торговля не открывалась (`.local/net-r94-*`, `screen:playing`).
   Новый `Game::mob_hit_now()` целится по текущему виду; `use-entity ID` берёт его после поворота. `game::agent::tests` 8/8, включая новый `a_fresh_aim_follows_the_turned_view`; `cargo check -p horizon-client --lib` зелёный.
