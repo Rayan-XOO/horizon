@@ -2175,7 +2175,7 @@ pub mod __host {
         pub columns: Vec<world::ColumnBlocks>,
         pub flying_speed: Option<f32>,
         pub atlas: Option<Atlas>,
-        /// Log lines since the last call's answer (level 1 debug .. 4 error), for the game's log.
+        /// Log lines since the last call's answer (level 1 error .. 4 debug), for the game's log.
         pub logs: Vec<(u8, String)>,
     }
 

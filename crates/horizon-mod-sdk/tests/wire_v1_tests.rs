@@ -140,6 +140,42 @@ const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const LOG_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        horizon_mod_sdk::log::write(horizon_mod_sdk::log::Level::Debug, "debug");
+        horizon_mod_sdk::log::write(horizon_mod_sdk::log::Level::Info, "info");
+        horizon_mod_sdk::warn("warn");
+        horizon_mod_sdk::log::write(horizon_mod_sdk::log::Level::Error, "error");
+        for i in 0..260 {
+            horizon_mod_sdk::log::write(horizon_mod_sdk::log::Level::Info, &format!("line {i}"));
+        }
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
+const CLIPBOARD_READ_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| chat::show(&format!("[{}]", clipboard::get())),
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const ARM_PART_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -5475,4 +5511,65 @@ fn screen_open_refresh_and_close_are_reported_once() {
     );
     assert!(!again.panicked);
     assert!(again.out.is_empty());
+}
+
+#[test]
+fn a_frame_sends_log_levels_and_stops_at_the_wire_limit() {
+    let reply = call_with(
+        &LOG_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(reply.logs.len(), 256);
+    assert_eq!(
+        reply.logs[..4],
+        [
+            (4, "debug".to_owned()),
+            (3, "info".to_owned()),
+            (2, "warn".to_owned()),
+            (1, "error".to_owned())
+        ]
+    );
+    assert_eq!(reply.logs[255].1, "line 251");
+}
+
+#[test]
+fn a_mod_reads_the_clipboard_from_the_snapshot() {
+    let copied = call_with(
+        &CLIPBOARD_READ_EXPORTS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                snapshot: Some(__host::Snapshot {
+                    clipboard: "copied".into(),
+                    ..__host::Snapshot::default()
+                }),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!copied.panicked);
+    assert!(copied.out.contains(&__host::Output::Chat {
+        name: String::new(),
+        text: "[copied]".into(),
+    }));
+
+    let empty = call_with(
+        &CLIPBOARD_READ_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                snapshot: Some(__host::Snapshot::default()),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!empty.panicked);
+    assert!(empty.out.contains(&__host::Output::Chat {
+        name: String::new(),
+        text: "[]".into(),
+    }));
 }
