@@ -20,7 +20,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 ## Прогресс master (main)
 
-- 26.11.2026: SDK получил проход `render::set_translucent` и хук `native_translucent_drawn` после полупрозрачной местности, частиц и погоды, до руки. Вариант `Output::Translucent` добавлен в конец, wire v1 сохранён, API поднят до 648, документы обновлены. Хук/проход до мира из P0 ещё не сделаны.
+- 26.11.2026: SDK получил проход `render::set_translucent` и хук `native_translucent_drawn` после полупрозрачной местности, частиц и погоды, до руки. Вариант `Output::Translucent` добавлен в конец, wire v1 сохранён, API поднят до 648, документы обновлены. Хук/проход до мира из P0 ещё не сделаны. Проход рисует в цель мира, включая масштабированную, и не открывает лишний render pass, когда мод не задал проход.
 - 25.11.2026: слиты lane-net, lane-qa, lane-codex. Создан план, добавлена ссылка в PLAN-1.21.11-native.md.
 - 25.11.2026: SDK 0.3 получил `render::hand_pose` и `render::item_pose` (Main/Off, семь значений). Игра применяет позы в `native_render_hand_pose` и к модели предмета, сумма по модам ограничена теми же пределами. Позы сбрасываются каждый кадр. Варианты добавлены в конец `Output`, wire v1 не тронут. Тесты SDK и хоста зелёные, `cargo check -p horizon-client --lib` проходит. Документация обновлена.
 - 25.11.2026: добавлен `render::entity_outline` для SDK-модов, игровое значение проходит через `native_entity_outline`. Запросы сбрасываются каждый кадр. Документация обновлена.
@@ -236,6 +236,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - 26.11.2026: узкие тесты wire v1 на выборку 41 `net::server_chat()`: мод читает broadcast-чат хоста в кадре с UUID, именем, правами и текстом, а старый хост без выборки отдаёт пустой список. Проверено: SDK 41 lib, 2 latency, 5 sdk_load, 89 wire_v1, ABI 4, демо 7, smoke ABI 4 / wire v1 и упаковка `.hnmod`.
 - 26.11.2026: слиты два новых коммита lane-net. Хостовый тест маршрута серверной половины проверяет, что сообщение мода на `mymod:state` идёт в `server_plugin_message`, а внутренний путь `sdk_work` и безымянный канал туда не идут. Проверено: 19 тестов `game::sdk_mods`, SDK 92, ABI 4, демо 7, smoke ABI 4 / wire v1, file-size. Старые моды грузятся.
+- 26.11.2026: слит проход `render::set_translucent` из master. Тест wire v1 проверяет публикацию исходника и данных после прозрачной геометрии, замену нечисловых параметров нулём, дедупликацию кадра и очистку, не затрагивающую проходы мира, руки и HUD. Проверено: SDK 43 lib, 2 latency, 5 sdk_load, 94 wire, ABI 4, демо 7, smoke ABI 4 / wire v1, file-size, `cargo check -p horizon-client --lib`. Старые моды грузятся.
 
 ## Прогресс lane-net (net)
 
