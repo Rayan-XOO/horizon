@@ -1,9 +1,10 @@
 use horizon_mod_sdk::{
     Mod, Registration, export_mod, hud,
     input::{self, HandFrame},
-    log, render,
+    log, net, render,
 };
 
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Idle,
@@ -306,6 +307,20 @@ impl Mod for FirstPersonDemo {
         };
         self.set_action(action);
         Ok(Some(format!("view model: {}", self.action.label())))
+    }
+
+    fn wants_server_plugin_messages() -> bool {
+        true
+    }
+
+    fn server_plugin_message(&mut self, player: u128, channel: &str, data: &[u8]) {
+        if channel != "fp_demo:pose" {
+            return;
+        }
+        let mut answer = Vec::with_capacity(data.len() + 1);
+        answer.push(self.action as u8);
+        answer.extend_from_slice(data);
+        net::send_to_player(player, "fp_demo:answer", &answer);
     }
 }
 

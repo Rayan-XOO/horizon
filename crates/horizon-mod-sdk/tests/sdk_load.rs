@@ -325,3 +325,59 @@ fn an_interpolated_offhand_reaches_the_loaded_library() {
     assert!(off(true)[5] < -10.0);
     assert_ne!(off(false), off(true));
 }
+
+#[test]
+fn a_plugin_message_from_a_player_reaches_the_loaded_server_half() {
+    let _guard = LIB.lock().unwrap();
+    let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
+        return;
+    };
+    let sdk = SdkLib::open(lib.as_ref())
+        .unwrap()
+        .expect("the library exports horizon_sdk_entry");
+    assert!(sdk.wants_server_plugin_messages());
+    let lookup = |_kind: u32, _bytes: &[u8]| Vec::new();
+    let send = |call, input| {
+        sdk.call(&request(call, input), VERSION.into(), &lookup)
+            .unwrap()
+    };
+    send(
+        Call::Init {
+            id: "demo".into(),
+            name: "Demo".into(),
+            data_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+        },
+        Input::default(),
+    );
+    let player = 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff;
+    let reply = send(
+        Call::ServerPluginMessage {
+            player,
+            channel: "fp_demo:pose".into(),
+            data: b"ping".to_vec(),
+        },
+        Input::default(),
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::ServerPlugin {
+        player,
+        channel: "fp_demo:answer".into(),
+        data: b"\x00ping".to_vec(),
+    }));
+
+    let ignored = send(
+        Call::ServerPluginMessage {
+            player,
+            channel: "other:pose".into(),
+            data: b"ping".to_vec(),
+        },
+        Input::default(),
+    );
+    assert!(!ignored.panicked);
+    assert!(
+        !ignored
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::ServerPlugin { .. }))
+    );
+}

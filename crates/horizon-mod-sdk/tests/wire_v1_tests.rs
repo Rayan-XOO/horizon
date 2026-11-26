@@ -215,7 +215,11 @@ const PART_POSE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
     frame: |_| {
-        render::entity_part_pose(41, "right_arm", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5, 2.0, 0.5]);
+        render::entity_part_pose(
+            41,
+            "right_arm",
+            [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5, 2.0, 0.5],
+        );
         render::entity_part_pose(42, "head", [0.0; 9]);
     },
     command: |_, _| Ok(None),
@@ -224,6 +228,7 @@ const PART_POSE_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
 };
 
