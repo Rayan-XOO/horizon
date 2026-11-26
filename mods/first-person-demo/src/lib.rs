@@ -206,6 +206,21 @@ pub fn sleeve_pose(bone: BonePose) -> [f32; 9] {
     ]
 }
 
+pub fn item_layer_pose(bone: BonePose, layer: u32) -> [f32; 9] {
+    let sign = if layer.is_multiple_of(2) { 1.0 } else { -1.0 };
+    [
+        bone.translation[0] * 0.5,
+        bone.translation[1] * 0.5,
+        bone.translation[2] * 0.5,
+        bone.rotation[0] * 0.25,
+        bone.rotation[1] * sign * 0.35,
+        bone.rotation[2] * 0.35,
+        1.0,
+        1.0 + 0.02 * sign,
+        1.0,
+    ]
+}
+
 struct FirstPersonDemo {
     action: Action,
     action_time: f32,
@@ -276,12 +291,18 @@ impl Mod for FirstPersonDemo {
         render::arm_pose(render::Hand::Main, pose_array(pose.empty_arm));
         render::item_pose(render::Hand::Main, pose_array(pose.item));
         render::arm_part_pose(render::Hand::Main, "right_sleeve", sleeve_pose(pose.arm));
+        for layer in 0..2 {
+            render::item_part_pose(render::Hand::Main, layer, item_layer_pose(pose.item, layer));
+        }
         if let Some(frame) = input::hand_frame() {
             let off = offhand_pose(&frame);
             render::hand_pose(render::Hand::Off, pose_array(off.arm));
             render::arm_pose(render::Hand::Off, pose_array(off.empty_arm));
             render::item_pose(render::Hand::Off, pose_array(off.item));
             render::arm_part_pose(render::Hand::Off, "left_sleeve", sleeve_pose(off.arm));
+            for layer in 0..2 {
+                render::item_part_pose(render::Hand::Off, layer, item_layer_pose(off.item, layer));
+            }
         }
         hud::set_panel(
             hud::Corner::TopLeft,
