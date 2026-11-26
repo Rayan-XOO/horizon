@@ -180,6 +180,23 @@ const ITEM_PART_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const GLINT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::item_glint(render::Hand::Main, Some(true));
+        render::item_glint(render::Hand::Off, Some(false));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const TINT_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2001,6 +2018,25 @@ fn a_frame_publishes_one_held_item_layer_pose() {
         1,
         [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.0, 2.0, 0.5],
     )));
+}
+
+#[test]
+fn a_frame_publishes_each_hands_glint_choice() {
+    let reply = call_with(
+        &GLINT_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ItemGlint(render::Hand::Main, Some(true)))
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ItemGlint(render::Hand::Off, Some(false)))
+    );
 }
 
 #[test]

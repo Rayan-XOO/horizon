@@ -132,3 +132,21 @@ pub fn entity_part_pose(entity_id: u32, part: &str, pose: [f32; 9]) {
 pub fn hand_visible(hand: Hand, visible: bool) {
     __host::with(|s| s.out.push(__host::Output::HandVisible { hand, visible }));
 }
+
+/// Set or take away the glowing outline of one entity for this frame. The game gives the
+/// entity its own colour first; `None` here takes that outline away.
+pub fn entity_outline(entity_id: u32, color: Option<u32>) {
+    __host::with(|s| {
+        s.out
+            .push(__host::Output::EntityOutline { entity_id, color })
+    });
+}
+
+/// Show or hide the enchantment glint on the item in one first-person hand for
+/// this frame. `None` keeps the item's own glint, `Some(true)` adds it where
+/// there is none and `Some(false)` takes it away. Call every frame from
+/// `Mod::frame`; a frame without a call uses the item's own glint. Only the held
+/// item changes: inventory, dropped and worn items keep theirs.
+pub fn item_glint(hand: Hand, glint: Option<bool>) {
+    __host::with(|s| s.out.push(__host::Output::ItemGlint(hand, glint)));
+}

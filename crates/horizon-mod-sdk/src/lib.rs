@@ -1428,15 +1428,6 @@ pub mod render {
         set_hud_pre, set_hud_pre_data, set_hud_pre_params,
     };
 
-    /// Set or take away the glowing outline of one entity for this frame. The game gives the
-    /// entity its own colour first; `None` here takes that outline away.
-    pub fn entity_outline(entity_id: u32, color: Option<u32>) {
-        super::__host::with(|s| {
-            s.out
-                .push(super::__host::Output::EntityOutline { entity_id, color })
-        });
-    }
-
     /// Draw a depth-tested outline around one block this frame, in its selection shape.
     /// `width` is in pixels, kept between 0.5 and 4. Blocks far from the player are skipped.
     pub fn block_highlight(pos: [i32; 3], argb: u32, width: f32) {
@@ -2390,6 +2381,8 @@ pub mod __host {
         },
         /// `render.item_part_pose`: pose for one held-item layer this frame.
         ItemPartPose(super::render::Hand, u32, [f32; 9]),
+        /// `render.item_glint`: show or hide the held item's glint this frame.
+        ItemGlint(super::render::Hand, Option<bool>),
     }
 
     #[derive(Default)]
@@ -3817,6 +3810,24 @@ mod tests {
                     2,
                     [0.0, 1.0, 2.0, 0.0, 4.0, 5.0, 1.0, 1.0, 1.0],
                 )]
+            );
+        });
+    }
+
+    #[test]
+    fn item_glint_keeps_each_hands_choice() {
+        super::__host::with(|s| s.out.clear());
+        render::item_glint(render::Hand::Main, Some(true));
+        render::item_glint(render::Hand::Off, Some(false));
+        render::item_glint(render::Hand::Main, None);
+        super::__host::with(|s| {
+            assert_eq!(
+                s.out,
+                [
+                    super::__host::Output::ItemGlint(render::Hand::Main, Some(true)),
+                    super::__host::Output::ItemGlint(render::Hand::Off, Some(false)),
+                    super::__host::Output::ItemGlint(render::Hand::Main, None),
+                ]
             );
         });
     }

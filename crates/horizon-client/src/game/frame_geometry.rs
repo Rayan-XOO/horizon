@@ -448,11 +448,13 @@ impl Game<'_> {
             if item_pose != [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
                 m *= native_hooks::hand_pose_matrix(item_pose);
             }
+            let glint = self.sdk_item_glint(hand);
             for (i, layer) in state.layers.iter_mut().enumerate() {
                 let pose = self.sdk_item_part_pose(hand, i as u32);
                 if pose != [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0] {
                     layer.matrix *= native_hooks::part_pose_matrix(pose);
                 }
+                layer.foil = held_item_foil(layer.foil, glint);
             }
             runs.push((out.len() as u32, item_id));
             let light = self.world.light(
@@ -617,6 +619,49 @@ fn pose_view(base: glam::Mat4, pose: [f32; 7]) -> glam::Mat4 {
         base
     } else {
         base * native_hooks::hand_pose_matrix(pose)
+    }
+}
+
+/// The held item's glint after a mod's one-frame choice: `None` keeps the item's
+/// own, adding a glint keeps a special one and uses the standard sprite otherwise.
+fn held_item_foil(
+    foil: horizon_assets::item_model::FoilType,
+    glint: Option<bool>,
+) -> horizon_assets::item_model::FoilType {
+    use horizon_assets::item_model::FoilType;
+    match glint {
+        None => foil,
+        Some(false) => FoilType::None,
+        Some(true) if foil == FoilType::None => FoilType::Standard,
+        Some(true) => foil,
+    }
+}
+
+#[cfg(test)]
+mod held_item_foil_tests {
+    use super::held_item_foil;
+    use horizon_assets::item_model::FoilType;
+
+    #[test]
+    fn a_mod_choice_only_changes_the_held_item_glint() {
+        assert_eq!(held_item_foil(FoilType::None, None), FoilType::None);
+        assert_eq!(held_item_foil(FoilType::Special, None), FoilType::Special);
+        assert_eq!(
+            held_item_foil(FoilType::Standard, Some(false)),
+            FoilType::None
+        );
+        assert_eq!(
+            held_item_foil(FoilType::Special, Some(false)),
+            FoilType::None
+        );
+        assert_eq!(
+            held_item_foil(FoilType::None, Some(true)),
+            FoilType::Standard
+        );
+        assert_eq!(
+            held_item_foil(FoilType::Special, Some(true)),
+            FoilType::Special
+        );
     }
 }
 

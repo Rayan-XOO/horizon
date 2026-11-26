@@ -120,6 +120,8 @@ pub(super) struct SdkMod {
     arm_part_poses: [BTreeMap<String, [f32; 9]>; 2],
     /// Held item layer poses asked for this frame, [main, off].
     item_part_poses: [BTreeMap<u32, [f32; 9]>; 2],
+    /// Held item glint choices asked for this frame, [main, off].
+    item_glint: [Option<bool>; 2],
     /// Entity model part poses asked for this frame, by entity id and part name.
     entity_part_poses: BTreeMap<u32, BTreeMap<String, [f32; 9]>>,
     // input waiting for its next call
@@ -236,6 +238,7 @@ pub(super) fn open(
             entity_layers: Vec::new(),
             arm_part_poses: [BTreeMap::new(), BTreeMap::new()],
             item_part_poses: [BTreeMap::new(), BTreeMap::new()],
+            item_glint: [None, None],
             entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
@@ -262,6 +265,11 @@ fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
 /// A running mod that hides a hand wins; mods that are not running have no say.
 fn hand_shown(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
     asks.into_iter().all(|ask| ask != Some(false))
+}
+
+/// The last mod that chose a hand's glint wins; mods that did not ask have no say.
+fn last_glint(asks: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+    asks.into_iter().flatten().last()
 }
 
 /// A layer is hidden when some running mod asked to hide it (`Some(false)`);
@@ -1029,6 +1037,10 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                         m.item_part_poses[i].insert(layer, pose);
                     }
                 });
+            }
+            host::Output::ItemGlint(hand, glint) => {
+                let i = hand_index(hand);
+                with_mod(id, |m| m.item_glint[i] = glint);
             }
             host::Output::EntityPartPose {
                 entity_id,
@@ -2137,6 +2149,23 @@ impl Game<'_> {
         pose
     }
 
+    /// `render.item_glint`: the last running mod's choice for one held item,
+    /// or `None` when no mod asked this frame.
+    pub(super) fn sdk_item_glint(&self, hand: horizon_client::first_person::Hand) -> Option<bool> {
+        if !self.native_window() {
+            return None;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        last_glint(ids().into_iter().rev().map(|id| {
+            with_mod(&id, |m| (m.started == Some(true)).then_some(m.item_glint[i]))
+                .flatten()
+                .flatten()
+        }))
+    }
+
     /// `render.hand_visible`: whether SDK mods let one first-person hand and its item be drawn.
     pub(super) fn sdk_hand_visible(&self, hand: horizon_client::first_person::Hand) -> bool {
         if !self.native_window() {
@@ -2645,6 +2674,7 @@ impl Game<'_> {
                 m.arm_part_poses[1].clear();
                 m.item_part_poses[0].clear();
                 m.item_part_poses[1].clear();
+                m.item_glint = [None, None];
                 m.entity_part_poses.clear();
             });
         }
@@ -2963,7 +2993,9 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_part_pose, add_pose, apply_chat_answer, hand_shown, layer_hidden, snapshot};
+    use super::{
+        add_part_pose, add_pose, apply_chat_answer, hand_shown, last_glint, layer_hidden, snapshot,
+    };
 
     /// The SDK's world-work protocol rides `horizon:mod_net` on the
     /// `sdk_work`/`sdk_answer` paths. A mod's own `mod_id:name` bytes on any
@@ -3273,6 +3305,14 @@ mod tests {
         assert_eq!(pose, [3.0, -2.0, 0.0, 20.0, 0.0, 0.0, 2.0]);
         add_pose(&mut pose, [100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(pose, [16.0, -2.0, 0.0, 20.0, 0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn the_last_running_mods_glint_choice_wins() {
+        assert_eq!(last_glint([None, None]), None);
+        assert_eq!(last_glint([Some(true), None]), Some(true));
+        assert_eq!(last_glint([Some(true), Some(false)]), Some(false));
+        assert_eq!(last_glint([None, Some(false), Some(true)]), Some(true));
     }
 
     #[test]
