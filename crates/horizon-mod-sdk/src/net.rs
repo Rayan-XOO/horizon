@@ -311,6 +311,44 @@ pub fn player_channels(player: u128) -> Vec<String> {
     wire::lookup(PLAYER_CHANNELS_READ, &player).unwrap_or_default()
 }
 
+/// The host lookup that answers [`player_client`] from a server half.
+pub const PLAYER_CLIENT_READ: u32 = 44;
+
+/// What one player's client told the server about itself: the `minecraft:brand`
+/// custom payload and the `ClientInformation` packet, as Paper's
+/// `getClientBrandName`, `getLocale` and `getClientViewDistance` read them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PlayerClient {
+    /// The client's brand, `vanilla`, `fabric`, `horizon` and so on.
+    pub brand: String,
+    /// The client's language from `ClientInformation`, such as `en_us`.
+    pub language: String,
+    /// The view distance in chunks the client asked for.
+    pub view_distance: i8,
+    /// Chat visibility: 0 all, 1 system only, 2 hidden.
+    pub chat_visibility: i32,
+    /// The main hand: 0 left, 1 right.
+    pub main_hand: i32,
+    /// Particle status: 0 all, 1 decreased, 2 minimal.
+    pub particle_status: i32,
+    /// How many chunks the server has sent this client and still holds as sent.
+    pub sent_chunks: usize,
+    /// Bytes received from and sent to this client, where its connection
+    /// counts them; `None` when the transport does not keep the counts.
+    pub wire_bytes: Option<(u64, u64)>,
+}
+
+/// What one connected player's client told the server about itself, seen by a
+/// server half as the native `native_player_client` hook sees it: its brand,
+/// language, view distance, chat visibility, main hand, particle status and
+/// the chunks and wire bytes the server has for it. The UUID is the one
+/// [`server_players`], [`player_channels`] and `server_plugin_message` carry.
+/// `None` for a player who is not on, in a client window, and on a host without
+/// this lookup. Read in any callback.
+pub fn player_client(player: u128) -> Option<PlayerClient> {
+    wire::lookup(PLAYER_CLIENT_READ, &player).flatten()
+}
+
 /// The host lookup that answers [`latency_history`].
 pub const LATENCY_HISTORY_READ: u32 = 40;
 
