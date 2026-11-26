@@ -511,6 +511,28 @@ const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const SERVER_TEXT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let latency = game::latency().map_or_else(|| "none".to_string(), |ms| ms.to_string());
+        chat::show(&format!(
+            "{}|{}|{}|{}",
+            net::tab_header(),
+            net::tab_footer(),
+            net::server_brand(),
+            latency
+        ));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
 const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -2215,6 +2237,50 @@ fn a_frame_reads_server_info_from_the_snapshot() {
         o,
         __host::Output::Chat { text, .. }
             if text == "2|3|true|100|-200|500|250|shrinking"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_tab_text_brand_and_latency_from_the_snapshot() {
+    let snapshot = __host::Snapshot {
+        tab_header: "Welcome".into(),
+        tab_footer: "24 players online".into(),
+        server_brand: "Paper".into(),
+        latency: Some(42),
+        ..__host::Snapshot::default()
+    };
+    let reply = call_with(
+        &SERVER_TEXT_EXPORTS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                snapshot: Some(snapshot),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Welcome|24 players online|Paper|42"
+    )));
+
+    let empty = call_with(
+        &SERVER_TEXT_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                snapshot: Some(__host::Snapshot::default()),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!empty.panicked);
+    assert!(empty.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "|||none"
     )));
 }
 
