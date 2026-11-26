@@ -4878,3 +4878,243 @@ fn a_tick_drains_typed_characters_once() {
     );
     assert!(!reply.panicked);
 }
+
+#[test]
+fn a_frame_sends_sound_commands_and_clamped_player_motion() {
+    const ACTIONS: __host::Exports = __host::Exports {
+        init: || Ok(Registration::new().on_frame()),
+        tick: |_| {},
+        frame: |_| {
+            world::run_commands(&[]);
+            world::run_commands(&["say hi".into(), "give @s stone".into()]);
+            world::play_sound("minecraft:click", Some((1.0, 2.0, 3.0)), 99.0, f32::NAN);
+            world::play_sound("minecraft:click", None, -1.0, 9.0);
+            world::push_player(100.0, f32::NAN, -9.0);
+            world::push_player(100.0, -0.25, 0.0);
+            assert!(world::carry_player(-100.0, 0.0, 0.0, -100.0));
+            world::carry_player(0.0, 0.0, 0.0, f32::NAN);
+            assert!(!world::carry_player(f32::NAN, 0.0, 0.0, 0.0));
+            world::set_flying_speed(Some(999.0));
+        },
+        command: |_, _| Ok(None),
+        chat: |_| {},
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
+        server_plugin_message: |_, _, _| {},
+        incoming_chat: |_| {},
+    };
+    __host::with(|s| {
+        s.out.clear();
+        s.flying_speed = None;
+        s.snapshot.carried = true;
+    });
+    let reply = call_with(
+        &ACTIONS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(reply.flying_speed, Some(__host::FLYING_SPEED_MAX));
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::Commands {
+                commands: vec!["say hi".into(), "give @s stone".into()],
+            },
+            __host::Output::Sound {
+                event: "minecraft:click".into(),
+                at: Some([1.0, 2.0, 3.0]),
+                volume: 16.0,
+                pitch: 1.0,
+            },
+            __host::Output::Sound {
+                event: "minecraft:click".into(),
+                at: None,
+                volume: 0.0,
+                pitch: 4.0,
+            },
+            __host::Output::Push {
+                velocity: [4.0, -0.25, 0.0],
+            },
+            __host::Output::Carry {
+                delta: [0.0, 0.0, 0.0],
+                turn: 0.0,
+            },
+        ]
+    );
+    const NO_SPEED: __host::Exports = __host::Exports {
+        frame: |_| world::set_flying_speed(None),
+        ..ACTIONS
+    };
+    let cleared = call_with(
+        &NO_SPEED,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!cleared.panicked);
+    assert_eq!(cleared.flying_speed, None);
+}
+
+#[test]
+fn a_frame_sends_block_edits_and_column_reads() {
+    const BLOCKS: __host::Exports = __host::Exports {
+        init: || Ok(Registration::new().on_frame()),
+        tick: |_| {},
+        frame: |_| {
+            let edit = world::BlockEdit {
+                palette: vec!["minecraft:stone".into()],
+                filters: vec![],
+                runs: vec![world::BlockRun {
+                    x: 1,
+                    y: 2,
+                    z: 3,
+                    height: 2,
+                    surface: Some(world::Heightmap::MotionBlocking),
+                    block: 0,
+                    only: None,
+                }],
+            };
+            world::edit_blocks(&edit);
+            let mut bad = edit.clone();
+            bad.runs[0].block = 1;
+            world::edit_blocks(&bad);
+            world::surface_height(7, &[(1, 2)], world::Heightmap::MotionBlocking);
+            world::read_columns(9, &[(3, 4)], world::Heightmap::OceanFloor, 2, 5);
+            assert_eq!(
+                world::poll_surface_heights(),
+                [world::SurfaceHeights {
+                    tag: 7,
+                    heights: vec![Some(64), None],
+                }]
+            );
+            assert!(world::poll_surface_heights().is_empty());
+            assert_eq!(
+                world::poll_columns(),
+                [world::ColumnBlocks {
+                    tag: 9,
+                    palette: vec!["minecraft:stone".into()],
+                    bases: vec![Some(40)],
+                    blocks: vec![0, 1],
+                    tints: vec![0x112233],
+                }]
+            );
+            assert!(world::poll_columns().is_empty());
+        },
+        command: |_, _| Ok(None),
+        chat: |_| {},
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
+        server_plugin_message: |_, _, _| {},
+        incoming_chat: |_| {},
+    };
+    __host::with(|s| {
+        s.out.clear();
+        s.surface.clear();
+        s.columns.clear();
+    });
+    let reply = call_with(
+        &BLOCKS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                surface: vec![world::SurfaceHeights {
+                    tag: 7,
+                    heights: vec![Some(64), None],
+                }],
+                columns: vec![world::ColumnBlocks {
+                    tag: 9,
+                    palette: vec!["minecraft:stone".into()],
+                    bases: vec![Some(40)],
+                    blocks: vec![0, 1],
+                    tints: vec![0x112233],
+                }],
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::Edit {
+                edit: world::BlockEdit {
+                    palette: vec!["minecraft:stone".into()],
+                    filters: vec![],
+                    runs: vec![world::BlockRun {
+                        x: 1,
+                        y: 2,
+                        z: 3,
+                        height: 2,
+                        surface: Some(world::Heightmap::MotionBlocking),
+                        block: 0,
+                        only: None,
+                    }],
+                },
+            },
+            __host::Output::Surface {
+                tag: 7,
+                columns: vec![(1, 2)],
+                heightmap: world::Heightmap::MotionBlocking,
+            },
+            __host::Output::Columns {
+                tag: 9,
+                columns: vec![(3, 4)],
+                heightmap: world::Heightmap::OceanFloor,
+                below: 2,
+                above: 5,
+            },
+        ]
+    );
+    __host::with(|s| {
+        assert!(s.surface.is_empty());
+        assert!(s.columns.is_empty());
+    });
+}
+
+#[test]
+fn a_frame_reads_the_view_hit_up_to_the_asked_distance() {
+    thread_local! {
+        static SEEN: RefCell<Vec<Option<world::Hit>>> = const { RefCell::new(Vec::new()) };
+    }
+    const RAYCAST: __host::Exports = __host::Exports {
+        frame: |_| {
+            SEEN.with(|seen| seen.borrow_mut().push(world::raycast(5.0)));
+            SEEN.with(|seen| seen.borrow_mut().push(world::raycast(1.0)));
+        },
+        ..EXPORTS
+    };
+    let hit = world::Hit {
+        block_x: 1,
+        block_y: 64,
+        block_z: -3,
+        x: 1.5,
+        y: 64.5,
+        z: -2.5,
+        block: "minecraft:stone".into(),
+    };
+    SEEN.with(|seen| seen.borrow_mut().clear());
+    __host::with(|s| s.snapshot.view_hit = Some((3.0, hit.clone())));
+    let near = call_with(
+        &RAYCAST,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!near.panicked);
+    assert_eq!(
+        SEEN.with(|seen| seen.borrow().clone()),
+        [Some(hit.clone()), None]
+    );
+    __host::with(|s| s.snapshot.view_hit = None);
+    let none = call_with(
+        &RAYCAST,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!none.panicked);
+    assert_eq!(SEEN.with(|seen| seen.borrow()[2..].to_vec()), [None, None]);
+}
