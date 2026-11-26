@@ -4361,6 +4361,29 @@ fn a_server_mod_sets_one_players_tab_header_and_footer() {
 }
 
 #[test]
+fn a_window_cannot_set_a_players_tab_header_or_footer() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(!net::server_mode());
+            assert!(!net::set_list_header_footer(
+                0x1234,
+                Some("Welcome"),
+                Some("Ready")
+            ));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &LIST,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+        client_window_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
 fn a_window_queues_no_answer_to_a_player() {
     const ANSWER: __host::Exports = __host::Exports {
         tick: |_| {
