@@ -382,6 +382,17 @@ impl Game<'_> {
         server_player_rows(&rows)
     }
 
+    /// `net::player_client`: what one connected player's client told the server
+    /// about itself. None in a client window and for a player who is not on.
+    pub(in crate::game) fn sdk_player_client(
+        &self,
+        player: u128,
+    ) -> Option<horizon_mod_sdk::net::PlayerClient> {
+        self.native_player_client(player)
+            .as_ref()
+            .map(player_client_row)
+    }
+
     /// `net::entities`: the entities the server has added to this client level
     /// and still tracks, by id, with the type and position the server last
     /// sent. Empty on the single-player world (no remote) and with no server
@@ -698,6 +709,23 @@ fn server_player_rows(
         .collect()
 }
 
+/// The client facts a server half reads, kept apart from `Game` so the fields
+/// a mod sees are checked without a running hub.
+fn player_client_row(
+    info: &crate::mod_api::NativeClientInfo,
+) -> horizon_mod_sdk::net::PlayerClient {
+    horizon_mod_sdk::net::PlayerClient {
+        brand: info.brand.clone(),
+        language: info.language.clone(),
+        view_distance: info.view_distance,
+        chat_visibility: info.chat_visibility,
+        main_hand: info.main_hand,
+        particle_status: info.particle_status,
+        sent_chunks: info.sent_chunks,
+        wire_bytes: info.wire_bytes,
+    }
+}
+
 #[cfg(test)]
 mod server_player_tests {
     #[test]
@@ -718,6 +746,34 @@ mod server_player_tests {
         assert_eq!(rows[1].game_mode, 3);
         assert_eq!(rows[1].dimension, "minecraft:the_end");
         assert!(super::server_player_rows(&[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod player_client_tests {
+    use crate::mod_api::NativeClientInfo;
+
+    #[test]
+    fn player_client_rows_carry_the_brand_settings_and_wire_counts() {
+        let info = NativeClientInfo {
+            brand: "fabric".into(),
+            language: "en_us".into(),
+            view_distance: 12,
+            chat_visibility: 1,
+            main_hand: 1,
+            particle_status: 2,
+            sent_chunks: 441,
+            wire_bytes: Some((1234, 5678)),
+        };
+        let row = super::player_client_row(&info);
+        assert_eq!(row.brand, "fabric");
+        assert_eq!(row.language, "en_us");
+        assert_eq!(row.view_distance, 12);
+        assert_eq!(row.chat_visibility, 1);
+        assert_eq!(row.main_hand, 1);
+        assert_eq!(row.particle_status, 2);
+        assert_eq!(row.sent_chunks, 441);
+        assert_eq!(row.wire_bytes, Some((1234, 5678)));
     }
 }
 

@@ -1435,6 +1435,37 @@ const PLAYER_CHANNELS_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const PLAYER_CLIENT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::player_client(0x1234)
+            .map(|c| {
+                format!(
+                    "{}|{}|{}|{}|{}|{}|{}|{:?}",
+                    c.brand,
+                    c.language,
+                    c.view_distance,
+                    c.chat_visibility,
+                    c.main_hand,
+                    c.particle_status,
+                    c.sent_chunks,
+                    c.wire_bytes
+                )
+            })
+            .unwrap_or_else(|| "none".to_owned());
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -1548,6 +1579,34 @@ extern "C" fn player_channels_atlas(
             Vec::new()
         };
         let bytes = postcard::to_allocvec(&channels).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+extern "C" fn player_client_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::PLAYER_CLIENT_READ {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
+        let client = (uuid == 0x1234).then_some(net::PlayerClient {
+            brand: "fabric".into(),
+            language: "en_us".into(),
+            view_distance: 12,
+            chat_visibility: 1,
+            main_hand: 1,
+            particle_status: 2,
+            sent_chunks: 441,
+            wire_bytes: Some((1234, 5678)),
+        });
+        let bytes = postcard::to_allocvec(&client).unwrap();
         reply(reply_ctx, bytes.as_ptr(), bytes.len());
     } else {
         atlas(ctx, kind, req, len, reply, reply_ctx);
@@ -3873,6 +3932,37 @@ fn an_old_host_has_no_channels_for_a_player() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text.is_empty()
+    )));
+}
+
+#[test]
+fn a_server_mod_reads_one_players_client_facts() {
+    let reply = call_with_atlas(
+        &PLAYER_CLIENT_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        player_client_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "fabric|en_us|12|1|1|2|441|Some((1234, 5678))"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_client_facts_for_a_player() {
+    let reply = call_with_atlas(
+        &PLAYER_CLIENT_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "none"
     )));
 }
 
