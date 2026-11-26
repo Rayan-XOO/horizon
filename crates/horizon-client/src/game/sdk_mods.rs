@@ -58,6 +58,8 @@ const HIGHLIGHTS_PER_MOD: usize = 64;
 const LIGHT_MARKERS_PER_MOD: usize = 64;
 const PARTICLES_PER_MOD: usize = 32;
 const LAYERS_PER_MOD: usize = 16;
+const PART_POSES_PER_MOD: usize = 64;
+const PART_POSES_PER_ENTITY: usize = 32;
 
 /// The SDK mods' commands (`Registration::commands`), by mod: for the server's command tree.
 static COMMANDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -113,6 +115,8 @@ pub(super) struct SdkMod {
     entity_layers: Vec<SdkEntityLayer>,
     /// First-person arm part poses asked for this frame, [main, off].
     arm_part_poses: [BTreeMap<String, [f32; 9]>; 2],
+    /// Entity model part poses asked for this frame, by entity id and part name.
+    entity_part_poses: BTreeMap<u32, BTreeMap<String, [f32; 9]>>,
     // input waiting for its next call
     pending: Input,
     camera: camera::Overrides,
@@ -223,6 +227,7 @@ pub(super) fn open(
             hidden_layers: BTreeMap::new(),
             entity_layers: Vec::new(),
             arm_part_poses: [BTreeMap::new(), BTreeMap::new()],
+            entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
             overlays: overlays::Overlays::default(),
@@ -971,6 +976,22 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 with_mod(id, |m| {
                     if m.arm_part_poses[i].len() < 32 || m.arm_part_poses[i].contains_key(&part) {
                         m.arm_part_poses[i].insert(part, pose);
+                    }
+                });
+            }
+            host::Output::EntityPartPose {
+                entity_id,
+                part,
+                pose,
+            } => {
+                with_mod(id, |m| {
+                    if m.entity_part_poses.len() < PART_POSES_PER_MOD
+                        || m.entity_part_poses.contains_key(&entity_id)
+                    {
+                        let parts = m.entity_part_poses.entry(entity_id).or_default();
+                        if parts.len() < PART_POSES_PER_ENTITY || parts.contains_key(&part) {
+                            parts.insert(part, pose);
+                        }
                     }
                 });
             }
@@ -2490,6 +2511,7 @@ impl Game<'_> {
                 m.entity_layers.clear();
                 m.arm_part_poses[0].clear();
                 m.arm_part_poses[1].clear();
+                m.entity_part_poses.clear();
             });
         }
         for id in ids() {
@@ -2517,6 +2539,11 @@ impl Game<'_> {
                             layer.color,
                             layer.full_bright,
                         );
+                    }
+                    for (&entity_id, parts) in &m.entity_part_poses {
+                        for (part, &pose) in parts {
+                            horizon_client::sdk_visuals::set_part_pose(entity_id, part, pose);
+                        }
                     }
                 }
             });

@@ -1481,6 +1481,27 @@ pub(super) fn posed_rotated(base: glam::Mat4, p: [f32; 9], rotation: glam::Mat4)
         * rotation
         * glam::Mat4::from_scale(glam::Vec3::new(p[6], p[7], p[8]))
 }
+
+/// Add the SDK's one-frame poses for one entity on top of its vanilla and pack
+/// animations. SDK angles are degrees and model poses keep radians, as in
+/// `draw`'s `Poses`. Parts a model does not have are left alone.
+fn apply_sdk_part_poses(entity_id: u32, poses: &mut Poses) {
+    for (name, asked) in crate::sdk_visuals::part_poses(entity_id) {
+        if !poses.has(&name) {
+            continue;
+        }
+        let p = poses.get(&name);
+        p[0] += asked[0];
+        p[1] += asked[1];
+        p[2] += asked[2];
+        p[3] += asked[3].to_radians();
+        p[4] += asked[4].to_radians();
+        p[5] += asked[5].to_radians();
+        p[6] *= asked[6];
+        p[7] *= asked[7];
+        p[8] *= asked[8];
+    }
+}
 /// `draw_scrolled` through the GPU path when the mob takes it (`skin`), on
 /// the CPU otherwise.
 #[allow(clippy::too_many_arguments)]
@@ -1614,6 +1635,7 @@ pub fn cape(
     let s = anim::state(m, alpha);
     let mut poses = Poses::new(model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    apply_sdk_part_poses(m.id, &mut poses);
     let a = f64::from(alpha);
     let at = [
         m.previous.x + (m.position.x - m.previous.x) * a,
@@ -1659,6 +1681,7 @@ pub fn ears(
     let s = anim::state(m, alpha);
     let mut poses = Poses::new(model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    apply_sdk_part_poses(m.id, &mut poses);
     // LivingEntityRenderer.getOverlayCoords(state, 0.0F).
     draw(
         model,
@@ -1741,6 +1764,7 @@ pub fn stuck_in_body(
         .unwrap_or_else(|| m.kind.model.clone());
     let mut poses = Poses::new(&model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    apply_sdk_part_poses(m.id, &mut poses);
     let mut random = LegacyRandom::new(i64::from(id));
     for _ in 0..count {
         let name = BODY_PARTS[random.next_int_bound(BODY_PARTS.len() as i32).unwrap_or(0) as usize];
@@ -1962,6 +1986,7 @@ fn posed_body(
     };
     let mut poses = Poses::new(&model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    apply_sdk_part_poses(m.id, &mut poses);
     if let Some(c) = custom
         && let Some(animation) = &c.animation
     {
@@ -2053,6 +2078,7 @@ fn render_visible(
     let mut poses = Poses::pooled();
     poses.reset(&model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    apply_sdk_part_poses(m.id, &mut poses);
     if let Some(animation) = body_animation {
         animation.run(m, &s, &mut poses);
     }
@@ -2184,6 +2210,7 @@ fn render_visible(
         } else {
             layer_poses.reset(&part);
             anim::setup(m, &s, &mut layer_poses, &data.animations);
+            apply_sdk_part_poses(m.id, &mut layer_poses);
             if let Some(animation) = custom.and_then(|c| c.animation.as_ref()) {
                 animation.run(m, &s, &mut layer_poses);
             }
@@ -2281,6 +2308,7 @@ fn render_visible(
     {
         layer_poses.reset(part);
         anim::setup(m, &s, &mut layer_poses, &data.animations);
+        apply_sdk_part_poses(m.id, &mut layer_poses);
         // `RenderTypes.energySwirl`'s texture offset, as the sprite-local UV.
         let (du, dv) = (x_offset % 1.0, s.age * 0.01 % 1.0);
         let start = out.len();
@@ -4245,5 +4273,50 @@ mod sdk_tests {
         crate::sdk_visuals::clear();
         assert_eq!(layers(&m, 0.0).len(), plain);
         assert!(layers(&avatar, 0.0).is_empty());
+    }
+
+    #[test]
+    fn an_sdk_entity_part_pose_moves_only_the_named_part() {
+        let model = Part {
+            name: "root".into(),
+            pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            polygons: vec![],
+            children: vec![Part {
+                name: "head".into(),
+                pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                polygons: vec![],
+                children: vec![],
+            }],
+        };
+        crate::sdk_visuals::clear();
+        let mut poses = Poses::new(&model);
+        let plain = *poses.get("head");
+
+        crate::sdk_visuals::set_part_pose(
+            46,
+            "head",
+            [1.0, 2.0, 3.0, 90.0, 0.0, 0.0, 2.0, 1.0, 1.0],
+        );
+        crate::sdk_visuals::set_part_pose(46, "missing", [1.0; 9]);
+        apply_sdk_part_poses(46, &mut poses);
+        let moved = *poses.get("head");
+        for (got, want) in moved.iter().zip([
+            1.0,
+            2.0,
+            3.0,
+            std::f32::consts::FRAC_PI_2,
+            0.0,
+            0.0,
+            2.0,
+            1.0,
+            1.0,
+        ]) {
+            assert!((got - want).abs() < 1.0e-5, "{got} != {want}");
+        }
+        assert!(!poses.has("missing"));
+
+        crate::sdk_visuals::clear();
+        let mut restored = Poses::new(&model);
+        assert_eq!(*restored.get("head"), plain);
     }
 }

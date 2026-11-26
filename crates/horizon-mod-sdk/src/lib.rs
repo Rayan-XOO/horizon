@@ -1328,6 +1328,38 @@ pub mod render {
         });
     }
 
+    /// Pose one named part of an entity's drawn model for this frame. The name
+    /// is a part of that entity's model, such as `head`, `right_arm` or
+    /// `left_leg`. `pose` is `[x, y, z, pitch, yaw, roll, sx, sy, sz]`:
+    /// translation in model units, rotation in degrees, scale factors. It is
+    /// composed on top of the entity's own animation. Values outside the
+    /// game's bounds, or not finite, become identity for that component. Call
+    /// every frame from `Mod::frame`; a frame without a call uses the entity's
+    /// model pose. Hitboxes and server state do not change.
+    pub fn entity_part_pose(entity_id: u32, part: &str, pose: [f32; 9]) {
+        if part.is_empty() || part.len() > super::__host::LAYER_NAME_MAX {
+            return;
+        }
+        let mut p = pose;
+        for value in &mut p[..6] {
+            if !value.is_finite() {
+                *value = 0.0;
+            }
+        }
+        for value in &mut p[6..9] {
+            if !value.is_finite() || *value <= 0.0 {
+                *value = 1.0;
+            }
+        }
+        super::__host::with(|s| {
+            s.out.push(super::__host::Output::EntityPartPose {
+                entity_id,
+                part: part.to_owned(),
+                pose: p,
+            });
+        });
+    }
+
     /// Show or hide one first-person hand for this frame. Hiding skips its arm,
     /// empty hand, held item and map geometry, so a mod can draw its own instead.
     /// Call every frame from `Mod::frame`; a frame without a call shows it again.
@@ -2435,6 +2467,12 @@ pub mod __host {
         /// `render.arm_part_pose`: added pose for one named part of a first-person arm model this frame.
         ArmPartPose {
             hand: super::render::Hand,
+            part: String,
+            pose: [f32; 9],
+        },
+        /// `render.entity_part_pose`: added pose for one named part of an entity's model this frame.
+        EntityPartPose {
+            entity_id: u32,
             part: String,
             pose: [f32; 9],
         },
@@ -3718,6 +3756,41 @@ mod tests {
                     hand: super::render::Hand::Main,
                     part: "right_arm".into(),
                     pose: [0.0, 1.0, 2.0, 0.0, 4.0, 5.0, 1.0, 1.0, 1.0],
+                }]
+            );
+        });
+    }
+
+    #[test]
+    fn entity_part_pose_sanitizes_and_rejects_bad_names() {
+        super::render::entity_part_pose(
+            42,
+            "right_arm",
+            [
+                1.0,
+                f32::NAN,
+                2.0,
+                3.0,
+                f32::INFINITY,
+                5.0,
+                0.0,
+                -2.0,
+                f32::NAN,
+            ],
+        );
+        super::render::entity_part_pose(42, "", [0.0; 9]);
+        super::render::entity_part_pose(
+            42,
+            &"x".repeat(super::__host::LAYER_NAME_MAX + 1),
+            [0.0; 9],
+        );
+        super::__host::with(|s| {
+            assert_eq!(
+                s.out,
+                [super::__host::Output::EntityPartPose {
+                    entity_id: 42,
+                    part: "right_arm".into(),
+                    pose: [1.0, 0.0, 2.0, 3.0, 0.0, 5.0, 1.0, 1.0, 1.0],
                 }]
             );
         });
