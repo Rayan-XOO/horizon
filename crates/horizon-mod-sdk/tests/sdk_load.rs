@@ -240,3 +240,67 @@ fn a_vanilla_swing_reaches_the_loaded_library_and_moves_the_view_model() {
     assert!(pose(&swing, true)[3] < -5.0);
     assert_ne!(arm_pose(&swing), pose(&swing, true));
 }
+
+#[test]
+fn an_interpolated_offhand_reaches_the_loaded_library() {
+    let _guard = LIB.lock().unwrap();
+    let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
+        return;
+    };
+    let sdk = SdkLib::open(lib.as_ref())
+        .unwrap()
+        .expect("the library exports horizon_sdk_entry");
+    let frame = postcard::to_allocvec(&Some(input::HandFrame {
+        equip_height: [0.0, 1.0],
+        swing_progress: [0.0, 0.5],
+        items: [None, None],
+    }))
+    .unwrap();
+    let lookup = |kind: u32, _bytes: &[u8]| {
+        if kind == wire::HAND_FRAME_READ {
+            frame.clone()
+        } else {
+            Vec::new()
+        }
+    };
+    let send = |call, input| {
+        sdk.call(&request(call, input), VERSION.into(), &lookup)
+            .unwrap()
+    };
+    send(
+        Call::Init {
+            id: "demo".into(),
+            name: "Demo".into(),
+            data_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+        },
+        Input::default(),
+    );
+    let reply = send(Call::Frame(0.1), Input::default());
+    assert!(!reply.panicked);
+    let off = |item: bool| {
+        reply
+            .out
+            .iter()
+            .find_map(|out| match (item, out) {
+                (
+                    false,
+                    __host::Output::HandPose {
+                        hand: Hand::Off,
+                        pose,
+                    },
+                )
+                | (
+                    true,
+                    __host::Output::ItemPose {
+                        hand: Hand::Off,
+                        pose,
+                    },
+                ) => Some(*pose),
+                _ => None,
+            })
+            .expect("an offhand view model pose")
+    };
+    assert!(off(false)[3] < -40.0);
+    assert!(off(true)[5] < -10.0);
+    assert_ne!(off(false), off(true));
+}
