@@ -1,7 +1,7 @@
-use first_person_demo::{Action, current_pose, pose_for};
+use first_person_demo::{Action, current_pose, offhand_pose, pose_for};
 use horizon_mod_sdk::{
     __host,
-    input::{HandState, HandSwing},
+    input::{HandFrame, HandState, HandSwing},
     render::Hand,
     wire::{self, Call, Input, Request, SdkCall},
 };
@@ -67,6 +67,30 @@ extern "C" fn swinging_atlas(
             using: None,
         }))
         .unwrap()
+    } else {
+        vec![0]
+    };
+    reply(reply_ctx, out.as_ptr(), out.len());
+}
+
+fn interpolated_frame() -> HandFrame {
+    HandFrame {
+        equip_height: [0.25, 1.0],
+        swing_progress: [0.0, 0.5],
+        items: [None, None],
+    }
+}
+
+extern "C" fn hand_frame_atlas(
+    _ctx: *mut std::ffi::c_void,
+    kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut std::ffi::c_void,
+) {
+    let out = if kind == wire::HAND_FRAME_READ {
+        postcard::to_allocvec(&Some(interpolated_frame())).unwrap()
     } else {
         vec![0]
     };
@@ -214,4 +238,93 @@ fn a_vanilla_swing_starts_the_view_model_animation() {
     }));
     let (_, lines) = frame.panel.unwrap();
     assert!(lines[0].text.starts_with("swing"));
+}
+
+#[test]
+fn the_offhand_pose_follows_the_interpolated_height_and_swing() {
+    let frame = interpolated_frame();
+    let raised = offhand_pose(&frame);
+    assert!(raised.arm.rotation[0] < -40.0);
+    assert!(raised.item.rotation[2] < -10.0);
+    assert_ne!(raised.arm.rotation, raised.empty_arm.rotation);
+    assert_ne!(raised.item.rotation, raised.arm.rotation);
+
+    let neutral = offhand_pose(&HandFrame {
+        equip_height: [0.0, 0.0],
+        swing_progress: [0.0, 0.0],
+        items: [None, None],
+    });
+    assert_eq!(neutral.arm.rotation, [-8.0, 0.0, 0.0]);
+    assert_eq!(neutral.item.rotation, [-10.0, 0.0, 0.0]);
+    assert_eq!(neutral.arm.translation, [0.0; 3]);
+}
+
+#[test]
+fn a_frame_with_an_interpolated_offhand_poses_the_off_view_model() {
+    call(Call::Init {
+        id: "demo".into(),
+        name: "Demo".into(),
+        data_dir: "/tmp/unused".into(),
+    });
+    let reply = call_with_atlas(Call::Frame(0.1), hand_frame_atlas);
+    assert!(!reply.panicked);
+    let off = offhand_pose(&interpolated_frame());
+    for (kind, bone) in [(0, off.arm), (1, off.empty_arm), (2, off.item)] {
+        let pose = [
+            bone.translation[0],
+            bone.translation[1],
+            bone.translation[2],
+            bone.rotation[0],
+            bone.rotation[1],
+            bone.rotation[2],
+            1.0,
+        ];
+        let found = reply.out.iter().any(|out| match (kind, out) {
+            (
+                0,
+                __host::Output::HandPose {
+                    hand: Hand::Off,
+                    pose: p,
+                },
+            ) => *p == pose,
+            (
+                1,
+                __host::Output::ArmPose {
+                    hand: Hand::Off,
+                    pose: p,
+                },
+            ) => *p == pose,
+            (
+                2,
+                __host::Output::ItemPose {
+                    hand: Hand::Off,
+                    pose: p,
+                },
+            ) => *p == pose,
+            _ => false,
+        });
+        assert!(found, "offhand pose {kind} was not published");
+    }
+    assert!(reply.out.iter().any(|out| matches!(
+        out,
+        __host::Output::HandPose {
+            hand: Hand::Main,
+            ..
+        }
+    )));
+
+    let old = call(Call::Frame(0.1));
+    assert!(!old.out.iter().any(|out| matches!(
+        out,
+        __host::Output::HandPose {
+            hand: Hand::Off,
+            ..
+        } | __host::Output::ArmPose {
+            hand: Hand::Off,
+            ..
+        } | __host::Output::ItemPose {
+            hand: Hand::Off,
+            ..
+        }
+    )));
 }
