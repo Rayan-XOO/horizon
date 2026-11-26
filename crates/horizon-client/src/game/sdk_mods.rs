@@ -42,6 +42,14 @@ use std::sync::{Arc, Mutex};
 const CONSOLE_LEVEL: u8 = 4;
 const WORK: &str = "sdk_work";
 const ANSWER: &str = "sdk_answer";
+/// The mod id of a `mod_id:path` message whose path is `want`, else `None`.
+/// The SDK's own world-work/answer protocol rides `horizon:mod_net` on the
+/// `sdk_work`/`sdk_answer` paths; a mod's own `mod_id:name` bytes on any other
+/// path are not the SDK's and must be handed on, not parsed as a request kind.
+fn sdk_mod_on_path<'a>(channel: &'a str, want: &str) -> Option<&'a str> {
+    let (id, path) = channel.split_once(':')?;
+    (path == want).then_some(id)
+}
 /// A message's bytes at most (the channel's 30 000, less room for its header).
 const MESSAGE: usize = 28_000;
 /// Columns a read or a height query asks in one message (8 bytes each).
@@ -1354,12 +1362,18 @@ pub(super) fn plugin_message(game: &mut Game<'_>, channel: &str, data: &[u8]) {
 
 /// The `net_from_server` hook: answers from the server half.
 pub(super) fn from_server(game: &mut Game<'_>, channel: &str, data: &[u8]) {
-    let Some((id, ANSWER)) = channel.split_once(':') else {
-        return;
-    };
     if !game.native_window() {
         return;
     }
+    // A mod's own `mod_id:name` reply from a server half (native
+    // `native_net_send_to_player`) is the same `horizon:mod_net` carrier as
+    // the SDK's world-work answers. Only `mod_id:sdk_answer` is the SDK's
+    // internal protocol; any other path is the mod's bytes and reaches the
+    // clients that opted into `Mod::plugin_message`, as a plain payload would.
+    let Some(id) = sdk_mod_on_path(channel, ANSWER) else {
+        plugin_message(game, channel, data);
+        return;
+    };
     let id = id.to_owned();
     let mut r = Reader(data);
     let Some(kind) = r.u8() else { return };
@@ -1470,7 +1484,11 @@ struct Server {
 
 /// The `net_from_client` hook: a player's request for an SDK mod, kept for the tick of their level.
 pub(super) fn from_client(game: &mut Game<'_>, player: u128, channel: &str, data: &[u8]) {
-    let Some((id, WORK)) = channel.split_once(':') else {
+    // Only `mod_id:sdk_work` is the SDK's world-work request. A mod's own
+    // `mod_id:name` bytes from the client are for a native server half
+    // (`dispatch_net_from_client`, called beside this) and must not be fed
+    // to the work parser, which would read their first byte as a request kind.
+    let Some(id) = sdk_mod_on_path(channel, WORK) else {
         return;
     };
     if game.native_window() || !game.native_on(id) {
@@ -2771,6 +2789,29 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::{add_part_pose, add_pose, hand_shown, layer_hidden, snapshot};
+
+    /// The SDK's world-work protocol rides `horizon:mod_net` on the
+    /// `sdk_work`/`sdk_answer` paths. A mod's own `mod_id:name` bytes on any
+    /// other path must not be mistaken for that protocol: the client-side
+    /// answer path hands them on as `Mod::plugin_message`, and the server-side
+    /// work path refuses them, instead of reading their first byte as a request
+    /// kind.
+    #[test]
+    fn only_the_sdk_paths_belong_to_the_work_protocol() {
+        // The SDK's own paths, with the mod id before the colon.
+        assert_eq!(super::sdk_mod_on_path("mymod:sdk_work", super::WORK), Some("mymod"));
+        assert_eq!(
+            super::sdk_mod_on_path("mymod:sdk_answer", super::ANSWER),
+            Some("mymod")
+        );
+        // A mod's own reply channel is not the work protocol on either side.
+        assert_eq!(super::sdk_mod_on_path("mymod:state", super::WORK), None);
+        assert_eq!(super::sdk_mod_on_path("mymod:state", super::ANSWER), None);
+        // A path that merely carries the name is not an exact match.
+        assert_eq!(super::sdk_mod_on_path("mymod:sdk_work2", super::WORK), None);
+        // No namespace: not a mod message at all.
+        assert_eq!(super::sdk_mod_on_path("sdk_work", super::WORK), None);
+    }
 
     /// `clipboard::get` reports what Ctrl+V pastes: the live clipboard read,
     /// so a mod sees text copied outside the game, not a stale copy of the
