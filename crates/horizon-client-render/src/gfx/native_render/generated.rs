@@ -34,6 +34,11 @@ pub trait RenderHooks: Send + Sync {
     fn hud_post(&self, event: &mut HudPostEvent<'_, '_>) {
         let _ = event;
     }
+    /// Translucent terrain, particles and weather are drawn (see [`TranslucentDrawn`]), before the hand.
+    /// Native mods' passes at this point can draw over the world without touching the hand/HUD.
+    fn translucent_drawn(&self, event: &mut TranslucentDrawnEvent<'_, '_>) {
+        let _ = event;
+    }
 }
 /// What [`RenderHooks::world_drawn`] is told. Fields may be added: the struct is `#[non_exhaustive]`.
 #[non_exhaustive]
@@ -99,5 +104,19 @@ pub fn dispatch_hud_post(mods: &[&dyn RenderHooks], hud: &mut HudPostDrawn<'_>) 
     let mut event = HudPostEvent { hud };
     for mod_hook in mods {
         mod_hook.hud_post(&mut event);
+    }
+}
+/// What [`RenderHooks::translucent_drawn`] is told. Fields may be added: the struct is `#[non_exhaustive]`.
+#[non_exhaustive]
+pub struct TranslucentDrawnEvent<'a, 'b> {
+    pub translucent: &'a mut TranslucentDrawn<'b>,
+}
+pub fn dispatch_translucent_drawn(
+    mods: &[&dyn RenderHooks],
+    translucent: &mut TranslucentDrawn<'_>,
+) {
+    let mut event = TranslucentDrawnEvent { translucent };
+    for mod_hook in mods {
+        mod_hook.translucent_drawn(&mut event);
     }
 }

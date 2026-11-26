@@ -1424,8 +1424,9 @@ pub mod render {
     #[path = "hud_passes.rs"]
     mod hud_passes;
     pub use hud_passes::{
-        clear_hud_post, clear_hud_pre, set_hud_post, set_hud_post_data, set_hud_post_params,
-        set_hud_pre, set_hud_pre_data, set_hud_pre_params,
+        clear_hud_post, clear_hud_pre, clear_translucent, set_hud_post, set_hud_post_data,
+        set_hud_post_params, set_hud_pre, set_hud_pre_data, set_hud_pre_params, set_translucent,
+        set_translucent_data, set_translucent_params,
     };
 
     /// Draw a depth-tested outline around one block this frame, in its selection shape.
@@ -2383,6 +2384,16 @@ pub mod __host {
         ItemPartPose(super::render::Hand, u32, [f32; 9]),
         /// `render.item_glint`: show or hide the held item's glint this frame.
         ItemGlint(super::render::Hand, Option<bool>),
+        /// `render.set_translucent`: the pass after translucent terrain, published every frame.
+        Translucent {
+            hash: u64,
+            source: Option<String>,
+            params: Option<[f32; POST_PARAMS]>,
+            data_version: u64,
+            data: Option<Vec<u32>>,
+            no_data: bool,
+            clear: bool,
+        },
     }
 
     #[derive(Default)]
@@ -2420,6 +2431,12 @@ pub mod __host {
         pub hud_post_data: Option<(Arc<[u32]>, u64)>,
         /// What the game was last told about that pass, so only changes cross the wire.
         pub hud_post_sent: Option<(u64, u64)>,
+        /// The pass over the frame after translucent terrain.
+        pub translucent_source: Option<(Arc<str>, u64)>,
+        pub translucent_params: Option<[f32; POST_PARAMS]>,
+        pub translucent_data: Option<(Arc<[u32]>, u64)>,
+        /// What the game was last told about that pass, so only changes cross the wire.
+        pub translucent_sent: Option<(u64, u64)>,
         pub surface: Vec<world::SurfaceHeights>,
         pub columns: Vec<world::ColumnBlocks>,
         pub flying_speed: Option<f32>,
@@ -2963,6 +2980,35 @@ pub mod wire {
                         clear: true,
                     });
                     s.hud_post_sent = None;
+                }
+                let sent = s.translucent_sent;
+                if let Some((src, hash)) = &s.translucent_source {
+                    let data_version = s.translucent_data.as_ref().map_or(0, |(_, v)| *v);
+                    reply.out.push(__host::Output::Translucent {
+                        hash: *hash,
+                        source: (Some(*hash) != sent.map(|(h, _)| h)).then(|| src.to_string()),
+                        params: s.translucent_params,
+                        data_version,
+                        data: s
+                            .translucent_data
+                            .as_ref()
+                            .filter(|(_, v)| Some(*v) != sent.map(|(_, v)| v))
+                            .map(|(d, _)| d.to_vec()),
+                        no_data: s.translucent_data.is_none(),
+                        clear: false,
+                    });
+                    s.translucent_sent = Some((*hash, data_version));
+                } else if sent.is_some() {
+                    reply.out.push(__host::Output::Translucent {
+                        hash: 0,
+                        source: None,
+                        params: None,
+                        data_version: 0,
+                        data: None,
+                        no_data: true,
+                        clear: true,
+                    });
+                    s.translucent_sent = None;
                 }
             }
         });

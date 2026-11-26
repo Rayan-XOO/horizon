@@ -2310,6 +2310,8 @@ API 646 adds the render hook point `native_hud_pre(hud)`, after the camera effec
 
 API 647 adds the render hook point `native_hud_post(hud)`, after the HUD and menus on the HUD target (`HudPostDrawn`). Its color view holds the frame's picture; copy it out before sampling it. Under HDR the target keeps the frame's linear light before presentation. Bundles need "hooks": 647.
 
+API 648 adds the render hook point `native_translucent_drawn(translucent)`, after translucent terrain, particles and weather, before the hand (`TranslucentDrawn`). It holds the device, queue and encoder, the frame's colour target (copy it out before sampling it), its view and format, the world's depth, its size and the camera's position. Bundles need "hooks": 648.
+
 ## What the launcher does
 
 **Developing a mod?** Run `horizon-launcher settings native-profile dev` once, or pick "Dev build" in the Mods page's
@@ -5207,6 +5209,9 @@ render thread with the frame's wgpu objects; what a mod draws there shows in tha
 - `native_hud_post(hud)`: the HUD and menus are drawn, on every frame `native_hud_pre` runs. `HudPostDrawn` holds the
   device, queue and encoder, the HUD's colour target (copy it out before sampling it), its view and format, the world's
   depth, its size and the camera's position. Under HDR its target holds linear light before presentation. API 647.
+- `native_translucent_drawn(translucent)`: the translucent terrain, particles and weather are drawn, before the hand.
+  `TranslucentDrawn` holds the device, queue and encoder, the frame's colour target (copy it out before sampling it),
+  its view and format, the world's depth, its size and the camera's position. API 648.
 - `native_render_needs(needs)`: set `entity_spans` to have the entity geometry split into runs by entity without a
   shader pack (each run's id is stable from frame to frame: a hash of the entity type's name, a block entity's state),
   and `world_depth` to keep the world pass's depth when nothing else needs it. Set what you need and leave the rest:

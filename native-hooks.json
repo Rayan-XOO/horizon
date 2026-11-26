@@ -7529,6 +7529,15 @@
       "mod_api": {
         "contract": "listen"
       }
+    },
+    {
+      "name": "translucent_drawn",
+      "version": 1,
+      "target": "horizon_client_render::gfx::native_render::native_translucent_drawn",
+      "side": "client",
+      "mod_api": {
+        "contract": "listen"
+      }
     }
   ]
 }
