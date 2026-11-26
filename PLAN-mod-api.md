@@ -201,6 +201,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 26.11.2026: демо `first-person-demo` теперь анимирует вторую руку и предмет по выборке `input::hand_frame()`: поза следует интерполированной высоте и взмаху, без старого хоста второй руки нет. Добавлены тесты чистой функции и публикации Output для Off, а также тест загруженной библиотеки с подставным кадром.
 - 26.11.2026: проверено на хосте без телефона: демо 7 тестов, SDK lib 31, sdk_load 4, wire_v1 61, ABI 4 layout/load, `tools/mod_api_smoke.py` и упаковка `.hnmod` зелёные. Старые ABI 4 / wire v1 моды по-прежнему грузятся.
 
+- 26.11.2026: узкие тесты нового хука `render::arm_part_pose`: вызов wire v1 доставляет именованную позу `right_sleeve`, а тест хоста проверяет сложение 9 чисел, масштаб и границы. Демо двигает рукавы основной и второй руки, тесты поз и загруженной библиотеки проверяют возврат в idle. ABI 4 / wire v1 загружаются.
+  Проверено: SDK 32 lib + 64 wire_v1 + 4 sdk_load, ABI 4 (1 layout, 1 load), демо 7, хост `arm_part_poses_add_up_and_stay_bounded`, `tools/mod_api_smoke.py` с упаковкой `.hnmod`.
+
 ## Прогресс lane-net (net)
 
 - 2026-11-26 net: `net::tab_rows()` даёт моду те же строки таб-листа в порядке оверлея, готовыми для отрисовки, вместе с колонкой очков цели слота `list` (текст или число для сердечек), спрайтом пинга и лицом. Это закрывает пункт 9 (список игроков) для модов, которые прячут ванильный таб-лист через `hud::hide_layer`. Новый lookup `TAB_ROWS_READ = 34`; выборка очков вынесена в `sdk_tab_score`. Тест `a_frame_reads_the_drawn_tab_rows` и клиентский `sdk_tab_score_lists_the_slot_objective_the_overlay_draws`, SDK 55, docs ru+en.
