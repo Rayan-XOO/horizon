@@ -726,13 +726,18 @@ fn render_hooks_current(root: &Path, render: &str) -> Result<(), String> {
             .map(|file| file.into_token_stream().to_string())
             .map_err(|e| format!("{}: {e}", path.display()))
     };
-    if tokens(&committed)? == tokens(render)? {
-        Ok(())
-    } else {
-        Err(format!(
-            "{RENDER_HOOKS} is out of date with the render hooks: run cargo run -p xtask -- mod-api"
-        ))
+    let committed_tokens = tokens(&committed)?;
+    let render_tokens = tokens(render)?;
+    if committed_tokens == render_tokens {
+        return Ok(());
     }
+    let formatted = String::from_utf8(rustfmt(render)?).map_err(|e| e.to_string())?;
+    if committed_tokens == tokens(&formatted)? {
+        return Ok(());
+    }
+    Err(format!(
+        "{RENDER_HOOKS} is out of date with the render hooks: run cargo run -p xtask -- mod-api"
+    ))
 }
 
 #[derive(Debug)]
