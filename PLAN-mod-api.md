@@ -20,6 +20,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 ## Прогресс master (main)
 
+- 26.11.2026: SDK получил проход `render::set_translucent` и хук `native_translucent_drawn` после полупрозрачной местности, частиц и погоды, до руки. Вариант `Output::Translucent` добавлен в конец, wire v1 сохранён, API поднят до 648, документы обновлены. Хук/проход до мира из P0 ещё не сделаны.
 - 25.11.2026: слиты lane-net, lane-qa, lane-codex. Создан план, добавлена ссылка в PLAN-1.21.11-native.md.
 - 25.11.2026: SDK 0.3 получил `render::hand_pose` и `render::item_pose` (Main/Off, семь значений). Игра применяет позы в `native_render_hand_pose` и к модели предмета, сумма по модам ограничена теми же пределами. Позы сбрасываются каждый кадр. Варианты добавлены в конец `Output`, wire v1 не тронут. Тесты SDK и хоста зелёные, `cargo check -p horizon-client --lib` проходит. Документация обновлена.
 - 25.11.2026: добавлен `render::entity_outline` для SDK-модов, игровое значение проходит через `native_entity_outline`. Запросы сбрасываются каждый кадр. Документация обновлена.
@@ -322,7 +323,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 ## Статус P0
 
 - Хуки руки и предмета: сделаны в SDK и хосте, ожидают проверки в окне (зона qa/main).
-- Порядок render pass: сделаны проходы после мира и после руки, порядок задокументирован.
+- Порядок render pass: сделаны проходы после мира, после полупрозрачных слоёв, после руки и вокруг HUD, порядок задокументирован.
 - Оверлей мира: контур блока и числа света работают через SDK, с лимитом на мод и сбросом каждый кадр.
 - Имя сущности и частицы: хуки в SDK и хосте, частицы идут через клиентские ограничения.
 - Размер модели: render-only множитель через `sdk_visuals`, размеры и столкновения не меняются.
@@ -335,7 +336,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 ## Done when (P0)
 
 - A prebuilt SDK mod can pose the first-person arm and held item every frame, visible in the Linux client.
-- Render-pass order is documented, with hooks after the hand, after the world and before the HUD.
+- Render-pass order is documented, with hooks after the world, after translucent terrain, after the hand and around the HUD.
 - A mod can outline one block and show its light numbers for a frame, within a per-mod cap.
 - A mod can override one entity's name tag and spawn its own particle for a frame.
 - A mod can scale one entity's drawn model without changing its hitbox.

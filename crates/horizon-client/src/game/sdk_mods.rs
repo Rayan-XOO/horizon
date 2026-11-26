@@ -109,6 +109,9 @@ pub(super) struct SdkMod {
     hud_post: Option<(Arc<str>, u64)>,
     hud_post_params: Option<[f32; host::POST_PARAMS]>,
     hud_post_data: Option<(Arc<[u32]>, u64)>,
+    translucent: Option<(Arc<str>, u64)>,
+    translucent_params: Option<[f32; host::POST_PARAMS]>,
+    translucent_data: Option<(Arc<[u32]>, u64)>,
     /// Glow overrides asked for this frame, by entity id.
     outlines: BTreeMap<u32, Option<u32>>,
     /// Block outlines and light numbers asked for this frame.
@@ -233,6 +236,9 @@ pub(super) fn open(
             hud_post: None,
             hud_post_params: None,
             hud_post_data: None,
+            translucent: None,
+            translucent_params: None,
+            translucent_data: None,
             outlines: BTreeMap::new(),
             highlights: Vec::new(),
             light_markers: Vec::new(),
@@ -1161,6 +1167,35 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     }
                 });
             }
+            host::Output::Translucent {
+                hash,
+                source,
+                params,
+                data_version,
+                data,
+                no_data,
+                clear,
+            } => {
+                with_mod(id, |m| {
+                    if clear {
+                        m.translucent = None;
+                        m.translucent_params = None;
+                        m.translucent_data = None;
+                    } else {
+                        if let Some(src) = source {
+                            m.translucent = Some((Arc::from(src.as_str()), hash));
+                        }
+                        if let Some(p) = params {
+                            m.translucent_params = Some(p);
+                        }
+                        if let Some(d) = data {
+                            m.translucent_data = Some((Arc::from(&d[..]), data_version));
+                        } else if no_data {
+                            m.translucent_data = None;
+                        }
+                    }
+                });
+            }
             host::Output::Screen { open: false } => {
                 game.native_mod_screen_close(id);
                 with_mod(id, |m| m.client.screen_open = false);
@@ -1241,6 +1276,18 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
     })
     .flatten();
     horizon_client_render::sdk_post::set_hud_post(id, hud_post_pass);
+    let translucent_pass = with_mod(id, |m| match (&m.translucent, m.translucent_params) {
+        (Some((source, version)), Some(params)) => Some(horizon_client_render::sdk_post::Pass {
+            source: source.clone(),
+            version: *version,
+            params,
+            data: m.translucent_data.clone(),
+            day_time,
+        }),
+        _ => None,
+    })
+    .flatten();
+    horizon_client_render::sdk_post::set_translucent(id, translucent_pass);
 }
 
 fn sync_flying_speed(game: &mut Game<'_>, id: &str, want: Option<f32>) {

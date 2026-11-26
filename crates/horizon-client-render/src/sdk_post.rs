@@ -4,9 +4,10 @@
 //! optionally the block sprite arrays. A second pass per mod (`set_hand`) draws after the hand, before outlines and
 //! post effects. A third pass per mod (`set_hud_pre`) draws after the screen effects, just before the HUD's own
 //! backdrop is kept. A fourth pass per mod (`set_hud_post`) draws after the HUD and menus, on the layered HUD
-//! target under HDR. The order is fixed: world, first pass, hand, second pass, outlines, post effects, screen
-//! effects, third pass, HUD, fourth pass. Any mod ships its own shaders this way; the game needs no change for
-//! a new one.
+//! target under HDR. A fifth pass per mod (`set_translucent`) draws over translucent terrain, particles and
+//! weather, before the hand. The order is fixed: world, first pass, translucent layers, fifth pass, hand,
+//! second pass, outlines, post effects, screen effects, third pass, HUD, fourth pass. Any mod ships its own
+//! shaders this way; the game needs no change for a new one.
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O): native/engine-shim/post_hooks.rs and
 //! mod_post.rs (the Stink-O/horizon fork's gfx/mod_post.rs), made to hold a pass for each mod.
@@ -50,6 +51,7 @@ static PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static HAND_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static HUD_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static HUD_POST_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
+static TRANSLUCENT_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static CAPTURED: Mutex<Option<Captured>> = Mutex::new(None);
 /// Each mod's drawer, by mod id.
 static DRAWERS: Mutex<BTreeMap<String, Drawer>> = Mutex::new(BTreeMap::new());
@@ -117,12 +119,27 @@ pub fn set_hud_post(id: &str, pass: Option<Pass>) {
     }
 }
 
+/// The game thread: mod `id`'s pass over the frame after translucent terrain, or none.
+pub fn set_translucent(id: &str, pass: Option<Pass>) {
+    if let Ok(mut p) = TRANSLUCENT_PASSES.lock() {
+        match pass {
+            Some(pass) => {
+                p.insert(id.to_owned(), pass);
+            }
+            None => {
+                p.remove(id);
+            }
+        }
+    }
+}
+
 /// Whether any mod has a pass.
 pub fn active() -> bool {
     PASSES.lock().is_ok_and(|p| !p.is_empty())
         || HAND_PASSES.lock().is_ok_and(|p| !p.is_empty())
         || HUD_PASSES.lock().is_ok_and(|p| !p.is_empty())
         || HUD_POST_PASSES.lock().is_ok_and(|p| !p.is_empty())
+        || TRANSLUCENT_PASSES.lock().is_ok_and(|p| !p.is_empty())
 }
 
 /// At the start of `Renderer::render`: what the passes read of this frame.
@@ -307,6 +324,37 @@ pub fn draw_hud_pre(hud: &mut crate::gfx::native_render::HudPreDrawn<'_>) {
     run_passes(&mut surface, &mut drawers, &passes, &frame);
 }
 
+/// `native_translucent_drawn`: the pass over the frame after translucent terrain.
+pub fn draw_translucent(translucent: &mut crate::gfx::native_render::TranslucentDrawn<'_>) {
+    let passes = passes(&TRANSLUCENT_PASSES);
+    if passes.is_empty() {
+        return;
+    }
+    let Some(frame) = CAPTURED.lock().ok().and_then(|c| *c) else {
+        return;
+    };
+    if frame.title {
+        return;
+    }
+    let Ok(mut drawers) = DRAWERS.lock() else {
+        return;
+    };
+    let mut surface = Surface {
+        device: translucent.device,
+        queue: translucent.queue,
+        encoder: &mut *translucent.encoder,
+        color: translucent.color,
+        color_view: translucent.color_view,
+        color_format: translucent.color_format,
+        size: translucent.size,
+        depth: translucent.depth,
+        depth_size: translucent.size,
+        camera: translucent.camera,
+        sprites: None,
+    };
+    run_passes(&mut surface, &mut drawers, &passes, &frame);
+}
+
 fn run_passes(
     surface: &mut Surface<'_>,
     drawers: &mut BTreeMap<String, Drawer>,
@@ -473,6 +521,26 @@ mod tests {
         assert!(passes(&HAND_PASSES).is_empty());
         set_hud_pre("test-hud-pass", None);
         assert!(passes(&HUD_PASSES).is_empty());
+    }
+
+    #[test]
+    fn the_translucent_pass_has_its_own_slot() {
+        let pass = Pass {
+            source: "fn tint() {}".into(),
+            version: 1,
+            params: [0.0; 16],
+            data: None,
+            day_time: 0,
+        };
+        set_hud_pre("test-other-pass", Some(pass.clone()));
+        set_translucent("test-translucent-pass", Some(pass));
+        assert!(active());
+        assert_eq!(passes(&TRANSLUCENT_PASSES).len(), 1);
+        assert_eq!(passes(&HUD_PASSES).len(), 1);
+        set_translucent("test-translucent-pass", None);
+        assert!(passes(&TRANSLUCENT_PASSES).is_empty());
+        assert_eq!(passes(&HUD_PASSES).len(), 1);
+        set_hud_pre("test-other-pass", None);
     }
 
     #[test]

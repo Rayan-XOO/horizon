@@ -11533,13 +11533,48 @@ impl Renderer {
                 pass.stage(self.own_timing.as_mut(), "mod primitives");
                 self.world_primitives.draw(&mut pass);
             }
-            if hand_in_world {
-                pass.stage(self.own_timing.as_mut(), "hand");
-                pass.set_pipeline(&self.depth_reset);
-                pass.set_bind_group(0, &self.group, &[]);
-                pass.draw(0..3, 0..1);
-                self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
-            }
+        }
+        if !frame.title && !hand_in_world {
+            native_render::native_translucent_drawn_call(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &target_texture,
+                &view_target,
+                self.output.frame.format,
+                &self.depth,
+                [self.config.width, self.config.height],
+                frame.camera,
+            );
+        }
+        if hand_in_world {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Horizon hand in world"),
+                timestamp_writes: self.own_timing.as_mut().and_then(|t| t.writes("Hand")),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view_target,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.group, &[]);
+            pass.set_pipeline(&self.depth_reset);
+            pass.draw(0..3, 0..1);
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
         }
         if let Some((color, depth)) = &scaled
             && pack_post
