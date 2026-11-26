@@ -214,10 +214,11 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert_ne!(arm_pose(&inspect), pose(&inspect, true));
     assert!(pose(&inspect, true)[5] > 10.0);
     assert!(item_layer_pose(&inspect, Hand::Main, 0)[5] > 5.0);
-    assert!(inspect.out.contains(&__host::Output::ItemGlint(
-        Hand::Main,
-        Some(true)
-    )));
+    assert!(
+        inspect
+            .out
+            .contains(&__host::Output::ItemGlint(Hand::Main, Some(true)))
+    );
 
     let mut idle = send(Call::Frame(0.25), Input::default());
     for _ in 0..4 {
@@ -229,10 +230,11 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert!((-10.0..-6.0).contains(&arm_pose(&idle)[3]));
     assert_ne!(arm_pose(&idle), pose(&idle, true));
     assert_eq!(pose(&idle, true)[5], 0.0);
-    assert!(!idle.out.contains(&__host::Output::ItemGlint(
-        Hand::Main,
-        Some(true)
-    )));
+    assert!(
+        !idle
+            .out
+            .contains(&__host::Output::ItemGlint(Hand::Main, Some(true)))
+    );
     assert_ne!(
         sleeve_pose(&swing, "right_sleeve"),
         sleeve_pose(&idle, "right_sleeve")

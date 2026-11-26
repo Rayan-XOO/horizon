@@ -222,26 +222,32 @@ fn inspecting_glints_the_main_hand_item_only_until_the_animation_ends() {
         name: "fp".into(),
         args: "inspect".into(),
     });
-    assert_eq!(command.command, Some(Ok(Some("view model: inspect".into()))));
+    assert_eq!(
+        command.command,
+        Some(Ok(Some("view model: inspect".into())))
+    );
     let inspect = call(Call::Frame(0.5));
-    assert!(inspect.out.contains(&__host::Output::ItemGlint(
-        Hand::Main,
-        Some(true)
-    )));
-    assert!(!inspect.out.contains(&__host::Output::ItemGlint(
-        Hand::Off,
-        Some(true)
-    )));
+    assert!(
+        inspect
+            .out
+            .contains(&__host::Output::ItemGlint(Hand::Main, Some(true)))
+    );
+    assert!(
+        !inspect
+            .out
+            .contains(&__host::Output::ItemGlint(Hand::Off, Some(true)))
+    );
 
     let mut idle = call(Call::Frame(0.7));
     for _ in 0..4 {
         idle = call(Call::Frame(0.7));
     }
     assert_eq!(current_pose(), Some(pose_for(Action::Idle, 0.25)));
-    assert!(!idle.out.contains(&__host::Output::ItemGlint(
-        Hand::Main,
-        Some(true)
-    )));
+    assert!(
+        !idle
+            .out
+            .contains(&__host::Output::ItemGlint(Hand::Main, Some(true)))
+    );
 }
 
 #[test]
