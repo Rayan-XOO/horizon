@@ -197,6 +197,27 @@ const GLINT_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const SERVER_CHAT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        for line in net::server_chat() {
+            note(format!(
+                "chat:{:032x}|{}|{}|{}",
+                line.uuid, line.name, line.permission, line.text
+            ));
+        }
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const TINT_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -1197,6 +1218,39 @@ fn connected_players() -> Vec<net::ServerPlayer> {
     ]
 }
 
+fn broadcast_chat_lines() -> Vec<net::ServerChatLine> {
+    vec![
+        net::ServerChatLine {
+            uuid: 0x1234,
+            name: "Alice".into(),
+            permission: 4,
+            text: "hello".into(),
+        },
+        net::ServerChatLine {
+            uuid: 0xabcd,
+            name: "Bob".into(),
+            permission: 0,
+            text: "world".into(),
+        },
+    ]
+}
+
+extern "C" fn server_chat_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_CHAT_READ {
+        let bytes = postcard::to_allocvec(&broadcast_chat_lines()).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
 extern "C" fn server_players_atlas(
     ctx: *mut c_void,
     kind: u32,
@@ -1727,6 +1781,7 @@ extern "C" fn old_host_atlas(
             | net::SERVER_LINKS_READ
             | net::CHAT_ROWS_READ
             | net::SERVER_PLAYERS_READ
+            | net::SERVER_CHAT_READ
     ) {
         let out = [0u8];
         reply(reply_ctx, out.as_ptr(), out.len());
@@ -4156,4 +4211,36 @@ fn a_server_mod_announces_plugin_channels_to_players() {
             },
         ]
     );
+}
+
+#[test]
+fn a_frame_reads_the_servers_broadcast_chat() {
+    CALLS.with(|c| c.borrow_mut().clear());
+    let reply = call_with_atlas(
+        &SERVER_CHAT_EXPORTS,
+        &request(Call::Frame(1.0), Input::default()),
+        wire::VERSION,
+        server_chat_atlas,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        CALLS.with(|c| c.borrow().clone()),
+        vec![
+            "chat:00000000000000000000000000001234|Alice|4|hello",
+            "chat:0000000000000000000000000000abcd|Bob|0|world",
+        ]
+    );
+}
+
+#[test]
+fn an_old_host_has_no_broadcast_chat_to_report() {
+    CALLS.with(|c| c.borrow_mut().clear());
+    let reply = call_with_atlas(
+        &SERVER_CHAT_EXPORTS,
+        &request(Call::Frame(2.0), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(CALLS.with(|c| c.borrow().is_empty()));
 }
