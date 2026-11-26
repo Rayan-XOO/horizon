@@ -112,6 +112,9 @@ pub(super) struct SdkMod {
     translucent: Option<(Arc<str>, u64)>,
     translucent_params: Option<[f32; host::POST_PARAMS]>,
     translucent_data: Option<(Arc<[u32]>, u64)>,
+    world_pre: Option<(Arc<str>, u64)>,
+    world_pre_params: Option<[f32; host::POST_PARAMS]>,
+    world_pre_data: Option<(Arc<[u32]>, u64)>,
     /// Glow overrides asked for this frame, by entity id.
     outlines: BTreeMap<u32, Option<u32>>,
     /// Block outlines and light numbers asked for this frame.
@@ -239,6 +242,9 @@ pub(super) fn open(
             translucent: None,
             translucent_params: None,
             translucent_data: None,
+            world_pre: None,
+            world_pre_params: None,
+            world_pre_data: None,
             outlines: BTreeMap::new(),
             highlights: Vec::new(),
             light_markers: Vec::new(),
@@ -1196,6 +1202,35 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     }
                 });
             }
+            host::Output::WorldPre {
+                hash,
+                source,
+                params,
+                data_version,
+                data,
+                no_data,
+                clear,
+            } => {
+                with_mod(id, |m| {
+                    if clear {
+                        m.world_pre = None;
+                        m.world_pre_params = None;
+                        m.world_pre_data = None;
+                    } else {
+                        if let Some(src) = source {
+                            m.world_pre = Some((Arc::from(src.as_str()), hash));
+                        }
+                        if let Some(p) = params {
+                            m.world_pre_params = Some(p);
+                        }
+                        if let Some(d) = data {
+                            m.world_pre_data = Some((Arc::from(&d[..]), data_version));
+                        } else if no_data {
+                            m.world_pre_data = None;
+                        }
+                    }
+                });
+            }
             host::Output::Screen { open: false } => {
                 game.native_mod_screen_close(id);
                 with_mod(id, |m| m.client.screen_open = false);
@@ -1288,6 +1323,18 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
     })
     .flatten();
     horizon_client_render::sdk_post::set_translucent(id, translucent_pass);
+    let world_pre_pass = with_mod(id, |m| match (&m.world_pre, m.world_pre_params) {
+        (Some((source, version)), Some(params)) => Some(horizon_client_render::sdk_post::Pass {
+            source: source.clone(),
+            version: *version,
+            params,
+            data: m.world_pre_data.clone(),
+            day_time,
+        }),
+        _ => None,
+    })
+    .flatten();
+    horizon_client_render::sdk_post::set_world_pre(id, world_pre_pass);
 }
 
 fn sync_flying_speed(game: &mut Game<'_>, id: &str, want: Option<f32>) {
@@ -1343,74 +1390,9 @@ fn heightmap_of(h: u8) -> Option<NativeHeightmap> {
 
 // ---- the wire between the halves ----------------------------------------------------------------------------------
 
-struct Writer(Vec<u8>);
-impl Writer {
-    fn new(kind: u8) -> Self {
-        Self(vec![kind])
-    }
-    fn u32(&mut self, v: u32) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    fn i32(&mut self, v: i32) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    fn f32(&mut self, v: f32) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    fn str(&mut self, s: &str) {
-        self.u32(s.len() as u32);
-        self.0.extend_from_slice(s.as_bytes());
-    }
-    fn strs(&mut self, v: &[String]) {
-        self.u32(v.len() as u32);
-        for s in v {
-            self.str(s);
-        }
-    }
-}
-struct Reader<'a>(&'a [u8]);
-impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Option<&[u8]> {
-        if self.0.len() < n {
-            return None;
-        }
-        let (a, b) = self.0.split_at(n);
-        self.0 = b;
-        Some(a)
-    }
-    fn u8(&mut self) -> Option<u8> {
-        self.take(1).map(|b| b[0])
-    }
-    fn u32(&mut self) -> Option<u32> {
-        self.take(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-    }
-    fn u16(&mut self) -> Option<u16> {
-        self.take(2)
-            .map(|b| u16::from_le_bytes(b.try_into().unwrap()))
-    }
-    fn i32(&mut self) -> Option<i32> {
-        self.take(4)
-            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
-    }
-    fn f32(&mut self) -> Option<f32> {
-        self.take(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-    }
-    fn str(&mut self) -> Option<String> {
-        let n = self.u32()? as usize;
-        self.take(n)
-            .and_then(|b| String::from_utf8(b.to_vec()).ok())
-    }
-    fn strs(&mut self) -> Option<Vec<String>> {
-        let n = self.u32()? as usize;
-        (0..n).map(|_| self.str()).collect()
-    }
-    fn columns(&mut self) -> Option<Vec<(i32, i32)>> {
-        let n = self.u32()? as usize;
-        (0..n).map(|_| Some((self.i32()?, self.i32()?))).collect()
-    }
-}
+#[path = "sdk_mods_wire.rs"]
+mod sdk_mods_wire;
+use sdk_mods_wire::{Reader, Writer};
 
 fn send(id: &str, message: Vec<u8>) {
     with_mod(id, |m| m.client.out.push_back(message));
@@ -2273,9 +2255,11 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Off => 1,
         };
         last_glint(ids().into_iter().rev().map(|id| {
-            with_mod(&id, |m| (m.started == Some(true)).then_some(m.item_glint[i]))
-                .flatten()
-                .flatten()
+            with_mod(&id, |m| {
+                (m.started == Some(true)).then_some(m.item_glint[i])
+            })
+            .flatten()
+            .flatten()
         }))
     }
 

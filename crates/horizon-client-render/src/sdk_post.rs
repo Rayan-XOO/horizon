@@ -5,8 +5,10 @@
 //! post effects. A third pass per mod (`set_hud_pre`) draws after the screen effects, just before the HUD's own
 //! backdrop is kept. A fourth pass per mod (`set_hud_post`) draws after the HUD and menus, on the layered HUD
 //! target under HDR. A fifth pass per mod (`set_translucent`) draws over translucent terrain, particles and
-//! weather, before the hand. The order is fixed: world, first pass, translucent layers, fifth pass, hand,
-//! second pass, outlines, post effects, screen effects, third pass, HUD, fourth pass. Any mod ships its own
+//! weather, before the hand. A sixth pass per mod (`set_world_pre`) draws before the world, taking the clear
+//! colour as its background and keeping the game's sky away while it is set. The order is fixed: sixth pass,
+//! world, first pass, translucent layers, fifth pass, hand, second pass, outlines, post effects, screen effects,
+//! third pass, HUD, fourth pass. Any mod ships its own
 //! shaders this way; the game needs no change for a new one.
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O): native/engine-shim/post_hooks.rs and
@@ -14,9 +16,9 @@
 
 pub mod pass;
 
+use pass::{FrameUniform, ModPost};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use pass::{FrameUniform, ModPost};
 
 /// What the game thread hands the renderer: the pass's source and its version, its parameters, its data and the
 /// data's version, and the time of day (0 sunrise, 0.25 noon) at the last tick.
@@ -52,6 +54,7 @@ static HAND_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static HUD_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static HUD_POST_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static TRANSLUCENT_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
+static WORLD_PRE_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static CAPTURED: Mutex<Option<Captured>> = Mutex::new(None);
 /// Each mod's drawer, by mod id.
 static DRAWERS: Mutex<BTreeMap<String, Drawer>> = Mutex::new(BTreeMap::new());
@@ -60,7 +63,12 @@ static DRAWERS: Mutex<BTreeMap<String, Drawer>> = Mutex::new(BTreeMap::new());
 struct Drawer {
     format: wgpu::TextureFormat,
     post: ModPost,
-    input: Option<([u32; 2], wgpu::TextureFormat, wgpu::Texture, wgpu::TextureView)>,
+    input: Option<(
+        [u32; 2],
+        wgpu::TextureFormat,
+        wgpu::Texture,
+        wgpu::TextureView,
+    )>,
 }
 
 /// The game thread: mod `id`'s pass to draw from the next frame on, or none.
@@ -133,6 +141,20 @@ pub fn set_translucent(id: &str, pass: Option<Pass>) {
     }
 }
 
+/// The game thread: mod `id`'s pass over the frame before the world, or none.
+pub fn set_world_pre(id: &str, pass: Option<Pass>) {
+    if let Ok(mut p) = WORLD_PRE_PASSES.lock() {
+        match pass {
+            Some(pass) => {
+                p.insert(id.to_owned(), pass);
+            }
+            None => {
+                p.remove(id);
+            }
+        }
+    }
+}
+
 /// Whether any mod has a pass.
 pub fn active() -> bool {
     PASSES.lock().is_ok_and(|p| !p.is_empty())
@@ -140,6 +162,7 @@ pub fn active() -> bool {
         || HUD_PASSES.lock().is_ok_and(|p| !p.is_empty())
         || HUD_POST_PASSES.lock().is_ok_and(|p| !p.is_empty())
         || TRANSLUCENT_PASSES.lock().is_ok_and(|p| !p.is_empty())
+        || WORLD_PRE_PASSES.lock().is_ok_and(|p| !p.is_empty())
 }
 
 /// At the start of `Renderer::render`: what the passes read of this frame.
@@ -148,9 +171,19 @@ pub fn capture(frame: &crate::gfx::Frame<'_>) {
     let fog_color = if let Some(f) = &frame.fog {
         f.color
     } else if frame.underwater {
-        [frame.water_fog[0], frame.water_fog[1], frame.water_fog[2], 1.0]
+        [
+            frame.water_fog[0],
+            frame.water_fog[1],
+            frame.water_fog[2],
+            1.0,
+        ]
     } else {
-        [frame.sky.fog_color[0], frame.sky.fog_color[1], frame.sky.fog_color[2], 1.0]
+        [
+            frame.sky.fog_color[0],
+            frame.sky.fog_color[1],
+            frame.sky.fog_color[2],
+            1.0,
+        ]
     };
     let captured = Captured {
         yaw: frame.yaw,
@@ -198,6 +231,39 @@ fn passes(map: &Mutex<BTreeMap<String, Pass>>) -> Vec<(String, Pass)> {
     map.lock()
         .map(|p| p.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default()
+}
+
+/// `native_world_pre`: the pass over the frame before the world. Its picture becomes the
+/// background the world draws over, so the game gives up its sky while it runs.
+pub fn draw_world_pre(pre: &mut crate::gfx::native_render::WorldPreDrawn<'_>) {
+    let passes = passes(&WORLD_PRE_PASSES);
+    if passes.is_empty() {
+        return;
+    }
+    let Some(frame) = CAPTURED.lock().ok().and_then(|c| *c) else {
+        return;
+    };
+    if frame.title {
+        return;
+    }
+    let Ok(mut drawers) = DRAWERS.lock() else {
+        return;
+    };
+    let mut surface = Surface {
+        device: pre.device,
+        queue: pre.queue,
+        encoder: &mut *pre.encoder,
+        color: pre.color,
+        color_view: pre.color_view,
+        color_format: pre.color_format,
+        size: pre.size,
+        depth: pre.depth,
+        depth_size: pre.size,
+        camera: pre.camera,
+        sprites: None,
+    };
+    run_passes(&mut surface, &mut drawers, &passes, &frame);
+    pre.skip_sky = true;
 }
 
 /// `native_world_drawn`: the pass over the world.
@@ -393,7 +459,10 @@ fn draw_one(
     }
     // (a strike's frame waits for its pass; the frame that builds it ahead, its parameters all nothing, doesn't)
     let strike = pass.params.iter().any(|&p| p != 0.0);
-    if !drawer.post.prepare(surface.device, pass.version, &pass.source, true, strike) {
+    if !drawer
+        .post
+        .prepare(surface.device, pass.version, &pass.source, true, strike)
+    {
         return;
     }
     let size = surface.size;
@@ -401,7 +470,13 @@ fn draw_one(
         // (a world drawn at a lower render scale: the prelude samples depth by uv, so the pass still lines up; a pass
         // reading depth texel by texel at the picture's size reads it a little off)
         static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| log::info!("[mod {id}] the frame draws at {:?} under a {:?} picture", surface.depth_size, size));
+        SAID.call_once(|| {
+            log::info!(
+                "[mod {id}] the frame draws at {:?} under a {:?} picture",
+                surface.depth_size,
+                size
+            )
+        });
     }
     if drawer
         .input
@@ -443,15 +518,19 @@ fn draw_one(
     let aspect = size[0] as f32 / size[1].max(1) as f32;
     let turn = glam::Mat4::from_mat3(glam::Mat3::from_mat4(frame.bob));
     let view = turn * crate::camera::view_matrix(frame.yaw, frame.pitch);
-    let projection =
-        glam::Mat4::perspective_rh(frame.fov_degrees.to_radians(), aspect, frame.depth_far, 0.05)
-            * frame.spin;
-    let eye = view.inverse().transform_point3(-frame.bob.w_axis.truncate());
+    let projection = glam::Mat4::perspective_rh(
+        frame.fov_degrees.to_radians(),
+        aspect,
+        frame.depth_far,
+        0.05,
+    ) * frame.spin;
+    let eye = view
+        .inverse()
+        .transform_point3(-frame.bob.w_axis.truncate());
     let sun_angle = frame.sun_angle.to_radians();
     let sun = glam::Vec3::new(0.0, sun_angle.cos(), -sun_angle.sin());
     let sky = frame.sky_color;
-    let day_fraction =
-        ((pass.day_time % 24_000) as f32 + frame.partial_tick) / 24_000.0;
+    let day_fraction = ((pass.day_time % 24_000) as f32 + frame.partial_tick) / 24_000.0;
     let mut uniform = FrameUniform {
         view: view.to_cols_array_2d(),
         projection: projection.to_cols_array_2d(),
@@ -541,6 +620,23 @@ mod tests {
         assert!(passes(&TRANSLUCENT_PASSES).is_empty());
         assert_eq!(passes(&HUD_PASSES).len(), 1);
         set_hud_pre("test-other-pass", None);
+    }
+
+    #[test]
+    fn the_world_pre_pass_has_its_own_slot() {
+        let pass = Pass {
+            source: "fn tint() {}".into(),
+            version: 1,
+            params: [0.0; 16],
+            data: None,
+            day_time: 0,
+        };
+        set_world_pre("test-world-pre-pass", Some(pass));
+        assert!(active());
+        assert_eq!(passes(&WORLD_PRE_PASSES).len(), 1);
+        assert_eq!(passes(&PASSES).len(), 0);
+        set_world_pre("test-world-pre-pass", None);
+        assert!(passes(&WORLD_PRE_PASSES).is_empty());
     }
 
     #[test]

@@ -16,7 +16,7 @@ use std::sync::{
 mod generated;
 pub use generated::{
     HandDrawnEvent, HudPostEvent, HudPreEvent, RenderHooks, RenderNeedsEvent,
-    TranslucentDrawnEvent, WorldDrawnEvent, WorldWarpEvent,
+    TranslucentDrawnEvent, WorldDrawnEvent, WorldPreEvent, WorldWarpEvent,
 };
 pub use wgpu;
 
@@ -43,6 +43,28 @@ pub fn world_drawn_hooked() -> bool {
         || RENDERERS
             .get()
             .is_some_and(|renderers| !renderers.is_empty())
+}
+
+/// What a mod can draw with before the world is drawn: the frame's target still holds its clear
+/// colour, and its depth is the last frame's. Set `skip_sky` to keep the game's sky, stars and
+/// celestial bodies from drawing over the pass; the world's terrain still draws over it.
+#[non_exhaustive]
+pub struct WorldPreDrawn<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The frame's world target and a view of it in `color_format`.
+    pub color: &'a wgpu::Texture,
+    pub color_view: &'a wgpu::TextureView,
+    pub color_format: wgpu::TextureFormat,
+    /// The depth the last frame was drawn with, before this frame clears it.
+    pub depth: &'a wgpu::TextureView,
+    /// The size of `color`.
+    pub size: [u32; 2],
+    /// The camera's position in the world.
+    pub camera: DVec3,
+    /// Whether to draw the world without the game's sky. SDK mods with a pass set this.
+    pub skip_sky: bool,
 }
 
 /// What a mod can draw with once the world is drawn: after the sky, terrain, entities,
@@ -214,6 +236,44 @@ pub struct RenderNeeds {
     pub entity_spans: bool,
     /// Keep the world pass's depth for [`native_world_drawn`] when nothing else does.
     pub world_depth: bool,
+}
+
+/// The world is about to be drawn (see [`WorldPreDrawn`]). Not called on the title screen's
+/// panorama. A mod's full-screen pass here becomes the background the world draws over.
+#[inline(never)]
+pub fn native_world_pre(pre: &mut WorldPreDrawn<'_>) {
+    generated::dispatch_world_pre(RENDERERS.get().map_or(&[], |renderers| renderers), pre);
+    crate::sdk_post::draw_world_pre(pre);
+}
+
+/// Call [`native_world_pre`] from the frame with the frame's target and view. The answer says
+/// whether the game's sky is to give way to what the mods drew.
+#[allow(clippy::too_many_arguments)]
+pub fn native_world_pre_call(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    color: &wgpu::Texture,
+    color_view: &wgpu::TextureView,
+    color_format: wgpu::TextureFormat,
+    depth: &wgpu::TextureView,
+    size: [u32; 2],
+    camera: DVec3,
+) -> bool {
+    let mut pre = WorldPreDrawn {
+        device,
+        queue,
+        encoder,
+        color,
+        color_view,
+        color_format,
+        depth,
+        size,
+        camera,
+        skip_sky: false,
+    };
+    native_world_pre(&mut pre);
+    pre.skip_sky
 }
 
 /// The world is drawn (see [`WorldDrawn`]). Not called on the title screen's panorama.

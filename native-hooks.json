@@ -7538,6 +7538,15 @@
       "mod_api": {
         "contract": "listen"
       }
+    },
+    {
+      "name": "world_pre",
+      "version": 1,
+      "target": "horizon_client_render::gfx::native_render::native_world_pre",
+      "side": "client",
+      "mod_api": {
+        "contract": "listen"
+      }
     }
   ]
 }
