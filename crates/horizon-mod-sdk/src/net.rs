@@ -355,10 +355,7 @@ pub fn entities() -> Vec<Entity> {
 /// This uses the same host output as [`crate::net::send_to_player`], so no
 /// wire or ABI version changes and older mods are unaffected.
 pub fn send_to_players(players: &[u128], channel: &str, data: &[u8]) -> bool {
-    if !server_mode()
-        || players.is_empty()
-        || !crate::net::valid_plugin_payload(channel, data)
-    {
+    if !server_mode() || players.is_empty() || !crate::net::valid_plugin_payload(channel, data) {
         return false;
     }
     let (channel, data) = (channel.to_owned(), data.to_vec());
