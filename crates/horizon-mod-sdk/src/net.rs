@@ -193,6 +193,37 @@ pub fn chat_rows() -> Vec<ChatRow> {
     wire::lookup(CHAT_ROWS_READ, &()).unwrap_or_default()
 }
 
+/// The host lookup that answers [`server_players`] from a server half.
+pub const SERVER_PLAYERS_READ: u32 = 38;
+
+/// One player connected to the server a mod's server half runs on, as the
+/// server sees them (not the client's tab list, which [`players`] reads).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ServerPlayer {
+    /// The player's UUID as 16 bytes in network order, the same value
+    /// `Mod::server_plugin_message` receives and `send_to_player` takes.
+    pub uuid: u128,
+    /// The profile name the server has for the player.
+    pub name: String,
+    /// The connection's round-trip time in milliseconds, as the server
+    /// measures it; 0 before the first keep-alive answer.
+    pub latency: i32,
+    /// Game mode id: 0 survival, 1 creative, 2 adventure, 3 spectator.
+    pub game_mode: i32,
+    /// The dimension id the player is in (`minecraft:overworld`, ...).
+    pub dimension: String,
+    /// The operator level, 0 to 4.
+    pub permission: u8,
+}
+
+/// The players connected to the server right now, in the order the server
+/// keeps them. A server half reads this to know who can receive a
+/// `send_to_player` answer or a plugin message broadcast. Empty in a client
+/// window and when no server is running. Read in any callback.
+pub fn server_players() -> Vec<ServerPlayer> {
+    wire::lookup(SERVER_PLAYERS_READ, &()).unwrap_or_default()
+}
+
 /// The entities the server has added to this client level and still
 /// tracks, sorted by id so a read is stable across frames: a minimap
 /// radar, a per-mob health bar or a party list reads what the server

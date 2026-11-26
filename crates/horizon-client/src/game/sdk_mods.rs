@@ -689,6 +689,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             net::CHAT_ROWS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_chat_rows()).unwrap_or_default();
             }
+            net::SERVER_PLAYERS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_server_players())
+                    .unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();
