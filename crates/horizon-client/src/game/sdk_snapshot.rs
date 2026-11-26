@@ -393,17 +393,7 @@ impl Game<'_> {
     /// (`trusted`). Empty on the single-player world and with no server behind
     /// the player.
     pub(in crate::game) fn sdk_server_links(&self) -> Vec<horizon_mod_sdk::net::ServerLink> {
-        self.server_links()
-            .iter()
-            .map(|link| {
-                let (label, kind) = super::super::server_links::link_label_plain(link);
-                horizon_mod_sdk::net::ServerLink {
-                    label,
-                    kind,
-                    url: link.link.clone(),
-                }
-            })
-            .collect()
+        server_link_rows(self.server_links())
     }
 
     /// `net::hud_layers`: which vanilla HUD layers this frame draws, read from
@@ -562,6 +552,24 @@ impl Game<'_> {
     }
 }
 
+/// The pause menu's links as `net::server_links` reports them: the same order,
+/// the label the menu draws and the URL after the game's own check.
+fn server_link_rows(
+    links: &[horizon_protocol::packets::configuration::ServerLink],
+) -> Vec<horizon_mod_sdk::net::ServerLink> {
+    links
+        .iter()
+        .map(|link| {
+            let (label, kind) = crate::game::server_links::link_label_plain(link);
+            horizon_mod_sdk::net::ServerLink {
+                label,
+                kind,
+                url: link.link.clone(),
+            }
+        })
+        .collect()
+}
+
 /// `net::tab_rows`: the drawn tab list rebuilt from the rows `sdk_tab_players`
 /// already sorted. Each row carries the score column (`sdk_tab_score`), the
 /// ping icon for its latency, and, when heads are drawn, the face and the
@@ -668,5 +676,57 @@ mod tab_rows_tests {
         // The face is still known, only the head is not drawn.
         assert_eq!(rows[0].face.as_deref(), Some("bob.png"));
         assert!(rows[0].hat);
+    }
+}
+
+#[cfg(test)]
+mod server_links_tests {
+    use horizon_client::text::Text;
+    use horizon_protocol::packets::configuration::{ServerLink, ServerLinkKind};
+    use horizon_world::nbt::Tag;
+
+    /// A mod sees the same links the pause menu lists, in that order: a known
+    /// link keeps its id, a custom one has none, an unknown id reads as the
+    /// menu's fallback, and no connection yields no links.
+    #[test]
+    fn server_links_keep_order_labels_kinds_and_urls() {
+        let links = vec![
+            ServerLink {
+                kind: ServerLinkKind::Known(6),
+                link: "https://example.com/site".into(),
+            },
+            ServerLink {
+                kind: ServerLinkKind::Custom(Tag::String("Rules".into())),
+                link: "https://example.com/rules".into(),
+            },
+            ServerLink {
+                kind: ServerLinkKind::Known(999),
+                link: "https://example.com/bug".into(),
+            },
+        ];
+        let rows = super::server_link_rows(&links);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[0].label,
+            Text::translate("known_server_link.website", &[]).plain()
+        );
+        assert_eq!(rows[1].label, "Rules");
+        assert_eq!(
+            rows[2].label,
+            Text::translate("known_server_link.report_bug", &[]).plain()
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            vec![Some(6), None, Some(0)]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.url.as_str()).collect::<Vec<_>>(),
+            vec![
+                "https://example.com/site",
+                "https://example.com/rules",
+                "https://example.com/bug"
+            ]
+        );
+        assert!(super::server_link_rows(&[]).is_empty());
     }
 }

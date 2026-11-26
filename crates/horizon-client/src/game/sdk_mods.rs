@@ -256,6 +256,29 @@ fn layer_hidden(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
     asks.into_iter().any(|ask| ask == Some(false))
 }
 
+/// One mod's answer to the incoming line: `Send` leaves the shown text alone,
+/// `Replace` trims and shows the mod's plain words instead, and `Cancel` or an
+/// empty replacement hides the line. False means the line must not be shown.
+fn apply_chat_answer(
+    current: &mut String,
+    replaced: &mut bool,
+    action: &horizon_mod_sdk::chat::Action,
+) -> bool {
+    match action {
+        horizon_mod_sdk::chat::Action::Send => true,
+        horizon_mod_sdk::chat::Action::Cancel => false,
+        horizon_mod_sdk::chat::Action::Replace(text) => {
+            let text = text.trim();
+            if text.is_empty() {
+                return false;
+            }
+            *current = text.to_owned();
+            *replaced = true;
+            true
+        }
+    }
+}
+
 /// Add one mod's pose to what other mods already asked for, keeping the hand's bounds.
 fn add_pose(to: &mut [f32; 7], from: [f32; 7]) {
     let add = |value: f32, added: f32, min: f32, max: f32| {
@@ -2296,19 +2319,10 @@ impl Game<'_> {
                 continue;
             };
             for out in &reply.out {
-                if let host::Output::ChatAct { action } = out {
-                    match action {
-                        horizon_mod_sdk::chat::Action::Send => {}
-                        horizon_mod_sdk::chat::Action::Cancel => return false,
-                        horizon_mod_sdk::chat::Action::Replace(text) => {
-                            let text = text.trim().to_owned();
-                            if text.is_empty() {
-                                return false;
-                            }
-                            current = text;
-                            changed = true;
-                        }
-                    }
+                if let host::Output::ChatAct { action } = out
+                    && !apply_chat_answer(&mut current, &mut changed, action)
+                {
+                    return false;
                 }
             }
         }
@@ -2792,7 +2806,7 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_part_pose, add_pose, hand_shown, layer_hidden, snapshot};
+    use super::{add_part_pose, add_pose, apply_chat_answer, hand_shown, layer_hidden, snapshot};
 
     /// The SDK's world-work protocol rides `horizon:mod_net` on the
     /// `sdk_work`/`sdk_answer` paths. A mod's own `mod_id:name` bytes on any
@@ -3046,6 +3060,40 @@ mod tests {
         assert!(layer_hidden([Some(false)]));
         assert!(layer_hidden([Some(true), Some(false)]));
         assert!(!layer_hidden([Some(true), Some(true)]));
+    }
+
+    /// The last mod that answers decides what the player sees: a rewrite
+    /// replaces the earlier words, a blank rewrite and a cancel hide the line,
+    /// and `Send` leaves the text the native hook showed.
+    #[test]
+    fn an_incoming_chat_answer_chooses_the_shown_line() {
+        use horizon_mod_sdk::chat::Action;
+        let mut current = "original".to_owned();
+        let mut replaced = false;
+        assert!(apply_chat_answer(&mut current, &mut replaced, &Action::Send));
+        assert_eq!(current, "original");
+        assert!(!replaced);
+        assert!(apply_chat_answer(
+            &mut current,
+            &mut replaced,
+            &Action::Replace("  hello  ".into())
+        ));
+        assert_eq!(current, "hello");
+        assert!(replaced);
+        assert!(apply_chat_answer(
+            &mut current,
+            &mut replaced,
+            &Action::Replace("second".into())
+        ));
+        assert_eq!(current, "second");
+        assert!(!apply_chat_answer(
+            &mut current,
+            &mut replaced,
+            &Action::Replace("   ".into())
+        ));
+        assert_eq!(current, "second");
+        assert!(apply_chat_answer(&mut current, &mut replaced, &Action::Send));
+        assert!(!apply_chat_answer(&mut current, &mut replaced, &Action::Cancel));
     }
 
     #[test]

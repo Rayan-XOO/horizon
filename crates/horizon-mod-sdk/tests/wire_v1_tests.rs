@@ -84,6 +84,41 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const WORLD_POST_SOURCE: &str = "fn world_pass() {}";
+
+const WORLD_POST_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        let mut params = [0.0; __host::POST_PARAMS];
+        params[0] = 0.125;
+        params[1] = f32::NAN;
+        render::set_post(WORLD_POST_SOURCE);
+        render::set_params(&params);
+        render::set_data(&[3, 5, 8]);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
+const CLEAR_WORLD_POST_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| render::clear_post(),
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
 const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -205,6 +240,38 @@ const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
     frame: |_| render::clear_hud_pre(),
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
+const THREE_PASSES_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::set_post("fn world() {}");
+        render::set_params(&[0.25, 0.5, 0.75, 1.0]);
+        render::set_hand_post("fn hand() {}");
+        render::set_hud_pre("fn hud() {}");
+        render::set_hud_pre_data(&[3, 5]);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
+const CLEAR_HAND_ONLY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| render::clear_hand_post(),
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
@@ -466,6 +533,28 @@ const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
             ));
         }
         None => chat::show("none"),
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
+const SERVER_TEXT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let latency = game::latency().map_or_else(|| "none".to_string(), |ms| ms.to_string());
+        chat::show(&format!(
+            "{}|{}|{}|{}",
+            net::tab_header(),
+            net::tab_footer(),
+            net::server_brand(),
+            latency
+        ));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -1642,6 +1731,73 @@ fn a_call_from_another_wire_version_never_runs_the_mod() {
     assert!(CALLS.with(|c| c.borrow().is_empty()));
 }
 
+#[test]
+fn a_frame_publishes_the_world_pass_and_can_take_it_away() {
+    __host::with(|s| {
+        s.post_source = None;
+        s.post_params = None;
+        s.post_data = None;
+    });
+    let init = call_with(
+        &WORLD_POST_EXPORTS,
+        &request(
+            Call::Init {
+                id: "world-pass".into(),
+                name: "World pass".into(),
+                data_dir: "/tmp/unused".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert_eq!(init.init, Some(Ok(Registration::new().on_frame())));
+
+    let first = call_with(
+        &WORLD_POST_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let post = first.post.expect("a world pass");
+    assert_ne!(post.hash, 0);
+    assert_eq!(post.source.as_deref(), Some(WORLD_POST_SOURCE));
+    let params = post.params.expect("world pass params");
+    assert_eq!(params[0], 0.125);
+    assert_eq!(params[1], 0.0);
+    assert_eq!(post.data.as_deref(), Some(&[3, 5, 8][..]));
+    assert_eq!(post.data_version, 1);
+    assert!(!post.no_data);
+
+    let again = call_with(
+        &WORLD_POST_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                post_have: (post.hash, post.data_version),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    let again = again.post.expect("a world pass after the frame");
+    assert_eq!(again.hash, post.hash);
+    assert!(again.source.is_none());
+    assert!(again.data.is_none());
+    assert!(!again.no_data);
+
+    let cleared = call_with(
+        &CLEAR_WORLD_POST_EXPORTS,
+        &request(
+            Call::Frame(0.3),
+            Input {
+                post_have: (post.hash, post.data_version),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(cleared.post.is_none());
+}
+
 fn hand_post(reply: &wire::Reply) -> &__host::Output {
     reply
         .out
@@ -1834,6 +1990,84 @@ fn a_frame_can_take_the_pass_before_the_hud_away() {
         panic!("a pass before the HUD");
     };
     assert!(clear);
+}
+
+#[test]
+fn the_world_hand_and_hud_passes_keep_their_own_slots() {
+    __host::with(|s| {
+        s.post_source = None;
+        s.post_params = None;
+        s.post_data = None;
+        s.hand_post_source = None;
+        s.hand_post_params = None;
+        s.hand_post_data = None;
+        s.hud_pre_source = None;
+        s.hud_pre_params = None;
+        s.hud_pre_data = None;
+        s.hud_pre_sent = None;
+    });
+
+    let frame = call_with(
+        &THREE_PASSES_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let world = frame.post.as_ref().expect("a pass over the world");
+    assert_eq!(world.source.as_deref(), Some("fn world() {}"));
+    assert_eq!(world.params.unwrap()[2], 0.75);
+    let __host::Output::HandPost {
+        hash,
+        source,
+        data_version,
+        clear,
+        ..
+    } = hand_post(&frame)
+    else {
+        panic!("a pass after the hand");
+    };
+    assert_eq!(source.as_deref(), Some("fn hand() {}"));
+    assert!(!clear);
+    let have_hand = (*hash, *data_version);
+    let __host::Output::HudPre {
+        source,
+        data,
+        clear,
+        ..
+    } = hud_pre(&frame)
+    else {
+        panic!("a pass before the HUD");
+    };
+    assert_eq!(source.as_deref(), Some("fn hud() {}"));
+    assert_eq!(data.as_deref(), Some(&[3, 5][..]));
+    assert!(!clear);
+
+    let cleared = call_with(
+        &CLEAR_HAND_ONLY_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                hand_post_have: have_hand,
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(cleared.post.is_some());
+    let __host::Output::HandPost { clear, .. } = hand_post(&cleared) else {
+        panic!("a pass after the hand");
+    };
+    assert!(clear);
+    let __host::Output::HudPre {
+        source,
+        data,
+        clear,
+        ..
+    } = hud_pre(&cleared)
+    else {
+        panic!("a pass before the HUD");
+    };
+    assert!(source.is_none() && data.is_none());
+    assert!(!clear);
 }
 
 #[test]
@@ -2118,6 +2352,50 @@ fn a_frame_reads_server_info_from_the_snapshot() {
         o,
         __host::Output::Chat { text, .. }
             if text == "2|3|true|100|-200|500|250|shrinking"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_tab_text_brand_and_latency_from_the_snapshot() {
+    let snapshot = __host::Snapshot {
+        tab_header: "Welcome".into(),
+        tab_footer: "24 players online".into(),
+        server_brand: "Paper".into(),
+        latency: Some(42),
+        ..__host::Snapshot::default()
+    };
+    let reply = call_with(
+        &SERVER_TEXT_EXPORTS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                snapshot: Some(snapshot),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Welcome|24 players online|Paper|42"
+    )));
+
+    let empty = call_with(
+        &SERVER_TEXT_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                snapshot: Some(__host::Snapshot::default()),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!empty.panicked);
+    assert!(empty.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "|||none"
     )));
 }
 
