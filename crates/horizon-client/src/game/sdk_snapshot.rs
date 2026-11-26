@@ -371,6 +371,26 @@ impl Game<'_> {
             .collect()
     }
 
+    /// `net::server_links`: the links the server published on this connection
+    /// (`connection.serverLinks()`), in the order it sent them, the same list
+    /// the pause menu's "Server Links..." screen offers. Each label is drawn
+    /// like the menu draws it, and the URL already passed the game's own check
+    /// (`trusted`). Empty on the single-player world and with no server behind
+    /// the player.
+    pub(in crate::game) fn sdk_server_links(&self) -> Vec<horizon_mod_sdk::net::ServerLink> {
+        self.server_links()
+            .iter()
+            .map(|link| {
+                let (label, kind) = super::super::server_links::link_label_plain(link);
+                horizon_mod_sdk::net::ServerLink {
+                    label,
+                    kind,
+                    url: link.link.clone(),
+                }
+            })
+            .collect()
+    }
+
     /// `net::hud_layers`: which vanilla HUD layers this frame draws, read from
     /// the same switches the HUD itself tests each frame (F1, the chat
     /// visibility option, the GUI scale's health bar) plus the per-frame hides

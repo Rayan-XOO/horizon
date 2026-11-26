@@ -61,3 +61,32 @@ pub fn tab_rows() -> Vec<TabRow> {
 pub fn tab_list_visible() -> bool {
     __host::with(|s| s.snapshot.tab_list_visible)
 }
+
+/// The host lookup that answers [`server_links`].
+pub const SERVER_LINKS_READ: u32 = 35;
+
+/// One link the server published on this connection (`ServerLinks` packet,
+/// `connection.serverLinks()`): the pause menu's "Server Links..." list,
+/// such as a bug report, support or community page.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ServerLink {
+    /// The label the game shows for the link as plain text: the built-in
+    /// name for a known type (`Bug Report`, `Community Guidelines`, ...)
+    /// or the server's own custom label, formatting dropped.
+    pub label: String,
+    /// The link's type id among the ten built-in kinds (`ServerLinks.KnownLinkType`);
+    /// `None` for a server's custom label.
+    pub kind: Option<i32>,
+    /// The `http`/`https` URL the link opens. Each link here already passed
+    /// the game's own check (`Util.parseAndValidateUntrustedUri`), the same
+    /// list the pause menu offers.
+    pub url: String,
+}
+
+/// The links the server published on this connection, in the order it sent
+/// them, the same ones the pause menu's "Server Links..." screen lists.
+/// Empty with no server behind the player or when the server sent none.
+/// Read in any callback.
+pub fn server_links() -> Vec<ServerLink> {
+    wire::lookup(SERVER_LINKS_READ, &()).unwrap_or_default()
+}

@@ -97,6 +97,17 @@ fn link_label(link: &ServerLink) -> Text {
     }
 }
 
+/// The drawn label of `link` as plain text and, for a known type, its id
+/// (unknown ids read as 0, `report_bug`, as `link_label` does): what an SDK
+/// mod's `net::server_links` reports.
+pub(super) fn link_label_plain(link: &ServerLink) -> (String, Option<i32>) {
+    let id = match &link.kind {
+        ServerLinkKind::Known(id) => Some(if (0..10).contains(id) { *id } else { 0 }),
+        ServerLinkKind::Custom(_) => None,
+    };
+    (link_label(link).plain(), id)
+}
+
 /// The scrolled column of link buttons: content height and, for a list that
 /// fits, the `HeaderAndFooterLayout` contents frame's top.
 fn list_height(n: usize) -> f32 {
@@ -569,6 +580,30 @@ mod tests {
             confirm_link_labels(false),
             ["gui.yes", "gui.copy_link_to_clipboard", "gui.no"]
         );
+    }
+
+    #[test]
+    fn link_plain_reports_the_known_label_and_reads_unknown_ids_as_report_bug() {
+        let known = ServerLink {
+            kind: ServerLinkKind::Known(2),
+            link: "https://support.example.org".into(),
+        };
+        let (label, id) = link_label_plain(&known);
+        assert_eq!(id, Some(2));
+        assert!(!label.is_empty());
+        // Ids past the built-in ten read as 0 (report_bug), like ByIdMap.ZERO.
+        let (_, far) = link_label_plain(&ServerLink {
+            kind: ServerLinkKind::Known(99),
+            link: "https://x.example.org".into(),
+        });
+        assert_eq!(far, Some(0));
+        let custom = ServerLink {
+            kind: ServerLinkKind::Custom(horizon_world::nbt::Tag::String("Discord".into())),
+            link: "https://discord.example.org".into(),
+        };
+        let (custom_label, custom_id) = link_label_plain(&custom);
+        assert_eq!(custom_id, None);
+        assert_eq!(custom_label, "Discord");
     }
 
     #[test]

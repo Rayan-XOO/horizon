@@ -741,7 +741,7 @@ pub mod input {
 /// halves, `net::send_raw` their plugin channel hook. A window sends; a
 /// server half receives them in its `net_from_client` hook.
 pub mod net {
-    pub use crate::net_rows::{ScoreCell, TabRow, tab_list_visible, tab_rows};
+    pub use crate::net_rows::*;
     /// Whether the server takes Horizon mod messages, so `net::send` works.
     pub fn available() -> bool {
         super::__host::with(|s| s.snapshot.mod_net)

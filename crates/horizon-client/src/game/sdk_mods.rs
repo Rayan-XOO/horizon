@@ -32,7 +32,7 @@ use horizon_client::particles::ParticleOptions;
 use horizon_client::text::{self, Text};
 use horizon_mod_sdk::host::SdkLib;
 use horizon_mod_sdk::wire::{self, Call, Input, Reply, Request};
-use horizon_mod_sdk::{__host as host, Registration, atlas, game as g, hud, input, ui, world};
+use horizon_mod_sdk::{__host as host, Registration, atlas, game as g, hud, input, net, ui, world};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -599,6 +599,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             }
             wire::ENTITIES_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_entities()).unwrap_or_default();
+            }
+            net::SERVER_LINKS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_server_links()).unwrap_or_default();
             }
             _ => {}
         }

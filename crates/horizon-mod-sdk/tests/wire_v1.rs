@@ -586,6 +586,30 @@ const TAB_ROWS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
 };
 
+const SERVER_LINKS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::server_links()
+            .iter()
+            .map(|l| {
+                let kind = l
+                    .kind
+                    .map_or_else(|| "custom".to_string(), |k| k.to_string());
+                format!("{}|{}|{}", l.label, kind, l.url)
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
 const BOAT_ROWING_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -1054,6 +1078,22 @@ extern "C" fn atlas(
             ])
             .unwrap()
         }
+        net::SERVER_LINKS_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&vec![
+                net::ServerLink {
+                    label: "Bug Report".into(),
+                    kind: Some(0),
+                    url: "https://bugs.example.org".into(),
+                },
+                net::ServerLink {
+                    label: "Discord".into(),
+                    kind: None,
+                    url: "https://discord.example.org/invite".into(),
+                },
+            ])
+            .unwrap()
+        }
         wire::STAT_READ => {
             let (kind, key): (String, String) = postcard::from_bytes(query).unwrap();
             let value = (kind == "minecraft:custom" && key == "minecraft:jump").then_some(42);
@@ -1209,7 +1249,8 @@ extern "C" fn old_host_atlas(
     reply: wire::ReplyFn,
     reply_ctx: *mut c_void,
 ) {
-    if kind == wire::CHANNELS_READ || kind == wire::ENTITIES_READ {
+    if kind == wire::CHANNELS_READ || kind == wire::ENTITIES_READ || kind == net::SERVER_LINKS_READ
+    {
         let out = [0u8];
         reply(reply_ctx, out.as_ptr(), out.len());
     } else {
@@ -2046,6 +2087,36 @@ fn an_old_host_has_no_channels_or_tracked_entities_to_report() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "|"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_server_links() {
+    let reply = call_with(
+        &SERVER_LINKS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "Bug Report|0|https://bugs.example.org;Discord|custom|https://discord.example.org/invite"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_server_links_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_LINKS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text.is_empty()
     )));
 }
 
