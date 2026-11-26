@@ -296,6 +296,41 @@ impl Game<'_> {
             .collect()
     }
 
+    /// `net::tab_rows`: each row of the drawn tab list with the score column
+    /// and the ping icon the overlay draws (`PlayerTabOverlay.render`: the
+    /// row's `list` objective score, text or hearts, and its ping sprite for
+    /// a known latency), so a mod that hides `VanillaLayer::TabList` can draw
+    /// the same rows back. Same rows and order as `sdk_tab_players`.
+    pub(in crate::game) fn sdk_tab_rows(&self) -> Vec<horizon_mod_sdk::net::TabRow> {
+        let players = self.sdk_tab_players();
+        if players.is_empty() {
+            return Vec::new();
+        }
+        let board = &self.score.board;
+        let objective = board.display_objective(horizon_client::scoreboard::SLOT_LIST);
+        let online_mode = self.remote.as_ref().is_some_and(|r| r.online_mode);
+        // The per-profile "show hat" the overlay passes to `PlayerFaceExtractor`
+        // (`PlayerInfo.modelCustomisation`), keyed by uuid so each row draws the
+        // same hat the vanilla list would.
+        let hats: std::collections::HashMap<u128, bool> = self
+            .remote
+            .as_ref()
+            .map(|r| {
+                r.tab_player_list()
+                    .into_iter()
+                    .map(|(p, _)| (p.uuid, p.show_hat))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let skins: std::collections::HashMap<u128, String> = self
+            .remote
+            .as_ref()
+            .map(|r| r.skins.clone())
+            .unwrap_or_default();
+        let faces = self.remote.is_some();
+        tab_rows_from(players, board, objective, online_mode, faces, &skins, &hats)
+    }
+
     /// `net::server_address`: the address this player connected to, as the
     /// server list holds it. Empty on the single-player world, where the
     /// server thread sets no address, and with no server behind the player.
@@ -332,6 +367,26 @@ impl Game<'_> {
                 id,
                 kind: kind.to_owned(),
                 position,
+            })
+            .collect()
+    }
+
+    /// `net::server_links`: the links the server published on this connection
+    /// (`connection.serverLinks()`), in the order it sent them, the same list
+    /// the pause menu's "Server Links..." screen offers. Each label is drawn
+    /// like the menu draws it, and the URL already passed the game's own check
+    /// (`trusted`). Empty on the single-player world and with no server behind
+    /// the player.
+    pub(in crate::game) fn sdk_server_links(&self) -> Vec<horizon_mod_sdk::net::ServerLink> {
+        self.server_links()
+            .iter()
+            .map(|link| {
+                let (label, kind) = super::super::server_links::link_label_plain(link);
+                horizon_mod_sdk::net::ServerLink {
+                    label,
+                    kind,
+                    url: link.link.clone(),
+                }
             })
             .collect()
     }
@@ -487,5 +542,114 @@ impl Game<'_> {
             rain,
             thunder,
         })
+    }
+}
+
+/// `net::tab_rows`: the drawn tab list rebuilt from the rows `sdk_tab_players`
+/// already sorted. Each row carries the score column (`sdk_tab_score`), the
+/// ping icon for its latency, and, when heads are drawn, the face and the
+/// per-profile hat the vanilla list passes to `PlayerFaceExtractor`
+/// (`PlayerInfo.modelCustomisation`; a profile that never set it keeps the
+/// hat, vanilla's default). `skins` maps a player's uuid to its downloaded
+/// skin; a player without one draws the default skin for its uuid.
+#[allow(clippy::too_many_arguments)]
+fn tab_rows_from(
+    players: Vec<horizon_mod_sdk::net::TabPlayer>,
+    board: &horizon_client::scoreboard::Scoreboard,
+    objective: Option<&horizon_client::scoreboard::Objective>,
+    online_mode: bool,
+    faces: bool,
+    skins: &std::collections::HashMap<u128, String>,
+    hats: &std::collections::HashMap<u128, bool>,
+) -> Vec<horizon_mod_sdk::net::TabRow> {
+    players
+        .into_iter()
+        .map(|p| {
+            let face = faces.then(|| {
+                skins
+                    .get(&p.uuid)
+                    .cloned()
+                    .unwrap_or_else(|| horizon_client::tab_list::default_skin(p.uuid).to_owned())
+            });
+            let score =
+                crate::game::scoreboard::sdk_tab_score(board, objective, &p.name, p.spectator);
+            horizon_mod_sdk::net::TabRow {
+                uuid: p.uuid,
+                drawn_name: p.drawn_name,
+                spectator: p.spectator,
+                latency: p.latency,
+                ping_icon: p.latency > 0,
+                ping_sprite: horizon_client::tab_list::ping_sprite(p.latency).to_owned(),
+                head: online_mode && face.is_some(),
+                face,
+                hat: hats.get(&p.uuid).copied().unwrap_or(true),
+                score,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tab_rows_tests {
+    use horizon_client::scoreboard::Scoreboard;
+    use horizon_mod_sdk::net::TabPlayer;
+
+    fn row(uuid: u128, name: &str, latency: i32) -> TabPlayer {
+        TabPlayer {
+            uuid,
+            name: name.into(),
+            display_name: None,
+            drawn_name: name.into(),
+            team: None,
+            game_mode: 0,
+            latency,
+            me: false,
+            spectator: false,
+            list_order: 0,
+        }
+    }
+
+    /// A row draws the same hat the vanilla list would: a profile that hid its
+    /// hat shows none, one that never set it keeps the default hat, and a
+    /// hidden head still reports its hat for when heads come back.
+    #[test]
+    fn tab_rows_keep_each_profiles_hat_and_default_to_hidden() {
+        use std::collections::HashMap;
+        let board = Scoreboard::default();
+        let mut hats = HashMap::new();
+        hats.insert(0xabcd, false);
+        let mut skins = HashMap::new();
+        skins.insert(0x1234u128, "bob.png".to_owned());
+        let players = vec![row(0x1234, "Bob", 12), row(0xabcd, "Alex", -1)];
+        let rows = super::tab_rows_from(players, &board, None, true, true, &skins, &hats);
+        assert_eq!(rows.len(), 2);
+        // Bob never set the hat: default on, his downloaded skin is the face.
+        assert!(rows[0].head);
+        assert!(rows[0].hat);
+        assert_eq!(rows[0].face.as_deref(), Some("bob.png"));
+        assert_eq!(rows[0].ping_sprite, "icon/ping_5");
+        // Alex hid the hat: no hat even though the head is drawn; no skin yet,
+        // so the default skin for his uuid.
+        assert!(rows[1].head);
+        assert!(!rows[1].hat);
+        assert_eq!(
+            rows[1].face.as_deref(),
+            Some(horizon_client::tab_list::default_skin(0xabcd))
+        );
+        assert_eq!(rows[1].ping_sprite, "icon/ping_unknown");
+        // Offline mode: no head and no face, but the hat choice is kept.
+        let rows = super::tab_rows_from(
+            vec![row(0x1234, "Bob", 12)],
+            &board,
+            None,
+            false,
+            true,
+            &skins,
+            &hats,
+        );
+        assert!(!rows[0].head);
+        // The face is still known, only the head is not drawn.
+        assert_eq!(rows[0].face.as_deref(), Some("bob.png"));
+        assert!(rows[0].hat);
     }
 }

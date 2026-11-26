@@ -491,6 +491,31 @@ const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
 };
 
+const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let channels = net::channels().join(",");
+        let entities = net::entities()
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}:{}@{:.1},{:.1},{:.1}",
+                    e.id, e.kind, e.position[0], e.position[1], e.position[2]
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        chat::show(&format!("{channels}|{entities}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
 const HUD_LAYERS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -520,6 +545,120 @@ const TAB_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
             .collect::<Vec<_>>()
             .join(",");
         chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
+const TAB_ROWS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::tab_rows()
+            .iter()
+            .map(|r| {
+                let score = match &r.score {
+                    Some(s) => format!("{}|{}", s.text.clone().unwrap_or_default(), s.value),
+                    None => "-".into(),
+                };
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    r.drawn_name,
+                    r.ping_sprite,
+                    if r.head { "head" } else { "nohead" },
+                    if r.face.is_some() { "face" } else { "noface" },
+                    score
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
+const SERVER_LINKS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::server_links()
+            .iter()
+            .map(|l| {
+                let kind = l
+                    .kind
+                    .map_or_else(|| "custom".to_string(), |k| k.to_string());
+                format!("{}|{}|{}", l.label, kind, l.url)
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
+const BOAT_ROWING_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = game::boat_rowing().map_or_else(
+            || "none".into(),
+            |row| format!("{}|{:?}|{:?}", row.boat_id, row.phase[0], row.phase[1]),
+        );
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
+const SLEEP_STATE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = match game::sleep_state() {
+            None => "none".into(),
+            Some(game::SleepState::Awake) => "awake".into(),
+            Some(game::SleepState::Sleeping { bed, elapsed_ticks }) => {
+                format!("sleeping|{bed:?}|{elapsed_ticks}")
+            }
+            Some(game::SleepState::Waking { elapsed_ticks }) => format!("waking|{elapsed_ticks}"),
+        };
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
+const HAND_FRAME_NONE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        chat::show(if input::hand_frame().is_none() {
+            "none"
+        } else {
+            "frame"
+        })
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -655,6 +794,46 @@ extern "C" fn legacy_player_list_atlas(
 ) {
     if kind == wire::PLAYERS_READ {
         let bytes = wire::encode_players_v1(tab_players());
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    }
+}
+
+extern "C" fn legacy_tab_atlas(
+    _ctx: *mut c_void,
+    kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == wire::TAB_PLAYERS_READ {
+        let bytes = wire::encode_tab_players_v1(vec![net::TabPlayer {
+            uuid: 2,
+            name: "Bob".into(),
+            display_name: Some("[ADMIN] Bob".into()),
+            drawn_name: "[ADMIN] Bob".into(),
+            team: None,
+            game_mode: 0,
+            latency: 30,
+            me: false,
+            spectator: false,
+            list_order: 7,
+        }]);
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    }
+}
+
+extern "C" fn waking_atlas(
+    _ctx: *mut c_void,
+    kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == wire::SLEEP_STATE_READ {
+        let bytes =
+            postcard::to_allocvec(&Some(game::SleepState::Waking { elapsed_ticks: 9 })).unwrap();
         reply(reply_ctx, bytes.as_ptr(), bytes.len());
     }
 }
@@ -875,6 +1054,46 @@ extern "C" fn atlas(
             secure_chat: true,
         }))
         .unwrap(),
+        wire::CHANNELS_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&vec![
+                "fabric:registry/sync".to_owned(),
+                "voxy:info".to_owned(),
+            ])
+            .unwrap()
+        }
+        wire::ENTITIES_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&vec![
+                net::Entity {
+                    id: 7,
+                    kind: "minecraft:item".into(),
+                    position: [-2.0, 70.5, 9.0],
+                },
+                net::Entity {
+                    id: 42,
+                    kind: "minecraft:zombie".into(),
+                    position: [1.5, 64.0, -3.5],
+                },
+            ])
+            .unwrap()
+        }
+        net::SERVER_LINKS_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&vec![
+                net::ServerLink {
+                    label: "Bug Report".into(),
+                    kind: Some(0),
+                    url: "https://bugs.example.org".into(),
+                },
+                net::ServerLink {
+                    label: "Discord".into(),
+                    kind: None,
+                    url: "https://discord.example.org/invite".into(),
+                },
+            ])
+            .unwrap()
+        }
         wire::STAT_READ => {
             let (kind, key): (String, String) = postcard::from_bytes(query).unwrap();
             let value = (kind == "minecraft:custom" && key == "minecraft:jump").then_some(42);
@@ -912,6 +1131,22 @@ extern "C" fn atlas(
             me: false,
             spectator: false,
             list_order: 7,
+        }])
+        .unwrap(),
+        wire::TAB_ROWS_READ => postcard::to_allocvec(&vec![net::TabRow {
+            uuid: 2,
+            drawn_name: "[ADMIN] Bob".into(),
+            spectator: false,
+            latency: 30,
+            ping_icon: true,
+            ping_sprite: "icon/ping_5".into(),
+            head: true,
+            face: Some("skins/abc".into()),
+            hat: true,
+            score: Some(net::ScoreCell {
+                text: Some("12".into()),
+                value: 12,
+            }),
         }])
         .unwrap(),
         wire::TITLES_READ => postcard::to_allocvec(&net::Titles {
@@ -987,6 +1222,16 @@ extern "C" fn atlas(
             }))
             .unwrap()
         }
+        wire::BOAT_ROWING_READ => postcard::to_allocvec(&Some(game::BoatRowing {
+            boat_id: 42,
+            phase: [Some(0.25), None],
+        }))
+        .unwrap(),
+        wire::SLEEP_STATE_READ => postcard::to_allocvec(&Some(game::SleepState::Sleeping {
+            bed: [10, 64, -3],
+            elapsed_ticks: 45,
+        }))
+        .unwrap(),
         wire::ACTION_HELD_READ => {
             let action: &str = postcard::from_bytes(query).unwrap();
             postcard::to_allocvec(&(action == "key.attack")).unwrap()
@@ -994,6 +1239,23 @@ extern "C" fn atlas(
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
+}
+
+extern "C" fn old_host_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == wire::CHANNELS_READ || kind == wire::ENTITIES_READ || kind == net::SERVER_LINKS_READ
+    {
+        let out = [0u8];
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
 }
 
 fn call_with(exports: &__host::Exports, req: &Request, version: u32) -> wire::Reply {
@@ -1798,6 +2060,66 @@ fn a_frame_reads_the_connection_facts() {
     )));
 }
 
+#[test]
+fn a_frame_reads_registered_channels_and_tracked_entities() {
+    let reply = call_with(
+        &SERVER_STATE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "fabric:registry/sync,voxy:info|7:minecraft:item@-2.0,70.5,9.0;42:minecraft:zombie@1.5,64.0,-3.5"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_channels_or_tracked_entities_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_STATE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "|"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_server_links() {
+    let reply = call_with(
+        &SERVER_LINKS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "Bug Report|0|https://bugs.example.org;Discord|custom|https://discord.example.org/invite"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_server_links_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_LINKS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text.is_empty()
+    )));
+}
+
 const STAT_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -1854,6 +2176,35 @@ fn a_frame_reads_the_drawn_tab_list() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "Bob|[ADMIN] Bob|7"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_drawn_tab_rows() {
+    let reply = call_with(
+        &TAB_ROWS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "[ADMIN] Bob|icon/ping_5|head|face|12|12"
+    )));
+}
+
+#[test]
+fn a_legacy_tab_lookup_leaves_the_list_order_at_zero() {
+    let reply = call_with_atlas(
+        &TAB_PLAYERS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        legacy_tab_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Bob|[ADMIN] Bob|0"
     )));
 }
 
@@ -2231,6 +2582,74 @@ fn a_frame_can_read_an_offhand_use_and_rendered_hand_inputs() {
         wire::VERSION,
     );
     assert!(!reply.panicked);
+}
+
+#[test]
+fn an_old_host_has_no_rendered_hand_frame() {
+    let reply = call_with_atlas(
+        &HAND_FRAME_NONE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        legacy_player_list_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "none"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_ridden_boat_paddles() {
+    let frame = request(Call::Frame(0.1), Input::default());
+    let reply = call_with(&BOAT_ROWING_EXPORTS, &frame, wire::VERSION);
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "42|Some(0.25)|None"
+    )));
+
+    let old = call_with_atlas(
+        &BOAT_ROWING_EXPORTS,
+        &frame,
+        wire::VERSION,
+        legacy_player_list_atlas,
+    );
+    assert!(!old.panicked);
+    assert!(old.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "none"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_bed_transition() {
+    let frame = request(Call::Frame(0.1), Input::default());
+    let sleeping = call_with(&SLEEP_STATE_EXPORTS, &frame, wire::VERSION);
+    assert!(!sleeping.panicked);
+    assert!(sleeping.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "sleeping|[10, 64, -3]|45"
+    )));
+
+    let waking = call_with_atlas(&SLEEP_STATE_EXPORTS, &frame, wire::VERSION, waking_atlas);
+    assert!(!waking.panicked);
+    assert!(waking.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "waking|9"
+    )));
+
+    let old = call_with_atlas(
+        &SLEEP_STATE_EXPORTS,
+        &frame,
+        wire::VERSION,
+        legacy_player_list_atlas,
+    );
+    assert!(!old.panicked);
+    assert!(old.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "none"
+    )));
 }
 
 #[test]

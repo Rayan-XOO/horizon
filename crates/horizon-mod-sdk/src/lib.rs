@@ -59,6 +59,8 @@ mod legacy;
 pub mod camera;
 /// Player inventory, equipment and open menus (SDK 0.4).
 pub mod inventory;
+#[path = "net.rs"]
+mod net_rows;
 
 pub mod game {
     /// A status effect active on the local player.
@@ -739,6 +741,7 @@ pub mod input {
 /// halves, `net::send_raw` their plugin channel hook. A window sends; a
 /// server half receives them in its `net_from_client` hook.
 pub mod net {
+    pub use crate::net_rows::*;
     /// Whether the server takes Horizon mod messages, so `net::send` works.
     pub fn available() -> bool {
         super::__host::with(|s| s.snapshot.mod_net)
@@ -931,15 +934,6 @@ pub mod net {
     /// Empty when the server set none or there is no server behind the player.
     pub fn tab_footer() -> String {
         super::__host::with(|s| s.snapshot.tab_footer.clone())
-    }
-
-    /// Whether the server's tab list (the player list `net::players` reads)
-    /// is up right now, the same test the HUD runs each frame
-    /// (`PlayerTabOverlay.setVisible`): the list key held, F1 not hiding the
-    /// HUD, and a single-player world with more than the local player (or a
-    /// `list`-slot sidebar). False on the title and with no world.
-    pub fn tab_list_visible() -> bool {
-        super::__host::with(|s| s.snapshot.tab_list_visible)
     }
 
     /// The server's brand string (the client's brand channel packet, the
@@ -2564,6 +2558,8 @@ pub mod wire {
     pub const SLEEP_STATE_READ: u32 = 32;
     #[doc(hidden)]
     pub const HAND_FRAME_READ: u32 = 33;
+    #[doc(hidden)]
+    pub const TAB_ROWS_READ: u32 = 34;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.
@@ -2628,7 +2624,8 @@ pub mod wire {
     /// channels the server registered, kind 29 the entities the server
     /// tracks in this client level, kind 30 the tab list with each row's
     /// list order, kind 31 the ridden boat's paddle phases, kind 32 the bed
-    /// transition and kind 33 the rendered hand inputs.
+    /// transition, kind 33 the rendered hand inputs and kind 34 the tab list
+    /// rows as the overlay draws them.
     pub type AtlasFn = extern "C" fn(
         ctx: *mut c_void,
         kind: u32,

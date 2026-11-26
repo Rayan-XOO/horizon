@@ -111,6 +111,33 @@ fn sdk_sidebar_rows(
     }
 }
 
+/// `PlayerTabOverlay`'s score column for one tab-list row: the `list`-slot
+/// objective's value for the player, formatted the way the overlay draws it
+/// (`renderTablistScore`, a plain score for hearts), `None` when no objective
+/// is in the slot or the row is a spectator's (the overlay skips it).
+pub(super) fn sdk_tab_score(
+    board: &Scoreboard,
+    objective: Option<&sb::Objective>,
+    name: &str,
+    spectator: bool,
+) -> Option<horizon_mod_sdk::net::ScoreCell> {
+    use horizon_client::scoreboard::NumberFormat;
+    if spectator {
+        return None;
+    }
+    let objective = objective?;
+    let info = board.score(name, &objective.name);
+    let value = info.map_or(0, |s| s.value);
+    let text = (objective.render_type != sb::RenderType::Hearts).then(|| {
+        let default = objective.format_or_default(NumberFormat::player_list_default());
+        info.and_then(|s| s.number_format.as_ref())
+            .unwrap_or(&default)
+            .format(value)
+            .plain()
+    });
+    Some(horizon_mod_sdk::net::ScoreCell { text, value })
+}
+
 /// `net::objectives`: each objective as plain text, in the order the server
 /// created them, with the first display slot that names it.
 fn sdk_objectives_from(board: &Scoreboard) -> Vec<horizon_mod_sdk::net::Objective> {
@@ -1514,6 +1541,41 @@ mod sdk_sidebar_tests {
         assert!(rows.iter().all(|r| !r.name.contains("hidden")));
 
         assert!(sdk_objective_scores_from(&board, "missing").is_none());
+    }
+
+    #[test]
+    fn sdk_tab_score_lists_the_slot_objective_the_overlay_draws() {
+        let mut board = Scoreboard::default();
+        assert!(board.add_objective(
+            "hearts",
+            sb::CRITERIA_DUMMY,
+            literal("HP"),
+            RenderType::Hearts,
+            false,
+            None,
+        ));
+        assert!(board.add_objective(
+            "kills",
+            sb::CRITERIA_DUMMY,
+            literal("Kills"),
+            RenderType::Integer,
+            false,
+            None,
+        ));
+        board.set("Alice", "kills", 7);
+        let kills = board.objective("kills").cloned().unwrap();
+        let hearts = board.objective("hearts").cloned().unwrap();
+        // Text score, formatted by the objective's own format.
+        let cell = sdk_tab_score(&board, Some(&kills), "Alice", false).unwrap();
+        assert_eq!(cell.value, 7);
+        assert_eq!(cell.text.as_deref(), Some("7"));
+        // Hearts: the value, no text (the overlay draws hearts instead).
+        let heart = sdk_tab_score(&board, Some(&hearts), "Alice", false).unwrap();
+        assert_eq!(heart.value, 0);
+        assert!(heart.text.is_none());
+        // A spectator has no score column, and no `list` objective means none.
+        assert!(sdk_tab_score(&board, Some(&kills), "Alice", true).is_none());
+        assert!(sdk_tab_score(&board, None, "Alice", false).is_none());
     }
 }
 
