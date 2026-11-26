@@ -116,6 +116,7 @@ const ARM_PART_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const TINT_EXPORTS: __host::Exports = __host::Exports {
