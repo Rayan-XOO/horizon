@@ -604,6 +604,27 @@ const UNREGISTER_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const REGISTER_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(net::register_channels(&["mymod:ready", "mymod:state"]));
+        assert!(!net::register_channels(&[]));
+        assert!(!net::register_channels(&["horizon:mod_net"]));
+        assert!(!net::register_channels(&["nocolon"]));
+        let long = "a".repeat(257);
+        assert!(!net::register_channels(&[&long]));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const CHAT_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -2987,6 +3008,23 @@ fn a_frame_withdraws_registered_channels_from_the_server() {
 }
 
 #[test]
+fn a_frame_registers_several_plugin_channels_with_one_packet() {
+    __host::with(|s| s.snapshot.server = Server::Integrated);
+    let reply = call_with(
+        &REGISTER_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        reply.out,
+        [__host::Output::RawNet {
+            channel: "minecraft:register".into(),
+            data: b"mymod:ready\0mymod:state\0".to_vec(),
+        }]
+    );
+}
+
+#[test]
 fn an_outgoing_chat_call_carries_the_mods_answer() {
     let cancel = call_with(
         &CHAT_EXPORTS,
@@ -4590,6 +4628,38 @@ fn plugin_channel_rules_reject_bad_addresses_and_oversized_payloads() {
         "mymod:state",
         &[0; (1 << 20) + 1]
     ));
+}
+
+#[test]
+fn mod_net_messages_are_checked_for_channel_and_size() {
+    assert!(net::valid_mod_net_message("mymod:state", &[]));
+    assert!(net::valid_mod_net_message(
+        "mymod:state",
+        &[0; net::MOD_NET_DATA_SIZE]
+    ));
+    assert!(net::valid_mod_net_message(
+        &format!("{}:b/c.d-e_9", "a".repeat(64)),
+        &[]
+    ));
+    assert!(!net::valid_mod_net_message(
+        "mymod:state",
+        &[0; net::MOD_NET_DATA_SIZE + 1]
+    ));
+    assert!(!net::valid_mod_net_message(
+        &format!("{}:state", "a".repeat(65)),
+        &[]
+    ));
+    assert!(!net::valid_mod_net_message(
+        &format!("mymod:{}", "b".repeat(65)),
+        &[]
+    ));
+    assert!(!net::valid_mod_net_message("minecraft:state", &[]));
+    assert!(!net::valid_mod_net_message("horizon:state", &[]));
+    assert!(!net::valid_mod_net_message("mymod", &[]));
+    assert!(!net::valid_mod_net_message("mymod:", &[]));
+    assert!(!net::valid_mod_net_message(":state", &[]));
+    assert!(!net::valid_mod_net_message("MyMod:state", &[]));
+    assert!(!net::valid_mod_net_message("mymod:st:ate", &[]));
 }
 
 #[test]
