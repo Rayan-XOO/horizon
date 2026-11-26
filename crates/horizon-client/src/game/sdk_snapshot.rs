@@ -352,6 +352,26 @@ impl Game<'_> {
             .unwrap_or_default()
     }
 
+    /// `net::server_players`: the players on this server, as the server
+    /// holds them. Empty in a client window, where there is no host.
+    pub(in crate::game) fn sdk_server_players(&self) -> Vec<horizon_mod_sdk::net::ServerPlayer> {
+        let players = self.native_server_players();
+        let rows: Vec<_> = players
+            .iter()
+            .map(|p| {
+                (
+                    p.uuid,
+                    p.name.as_str(),
+                    p.latency,
+                    p.game_mode,
+                    p.dimension.as_str(),
+                    p.permission,
+                )
+            })
+            .collect();
+        server_player_rows(&rows)
+    }
+
     /// `net::entities`: the entities the server has added to this client level
     /// and still tracks, by id, with the type and position the server last
     /// sent. Empty on the single-player world (no remote) and with no server
@@ -638,6 +658,48 @@ fn tab_rows_from(
             }
         })
         .collect()
+}
+
+/// The server's player rows, in the order the host lists them. Kept apart
+/// from `Game` so the fields a mod reads are checked without a server.
+fn server_player_rows(
+    rows: &[(u128, &str, i32, i32, &str, u8)],
+) -> Vec<horizon_mod_sdk::net::ServerPlayer> {
+    rows.iter()
+        .map(|&(uuid, name, latency, game_mode, dimension, permission)| {
+            horizon_mod_sdk::net::ServerPlayer {
+                uuid,
+                name: name.to_owned(),
+                latency,
+                game_mode,
+                dimension: dimension.to_owned(),
+                permission,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod server_player_tests {
+    #[test]
+    fn server_players_keep_the_uuid_ping_mode_and_dimension() {
+        let rows = super::server_player_rows(&[
+            (0x1234, "Alice", 42, 1, "minecraft:overworld", 4),
+            (0xabcd, "Bob", -1, 3, "minecraft:the_end", 0),
+        ]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].uuid, 0x1234);
+        assert_eq!(rows[0].name, "Alice");
+        assert_eq!(rows[0].latency, 42);
+        assert_eq!(rows[0].game_mode, 1);
+        assert_eq!(rows[0].dimension, "minecraft:overworld");
+        assert_eq!(rows[0].permission, 4);
+        assert_eq!(rows[1].uuid, 0xabcd);
+        assert_eq!(rows[1].latency, -1);
+        assert_eq!(rows[1].game_mode, 3);
+        assert_eq!(rows[1].dimension, "minecraft:the_end");
+        assert!(super::server_player_rows(&[]).is_empty());
+    }
 }
 
 #[cfg(test)]
