@@ -649,10 +649,14 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
                 return postcard::to_allocvec(&live.borrow().sdk_channels()).unwrap_or_default();
             }
             wire::ENTITIES_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_entities_v1()).unwrap_or_default();
+            }
+            net::ENTITIES_WITH_NAME_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_entities()).unwrap_or_default();
             }
             net::SERVER_LINKS_READ => {
-                return postcard::to_allocvec(&live.borrow().sdk_server_links()).unwrap_or_default();
+                return postcard::to_allocvec(&live.borrow().sdk_server_links())
+                    .unwrap_or_default();
             }
             _ => {}
         }
@@ -2799,7 +2803,10 @@ mod tests {
     #[test]
     fn only_the_sdk_paths_belong_to_the_work_protocol() {
         // The SDK's own paths, with the mod id before the colon.
-        assert_eq!(super::sdk_mod_on_path("mymod:sdk_work", super::WORK), Some("mymod"));
+        assert_eq!(
+            super::sdk_mod_on_path("mymod:sdk_work", super::WORK),
+            Some("mymod")
+        );
         assert_eq!(
             super::sdk_mod_on_path("mymod:sdk_answer", super::ANSWER),
             Some("mymod")

@@ -1116,21 +1116,21 @@ extern "C" fn atlas(
             ])
             .unwrap()
         }
-        wire::ENTITIES_READ => {
+        net::ENTITIES_WITH_NAME_READ => {
             assert!(query.is_empty());
-            postcard::to_allocvec(&vec![
-                net::Entity {
-                    id: 7,
-                    kind: "minecraft:item".into(),
-                    position: [-2.0, 70.5, 9.0],
-                },
-                net::Entity {
-                    id: 42,
-                    kind: "minecraft:zombie".into(),
-                    position: [1.5, 64.0, -3.5],
-                },
-            ])
-            .unwrap()
+            let item = net::Entity {
+                id: 7,
+                kind: "minecraft:item".into(),
+                position: [-2.0, 70.5, 9.0],
+                name: None,
+            };
+            let zombie = net::Entity {
+                id: 42,
+                kind: "minecraft:zombie".into(),
+                position: [1.5, 64.0, -3.5],
+                name: Some("Zed".into()),
+            };
+            postcard::to_allocvec(&vec![item, zombie]).unwrap()
         }
         net::SERVER_LINKS_READ => {
             assert!(query.is_empty());
@@ -1303,8 +1303,13 @@ extern "C" fn old_host_atlas(
     reply: wire::ReplyFn,
     reply_ctx: *mut c_void,
 ) {
-    if kind == wire::CHANNELS_READ || kind == wire::ENTITIES_READ || kind == net::SERVER_LINKS_READ
-    {
+    if matches!(
+        kind,
+        wire::CHANNELS_READ
+            | wire::ENTITIES_READ
+            | net::ENTITIES_WITH_NAME_READ
+            | net::SERVER_LINKS_READ
+    ) {
         let out = [0u8];
         reply(reply_ctx, out.as_ptr(), out.len());
     } else {

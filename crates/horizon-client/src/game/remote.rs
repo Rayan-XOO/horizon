@@ -294,18 +294,9 @@ struct Tracked {
     /// `Entity.vehicle`: the entity it rides (`SetPassengers`), whatever
     /// either one's type.
     vehicle: Option<u32>,
-}
-
-/// The tracked entities as `net::entities` reads them: id, type and the
-/// position the server last sent, sorted by id so a mod's read is stable
-/// across frames (the map itself is unordered).
-fn tracked_entities_from(entities: &HashMap<i32, Tracked>) -> Vec<(i32, &str, [f64; 3])> {
-    let mut list: Vec<_> = entities
-        .iter()
-        .map(|(id, t)| (*id, t.kind.as_str(), t.position))
-        .collect();
-    list.sort_unstable_by_key(|(id, _, _)| *id);
-    list
+    /// `Entity.getCustomName` as plain text, set over `SetEntityData`
+    /// (`DATA_CUSTOM_NAME`); `None` until the server sends one.
+    name: Option<String>,
 }
 
 /// `Entity.startRiding` / `removePassenger` for a `SetPassengers` packet: the
@@ -2874,6 +2865,7 @@ impl Game<'_> {
                     codec_base: position,
                     silent: false,
                     vehicle: None,
+                    name: None,
                 },
             );
         }
@@ -3795,6 +3787,14 @@ impl Game<'_> {
                             }
                         }
                     }
+                }
+                // Entity.DATA_CUSTOM_NAME (index 2): keep the tracked name a
+                // mod's `net::entities` reads in step, whatever the entity's
+                // type, not only for the entities that draw a model.
+                if let Some(name) = tracked_name_from(&p.values)
+                    && let Some(t) = self.remote.as_mut().and_then(|r| r.entities.get_mut(&p.id))
+                {
+                    t.name = name;
                 }
                 // Entity.DATA_SHARED_FLAGS_ID, DATA_CUSTOM_NAME and
                 // DATA_CUSTOM_NAME_VISIBLE: server NPCs and holograms rely on
@@ -10898,7 +10898,7 @@ mod changed_order;
 pub(super) use changed_order::open_hash_order;
 #[path = "remote_net_status.rs"]
 mod net_status;
-use net_status::{net_entities_json, net_server_links_json};
+use net_status::*;
 
 /// ServerboundContainerClickPacket's `ContainerInput` ordinal.
 pub(super) fn input_ordinal(input: Input) -> i32 {
@@ -11307,11 +11307,9 @@ impl Remote {
             .map(|t| (t.kind.as_str(), t.position))
     }
     /// Every entity the server has added to this client level that is still
-    /// tracked, by its network id: its type (`minecraft:zombie`) and position
-    /// as last sent. Sorted by id so a read is stable across frames. This is
-    /// what the SDK `net::entities` surface hands a mod (a radar, a health
-    /// bar or a party list reads it without guessing from the drawing).
-    pub(super) fn tracked_entities(&self) -> Vec<(i32, &str, [f64; 3])> {
+    /// tracked, by its network id: type, position and custom name, sorted by
+    /// id, what the SDK `net::entities` surface hands a mod.
+    pub(super) fn tracked_entities(&self) -> Vec<(i32, &str, [f64; 3], Option<&str>)> {
         tracked_entities_from(&self.entities)
     }
     /// The profile of the player entity `id`: this window's own player, or

@@ -62,6 +62,36 @@ pub fn tab_list_visible() -> bool {
     __host::with(|s| s.snapshot.tab_list_visible)
 }
 
+/// The server's tab list header as plain text (the `SetTabListHeader`
+/// packet, Bukkit's `setPlayerListHeaderFooter`), its formatting dropped
+/// the way the tab list draws words. Empty when the server set none or
+/// there is no server behind the player. Read in any callback.
+pub fn tab_header() -> String {
+    crate::__host::with(|s| s.snapshot.tab_header.clone())
+}
+
+/// The server's tab list footer as plain text, like [`tab_header`].
+/// Empty when the server set none or there is no server behind the player.
+pub fn tab_footer() -> String {
+    crate::__host::with(|s| s.snapshot.tab_footer.clone())
+}
+
+/// The server's brand string (the client's brand channel packet, the
+/// name server software reports: "vanilla", "Paper", a proxy's name),
+/// as the server sent it. Empty with no server behind the player or
+/// before its brand arrives. Read in any callback.
+pub fn server_brand() -> String {
+    crate::__host::with(|s| s.snapshot.server_brand.clone())
+}
+
+/// The address this player connected to (`Minecraft.getCurrentServer`,
+/// its `ServerData.ip`): `host` or `host:port`, as the server list holds
+/// it. Empty on the single-player world and when there is no server
+/// behind the player. Read in any callback.
+pub fn server_address() -> String {
+    crate::wire::lookup(crate::wire::SERVER_ADDRESS_READ, &()).unwrap_or_default()
+}
+
 /// The host lookup that answers [`server_links`].
 pub const SERVER_LINKS_READ: u32 = 35;
 
@@ -89,4 +119,57 @@ pub struct ServerLink {
 /// Read in any callback.
 pub fn server_links() -> Vec<ServerLink> {
     wire::lookup(SERVER_LINKS_READ, &()).unwrap_or_default()
+}
+
+/// The host lookup that answers [`entities`] with each entity's custom name.
+pub const ENTITIES_WITH_NAME_READ: u32 = 36;
+
+/// One tracked entity before the custom name, as the original host lookup
+/// answers it. Three positional fields; a host that only knows
+/// `ENTITIES_READ` gets `name: None` from [`entities`].
+pub(crate) type EntityV1 = (i32, String, [f64; 3]);
+
+/// One entity the server has told this client about and still tracks:
+/// the entity a mob, item or another player is in the level, not the
+/// drawing (no skin, no model). The local player is not in the list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Entity {
+    /// The entity's network id in this level (`Entity.getId`), the id
+    /// rendering and events use.
+    pub id: i32,
+    /// The entity's type in the registry, like `minecraft:zombie` or
+    /// `minecraft:item`. It stays the id the server added the entity
+    /// with, so a mod names the kind without reading the model.
+    pub kind: String,
+    /// The position the server last sent for the entity (x, y, z, block
+    /// feet), still being interpolated by the client toward newer steps.
+    /// Not the drawing position: that is smoothed each render frame.
+    pub position: [f64; 3],
+    /// The custom name the server set on the entity
+    /// (`SetEntityData`, `Entity.getCustomName`) as plain text, the name
+    /// a name tag, a pet or a server NPC carries over the packets; `None`
+    /// until the server sets one, and again after it clears it. Read from
+    /// a host that answers the named-entities lookup; the original lookup
+    /// never carried it, so it is `None` there.
+    pub name: Option<String>,
+}
+
+/// The entities the server has added to this client level and still
+/// tracks, sorted by id so a read is stable across frames: a minimap
+/// radar, a per-mob health bar or a party list reads what the server
+/// sent without guessing from the drawing. Empty with no server behind
+/// the player. Read in any callback.
+pub fn entities() -> Vec<Entity> {
+    crate::wire::lookup(ENTITIES_WITH_NAME_READ, &()).unwrap_or_else(|| {
+        crate::wire::lookup::<Vec<EntityV1>>(crate::wire::ENTITIES_READ, &())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, kind, position)| Entity {
+                id,
+                kind,
+                position,
+                name: None,
+            })
+            .collect()
+    })
 }
