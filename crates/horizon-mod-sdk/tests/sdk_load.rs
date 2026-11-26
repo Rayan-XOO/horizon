@@ -65,6 +65,21 @@ fn sleeve_pose(reply: &wire::Reply, part: &str) -> [f32; 9] {
         .expect("a main hand sleeve pose")
 }
 
+fn item_layer_pose(reply: &wire::Reply, hand: Hand, layer: u32) -> [f32; 9] {
+    reply
+        .out
+        .iter()
+        .find_map(|out| match out {
+            __host::Output::ItemPartPose(out_hand, out_layer, pose)
+                if *out_hand == hand && *out_layer == layer =>
+            {
+                Some(*pose)
+            }
+            _ => None,
+        })
+        .expect("a held item layer pose")
+}
+
 fn request(call: Call, input: Input) -> Request {
     Request { call, input }
 }
@@ -146,6 +161,10 @@ fn opens_an_sdk_mod_and_runs_its_frame_hook() {
             if pose[1] > 0.0 && pose[5] > 50.0
     )));
     assert!(sleeve_pose(&frame, "right_sleeve")[4] > 1.0);
+    let root = item_layer_pose(&frame, Hand::Main, 0);
+    assert!(root[3] < -5.0);
+    assert!(root[5] > 10.0);
+    assert_ne!(root, item_layer_pose(&frame, Hand::Main, 1));
 }
 
 #[test]
@@ -184,6 +203,7 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert_ne!(arm_pose(&swing), pose(&swing, true));
     assert!(pose(&swing, true)[5] > 5.0);
     assert!(sleeve_pose(&swing, "right_sleeve")[3] < -20.0);
+    assert!(item_layer_pose(&swing, Hand::Main, 0)[3] < -5.0);
 
     send(Call::Tick(2), key());
     let inspect = send(Call::Frame(0.1), Input::default());
@@ -193,6 +213,7 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert!(arm_pose(&inspect)[4] > 1.0);
     assert_ne!(arm_pose(&inspect), pose(&inspect, true));
     assert!(pose(&inspect, true)[5] > 10.0);
+    assert!(item_layer_pose(&inspect, Hand::Main, 0)[5] > 5.0);
 
     let mut idle = send(Call::Frame(0.25), Input::default());
     for _ in 0..4 {
@@ -207,6 +228,10 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert_ne!(
         sleeve_pose(&swing, "right_sleeve"),
         sleeve_pose(&idle, "right_sleeve")
+    );
+    assert_ne!(
+        item_layer_pose(&swing, Hand::Main, 0),
+        item_layer_pose(&idle, Hand::Main, 0)
     );
 }
 
@@ -260,6 +285,7 @@ fn a_vanilla_swing_reaches_the_loaded_library_and_moves_the_view_model() {
     assert!(arm_pose(&swing)[3] < -40.0);
     assert!(pose(&swing, true)[3] < -5.0);
     assert_ne!(arm_pose(&swing), pose(&swing, true));
+    assert!(item_layer_pose(&swing, Hand::Main, 0)[3] < -5.0);
 }
 
 #[test]
@@ -324,6 +350,9 @@ fn an_interpolated_offhand_reaches_the_loaded_library() {
     assert!(off(false)[3] < -40.0);
     assert!(off(true)[5] < -10.0);
     assert_ne!(off(false), off(true));
+    let layer = item_layer_pose(&reply, Hand::Off, 0);
+    assert!(layer[3] < -10.0);
+    assert_ne!(layer, item_layer_pose(&reply, Hand::Off, 1));
 }
 
 #[test]
