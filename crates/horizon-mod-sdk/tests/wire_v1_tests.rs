@@ -987,6 +987,32 @@ const TIME_SINCE_REST_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const SERVER_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let rows = net::server_players()
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}|{}|{}|{}|{}|{}",
+                    p.uuid, p.name, p.latency, p.game_mode, p.dimension, p.permission
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        chat::show(&rows);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -1011,6 +1037,43 @@ fn tab_players() -> Vec<net::Player> {
             display_name: Some("[ADMIN] Bob".into()),
         },
     ]
+}
+
+fn connected_players() -> Vec<net::ServerPlayer> {
+    vec![
+        net::ServerPlayer {
+            uuid: 0x1234,
+            name: "Alice".into(),
+            latency: 42,
+            game_mode: 1,
+            dimension: "minecraft:overworld".into(),
+            permission: 4,
+        },
+        net::ServerPlayer {
+            uuid: 0xabcd,
+            name: "Bob".into(),
+            latency: -1,
+            game_mode: 3,
+            dimension: "minecraft:the_end".into(),
+            permission: 0,
+        },
+    ]
+}
+
+extern "C" fn server_players_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_PLAYERS_READ {
+        let bytes = postcard::to_allocvec(&connected_players()).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
 }
 
 extern "C" fn legacy_player_list_atlas(
@@ -1503,6 +1566,7 @@ extern "C" fn old_host_atlas(
             | net::ENTITIES_WITH_NAME_READ
             | net::SERVER_LINKS_READ
             | net::CHAT_ROWS_READ
+            | net::SERVER_PLAYERS_READ
     ) {
         let out = [0u8];
         reply(reply_ctx, out.as_ptr(), out.len());
@@ -2638,6 +2702,37 @@ fn an_old_host_has_no_channels_or_tracked_entities_to_report() {
         o,
         __host::Output::Chat { text, .. } if text == "|"
     )));
+}
+
+#[test]
+fn a_server_mod_reads_the_connected_players() {
+    let reply = call_with_atlas(
+        &SERVER_PLAYERS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        server_players_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "4660|Alice|42|1|minecraft:overworld|4,43981|Bob|-1|3|minecraft:the_end|0"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_server_players_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_PLAYERS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply
+        .out
+        .iter()
+        .any(|o| matches!(o, __host::Output::Chat { text, .. } if text.is_empty())));
 }
 
 #[test]
