@@ -249,6 +249,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 26.11.2026: ещё два хостовых теста: `hud::clear` снимает панель после `set_panel`, `chat::client` добавляет строку только в окно; `storage` перезаписывает значение и отвергает `.`, `..` и путь наружу. 110 тестов wire_v1 зелёных.
 - 26.11.2026: жизненный цикл экрана проверяет одно событие открытия и закрытия, замену draws без повторного события и очистку ввода; добавлена проверка снятия регистрации нескольких серверных каналов. 111 тест wire_v1 зелёных.
 - 26.11.2026: узкие хостовые тесты registration-стороны SDK: `net::register_channels` шлёт один `minecraft:register` с NUL-разделёнными `mymod:ready` и `mymod:state`, пустой список, `horizon:*`, имя без двоеточия и имя в 257 байт пакет не шлют. `net::valid_mod_net_message` проверяет границы id и path в 64 байта, данных в 30000, зарезервированные пространства имён и лишнее двоеточие. Полный `cargo test --workspace --offline` на Linux зелёный; 113 тестов wire_v1, ABI 4, демо, smoke ABI 4 / wire v1 с упаковкой `.hnmod` и public tree зелёные.
+- 26.11.2026: `tools/mod_api_smoke.py` теперь прогоняет `abi4_layout` (ABI 5, размеры и смещения структур) и передаёт `HORIZON_SDK_TEST_VERSION=2`, поэтому собранная демо-библиотека обязана говорить wire v2. Проверено: smoke зелёный (layout, загрузка ABI 4, 5 тестов `sdk_load`, упаковка `.hnmod`), 1117 Python-тестов OK (8 skipped).
 
 ## Прогресс lane-net (net)
 
