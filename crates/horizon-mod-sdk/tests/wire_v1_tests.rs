@@ -109,6 +109,42 @@ const WORLD_POST_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const WORLD_PRE_SOURCE: &str = "fn world_pre() {}";
+
+const WORLD_PRE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        let mut params = [0.0; __host::POST_PARAMS];
+        params[0] = 0.2;
+        render::set_world_pre(WORLD_PRE_SOURCE);
+        render::set_world_pre_params(&params);
+        render::set_world_pre_data(&[1, 2, 3]);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
+const CLEAR_WORLD_PRE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| render::clear_world_pre(),
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const CLEAR_WORLD_POST_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -222,6 +258,23 @@ const GLINT_EXPORTS: __host::Exports = __host::Exports {
     frame: |_| {
         render::item_glint(render::Hand::Main, Some(true));
         render::item_glint(render::Hand::Off, Some(false));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
+const GLINT_RESTORE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::item_glint(render::Hand::Main, None);
+        render::item_glint(render::Hand::Off, Some(true));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -2417,6 +2470,25 @@ fn a_frame_publishes_each_hands_glint_choice() {
 }
 
 #[test]
+fn a_frame_can_restore_vanilla_glint_for_one_hand() {
+    let reply = call_with(
+        &GLINT_RESTORE_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ItemGlint(render::Hand::Main, None))
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ItemGlint(render::Hand::Off, Some(true)))
+    );
+}
+
+#[test]
 fn a_frame_can_hide_one_hand_and_show_the_other() {
     let reply = call_with(
         &HAND_VISIBLE_EXPORTS,
@@ -2969,6 +3041,76 @@ fn translucent(reply: &wire::Reply) -> &__host::Output {
         .iter()
         .find(|o| matches!(o, __host::Output::Translucent { .. }))
         .expect("a pass after translucent terrain")
+}
+
+fn world_pre(reply: &wire::Reply) -> &__host::Output {
+    reply
+        .out
+        .iter()
+        .find(|o| matches!(o, __host::Output::WorldPre { .. }))
+        .expect("a pass before the world")
+}
+
+#[test]
+fn a_frame_publishes_the_pass_before_the_world() {
+    __host::with(|s| {
+        s.world_pre_source = None;
+        s.world_pre_params = None;
+        s.world_pre_data = None;
+        s.world_pre_sent = None;
+    });
+    let first = call_with(
+        &WORLD_PRE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::WorldPre {
+        hash,
+        source,
+        params,
+        data_version,
+        data,
+        no_data,
+        clear,
+    } = world_pre(&first)
+    else {
+        panic!("a pass before the world");
+    };
+    assert_eq!(source.as_deref(), Some(WORLD_PRE_SOURCE));
+    assert_eq!(params.as_ref().unwrap()[0], 0.2);
+    assert_eq!(data.as_deref(), Some(&[1, 2, 3][..]));
+    assert_eq!(*data_version, 1);
+    assert!(!no_data && !clear);
+
+    let again = call_with(
+        &WORLD_PRE_EXPORTS,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::WorldPre { source, data, .. } = world_pre(&again) else {
+        panic!("a pass before the world");
+    };
+    assert!(source.is_none() && data.is_none());
+    assert!(*hash != 0);
+}
+
+#[test]
+fn a_frame_can_take_the_pass_before_the_world_away() {
+    __host::with(|s| {
+        s.world_pre_source = None;
+        s.world_pre_params = None;
+        s.world_pre_data = None;
+        s.world_pre_sent = Some((7, 9));
+    });
+    let reply = call_with(
+        &CLEAR_WORLD_PRE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::WorldPre { clear, .. } = world_pre(&reply) else {
+        panic!("a pass before the world");
+    };
+    assert!(clear);
 }
 
 #[test]
@@ -5473,10 +5615,7 @@ fn storage_round_trips_keys_and_refuses_paths_outside_its_dir() {
     );
     assert!(!init.panicked);
     assert_eq!(horizon_mod_sdk::storage::set("a.b-c_d", b"first"), Ok(()));
-    assert_eq!(
-        horizon_mod_sdk::storage::set("a.b-c_d", b"second"),
-        Ok(())
-    );
+    assert_eq!(horizon_mod_sdk::storage::set("a.b-c_d", b"second"), Ok(()));
     assert_eq!(
         horizon_mod_sdk::storage::get("a.b-c_d"),
         Some(b"second".to_vec())
@@ -5486,7 +5625,12 @@ fn storage_round_trips_keys_and_refuses_paths_outside_its_dir() {
     assert!(horizon_mod_sdk::storage::set("..", b"bad").is_err());
     assert!(horizon_mod_sdk::storage::set(&format!("../{outside}"), b"bad").is_err());
     assert!(horizon_mod_sdk::storage::get("../escape").is_none());
-    assert!(!dir.parent().expect("temp dir parent").join(&outside).exists());
+    assert!(
+        !dir.parent()
+            .expect("temp dir parent")
+            .join(&outside)
+            .exists()
+    );
     horizon_mod_sdk::storage::delete("a.b-c_d");
     assert_eq!(horizon_mod_sdk::storage::get("a.b-c_d"), None);
     horizon_mod_sdk::storage::delete("../escape");
@@ -5529,10 +5673,7 @@ fn screen_open_refresh_and_close_are_reported_once() {
         wire::VERSION,
     );
     assert!(!opened.panicked);
-    assert_eq!(
-        opened.out,
-        [__host::Output::Screen { open: true }]
-    );
+    assert_eq!(opened.out, [__host::Output::Screen { open: true }]);
     assert_eq!(
         opened.screen,
         Some(vec![ui::Draw::Text((
