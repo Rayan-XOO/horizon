@@ -672,6 +672,25 @@ const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const FLIGHT_CLOCK_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let clock = game::get_clock()
+            .map(|c| format!("{}/{}", c.game_time, c.day_time))
+            .unwrap_or_else(|| "none".into());
+        chat::show(&format!("{}|{}", game::player_flying(), clock));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -2642,6 +2661,50 @@ fn a_frame_reads_hud_and_debug_visibility() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "true|false|true"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_flight_flag_and_the_clock_from_the_snapshot() {
+    let reply = call_with(
+        &FLIGHT_CLOCK_EXPORTS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                snapshot: Some(__host::Snapshot {
+                    flying: true,
+                    clock: Some(game::Clock {
+                        game_time: 1234,
+                        day_time: 8000,
+                    }),
+                    ..__host::Snapshot::default()
+                }),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "true|1234/8000"
+    )));
+
+    let empty = call_with(
+        &FLIGHT_CLOCK_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                snapshot: Some(__host::Snapshot::default()),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!empty.panicked);
+    assert!(empty.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "false|none"
     )));
 }
 
