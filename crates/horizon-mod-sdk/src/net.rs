@@ -251,6 +251,34 @@ pub fn latency_history() -> Vec<i32> {
     wire::lookup(LATENCY_HISTORY_READ, &()).unwrap_or_default()
 }
 
+/// The host lookup that answers [`server_chat`] from a server half.
+pub const SERVER_CHAT_READ: u32 = 41;
+
+/// One chat message a player sent on the server a mod's server half runs on,
+/// after the secure-chat chain, the chat filter and native mods let it through
+/// and broadcast it to everyone (the game keeps the last 64 for mods).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ServerChatLine {
+    /// The sender's UUID as 16 bytes in network order, the same value
+    /// `server_plugin_message` receives and `send_to_player` takes.
+    pub uuid: u128,
+    /// The profile name the server has for the sender.
+    pub name: String,
+    /// The sender's operator level, 0 to 4.
+    pub permission: u8,
+    /// The message the player sent, without the `<name>` prefix.
+    pub text: String,
+}
+
+/// The last chat messages players sent on this server, oldest first, as the
+/// server broadcast them: a server half reads this to log chat, feed its own
+/// filters or answer a word without waiting for a plugin channel message.
+/// Cancelled messages and commands are not in the list. Empty in a client
+/// window and on an old host without this lookup. Read in any callback.
+pub fn server_chat() -> Vec<ServerChatLine> {
+    wire::lookup(SERVER_CHAT_READ, &()).unwrap_or_default()
+}
+
 /// The entities the server has added to this client level and still
 /// tracks, sorted by id so a read is stable across frames: a minimap
 /// radar, a per-mob health bar or a party list reads what the server

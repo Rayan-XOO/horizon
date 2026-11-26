@@ -57,6 +57,7 @@ const READ_COLUMNS: usize = 3000;
 const HIGHLIGHTS_PER_MOD: usize = 64;
 const LIGHT_MARKERS_PER_MOD: usize = 64;
 const PARTICLES_PER_MOD: usize = 32;
+const SERVER_CHAT_LINES: usize = 64;
 const LAYERS_PER_MOD: usize = 16;
 const PART_POSES_PER_MOD: usize = 64;
 const PART_POSES_PER_ENTITY: usize = 32;
@@ -67,6 +68,7 @@ static COMMANDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 thread_local! {
     static MODS: RefCell<Vec<SdkMod>> = const { RefCell::new(Vec::new()) };
     static SERVER: RefCell<Server> = RefCell::new(Server::default());
+    static SERVER_CHAT: RefCell<VecDeque<net::ServerChatLine>> = const { RefCell::new(VecDeque::new()) };
     static SHAKE: RefCell<Shake> = RefCell::new(Shake::default());
 }
 
@@ -718,6 +720,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             net::LATENCY_HISTORY_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_latency_history())
                     .unwrap_or_default();
+            }
+            net::SERVER_CHAT_READ => {
+                return postcard::to_allocvec(&server_chat_rows()).unwrap_or_default();
             }
             _ => {}
         }
@@ -1688,6 +1693,35 @@ fn uuid(u: u128) -> String {
         &h[16..20],
         &h[20..32]
     )
+}
+
+/// Keeps a chat message the server just broadcast for the SDK's
+/// `net::server_chat()` lookup. Only messages that reached the players are
+/// kept; the oldest line falls out once the journal is full.
+pub(super) fn server_chat_received(player: u128, name: &str, permission: u8, text: &str) {
+    SERVER_CHAT.with(|lines| {
+        let mut lines = lines.borrow_mut();
+        if lines.len() == SERVER_CHAT_LINES {
+            lines.pop_front();
+        }
+        lines.push_back(net::ServerChatLine {
+            uuid: player,
+            name: name.to_owned(),
+            permission,
+            text: text.to_owned(),
+        });
+    });
+}
+
+/// A new world starts a new journal: chat from the last one is not a server
+/// half's to read.
+pub(super) fn server_chat_clear() {
+    SERVER_CHAT.with(|lines| lines.borrow_mut().clear());
+}
+
+/// The host's answer to `net::server_chat()`, oldest line first.
+fn server_chat_rows() -> Vec<net::ServerChatLine> {
+    SERVER_CHAT.with(|lines| lines.borrow().iter().cloned().collect())
 }
 
 /// The `level_tick_post` hook: the requests of the players in this level, and the answers that fit.
@@ -3021,6 +3055,33 @@ mod tests {
         assert_eq!(super::sdk_mod_on_path("mymod:sdk_work2", super::WORK), None);
         // No namespace: not a mod message at all.
         assert_eq!(super::sdk_mod_on_path("sdk_work", super::WORK), None);
+    }
+
+    /// `net::server_chat()` reads only chat that reached the players: the
+    /// host keeps the last 64 lines in order and forgets them with the world.
+    #[test]
+    fn the_server_chat_journal_keeps_broadcast_lines_in_order() {
+        super::server_chat_clear();
+        super::server_chat_received(1, "Alice", 4, "one");
+        super::server_chat_received(2, "Bob", 0, "two");
+        let rows = super::server_chat_rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].uuid, 1);
+        assert_eq!(rows[0].name, "Alice");
+        assert_eq!(rows[0].permission, 4);
+        assert_eq!(rows[0].text, "one");
+        assert_eq!(rows[1].text, "two");
+
+        for i in 0..=super::SERVER_CHAT_LINES {
+            super::server_chat_received(3, "Carol", 1, &format!("line {i}"));
+        }
+        let rows = super::server_chat_rows();
+        assert_eq!(rows.len(), super::SERVER_CHAT_LINES);
+        assert_eq!(rows[0].text, "line 1");
+        assert_eq!(rows.last().unwrap().text, "line 64");
+
+        super::server_chat_clear();
+        assert!(super::server_chat_rows().is_empty());
     }
 
     /// `clipboard::get` reports what Ctrl+V pastes: the live clipboard read,

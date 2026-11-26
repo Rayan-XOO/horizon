@@ -4073,6 +4073,120 @@ mod tests {
         SEEN.with(|s| assert!(s.borrow().is_empty()));
     }
 
+    /// `net::server_chat()` reads the host lookup (kind 41): a server half
+    /// sees exactly the lines the host kept from players' chat, and an empty
+    /// answer (a client window, an old host or a quiet server) reads as empty.
+    #[test]
+    fn server_chat_lines_reach_the_mod_through_the_host_lookup() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static SEEN: RefCell<Vec<super::net::ServerChatLine>> = const { RefCell::new(Vec::new()) };
+            static ANSWER: RefCell<Vec<super::net::ServerChatLine>> = const { RefCell::new(Vec::new()) };
+        }
+
+        extern "C" fn lookup(
+            _ctx: *mut std::ffi::c_void,
+            kind: u32,
+            _req: *const u8,
+            _len: usize,
+            reply: super::wire::ReplyFn,
+            reply_ctx: *mut std::ffi::c_void,
+        ) {
+            let out = if kind == super::net::SERVER_CHAT_READ {
+                postcard::to_allocvec(&ANSWER.with(|a| a.borrow().clone())).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            reply(reply_ctx, out.as_ptr(), out.len());
+        }
+        fn init() -> Result<super::Registration, String> {
+            Ok(super::Registration::new())
+        }
+        fn noop_u64(_: u64) {}
+        fn noop_f32(_: f32) {}
+        fn noop_command(_: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn noop_str(_: &str) {}
+        fn noop_plugin(_: &str, _: &[u8]) {}
+        fn noop_chat_info(_: super::chat::ChatLine) {}
+        fn frame(_: f32) {
+            SEEN.with(|s| *s.borrow_mut() = super::net::server_chat());
+        }
+        let exports = super::__host::Exports {
+            init,
+            tick: noop_u64,
+            frame,
+            command: noop_command,
+            chat: noop_str,
+            player_chat: noop_str,
+            plugin_message: noop_plugin,
+            chat_info: noop_chat_info,
+            disconnect: noop_str,
+            server_plugin_message: |_, _, _| {},
+            incoming_chat: noop_str,
+        };
+
+        let run_once = || {
+            let req = postcard::to_allocvec(&super::wire::Request {
+                call: super::wire::Call::Frame(0.0),
+                input: super::wire::Input::default(),
+            })
+            .unwrap();
+            let mut out: Vec<u8> = Vec::new();
+            extern "C" fn take(ctx: *mut std::ffi::c_void, bytes: *const u8, len: usize) {
+                // SAFETY: `ctx` is the caller's Vec, `bytes` live for the call.
+                unsafe {
+                    (*ctx.cast::<Vec<u8>>())
+                        .extend_from_slice(std::slice::from_raw_parts(bytes, len));
+                }
+            }
+            let call = super::wire::SdkCall {
+                version: super::wire::VERSION,
+                req: req.as_ptr(),
+                len: req.len(),
+                reply: take,
+                reply_ctx: (&raw mut out).cast(),
+                atlas: lookup,
+                atlas_ctx: std::ptr::null_mut(),
+                atlas_version: 0,
+            };
+            super::wire::serve(&exports, &call);
+        };
+
+        ANSWER.with(|a| {
+            *a.borrow_mut() = vec![
+                super::net::ServerChatLine {
+                    uuid: 7,
+                    name: "Alice".into(),
+                    permission: 4,
+                    text: "hello".into(),
+                },
+                super::net::ServerChatLine {
+                    uuid: 8,
+                    name: "Bob".into(),
+                    permission: 0,
+                    text: "world".into(),
+                },
+            ]
+        });
+        run_once();
+        SEEN.with(|s| {
+            let got = s.borrow();
+            assert_eq!(got.len(), 2);
+            assert_eq!(got[0].uuid, 7);
+            assert_eq!(got[0].name, "Alice");
+            assert_eq!(got[0].permission, 4);
+            assert_eq!(got[0].text, "hello");
+            assert_eq!(got[1].text, "world");
+        });
+
+        ANSWER.with(|a| a.borrow_mut().clear());
+        run_once();
+        SEEN.with(|s| assert!(s.borrow().is_empty()));
+    }
+
     #[test]
     fn the_pass_after_the_hud_limits_its_inputs_and_clears() {
         __host::with(|s| {

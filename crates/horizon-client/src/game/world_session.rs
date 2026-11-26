@@ -253,6 +253,7 @@ impl Game<'_> {
         // title screen is nonsense.
         self.repro_world_closed();
         self.clear_waypoints();
+        super::sdk_mods::server_chat_clear();
         self.post_effects.clear();
         self.spectated_post_effect = None;
         if self.external_server() {

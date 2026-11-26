@@ -2096,6 +2096,7 @@ impl Game<'_> {
                 } => self.chat_filtered(&mut host, sender, &name, place, &text, count, action),
                 HostEvent::PlayerChat { sender, text } => {
                     if let Some(g) = host.hub.guests.iter().find(|g| g.uuid == sender) {
+                        super::sdk_mods::server_chat_received(g.uuid, &g.name, g.permission, &text);
                         if self.options.dedicated.is_some() {
                             super::dedicated::events::record(
                                 "chat",
