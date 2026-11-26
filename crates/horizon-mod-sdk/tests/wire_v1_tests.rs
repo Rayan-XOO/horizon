@@ -4605,3 +4605,37 @@ fn a_frame_reads_the_cursor_of_the_mods_screen() {
         [Some(ui::Point { x: 12.0, y: 34.0 }), None]
     );
 }
+
+#[test]
+fn a_tick_drains_typed_characters_once() {
+    use horizon_mod_sdk::input;
+
+    const TYPED: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert_eq!(
+                input::poll_typed(),
+                [
+                    input::Typed::Text("hi".into()),
+                    input::Typed::Key("key.keyboard.enter".into()),
+                ]
+            );
+            assert!(input::poll_typed().is_empty());
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &TYPED,
+        &request(
+            Call::Tick(3),
+            Input {
+                typed: vec![
+                    input::Typed::Text("hi".into()),
+                    input::Typed::Key("key.keyboard.enter".into()),
+                ],
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+}
