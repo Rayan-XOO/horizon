@@ -2,6 +2,18 @@
 use crate::{__host, wire};
 use serde::{Deserialize, Serialize};
 
+/// Vanilla's `ServerboundCustomPayloadPacket.MAX_PAYLOAD_SIZE`: the most a
+/// window can put in one plugin channel packet to a server.
+pub const SERVERBOUND_PAYLOAD_SIZE: usize = 32_767;
+
+/// The channel and payload rules of a packet a window sends to the server,
+/// used by `net::send_raw` and channel announcements. A bigger packet would
+/// disconnect the player on a vanilla server, so it is refused here. The
+/// clientbound answers of `net::send_to_player` keep the 1 MiB cap.
+pub fn valid_serverbound_payload(channel: &str, data: &[u8]) -> bool {
+    data.len() <= SERVERBOUND_PAYLOAD_SIZE && crate::net::valid_plugin_payload(channel, data)
+}
+
 /// One row of a tab list as the overlay draws it, with the score column
 /// and the ping icon: what a HUD mod needs to redraw the list itself when
 /// it hides the vanilla one with `hud::hide_layer(VanillaLayer::TabList)`.

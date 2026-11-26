@@ -785,16 +785,16 @@ pub mod net {
             true
         })
     }
-    /// Sends `data` on `channel` (`namespace:path`, at most 1 MiB) as a plain
-    /// serverbound plugin channel message, on any server (vanilla's
-    /// `ServerboundCustomPayloadPacket`, Bukkit's `sendPluginMessage`): no
-    /// count and no answer, the bytes are yours to get right, and `channel`
-    /// is the server's to have registered. False for a bad channel or size,
-    /// or with no server behind the player.
+    /// Sends `data` on `channel` (`namespace:path`, at most 32 767 bytes) as a
+    /// plain serverbound plugin channel packet (`ServerboundCustomPayloadPacket`,
+    /// Bukkit's `sendPluginMessage`), refused for a bad channel, an oversized
+    /// payload or no server. The 1 MiB cap belongs to clientbound answers.
     pub fn send_raw(channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
         super::__host::with(|s| {
-            if s.snapshot.server == super::Server::None || !valid_plugin_payload(&channel, &data) {
+            if s.snapshot.server == super::Server::None
+                || !valid_serverbound_payload(&channel, &data)
+            {
                 return false;
             }
             s.out.push(super::__host::Output::RawNet { channel, data });

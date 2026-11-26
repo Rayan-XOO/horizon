@@ -1665,7 +1665,7 @@ pub(super) fn from_client(game: &mut Game<'_>, player: u128, channel: &str, data
 /// routed before this hook, and the SDK's `sdk_work` path never reaches here,
 /// so the mod sees only a plain plugin channel packet.
 pub(super) fn client_payload(game: &mut Game<'_>, player: u128, channel: &str, data: &[u8]) {
-    if game.native_window() || !net::valid_plugin_payload(channel, data) {
+    if game.native_window() || !net::valid_serverbound_payload(channel, data) {
         return;
     }
     let wants: Vec<String> = ids()
@@ -2627,12 +2627,12 @@ impl Game<'_> {
 
     /// `net.send_raw`: one serverbound plugin channel packet, as a mod's
     /// `native_send_custom_payload` would send it (the channel rules and the
-    /// 1 MiB cap are vanilla's, `ClientboundCustomPayloadPacket`/`ServerboundCustomPayloadPacket`),
-    /// to the server this window is on. Not when the game runs a server.
+    /// 32 767 byte cap are vanilla's `ServerboundCustomPayloadPacket`), to the
+    /// server this window is on. Not when the game runs a server.
     fn sdk_send_raw(&mut self, channel: &str, data: &[u8]) {
-        if !net::valid_plugin_payload(channel, data) {
+        if !net::valid_serverbound_payload(channel, data) {
             log::debug!(
-                "[sdk net] the channel {channel:?} or its {} bytes are not a plugin channel payload",
+                "[sdk net] the channel {channel:?} or its {} bytes are not a serverbound plugin channel payload",
                 data.len()
             );
             return;

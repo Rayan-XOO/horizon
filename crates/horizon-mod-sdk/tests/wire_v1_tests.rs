@@ -483,6 +483,7 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
         assert!(chat::tell(None, "hi"));
         assert!(net::send("cells:state", &[1]));
         assert!(net::send_raw("my:channel", &[2]));
+        assert!(!net::send_raw("my:channel", &[0; 32_768]));
         assert!(net::register_channel("cells:ready"));
         clipboard::set("copy");
     },
@@ -4048,6 +4049,18 @@ fn a_server_mod_answers_a_players_plugin_message() {
 fn plugin_channel_rules_reject_bad_addresses_and_oversized_payloads() {
     assert!(net::valid_plugin_payload("mymod:state", &[1, 2]));
     assert!(net::valid_plugin_payload("mymod:a/b.c_d-9", &[]));
+    assert!(net::valid_serverbound_payload(
+        "mymod:state",
+        &[0; net::SERVERBOUND_PAYLOAD_SIZE]
+    ));
+    assert!(!net::valid_serverbound_payload(
+        "mymod:state",
+        &[0; net::SERVERBOUND_PAYLOAD_SIZE + 1]
+    ));
+    assert!(net::valid_plugin_payload(
+        "mymod:state",
+        &[0; net::SERVERBOUND_PAYLOAD_SIZE + 1]
+    ));
     assert!(!net::valid_plugin_payload("mymod", &[1]));
     assert!(!net::valid_plugin_payload("mymod:", &[1]));
     assert!(!net::valid_plugin_payload(":state", &[1]));
