@@ -4108,12 +4108,52 @@ fn an_old_host_has_no_players_to_broadcast_to() {
         },
         ..SERVER_PLUGIN_EXPORTS
     };
-    let reply = call_with_atlas(
+    let reply = call_with(
         &BROADCAST,
         &request(Call::Tick(2), Input::default()),
         wire::VERSION,
-        old_host_atlas,
     );
     assert!(!reply.panicked);
     assert!(reply.out.is_empty());
+}
+
+#[test]
+fn a_server_mod_announces_plugin_channels_to_players() {
+    let player = 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff;
+    const REGISTER: __host::Exports = __host::Exports {
+        tick: |_| {
+            let player = 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff;
+            assert!(net::server_register_channels(
+                &[player, player],
+                &["mymod:state", "mymod:ready"]
+            ));
+            assert!(net::server_unregister_channel(player, "mymod:state"));
+            assert!(!net::server_register_channel(player, "horizon:mod_net"));
+            assert!(!net::server_register_channels(&[], &["mymod:state"]));
+            assert!(!net::server_register_channels(&[player], &[]));
+            assert!(!net::server_register_channel(player, "bad"));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &REGISTER,
+        &request(Call::Tick(3), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerPlugin {
+                player,
+                channel: "minecraft:register".into(),
+                data: b"mymod:state\0mymod:ready\0".to_vec(),
+            },
+            __host::Output::ServerPlugin {
+                player,
+                channel: "minecraft:unregister".into(),
+                data: b"mymod:state\0".to_vec(),
+            },
+        ]
+    );
 }

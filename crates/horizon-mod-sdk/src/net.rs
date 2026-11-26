@@ -373,3 +373,50 @@ pub fn broadcast_to_players(channel: &str, data: &[u8]) -> bool {
         .collect();
     send_to_players(&players, channel, data)
 }
+
+fn registration_payload(channels: &[&str]) -> Option<Vec<u8>> {
+    if channels.is_empty() {
+        return None;
+    }
+    let mut data = Vec::new();
+    for channel in channels {
+        if channel.len() > 256 || !crate::net::valid_plugin_payload(channel, &[]) {
+            return None;
+        }
+        data.extend_from_slice(channel.as_bytes());
+        data.push(0);
+    }
+    (data.len() <= (1 << 20)).then_some(data)
+}
+
+/// Announces `channels` to each player with a clientbound `minecraft:register`
+/// packet, the NUL-separated form Bukkit and Fabric servers use to tell a
+/// client which plugin channels they answer on. The UUIDs are the ones from
+/// [`crate::net::server_players`] and `Mod::server_plugin_message`.
+/// False with no players, an empty list, a bad name or a packet over 1 MiB,
+/// with nothing queued then; repeated UUIDs get one packet.
+pub fn server_register_channels(players: &[u128], channels: &[&str]) -> bool {
+    let Some(data) = registration_payload(channels) else {
+        return false;
+    };
+    send_to_players(players, "minecraft:register", &data)
+}
+
+/// Withdraws `channels` from each player with `minecraft:unregister`, in the
+/// same form as [`server_register_channels`]. False for the same reasons.
+pub fn server_unregister_channels(players: &[u128], channels: &[&str]) -> bool {
+    let Some(data) = registration_payload(channels) else {
+        return false;
+    };
+    send_to_players(players, "minecraft:unregister", &data)
+}
+
+/// Announces one channel to one player. See [`server_register_channels`].
+pub fn server_register_channel(player: u128, channel: &str) -> bool {
+    server_register_channels(&[player], &[channel])
+}
+
+/// Withdraws one channel from one player. See [`server_unregister_channels`].
+pub fn server_unregister_channel(player: u128, channel: &str) -> bool {
+    server_unregister_channels(&[player], &[channel])
+}

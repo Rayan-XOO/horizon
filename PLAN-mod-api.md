@@ -300,6 +300,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Тесты границы в SDK и wire v1, docs ru+en, ABI 4 / wire v1 не тронуты. SDK 41 lib + 87 wire, clippy SDK и `cargo check -p horizon-client --lib --no-default-features` зелёные.
 - 26.11.2026 net: `net::send()` тоже сообщал успех о сообщении, которое хост потом отбрасывал за плохой канал `mod_id:name` или данные свыше 30 000 байт. Проверка перенесена в SDK через `MOD_NET_DATA_SIZE` и `valid_mod_net_message`; хостовый вызов и wire v1 не менялись.
   Тесты на неверный канал, предел данных и отсутствие очереди после отказа, docs ru+en. Оба новых теста перенесены в компилируемый модуль `lib.rs`, ABI 4 / wire v1 не тронуты. SDK 43 lib + 87 wire, clippy и file-size зелёные.
+- 26.11.2026 net: серверная половина получила `server_register_channels`/`server_unregister_channels` и версии для одного игрока: `minecraft:register`/`minecraft:unregister` с NUL-разделёнными каналами через уже существующий `send_to_players`.
+  Повтор UUID шлёт один пакет, плохое имя или пустой список дают false. Тест wire v1 проверяет оба пакета и отказы, docs ru+en. Новых вариантов wire и ABI нет.
 
 
 ## Обновление снимка SDK для horizon-mods-port
