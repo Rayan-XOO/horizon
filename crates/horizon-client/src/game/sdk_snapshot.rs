@@ -396,6 +396,32 @@ impl Game<'_> {
         server_link_rows(self.server_links())
     }
 
+    /// `net::chat_rows`: the lines the chat box shows now, oldest first, only
+    /// the messages the Chat option lets show (`visibleMessagesFilter`), each
+    /// as plain text with where it came from (`GuiMessageSource`). A mod that
+    /// hides `VanillaLayer::Chat` reads these to draw the same lines back.
+    /// Empty while the Chat option's visibility is `Hidden`, which draws no
+    /// chat layer at all.
+    pub(in crate::game) fn sdk_chat_rows(&self) -> Vec<horizon_mod_sdk::net::ChatRow> {
+        use horizon_mod_sdk::net::{ChatRow, ChatSource};
+        if !self.chat_abilities().receive_system_messages {
+            return Vec::new();
+        }
+        self.ui
+            .chat
+            .shown_messages(100)
+            .into_iter()
+            .map(|(text, source)| ChatRow {
+                text,
+                source: match source {
+                    horizon_client::chat::ChatSource::Player => ChatSource::Player,
+                    horizon_client::chat::ChatSource::Server => ChatSource::Server,
+                    horizon_client::chat::ChatSource::Client => ChatSource::Client,
+                },
+            })
+            .collect()
+    }
+
     /// `net::hud_layers`: which vanilla HUD layers this frame draws, read from
     /// the same switches the HUD itself tests each frame (F1, the chat
     /// visibility option, the GUI scale's health bar) plus the per-frame hides

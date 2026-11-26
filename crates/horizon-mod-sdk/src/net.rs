@@ -154,6 +154,45 @@ pub struct Entity {
     pub name: Option<String>,
 }
 
+/// Where a chat line came from (`GuiMessageSource`): a player spoke, the
+/// server or a vanilla feature posted a notice, or the client itself added
+/// the line (its own commands and local edits), which a filter never hides.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatSource {
+    /// A message or command from another player.
+    Player,
+    /// A server or game notice (`SystemChatPacket`, `/say`, a system line).
+    Server,
+    /// A line the client added itself (its own command feedback, local edits),
+    /// always shown whatever the Chat option says.
+    Client,
+}
+
+/// One line of the chat box as it shows now, top to bottom: the plain text
+/// (a sender's name already in front, team prefix and colour dropped to
+/// words) and where it came from.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ChatRow {
+    /// The line as it shows, plain text.
+    pub text: String,
+    /// Where the line came from.
+    pub source: ChatSource,
+}
+
+/// The host lookup that answers [`chat_rows`].
+pub const CHAT_ROWS_READ: u32 = 37;
+
+/// The lines the chat box shows right now, oldest first so the list reads
+/// top to bottom the way the chat draws it, only the messages the Chat option
+/// lets show (the `visibleMessagesFilter`): a mod that hides
+/// `hud::VanillaLayer::Chat` reads these to draw the same lines back. At most
+/// the newest 100 lines the game keeps. Empty while the chat layer is hidden
+/// by the Chat option (visibility `Hidden`) or with no messages yet. Read in
+/// any callback.
+pub fn chat_rows() -> Vec<ChatRow> {
+    wire::lookup(CHAT_ROWS_READ, &()).unwrap_or_default()
+}
+
 /// The entities the server has added to this client level and still
 /// tracks, sorted by id so a read is stable across frames: a minimap
 /// radar, a per-mob health bar or a party list reads what the server

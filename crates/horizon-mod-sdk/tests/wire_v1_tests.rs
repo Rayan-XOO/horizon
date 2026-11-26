@@ -746,6 +746,33 @@ const SERVER_LINKS_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const CHAT_ROWS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::chat_rows()
+            .iter()
+            .map(|row| {
+                let source = match row.source {
+                    net::ChatSource::Player => "player",
+                    net::ChatSource::Server => "server",
+                    net::ChatSource::Client => "client",
+                };
+                format!("{}|{}", row.text, source)
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
 const BOAT_ROWING_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -1237,6 +1264,24 @@ extern "C" fn atlas(
             ])
             .unwrap()
         }
+        net::CHAT_ROWS_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&vec![
+                net::ChatRow {
+                    text: "<Bob> hello".into(),
+                    source: net::ChatSource::Player,
+                },
+                net::ChatRow {
+                    text: "Welcome".into(),
+                    source: net::ChatSource::Server,
+                },
+                net::ChatRow {
+                    text: "Local note".into(),
+                    source: net::ChatSource::Client,
+                },
+            ])
+            .unwrap()
+        }
         wire::STAT_READ => {
             let (kind, key): (String, String) = postcard::from_bytes(query).unwrap();
             let value = (kind == "minecraft:custom" && key == "minecraft:jump").then_some(42);
@@ -1398,6 +1443,7 @@ extern "C" fn old_host_atlas(
             | wire::ENTITIES_READ
             | net::ENTITIES_WITH_NAME_READ
             | net::SERVER_LINKS_READ
+            | net::CHAT_ROWS_READ
     ) {
         let out = [0u8];
         reply(reply_ctx, out.as_ptr(), out.len());
@@ -2508,6 +2554,36 @@ fn a_frame_reads_the_server_links() {
 fn an_old_host_has_no_server_links_to_report() {
     let reply = call_with_atlas(
         &SERVER_LINKS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text.is_empty()
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_chat_lines_in_draw_order() {
+    let reply = call_with(
+        &CHAT_ROWS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "<Bob> hello|player;Welcome|server;Local note|client"
+    )));
+}
+
+#[test]
+fn a_host_without_chat_rows_has_nothing_to_redraw() {
+    let reply = call_with_atlas(
+        &CHAT_ROWS_EXPORTS,
         &request(Call::Frame(0.1), Input::default()),
         wire::VERSION,
         old_host_atlas,
