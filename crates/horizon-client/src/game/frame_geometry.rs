@@ -3,6 +3,12 @@
 //! `first_person_arm`) and the rain and snow around the camera (`weather_geometry`).
 use super::*;
 
+fn tint_hand_layer(base: u32, tint: u32) -> u32 {
+    let channel =
+        |shift: u32| (((base >> shift) & 255u32) * ((tint >> shift) & 255u32) / 255u32) << shift;
+    channel(24) | channel(16) | channel(8) | channel(0)
+}
+
 impl Game<'_> {
     /// The cracks to draw and their stage sprite's atlas origin: our own mining and the
     /// other players' (`renderBlockDestroyAnimation`: within 32 blocks of the camera, the
@@ -168,6 +174,69 @@ impl Game<'_> {
         };
         horizon_client::mobs::render_model(arm, m, &pose, [r.u0, r.v0, r.u1, r.v1], light, 0, out);
     }
+
+    fn sdk_hand_layers(
+        &self,
+        hand: Hand,
+        i: usize,
+        m: glam::Mat4,
+        light: u32,
+        out: &mut Vec<Vertex>,
+    ) {
+        let layers = horizon_client::sdk_visuals::hand_layers(i);
+        if layers.is_empty() {
+            return;
+        }
+        let slim = self.player_model.as_ref().is_some_and(|m| m.slim);
+        for layer in layers {
+            let Some(arm) = self.res.player_arm(slim, layer.left).as_ref() else {
+                continue;
+            };
+            let Some(r) = self.gui.atlas.sprites.get(&*layer.texture).copied() else {
+                continue;
+            };
+            let z_rot = if layer.left { -0.1 } else { 0.1 };
+            let pose = |p: &horizon_client::mobs::Part| {
+                let mut pose = p.pose;
+                pose[3] = 0.0;
+                pose[4] = 0.0;
+                pose[5] = if p.name == arm.name { z_rot } else { 0.0 };
+                let extra = self.sdk_arm_part_pose(hand, &p.name);
+                pose[0] += extra[0];
+                pose[1] += extra[1];
+                pose[2] += extra[2];
+                pose[3] += extra[3].to_radians();
+                pose[4] += extra[4].to_radians();
+                pose[5] += extra[5].to_radians();
+                pose[6] *= extra[6];
+                pose[7] *= extra[7];
+                pose[8] *= extra[8];
+                pose
+            };
+            let light = if layer.full_bright {
+                horizon_client::mobs::render::FULL_BRIGHT
+            } else {
+                light
+            };
+            let start = out.len();
+            horizon_client::mobs::render_model(
+                arm,
+                m,
+                &pose,
+                [r.u0, r.v0, r.u1, r.v1],
+                light,
+                0,
+                out,
+            );
+            for vertex in &mut out[start..] {
+                vertex.color = tint_hand_layer(vertex.color, layer.color);
+                if layer.full_bright {
+                    vertex.normal = [0; 4];
+                }
+            }
+        }
+    }
+
     /// FirstPersonHandsAndItemsRenderer: the right arm or the held items of
     /// both hands in view space, converted to camera-relative world space,
     /// and where the arm and each item start, with the `currentRenderedItemId`
@@ -280,10 +349,12 @@ impl Game<'_> {
             let left = self.settings.main_hand_left != (hand == Hand::Off);
             // A Legacy sword held up hides the off hand's shield.
             if hand == Hand::Off && legacy_block {
+                self.sdk_hand_layers(hand, i, to_arm, packed, &mut out);
                 continue;
             }
             let Some(stack) = item else {
                 if !horizon_client::sdk_visuals::arm_visible(i) {
+                    self.sdk_hand_layers(hand, i, to_arm, packed, &mut out);
                     continue;
                 }
                 // renderArmWithItem: only the main hand's empty arm shows,
@@ -297,6 +368,7 @@ impl Game<'_> {
                     * horizon_client::first_person::player_arm_pose(left, inverse_height, attack);
                 runs.push((out.len() as u32, 0));
                 self.first_person_arm(hand, left, m, packed, &mut out);
+                self.sdk_hand_layers(hand, i, m, packed, &mut out);
                 continue;
             };
             let item_id = self.rendered_item_id(&stack.item);
@@ -331,6 +403,7 @@ impl Game<'_> {
                         ),
                     }
                 }
+                self.sdk_hand_layers(hand, i, to_arm, packed, &mut out);
                 continue;
             }
             let mut owner = self.player_owner(Some(&stack));
@@ -462,6 +535,7 @@ impl Game<'_> {
                 layer.foil = held_item_foil(layer.foil, glint);
             }
             if !horizon_client::sdk_visuals::item_visible(i) {
+                self.sdk_hand_layers(hand, i, to_arm, packed, &mut out);
                 continue;
             }
             runs.push((out.len() as u32, item_id));
@@ -476,6 +550,7 @@ impl Game<'_> {
                 block_entity_render::vertex_light(light),
                 &mut out,
             );
+            self.sdk_hand_layers(hand, i, to_arm, packed, &mut out);
         }
         // The hand has its own submit storage, which never uses improved
         // transparency (`LevelRenderer` alone calls `setUseImprovedTransparency`):
@@ -670,6 +745,18 @@ mod held_item_foil_tests {
             held_item_foil(FoilType::Special, Some(true)),
             FoilType::Special
         );
+    }
+}
+
+#[cfg(test)]
+mod hand_layer_tests {
+    use super::tint_hand_layer;
+
+    #[test]
+    fn a_hand_layer_tint_multiplies_each_channel() {
+        assert_eq!(tint_hand_layer(0xFFFF_FFFF, 0x80FF_8040), 0x80FF_8040);
+        assert_eq!(tint_hand_layer(0x80FF_FF00, 0x40FF_0080), 0x20FF_0000);
+        assert_eq!(tint_hand_layer(0x1234_5678, 0xFFFF_FFFF), 0x1234_5678);
     }
 }
 

@@ -4,10 +4,14 @@
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O) and the Stink-O/horizon fork's `game/mods.rs` host.
 #[path = "sdk_camera.rs"]
 mod camera;
+#[path = "sdk_hand_layers.rs"]
+mod hand_layers;
 #[path = "sdk_inventory.rs"]
 mod inventory;
 #[path = "sdk_hud.rs"]
 mod overlays;
+#[path = "sdk_pose_math.rs"]
+mod pose_math;
 #[path = "sdk_resources.rs"]
 mod resources;
 #[path = "sdk_snapshot.rs"]
@@ -33,6 +37,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+
+use pose_math::{add_part_pose, add_pose, remember_part_pose};
 
 /// The operator level of the console, which the server half runs a client's world work at.
 const CONSOLE_LEVEL: u8 = 4;
@@ -101,6 +107,8 @@ pub(super) struct SdkMod {
     hand_visible: [bool; 2],
     item_visible: [bool; 2],
     arm_visible: [bool; 2],
+    /// First-person arm layers asked for this frame, [main, off].
+    hand_layers: [Vec<hand_layers::HandLayer>; 2],
     hud_pre: Option<(Arc<str>, u64)>,
     hud_pre_params: Option<[f32; host::POST_PARAMS]>,
     hud_pre_data: Option<(Arc<[u32]>, u64)>,
@@ -233,6 +241,7 @@ pub(super) fn open(
             hand_visible: [true, true],
             item_visible: [true, true],
             arm_visible: [true, true],
+            hand_layers: [Vec::new(), Vec::new()],
             hud_pre: None,
             hud_pre_params: None,
             hud_pre_data: None,
@@ -300,82 +309,6 @@ fn apply_chat_answer(
             *replaced = true;
             true
         }
-    }
-}
-
-/// Add one mod's pose to what other mods already asked for, keeping the hand's bounds.
-fn add_pose(to: &mut [f32; 7], from: [f32; 7]) {
-    let add = |value: f32, added: f32, min: f32, max: f32| {
-        let value = if value.is_finite() { value } else { 0.0 };
-        let added = if added.is_finite() { added } else { 0.0 };
-        (value + added).clamp(min, max)
-    };
-    let scale = |value: f32, factor: f32| {
-        let value = if value.is_finite() && value > 0.0 {
-            value
-        } else {
-            1.0
-        };
-        let factor = if factor.is_finite() && factor > 0.0 {
-            factor
-        } else {
-            1.0
-        };
-        (value * factor).clamp(0.01, 100.0)
-    };
-    let [x, y, z, pitch, yaw, roll, value_scale] = *to;
-    *to = [
-        add(x, from[0], -16.0, 16.0),
-        add(y, from[1], -16.0, 16.0),
-        add(z, from[2], -16.0, 16.0),
-        add(pitch, from[3], -3600.0, 3600.0),
-        add(yaw, from[4], -3600.0, 3600.0),
-        add(roll, from[5], -3600.0, 3600.0),
-        scale(value_scale, from[6]),
-    ];
-    *to = super::native_hooks::clamp_pose(*to);
-}
-
-fn add_part_pose(to: &mut [f32; 9], from: [f32; 9]) {
-    let add = |value: f32, added: f32, min: f32, max: f32| {
-        let value = if value.is_finite() { value } else { 0.0 };
-        let added = if added.is_finite() { added } else { 0.0 };
-        (value + added).clamp(min, max)
-    };
-    let scale = |value: f32, factor: f32| {
-        let value = if value.is_finite() && value > 0.0 {
-            value
-        } else {
-            1.0
-        };
-        let factor = if factor.is_finite() && factor > 0.0 {
-            factor
-        } else {
-            1.0
-        };
-        (value * factor).clamp(0.01, 100.0)
-    };
-    *to = [
-        add(to[0], from[0], -64.0, 64.0),
-        add(to[1], from[1], -64.0, 64.0),
-        add(to[2], from[2], -64.0, 64.0),
-        add(to[3], from[3], -3600.0, 3600.0),
-        add(to[4], from[4], -3600.0, 3600.0),
-        add(to[5], from[5], -3600.0, 3600.0),
-        scale(to[6], from[6]),
-        scale(to[7], from[7]),
-        scale(to[8], from[8]),
-    ];
-}
-
-fn remember_part_pose<K: Ord>(
-    poses: &mut BTreeMap<K, [f32; 9]>,
-    key: K,
-    pose: [f32; 9],
-    cap: usize,
-) {
-    if poses.len() < cap || poses.contains_key(&key) {
-        poses.insert(key, pose);
     }
 }
 
@@ -983,6 +916,24 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             }
             host::Output::ArmVisible(hand, visible) => {
                 with_mod(id, |m| m.arm_visible[hand_index(hand)] = visible);
+            }
+            host::Output::HandLayer {
+                hand,
+                model,
+                texture,
+                color,
+                full_bright,
+            } => {
+                with_mod(id, |m| {
+                    hand_layers::remember(
+                        &mut m.hand_layers,
+                        hand,
+                        &model,
+                        &texture,
+                        color,
+                        full_bright,
+                    );
+                });
             }
             host::Output::HudLayerVisible { layer, visible } => {
                 with_mod(id, |m| {
@@ -2764,6 +2715,8 @@ impl Game<'_> {
                 m.hand_visible = [true, true];
                 m.item_visible = [true, true];
                 m.arm_visible = [true, true];
+                m.hand_layers[0].clear();
+                m.hand_layers[1].clear();
                 m.outlines.clear();
                 m.highlights.clear();
                 m.light_markers.clear();
@@ -2813,6 +2766,17 @@ impl Game<'_> {
                     for (&entity_id, parts) in &m.entity_part_poses {
                         for (part, &pose) in parts {
                             horizon_client::sdk_visuals::set_part_pose(entity_id, part, pose);
+                        }
+                    }
+                    for (i, layers) in m.hand_layers.iter().enumerate() {
+                        for layer in layers {
+                            horizon_client::sdk_visuals::set_hand_layer(
+                                i,
+                                layer.left,
+                                &layer.texture,
+                                layer.color,
+                                layer.full_bright,
+                            );
                         }
                     }
                 }
