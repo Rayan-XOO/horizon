@@ -857,9 +857,13 @@ pub mod net {
     /// `sendPluginMessage`), from a server half inside
     /// [`Mod::server_plugin_message`]. The `player` is the UUID the hook
     /// received, as 16 bytes in network order. False for a bad channel or
-    /// size; the host drops the packet if that player is gone.
+    /// size, or when this half runs in a window; the host drops the packet
+    /// if that player is gone.
     pub fn send_to_player(player: u128, channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
+        if !crate::net::server_mode() {
+            return false;
+        }
         super::__host::with(|s| {
             if !valid_plugin_payload(&channel, &data) {
                 return false;

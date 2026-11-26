@@ -311,6 +311,21 @@ pub fn server_chat() -> Vec<ServerChatLine> {
     wire::lookup(SERVER_CHAT_READ, &()).unwrap_or_default()
 }
 
+/// The host lookup that answers [`server_mode`].
+pub const SERVER_MODE_READ: u32 = 42;
+
+/// Whether this mod's half runs on the game's server side rather than in
+/// a player's window, the same test the host uses when it sends a
+/// `ServerPlugin` answer to a player. Server-only calls such as
+/// [`crate::net::send_to_player`], [`send_to_players`] and
+/// [`broadcast_to_players`] return false in a window instead of reporting
+/// success for a packet the host would drop. A host without this lookup
+/// reports true, so a mod built against this SDK still works on it as
+/// before. Read in any callback.
+pub fn server_mode() -> bool {
+    wire::lookup(SERVER_MODE_READ, &()).unwrap_or(true)
+}
+
 /// The entities the server has added to this client level and still
 /// tracks, sorted by id so a read is stable across frames: a minimap
 /// radar, a per-mob health bar or a party list reads what the server
@@ -333,13 +348,17 @@ pub fn entities() -> Vec<Entity> {
 
 /// Sends the same plain clientbound plugin channel packet to each player in
 /// `players`, the UUIDs [`crate::net::server_players`] uses. Each UUID gets
-/// one packet, even when it appears twice in the list.
-/// False with an empty list, a bad channel or a payload over 1 MiB, with
-/// nothing queued then; a player who left before the tick gets nothing.
+/// one packet unless the UUID repeats in the list.
+/// False in a player's window, with an empty list, a bad channel or a
+/// payload over 1 MiB, with nothing queued then; a player who left before
+/// the tick gets nothing.
 /// This uses the same host output as [`crate::net::send_to_player`], so no
 /// wire or ABI version changes and older mods are unaffected.
 pub fn send_to_players(players: &[u128], channel: &str, data: &[u8]) -> bool {
-    if players.is_empty() || !crate::net::valid_plugin_payload(channel, data) {
+    if !server_mode()
+        || players.is_empty()
+        || !crate::net::valid_plugin_payload(channel, data)
+    {
         return false;
     }
     let (channel, data) = (channel.to_owned(), data.to_vec());

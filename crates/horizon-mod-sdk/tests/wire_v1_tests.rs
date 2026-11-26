@@ -1760,9 +1760,26 @@ extern "C" fn atlas(
             let action: &str = postcard::from_bytes(query).unwrap();
             postcard::to_allocvec(&(action == "key.attack")).unwrap()
         }
+        net::SERVER_MODE_READ => postcard::to_allocvec(&true).unwrap(),
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
+}
+
+extern "C" fn client_window_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_MODE_READ {
+        let out = postcard::to_allocvec(&false).unwrap();
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
 }
 
 extern "C" fn old_host_atlas(
@@ -1773,7 +1790,10 @@ extern "C" fn old_host_atlas(
     reply: wire::ReplyFn,
     reply_ctx: *mut c_void,
 ) {
-    if matches!(
+    if kind == net::SERVER_MODE_READ {
+        let out: [u8; 0] = [];
+        reply(reply_ctx, out.as_ptr(), 0);
+    } else if matches!(
         kind,
         wire::CHANNELS_READ
             | wire::ENTITIES_READ
@@ -4100,6 +4120,54 @@ fn a_server_mod_answers_a_players_plugin_message() {
         channel: "mymod:answer".into(),
         data: b"pong".to_vec(),
     }));
+}
+
+#[test]
+fn a_window_queues_no_answer_to_a_player() {
+    const ANSWER: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(!net::server_mode());
+            assert!(!net::send_to_player(0x1234, "mymod:answer", b"pong"));
+            assert!(!net::send_to_players(&[0x1234], "mymod:answer", b"pong"));
+            assert!(!net::broadcast_to_players("mymod:answer", b"pong"));
+            assert!(!net::server_register_channel(0x1234, "mymod:answer"));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &ANSWER,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+        client_window_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
+fn an_old_host_keeps_the_server_answers_it_always_had() {
+    const ANSWER: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::server_mode());
+            assert!(net::send_to_player(0x1234, "mymod:answer", b"pong"));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &ANSWER,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![__host::Output::ServerPlugin {
+            player: 0x1234,
+            channel: "mymod:answer".into(),
+            data: b"pong".to_vec(),
+        }]
+    );
 }
 
 #[test]
