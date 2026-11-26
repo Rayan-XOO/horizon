@@ -739,8 +739,9 @@ pub mod input {
 /// `namespace:path` channel any server takes, a vanilla one included. Both
 /// reach the server's mods: `net::send` a Horizon server's mod-message
 /// halves, `net::send_raw` their plugin channel hook. A window sends; a
-/// server half receives them in `Mod::server_plugin_message` and answers
-/// with `net::send_to_player`. `register_channel` announces a channel the
+/// server half that opted into `Mod::wants_server_plugin_messages`
+/// receives them in `Mod::server_plugin_message` and answers with
+/// `net::send_to_player`. `register_channel` announces a channel the
 /// same way, so the server knows a `send_raw` answer is expected.
 pub mod net {
     pub use crate::net_rows::*;

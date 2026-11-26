@@ -1649,6 +1649,31 @@ pub(super) fn from_client(game: &mut Game<'_>, player: u128, channel: &str, data
     // (`dispatch_net_from_client`, called beside this) and must not be fed
     // to the work parser, which would read their first byte as a request kind.
     let Some(id) = sdk_mod_on_path(channel, WORK) else {
+        // A mod's own `mod_id:name` message is its client half talking to the
+        // server half (`net::send`). The SDK's server-plugin hook is the same
+        // callback a plain plugin packet reaches, so an opted-in half can
+        // hear it and answer with `net::send_to_player`.
+        if game.native_window() {
+            return;
+        }
+        let Some(id) = channel.split_once(':').map(|(id, _)| id) else {
+            return;
+        };
+        let wants = with_mod(id, |m| {
+            m.started == Some(true) && m.lib.wants_server_plugin_messages()
+        })
+        .unwrap_or(false);
+        if wants {
+            let _ = call(
+                game,
+                id,
+                Call::ServerPluginMessage {
+                    player,
+                    channel: channel.to_owned(),
+                    data: data.to_vec(),
+                },
+            );
+        }
         return;
     };
     if game.native_window() || !game.native_on(id) {
