@@ -4596,3 +4596,128 @@ fn an_old_host_has_no_broadcast_chat_to_report() {
     assert!(!reply.panicked);
     assert!(CALLS.with(|c| c.borrow().is_empty()));
 }
+
+#[test]
+fn a_frame_clamps_shake_and_drops_refused_strengths() {
+    const SHAKE: __host::Exports = __host::Exports {
+        frame: |_| {
+            render::shake(2.5, 90.0);
+            render::shake(f32::NAN, 1.0);
+            render::shake(0.5, 0.0);
+            render::shake(-1.0, 2.0);
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &SHAKE,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    let shakes: Vec<_> = reply
+        .out
+        .iter()
+        .filter_map(|out| match out {
+            __host::Output::Shake { strength, seconds } => Some((*strength, *seconds)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shakes, [(1.0, 60.0)]);
+}
+
+#[test]
+fn a_frame_reads_whether_the_server_takes_mod_messages() {
+    use horizon_mod_sdk::net;
+
+    thread_local! {
+        static SEEN: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    }
+    const AVAILABLE: __host::Exports = __host::Exports {
+        frame: |_| SEEN.with(|seen| seen.borrow_mut().push(net::available())),
+        ..EXPORTS
+    };
+    SEEN.with(|seen| seen.borrow_mut().clear());
+    __host::with(|s| s.snapshot.mod_net = true);
+    let first = call_with(
+        &AVAILABLE,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    __host::with(|s| s.snapshot.mod_net = false);
+    let second = call_with(
+        &AVAILABLE,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!first.panicked && !second.panicked);
+    assert_eq!(SEEN.with(|seen| seen.borrow().clone()), [true, false]);
+}
+
+#[test]
+fn a_frame_reads_the_cursor_of_the_mods_screen() {
+    use horizon_mod_sdk::ui;
+
+    thread_local! {
+        static SEEN: RefCell<Vec<Option<ui::Point>>> = const { RefCell::new(Vec::new()) };
+    }
+    const CURSOR: __host::Exports = __host::Exports {
+        frame: |_| SEEN.with(|seen| seen.borrow_mut().push(ui::cursor())),
+        ..EXPORTS
+    };
+    SEEN.with(|seen| seen.borrow_mut().clear());
+    let shown = request(
+        Call::Frame(0.1),
+        Input {
+            cursor: Some(Some(ui::Point { x: 12.0, y: 34.0 })),
+            ..Input::default()
+        },
+    );
+    let hidden = request(
+        Call::Frame(0.2),
+        Input {
+            cursor: Some(None),
+            ..Input::default()
+        },
+    );
+    let first = call_with(&CURSOR, &shown, wire::VERSION);
+    let second = call_with(&CURSOR, &hidden, wire::VERSION);
+    assert!(!first.panicked && !second.panicked);
+    assert_eq!(
+        SEEN.with(|seen| seen.borrow().clone()),
+        [Some(ui::Point { x: 12.0, y: 34.0 }), None]
+    );
+}
+
+#[test]
+fn a_tick_drains_typed_characters_once() {
+    use horizon_mod_sdk::input;
+
+    const TYPED: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert_eq!(
+                input::poll_typed(),
+                [
+                    input::Typed::Text("hi".into()),
+                    input::Typed::Key("key.keyboard.enter".into()),
+                ]
+            );
+            assert!(input::poll_typed().is_empty());
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &TYPED,
+        &request(
+            Call::Tick(3),
+            Input {
+                typed: vec![
+                    input::Typed::Text("hi".into()),
+                    input::Typed::Key("key.keyboard.enter".into()),
+                ],
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+}
