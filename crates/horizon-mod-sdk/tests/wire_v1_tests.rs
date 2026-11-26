@@ -269,6 +269,23 @@ const GLINT_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const GLINT_RESTORE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::item_glint(render::Hand::Main, None);
+        render::item_glint(render::Hand::Off, Some(true));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const KEYS_AND_CLAIMS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2417,6 +2434,25 @@ fn a_frame_publishes_each_hands_glint_choice() {
         reply
             .out
             .contains(&__host::Output::ItemGlint(render::Hand::Off, Some(false)))
+    );
+}
+
+#[test]
+fn a_frame_can_restore_vanilla_glint_for_one_hand() {
+    let reply = call_with(
+        &GLINT_RESTORE_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ItemGlint(render::Hand::Main, None))
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ItemGlint(render::Hand::Off, Some(true)))
     );
 }
 

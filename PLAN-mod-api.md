@@ -254,6 +254,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 26.11.2026: `tools/mod_api_smoke.py` теперь прогоняет `abi4_layout` (ABI 5, размеры и смещения структур) и передаёт `HORIZON_SDK_TEST_VERSION=2`, поэтому собранная демо-библиотека обязана говорить wire v2. Проверено: smoke зелёный (layout, загрузка ABI 4, 5 тестов `sdk_load`, упаковка `.hnmod`), 1117 Python-тестов OK (8 skipped).
 - 26.11.2026: узкие хостовые тесты закрыли две непроверенные выборки SDK: `log::write`/`warn` передают уровни 4/3/2/1 и обрезаются до 256 строк, `clipboard::get()` читает текст из снимка и пустоту после очистки. Исправлен комментарий о порядке уровней в ответе. Проверено: 117 тестов wire_v1, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, форматирование новых строк.
 - 26.11.2026: добавлены хостовые тесты wire v1 на `render::set_world_pre`/`clear_world_pre`: проход до мира публикует исходник, параметры и данные, повтор не шлёт дубли, очистка отдаёт `clear`. Проверено: 119 wire_v1, 46 lib SDK, демо 8, smoke ABI 4 / wire v1 и `.hnmod`.
+- 26.11.2026: узкий хостовой тест wire v1 на восстановление ванильного свечения предмета: `render::item_glint(hand, None)` публикует `ItemGlint(Main, None)` и не мешает явному выбору второй руки. Проверено: 120 wire_v1, 2 latency, 5 sdk_load, 46 lib, smoke ABI 4 / wire v1 и `.hnmod`.
 
 ## Прогресс lane-net (net)
 
