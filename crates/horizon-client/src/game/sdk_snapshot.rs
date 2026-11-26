@@ -296,6 +296,48 @@ impl Game<'_> {
             .collect()
     }
 
+    /// `net::tab_rows`: each row of the drawn tab list with the score column
+    /// and the ping icon the overlay draws (`PlayerTabOverlay.render`: the
+    /// row's `list` objective score, text or hearts, and its ping sprite for
+    /// a known latency), so a mod that hides `VanillaLayer::TabList` can draw
+    /// the same rows back. Same rows and order as `sdk_tab_players`.
+    pub(in crate::game) fn sdk_tab_rows(&self) -> Vec<horizon_mod_sdk::net::TabRow> {
+        let players = self.sdk_tab_players();
+        if players.is_empty() {
+            return Vec::new();
+        }
+        let board = &self.score.board;
+        let objective = board.display_objective(horizon_client::scoreboard::SLOT_LIST);
+        let online_mode = self.remote.as_ref().is_some_and(|r| r.online_mode);
+        players
+            .into_iter()
+            .map(|p| {
+                let face = self.remote.is_some().then(|| {
+                    self.remote
+                        .as_ref()
+                        .and_then(|r| r.skins.get(&p.uuid).cloned())
+                        .unwrap_or_else(|| {
+                            horizon_client::tab_list::default_skin(p.uuid).to_owned()
+                        })
+                });
+                let score =
+                    crate::game::scoreboard::sdk_tab_score(board, objective, &p.name, p.spectator);
+                horizon_mod_sdk::net::TabRow {
+                    uuid: p.uuid,
+                    drawn_name: p.drawn_name,
+                    spectator: p.spectator,
+                    latency: p.latency,
+                    ping_icon: p.latency > 0,
+                    ping_sprite: horizon_client::tab_list::ping_sprite(p.latency).to_owned(),
+                    head: online_mode && face.is_some(),
+                    face,
+                    hat: false,
+                    score,
+                }
+            })
+            .collect()
+    }
+
     /// `net::server_address`: the address this player connected to, as the
     /// server list holds it. Empty on the single-player world, where the
     /// server thread sets no address, and with no server behind the player.

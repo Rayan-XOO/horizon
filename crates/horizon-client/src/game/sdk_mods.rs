@@ -560,6 +560,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::TAB_PLAYERS_WITH_ORDER_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_tab_players()).unwrap_or_default();
             }
+            wire::TAB_ROWS_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_tab_rows()).unwrap_or_default();
+            }
             wire::STAT_READ => {
                 let (kind, key): (String, String) = match postcard::from_bytes(query) {
                     Ok(pair) => pair,

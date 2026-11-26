@@ -529,6 +529,38 @@ const TAB_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
 };
 
+const TAB_ROWS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::tab_rows()
+            .iter()
+            .map(|r| {
+                let score = match &r.score {
+                    Some(s) => format!("{}|{}", s.text.clone().unwrap_or_default(), s.value),
+                    None => "-".into(),
+                };
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    r.drawn_name,
+                    r.ping_sprite,
+                    if r.head { "head" } else { "nohead" },
+                    if r.face.is_some() { "face" } else { "noface" },
+                    score
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
 const TITLES_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -912,6 +944,22 @@ extern "C" fn atlas(
             me: false,
             spectator: false,
             list_order: 7,
+        }])
+        .unwrap(),
+        wire::TAB_ROWS_READ => postcard::to_allocvec(&vec![net::TabRow {
+            uuid: 2,
+            drawn_name: "[ADMIN] Bob".into(),
+            spectator: false,
+            latency: 30,
+            ping_icon: true,
+            ping_sprite: "icon/ping_5".into(),
+            head: true,
+            face: Some("skins/abc".into()),
+            hat: true,
+            score: Some(net::ScoreCell {
+                text: Some("12".into()),
+                value: 12,
+            }),
         }])
         .unwrap(),
         wire::TITLES_READ => postcard::to_allocvec(&net::Titles {
@@ -1854,6 +1902,20 @@ fn a_frame_reads_the_drawn_tab_list() {
     assert!(reply.out.iter().any(|o| matches!(
         o,
         __host::Output::Chat { text, .. } if text == "Bob|[ADMIN] Bob|7"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_drawn_tab_rows() {
+    let reply = call_with(
+        &TAB_ROWS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "[ADMIN] Bob|icon/ping_5|head|face|12|12"
     )));
 }
 
