@@ -602,6 +602,43 @@ const WORLD_PRIMITIVE_EXPORTS: __host::Exports = __host::Exports {
             },
             false
         ));
+        assert!(render::world_primitive(
+            render::WorldShape::BoxOutline {
+                min: [8.0, 9.0, 10.0],
+                max: [11.0, 12.0, 13.0],
+                color: 0xff00_00ff,
+                width: 99.0,
+            },
+            true
+        ));
+        assert!(render::world_primitive(
+            render::WorldShape::Beam {
+                base: [1.0, 2.0, 3.0],
+                height: 9999,
+                color: 0xff12_3456,
+            },
+            false
+        ));
+        assert!(render::world_primitive(
+            render::WorldShape::Text {
+                at: [7.0, 8.0, 9.0],
+                text: "x".repeat(200),
+                color: 0xffff_ffff,
+                scale: f32::NAN,
+                scale_with_distance: true,
+                background: true,
+            },
+            false
+        ));
+        assert!(!render::world_primitive(
+            render::WorldShape::Line {
+                from: [f64::NAN, 0.0, 0.0],
+                to: [1.0, 1.0, 1.0],
+                color: 0xffff_0000,
+                width: 1.0,
+            },
+            false
+        ));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -4105,6 +4142,42 @@ fn a_v1_frame_publishes_world_primitives() {
         },
         through_walls: false,
     }));
+    assert!(reply.out.contains(&__host::Output::WorldPrimitive {
+        shape: render::WorldShape::BoxOutline {
+            min: [8.0, 9.0, 10.0],
+            max: [11.0, 12.0, 13.0],
+            color: 0xff00_00ff,
+            width: 4.0,
+        },
+        through_walls: true,
+    }));
+    assert!(reply.out.contains(&__host::Output::WorldPrimitive {
+        shape: render::WorldShape::Beam {
+            base: [1.0, 2.0, 3.0],
+            height: 2048,
+            color: 0xff12_3456,
+        },
+        through_walls: false,
+    }));
+    assert!(reply.out.contains(&__host::Output::WorldPrimitive {
+        shape: render::WorldShape::Text {
+            at: [7.0, 8.0, 9.0],
+            text: "x".repeat(render::WORLD_TEXT_CHARS),
+            color: 0xffff_ffff,
+            scale: 1.0,
+            scale_with_distance: true,
+            background: true,
+        },
+        through_walls: false,
+    }));
+    assert_eq!(
+        reply
+            .out
+            .iter()
+            .filter(|o| matches!(o, __host::Output::WorldPrimitive { .. }))
+            .count(),
+        5
+    );
 }
 
 #[test]
