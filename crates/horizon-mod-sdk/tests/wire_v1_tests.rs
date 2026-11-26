@@ -5118,3 +5118,125 @@ fn a_frame_reads_the_view_hit_up_to_the_asked_distance() {
     assert!(!none.panicked);
     assert_eq!(SEEN.with(|seen| seen.borrow()[2..].to_vec()), [None, None]);
 }
+
+#[test]
+fn a_frame_can_clear_its_hud_panel_and_add_a_local_chat_line() {
+    const SET: __host::Exports = __host::Exports {
+        init: || Ok(Registration::new()),
+        tick: |_| {},
+        frame: |_| {
+            hud::set_panel(
+                hud::Corner::BottomRight,
+                &[hud::Line {
+                    text: "on".into(),
+                    color: 0xff_ff_ff,
+                }],
+            );
+        },
+        command: |_, _| Ok(None),
+        chat: |_| {},
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
+        server_plugin_message: |_, _, _| {},
+        incoming_chat: |_| {},
+    };
+    const CLEAR: __host::Exports = __host::Exports {
+        frame: |_| {
+            chat::client("local note");
+            hud::clear();
+        },
+        ..SET
+    };
+    __host::with(|s| {
+        s.panel = None;
+        s.out.clear();
+        s.name = "Demo".into();
+    });
+    let set = call_with(
+        &SET,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!set.panicked);
+    let (corner, lines) = set.panel.expect("panel before clear");
+    assert_eq!(corner, hud::Corner::BottomRight);
+    assert_eq!(
+        lines,
+        [hud::Line {
+            text: "on".into(),
+            color: 0xff_ff_ff,
+        }]
+    );
+    let clear = call_with(
+        &CLEAR,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!clear.panicked);
+    assert_eq!(clear.panel, None);
+    assert_eq!(
+        clear.out,
+        [__host::Output::Chat {
+            name: "Demo".into(),
+            text: "local note".into(),
+        }]
+    );
+}
+
+#[test]
+fn storage_round_trips_keys_and_refuses_paths_outside_its_dir() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    const STORAGE: __host::Exports = __host::Exports {
+        init: || Ok(Registration::new()),
+        tick: |_| {},
+        frame: |_| {},
+        command: |_, _| Ok(None),
+        chat: |_| {},
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
+        server_plugin_message: |_, _, _| {},
+        incoming_chat: |_| {},
+    };
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("horizon-sdk-storage-{}-{n}", std::process::id()));
+    let outside = format!("horizon-sdk-outside-{}-{n}", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let init = call_with(
+        &STORAGE,
+        &request(
+            Call::Init {
+                id: "store".into(),
+                name: "Store".into(),
+                data_dir: dir.to_string_lossy().into_owned(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert!(!init.panicked);
+    assert_eq!(horizon_mod_sdk::storage::set("a.b-c_d", b"first"), Ok(()));
+    assert_eq!(
+        horizon_mod_sdk::storage::set("a.b-c_d", b"second"),
+        Ok(())
+    );
+    assert_eq!(
+        horizon_mod_sdk::storage::get("a.b-c_d"),
+        Some(b"second".to_vec())
+    );
+    assert!(horizon_mod_sdk::storage::set("A", b"bad").is_err());
+    assert!(horizon_mod_sdk::storage::set(".", b"bad").is_err());
+    assert!(horizon_mod_sdk::storage::set("..", b"bad").is_err());
+    assert!(horizon_mod_sdk::storage::set(&format!("../{outside}"), b"bad").is_err());
+    assert!(horizon_mod_sdk::storage::get("../escape").is_none());
+    assert!(!dir.parent().expect("temp dir parent").join(&outside).exists());
+    horizon_mod_sdk::storage::delete("a.b-c_d");
+    assert_eq!(horizon_mod_sdk::storage::get("a.b-c_d"), None);
+    horizon_mod_sdk::storage::delete("../escape");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
