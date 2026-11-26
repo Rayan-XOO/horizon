@@ -298,6 +298,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 26.11.2026 net: исправлено направление размера plugin-пакетов. `net::send_raw` и объявление каналов раньше пускали 1 МиБ, хотя серверbound `CustomPayload` ванили принимает только 32 767 байт, и хост молча выбрасывал пакет после успешного вызова.
   Добавлены `SERVERBOUND_PAYLOAD_SIZE` и `valid_serverbound_payload`; оба вызова и хостовые `sdk_send_raw`/`client_payload` проверяют серверbound предел, `send_to_player` сохраняет 1 МиБ.
   Тесты границы в SDK и wire v1, docs ru+en, ABI 4 / wire v1 не тронуты. SDK 41 lib + 87 wire, clippy SDK и `cargo check -p horizon-client --lib --no-default-features` зелёные.
+- 26.11.2026 net: `net::send()` тоже сообщал успех о сообщении, которое хост потом отбрасывал за плохой канал `mod_id:name` или данные свыше 30 000 байт. Проверка перенесена в SDK через `MOD_NET_DATA_SIZE` и `valid_mod_net_message`; хостовый вызов и wire v1 не менялись.
+  Тесты на неверный канал, предел данных и отсутствие очереди после отказа, docs ru+en. Оба новых теста перенесены в компилируемый модуль `lib.rs`, ABI 4 / wire v1 не тронуты. SDK 43 lib + 87 wire, clippy и file-size зелёные.
 
 
 ## Обновление снимка SDK для horizon-mods-port

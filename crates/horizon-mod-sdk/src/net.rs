@@ -14,6 +14,26 @@ pub fn valid_serverbound_payload(channel: &str, data: &[u8]) -> bool {
     data.len() <= SERVERBOUND_PAYLOAD_SIZE && crate::net::valid_plugin_payload(channel, data)
 }
 
+/// Bytes of one `net::send` message, Horizon's `mod_net::MAX_DATA` limit.
+pub const MOD_NET_DATA_SIZE: usize = 30_000;
+
+/// The channel and size rules of a `net::send` message, checked again by the
+/// host. Without this check the SDK reports success and the host then drops
+/// a bad channel or an oversized payload.
+pub fn valid_mod_net_message(channel: &str, data: &[u8]) -> bool {
+    let Some((id, name)) = channel.split_once(':') else {
+        return false;
+    };
+    let id_ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    let name_ok = |b: u8| id_ok(b) || matches!(b, b'.' | b'/' | b'-');
+    data.len() <= MOD_NET_DATA_SIZE
+        && (1..=64).contains(&id.len())
+        && (1..=64).contains(&name.len())
+        && !matches!(id, "minecraft" | "horizon")
+        && id.bytes().all(id_ok)
+        && name.bytes().all(name_ok)
+}
+
 /// One row of a tab list as the overlay draws it, with the score column
 /// and the ping icon: what a HUD mod needs to redraw the list itself when
 /// it hides the vanilla one with `hud::hide_layer(VanillaLayer::TabList)`.

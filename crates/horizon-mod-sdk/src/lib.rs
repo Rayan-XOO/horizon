@@ -770,13 +770,13 @@ pub mod net {
     pub fn available() -> bool {
         super::__host::with(|s| s.snapshot.mod_net)
     }
-    /// Sends `data` on `channel` (`mod_id:name`, at most 30 000 bytes) to the
-    /// server's mods, through `horizon:mod_net` (32 messages a tick). False
-    /// when the server carries no mod messages (a vanilla server, or one still
-    /// connecting), for a bad channel or size, or with no server behind the
-    /// player: then `send_raw` on a channel of your own is the way.
+    /// Sends `data` on `mod_id:name` (at most 30 000 bytes) to the server's
+    /// mods via `horizon:mod_net`; false for a bad channel, size or server.
     pub fn send(channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
+        if !valid_mod_net_message(&channel, &data) {
+            return false;
+        }
         super::__host::with(|s| {
             if !s.snapshot.mod_net || s.snapshot.server == super::Server::None {
                 return false;
@@ -3434,6 +3434,53 @@ mod tests {
                 data: vec![7]
             }]
         );
+    }
+
+    /// Mod messages are checked before queueing, so a call that reports
+    /// success is not dropped by the host later.
+    #[test]
+    fn mod_net_messages_are_checked_before_queueing() {
+        state(|s| {
+            s.snapshot.server = Server::Integrated;
+            s.snapshot.mod_net = true;
+        });
+        assert!(!net::send("Bad:id", &[1]));
+        assert!(!net::send("minecraft:state", &[1]));
+        assert!(!net::send("cells:", &[1]));
+        assert!(!net::send("cells:state", &[0; net::MOD_NET_DATA_SIZE + 1]));
+        assert!(state(|s| s.out.is_empty()));
+        assert!(net::send("cells:state", &[0; net::MOD_NET_DATA_SIZE]));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert!(
+            matches!(&out[..], [__host::Output::ModNet { data, .. }]
+                if data.len() == net::MOD_NET_DATA_SIZE)
+        );
+    }
+
+    /// A window's plugin packets fit vanilla's serverbound cap: a bigger
+    /// payload is refused, the full limit still goes out, and a channel
+    /// announcement past the same cap queues nothing.
+    #[test]
+    fn raw_packets_fit_the_serverbound_payload_limit() {
+        state(|s| s.snapshot.server = Server::Integrated);
+        assert!(!net::send_raw(
+            "cells:state",
+            &[0; net::SERVERBOUND_PAYLOAD_SIZE + 1]
+        ));
+        assert!(state(|s| s.out.is_empty()));
+        assert!(net::send_raw(
+            "cells:state",
+            &[7; net::SERVERBOUND_PAYLOAD_SIZE]
+        ));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert!(
+            matches!(&out[..], [__host::Output::RawNet { data, .. }]
+                if data.len() == net::SERVERBOUND_PAYLOAD_SIZE)
+        );
+        let names: Vec<String> = (0..128).map(|i| format!("cells:{:0250}", i)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert!(!net::register_channels(&names));
+        assert!(state(|s| s.out.is_empty()));
     }
 
     /// A mod tells the server which plugin channels it answers on, in one

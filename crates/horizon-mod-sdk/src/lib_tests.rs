@@ -264,32 +264,6 @@
         );
     }
 
-    /// A window's plugin packets fit vanilla's serverbound cap: a bigger
-    /// payload is refused, the full limit still goes out, and a channel
-    /// announcement past the same cap queues nothing.
-    #[test]
-    fn raw_packets_fit_the_serverbound_payload_limit() {
-        state(|s| s.snapshot.server = Server::Integrated);
-        assert!(!net::send_raw(
-            "cells:state",
-            &[0; net::SERVERBOUND_PAYLOAD_SIZE + 1]
-        ));
-        assert!(state(|s| s.out.is_empty()));
-        assert!(net::send_raw(
-            "cells:state",
-            &[7; net::SERVERBOUND_PAYLOAD_SIZE]
-        ));
-        let out = state(|s| std::mem::take(&mut s.out));
-        assert!(
-            matches!(&out[..], [__host::Output::RawNet { data, .. }]
-                if data.len() == net::SERVERBOUND_PAYLOAD_SIZE)
-        );
-        let names: Vec<String> = (0..128).map(|i| format!("cells:{:0250}", i)).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        assert!(!net::register_channels(&names));
-        assert!(state(|s| s.out.is_empty()));
-    }
-
     /// A server mod can answer a list of players with one packet each, without
     /// a new host output: repeated UUIDs are sent once and bad requests queue
     /// nothing.

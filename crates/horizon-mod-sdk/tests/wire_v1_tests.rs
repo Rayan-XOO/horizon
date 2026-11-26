@@ -482,6 +482,8 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     frame: |_| {
         assert!(chat::tell(None, "hi"));
         assert!(net::send("cells:state", &[1]));
+        assert!(!net::send("bad channel", &[1]));
+        assert!(!net::send("cells:state", &[0; 30_001]));
         assert!(net::send_raw("my:channel", &[2]));
         assert!(!net::send_raw("my:channel", &[0; 32_768]));
         assert!(net::register_channel("cells:ready"));
