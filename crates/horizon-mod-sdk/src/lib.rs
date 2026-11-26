@@ -4063,4 +4063,47 @@ mod tests {
         run_once();
         SEEN.with(|s| assert!(s.borrow().is_empty()));
     }
+
+    #[test]
+    fn the_pass_after_the_hud_limits_its_inputs_and_clears() {
+        __host::with(|s| {
+            s.hud_post_source = None;
+            s.hud_post_params = None;
+            s.hud_post_data = None;
+        });
+        render::set_hud_post(&"x".repeat(__host::POST_SOURCE + 1));
+        render::set_hud_post_data(&vec![7; __host::POST_DATA_WORDS + 1]);
+        render::set_hud_post_params(&[f32::NAN, f32::INFINITY, 1.5]);
+        let (source, params, data) = __host::with(|s| {
+            (
+                s.hud_post_source.as_ref().map(|(src, _)| src.to_string()),
+                s.hud_post_params,
+                s.hud_post_data.as_ref().map(|(d, v)| (d.to_vec(), *v)),
+            )
+        });
+        assert!(source.is_none() && data.is_none());
+        assert_eq!(params.unwrap()[..3], [0.0, 0.0, 1.5]);
+
+        render::set_hud_post("fn tint() {}");
+        render::set_hud_post_data(&[3, 5]);
+        let first = __host::with(|s| s.hud_post_data.as_ref().unwrap().1);
+        assert_eq!(first, 1);
+        render::set_hud_post_data(&[3, 5]);
+        assert_eq!(
+            __host::with(|s| s.hud_post_data.as_ref().unwrap().1),
+            first
+        );
+        render::set_hud_post_data(&[5, 3]);
+        assert_eq!(
+            __host::with(|s| s.hud_post_data.as_ref().unwrap().1),
+            first + 1
+        );
+
+        render::clear_hud_post();
+        __host::with(|s| {
+            assert!(s.hud_post_source.is_none());
+            assert!(s.hud_post_params.is_none());
+            assert!(s.hud_post_data.is_none());
+        });
+    }
 }
