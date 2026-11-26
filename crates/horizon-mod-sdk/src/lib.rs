@@ -740,7 +740,8 @@ pub mod input {
 /// reach the server's mods: `net::send` a Horizon server's mod-message
 /// halves, `net::send_raw` their plugin channel hook. A window sends; a
 /// server half receives them in `Mod::server_plugin_message` and answers
-/// with `net::send_to_player`.
+/// with `net::send_to_player`. `register_channel` announces a channel the
+/// same way, so the server knows a `send_raw` answer is expected.
 pub mod net {
     pub use crate::net_rows::*;
 
@@ -799,6 +800,56 @@ pub mod net {
             s.out.push(super::__host::Output::RawNet { channel, data });
             true
         })
+    }
+
+    /// Announces `channels` to the server as a `minecraft:register` plugin
+    /// message, the NUL-separated names Bukkit, Fabric and proxies use. Call
+    /// it once after connecting, from a window's mod, so a server that only
+    /// answers registered channels starts sending to `send_raw`'s channels.
+    /// Each name is a `namespace:path` channel of at most 256 bytes, not one
+    /// of Horizon's own `horizon:*` channels. False with no server behind the
+    /// player, with an empty list or a bad name; nothing is queued then.
+    pub fn register_channels(channels: &[&str]) -> bool {
+        registration_packet(channels, true)
+    }
+
+    /// Withdraws `channels` from the server with `minecraft:unregister`, in
+    /// the same NUL-separated form as [`register_channels`]. False for the
+    /// same reasons, and after the server may still send one last answer.
+    pub fn unregister_channels(channels: &[&str]) -> bool {
+        registration_packet(channels, false)
+    }
+
+    /// Announces one channel. See [`register_channels`].
+    pub fn register_channel(channel: &str) -> bool {
+        register_channels(&[channel])
+    }
+
+    /// Withdraws one channel. See [`unregister_channels`].
+    pub fn unregister_channel(channel: &str) -> bool {
+        unregister_channels(&[channel])
+    }
+
+    fn registration_packet(channels: &[&str], register: bool) -> bool {
+        if channels.is_empty() {
+            return false;
+        }
+        let mut data = Vec::new();
+        for channel in channels {
+            if channel.len() > 256 || !valid_plugin_payload(channel, &[]) {
+                return false;
+            }
+            data.extend_from_slice(channel.as_bytes());
+            data.push(0);
+        }
+        send_raw(
+            if register {
+                "minecraft:register"
+            } else {
+                "minecraft:unregister"
+            },
+            &data,
+        )
     }
 
     /// Sends `data` on `channel` to one player as a plain clientbound
@@ -1239,123 +1290,9 @@ pub mod render {
     /// Values outside the game's bounds, or not finite, become the identity.
     pub type Pose = [f32; 7];
 
-    fn sanitized(values: Pose) -> Pose {
-        let mut pose = values;
-        for value in &mut pose[..6] {
-            if !value.is_finite() {
-                *value = 0.0;
-            }
-        }
-        if !pose[6].is_finite() || pose[6] <= 0.0 {
-            pose[6] = 1.0;
-        }
-        pose
-    }
-
-    /// Move one first-person hand, its empty arm and the item it holds, for this frame.
-    /// Call every frame from `Mod::frame`; a frame without a call uses vanilla's pose.
-    pub fn hand_pose(hand: Hand, pose: Pose) {
-        super::__host::with(|s| {
-            s.out.push(super::__host::Output::HandPose {
-                hand,
-                pose: sanitized(pose),
-            })
-        });
-    }
-
-    /// Move the item in one hand on top of that hand's pose, for this frame.
-    /// Call every frame from `Mod::frame`; a frame without a call uses the hand's pose alone.
-    pub fn item_pose(hand: Hand, pose: Pose) {
-        super::__host::with(|s| {
-            s.out.push(super::__host::Output::ItemPose {
-                hand,
-                pose: sanitized(pose),
-            })
-        });
-    }
-
-    /// Move the empty arm or the arms under a held map on top of that hand's pose, for this frame.
-    /// The held item keeps the hand's pose; call every frame from `Mod::frame`.
-    pub fn arm_pose(hand: Hand, pose: Pose) {
-        super::__host::with(|s| {
-            s.out.push(super::__host::Output::ArmPose {
-                hand,
-                pose: sanitized(pose),
-            })
-        });
-    }
-
-    /// Pose one named part of the first-person arm model for this frame. The name
-    /// is a part from the player arm model, such as `right_arm`, `left_arm`,
-    /// `right_sleeve` or `left_sleeve`. `pose` is `[x, y, z, pitch, yaw, roll, sx, sy, sz]`:
-    /// translation in model units, rotation in degrees, scale factors. Values outside
-    /// the game's bounds, or not finite, become identity for that component. Call every
-    /// frame from `Mod::frame`; a frame without a call uses the model's pose.
-    pub fn arm_part_pose(hand: Hand, part: &str, pose: [f32; 9]) {
-        if part.is_empty() || part.len() > super::__host::LAYER_NAME_MAX {
-            return;
-        }
-        let mut p = pose;
-        for value in &mut p[..6] {
-            if !value.is_finite() {
-                *value = 0.0;
-            }
-        }
-        for value in &mut p[6..9] {
-            if !value.is_finite() || *value <= 0.0 {
-                *value = 1.0;
-            }
-        }
-        super::__host::with(|s| {
-            s.out.push(super::__host::Output::ArmPartPose {
-                hand,
-                part: part.to_owned(),
-                pose: p,
-            });
-        });
-    }
-
-    /// Pose one named part of an entity's drawn model for this frame. The name
-    /// is a part of that entity's model, such as `head`, `right_arm` or
-    /// `left_leg`. `pose` is `[x, y, z, pitch, yaw, roll, sx, sy, sz]`:
-    /// translation in model units, rotation in degrees, scale factors. It is
-    /// composed on top of the entity's own animation. Values outside the
-    /// game's bounds, or not finite, become identity for that component. Call
-    /// every frame from `Mod::frame`; a frame without a call uses the entity's
-    /// model pose. Hitboxes and server state do not change.
-    pub fn entity_part_pose(entity_id: u32, part: &str, pose: [f32; 9]) {
-        if part.is_empty() || part.len() > super::__host::LAYER_NAME_MAX {
-            return;
-        }
-        let mut p = pose;
-        for value in &mut p[..6] {
-            if !value.is_finite() {
-                *value = 0.0;
-            }
-        }
-        for value in &mut p[6..9] {
-            if !value.is_finite() || *value <= 0.0 {
-                *value = 1.0;
-            }
-        }
-        super::__host::with(|s| {
-            s.out.push(super::__host::Output::EntityPartPose {
-                entity_id,
-                part: part.to_owned(),
-                pose: p,
-            });
-        });
-    }
-
-    /// Show or hide one first-person hand for this frame. Hiding skips its arm,
-    /// empty hand, held item and map geometry, so a mod can draw its own instead.
-    /// Call every frame from `Mod::frame`; a frame without a call shows it again.
-    pub fn hand_visible(hand: Hand, visible: bool) {
-        super::__host::with(|s| {
-            s.out
-                .push(super::__host::Output::HandVisible { hand, visible })
-        });
-    }
+    #[path = "poses.rs"]
+    mod poses;
+    pub use poses::*;
 
     pub fn set_post(wgsl: &str) {
         if wgsl.len() > super::__host::POST_SOURCE {
@@ -2451,6 +2388,8 @@ pub mod __host {
             channel: String,
             data: Vec<u8>,
         },
+        /// `render.item_part_pose`: pose for one held-item layer this frame.
+        ItemPartPose(super::render::Hand, u32, [f32; 9]),
     }
 
     #[derive(Default)]
@@ -3461,6 +3400,7 @@ mod tests {
         assert!(!chat::tell(Some("Bob"), "hi"));
         assert!(!net::send("cells:state", b"x"));
         assert!(!net::send_raw("my:channel", b"x"));
+        assert!(!net::register_channel("cells:state"));
         assert!(state(|s| s.out.is_empty()));
     }
 
@@ -3500,6 +3440,33 @@ mod tests {
                 channel: "cells:state".into(),
                 data: vec![7]
             }]
+        );
+    }
+
+    /// A mod tells the server which plugin channels it answers on, in one
+    /// packet per announcement, with the same names the host keeps.
+    #[test]
+    fn channel_registration_sends_the_vanilla_announcement() {
+        state(|s| s.snapshot.server = Server::Integrated);
+        assert!(net::register_channel("cells:state"));
+        assert!(net::unregister_channels(&["cells:state", "cells:recipe"]));
+        assert!(!net::register_channels(&[]));
+        assert!(!net::register_channel("horizon:mod_net"));
+        assert!(!net::register_channel("nocolon"));
+        assert!(!net::register_channel(&"a".repeat(257)));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::RawNet {
+                    channel: "minecraft:register".into(),
+                    data: b"cells:state\0".to_vec(),
+                },
+                __host::Output::RawNet {
+                    channel: "minecraft:unregister".into(),
+                    data: b"cells:state\0cells:recipe\0".to_vec(),
+                },
+            ]
         );
     }
 
@@ -3819,6 +3786,37 @@ mod tests {
                     part: "right_arm".into(),
                     pose: [0.0, 1.0, 2.0, 0.0, 4.0, 5.0, 1.0, 1.0, 1.0],
                 }]
+            );
+        });
+    }
+
+    #[test]
+    fn item_part_pose_sanitizes_and_bounds_the_layer() {
+        super::__host::with(|s| s.out.clear());
+        render::item_part_pose(
+            render::Hand::Main,
+            2,
+            [
+                f32::NAN,
+                1.0,
+                2.0,
+                f32::INFINITY,
+                4.0,
+                5.0,
+                0.0,
+                -1.0,
+                f32::NAN,
+            ],
+        );
+        render::item_part_pose(render::Hand::Off, 32, [0.0; 9]);
+        super::__host::with(|s| {
+            assert_eq!(
+                s.out,
+                [super::__host::Output::ItemPartPose(
+                    render::Hand::Main,
+                    2,
+                    [0.0, 1.0, 2.0, 0.0, 4.0, 5.0, 1.0, 1.0, 1.0],
+                )]
             );
         });
     }
