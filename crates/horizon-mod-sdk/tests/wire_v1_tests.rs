@@ -197,6 +197,27 @@ const GLINT_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const KEYS_AND_CLAIMS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        input::register_key("fp_action", "Wave", "key.keyboard.v");
+        input::register_key("fp_action", "Inspect", "key.keyboard.i");
+        input::register_key("fp_action", "Inspect", "key.keyboard.i");
+        input::register_key("fp_other", "Swap", "key.keyboard.g");
+        let ids: Vec<String> = (0..70).map(|i| format!("minecraft:item{i}")).collect();
+        input::claim_items(&ids);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const SERVER_CHAT_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -4459,6 +4480,52 @@ fn a_server_mod_announces_plugin_channels_to_players() {
                 data: b"mymod:state\0".to_vec(),
             },
         ]
+    );
+}
+
+#[test]
+fn a_frame_rebinds_a_named_key_and_caps_item_claims() {
+    __host::with(|s| {
+        s.keys.clear();
+        s.claims.clear();
+    });
+    let reply = call_with(
+        &KEYS_AND_CLAIMS_EXPORTS,
+        &request(Call::Frame(0.0), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.keys,
+        vec![
+            __host::ModKey {
+                name: "fp_action".into(),
+                label: "Inspect".into(),
+                key: "key.keyboard.i".into(),
+            },
+            __host::ModKey {
+                name: "fp_other".into(),
+                label: "Swap".into(),
+                key: "key.keyboard.g".into(),
+            },
+        ]
+    );
+    assert_eq!(reply.claims.len(), 64);
+    assert_eq!(
+        reply.claims.first().map(String::as_str),
+        Some("minecraft:item0")
+    );
+    assert_eq!(
+        reply.claims.last().map(String::as_str),
+        Some("minecraft:item63")
+    );
+    assert_eq!(
+        reply
+            .out
+            .iter()
+            .filter(|out| **out == __host::Output::Keys)
+            .count(),
+        3
     );
 }
 
