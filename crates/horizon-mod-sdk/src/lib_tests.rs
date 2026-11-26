@@ -264,6 +264,36 @@
         );
     }
 
+    /// A server mod can answer a list of players with one packet each, without
+    /// a new host output: repeated UUIDs are sent once and bad requests queue
+    /// nothing.
+    #[test]
+    fn send_to_players_queues_one_packet_per_player() {
+        state(|s| s.out.clear());
+        let alice = 0x1234_u128;
+        let bob = 0xabcd_u128;
+        assert!(net::send_to_players(&[alice, bob, alice], "cells:state", b"\x01\x02"));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerPlugin {
+                    player: alice,
+                    channel: "cells:state".into(),
+                    data: vec![1, 2],
+                },
+                __host::Output::ServerPlugin {
+                    player: bob,
+                    channel: "cells:state".into(),
+                    data: vec![1, 2],
+                },
+            ]
+        );
+        assert!(!net::send_to_players(&[], "cells:state", b"x"));
+        assert!(!net::send_to_players(&[alice], "horizon:mod_net", b"x"));
+        assert!(state(|s| s.out.is_empty()));
+    }
+
     /// `chat::tell` says a line, and a line only once, as the player.
     #[test]
     fn tell_queues_the_players_own_line() {

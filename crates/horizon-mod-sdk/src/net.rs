@@ -270,3 +270,46 @@ pub fn entities() -> Vec<Entity> {
             .collect()
     })
 }
+
+/// Sends the same plain clientbound plugin channel packet to each player in
+/// `players`, the UUIDs [`crate::net::server_players`] uses. Each UUID gets
+/// one packet, even when it appears twice in the list.
+/// False with an empty list, a bad channel or a payload over 1 MiB, with
+/// nothing queued then; a player who left before the tick gets nothing.
+/// This uses the same host output as [`crate::net::send_to_player`], so no
+/// wire or ABI version changes and older mods are unaffected.
+pub fn send_to_players(players: &[u128], channel: &str, data: &[u8]) -> bool {
+    if players.is_empty() || !crate::net::valid_plugin_payload(channel, data) {
+        return false;
+    }
+    let (channel, data) = (channel.to_owned(), data.to_vec());
+    crate::__host::with(|s| {
+        let mut seen = Vec::with_capacity(players.len());
+        for &player in players {
+            if seen.contains(&player) {
+                continue;
+            }
+            seen.push(player);
+            s.out.push(crate::__host::Output::ServerPlugin {
+                player,
+                channel: channel.clone(),
+                data: data.clone(),
+            });
+        }
+    });
+    true
+}
+
+/// Sends one plugin channel packet to every player connected to the server,
+/// the way Bukkit's `Bukkit.getOnlinePlayers()` plus `sendPluginMessage`
+/// reaches everyone. It reads [`crate::net::server_players`] and queues one
+/// [`crate::net::send_to_player`] packet for each UUID, in server order.
+/// False with no players (a client window, or a host without the player
+/// lookup), a bad channel or an oversized payload; nothing is queued then.
+pub fn broadcast_to_players(channel: &str, data: &[u8]) -> bool {
+    let players: Vec<u128> = crate::net::server_players()
+        .into_iter()
+        .map(|player| player.uuid)
+        .collect();
+    send_to_players(&players, channel, data)
+}
