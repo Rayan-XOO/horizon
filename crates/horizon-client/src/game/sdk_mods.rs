@@ -368,6 +368,17 @@ fn add_part_pose(to: &mut [f32; 9], from: [f32; 9]) {
     ];
 }
 
+fn remember_part_pose<K: Ord>(
+    poses: &mut BTreeMap<K, [f32; 9]>,
+    key: K,
+    pose: [f32; 9],
+    cap: usize,
+) {
+    if poses.len() < cap || poses.contains_key(&key) {
+        poses.insert(key, pose);
+    }
+}
+
 // ---- block textures (`atlas`) -----------------------------------------------------------------------------------
 
 fn sprite(s: SpriteRef) -> atlas::Sprite {
@@ -1029,18 +1040,13 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::ArmPartPose { hand, part, pose } => {
                 let i = hand_index(hand);
                 with_mod(id, |m| {
-                    if m.arm_part_poses[i].len() < 32 || m.arm_part_poses[i].contains_key(&part) {
-                        m.arm_part_poses[i].insert(part, pose);
-                    }
+                    remember_part_pose(&mut m.arm_part_poses[i], part, pose, 32);
                 });
             }
             host::Output::ItemPartPose(hand, layer, pose) => {
                 let i = hand_index(hand);
                 with_mod(id, |m| {
-                    if m.item_part_poses[i].len() < 32 || m.item_part_poses[i].contains_key(&layer)
-                    {
-                        m.item_part_poses[i].insert(layer, pose);
-                    }
+                    remember_part_pose(&mut m.item_part_poses[i], layer, pose, 32);
                 });
             }
             host::Output::ItemGlint(hand, glint) => {
@@ -1057,9 +1063,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                         || m.entity_part_poses.contains_key(&entity_id)
                     {
                         let parts = m.entity_part_poses.entry(entity_id).or_default();
-                        if parts.len() < PART_POSES_PER_ENTITY || parts.contains_key(&part) {
-                            parts.insert(part, pose);
-                        }
+                        remember_part_pose(parts, part, pose, PART_POSES_PER_ENTITY);
                     }
                 });
             }
@@ -3028,8 +3032,10 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        add_part_pose, add_pose, apply_chat_answer, hand_shown, last_glint, layer_hidden, snapshot,
+        add_part_pose, add_pose, apply_chat_answer, hand_shown, last_glint, layer_hidden,
+        remember_part_pose, snapshot,
     };
+    use std::collections::BTreeMap;
 
     /// The SDK's world-work protocol rides `horizon:mod_net` on the
     /// `sdk_work`/`sdk_answer` paths. A mod's own `mod_id:name` bytes on any
@@ -3399,5 +3405,29 @@ mod tests {
         assert_eq!(pose, [3.0, 64.0, 0.0, 20.0, 0.0, 0.0, 3.0, 1.0, 100.0]);
         add_part_pose(&mut pose, [0.0, 0.0, 0.0, 5000.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
         assert_eq!(pose[3], 3600.0);
+    }
+
+    #[test]
+    fn held_item_layers_are_bounded_per_hand_and_replace_existing_layers() {
+        let mut main = BTreeMap::new();
+        for layer in 0u32..32 {
+            remember_part_pose(&mut main, layer, [layer as f32; 9], 32);
+        }
+        assert_eq!(main.len(), 32);
+        assert_eq!(main[&31], [31.0; 9]);
+
+        remember_part_pose(&mut main, 32, [99.0; 9], 32);
+        assert_eq!(main.len(), 32);
+        assert!(!main.contains_key(&32));
+
+        let replaced = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.25, 2.5, 4.0];
+        remember_part_pose(&mut main, 7, replaced, 32);
+        assert_eq!(main.len(), 32);
+        assert_eq!(main[&7], replaced);
+
+        let mut off = BTreeMap::new();
+        remember_part_pose(&mut off, 7, [8.0; 9], 32);
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[&7], [8.0; 9]);
     }
 }
