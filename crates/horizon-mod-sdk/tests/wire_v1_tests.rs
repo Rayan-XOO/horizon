@@ -384,6 +384,48 @@ const HUD_POST_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const TRANSLUCENT_SOURCE: &str = "fn translucent() {}";
+
+const TRANSLUCENT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        let mut params = [0.0; __host::POST_PARAMS];
+        params[0] = 0.8;
+        params[1] = f32::NAN;
+        render::set_translucent(TRANSLUCENT_SOURCE);
+        render::set_translucent_params(&params);
+        render::set_translucent_data(&[23, 29]);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    server_plugin_message: |_, _, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
+const CLEAR_TRANSLUCENT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::set_post("fn world() {}");
+        render::set_hand_post("fn hand() {}");
+        render::set_hud_post("fn hud() {}");
+        render::clear_translucent();
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    server_plugin_message: |_, _, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
 const CLEAR_HUD_POST_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2662,6 +2704,99 @@ fn the_world_hand_and_hud_passes_keep_their_own_slots() {
     };
     assert!(source.is_none());
     assert!(!clear);
+}
+
+fn translucent(reply: &wire::Reply) -> &__host::Output {
+    reply
+        .out
+        .iter()
+        .find(|o| matches!(o, __host::Output::Translucent { .. }))
+        .expect("a pass after translucent terrain")
+}
+
+#[test]
+fn a_frame_publishes_the_pass_after_translucent_terrain() {
+    __host::with(|s| {
+        s.translucent_source = None;
+        s.translucent_params = None;
+        s.translucent_data = None;
+        s.translucent_sent = None;
+    });
+    let first = call_with(
+        &TRANSLUCENT_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::Translucent {
+        hash,
+        source,
+        params,
+        data_version,
+        data,
+        no_data,
+        clear,
+    } = translucent(&first)
+    else {
+        panic!("a pass after translucent terrain");
+    };
+    assert_eq!(source.as_deref(), Some(TRANSLUCENT_SOURCE));
+    assert_eq!(params.as_ref().unwrap()[0], 0.8);
+    assert_eq!(params.as_ref().unwrap()[1], 0.0);
+    assert_eq!(data.as_deref(), Some(&[23, 29][..]));
+    assert_eq!(*data_version, 1);
+    assert!(!no_data && !clear);
+
+    let again = call_with(
+        &TRANSLUCENT_EXPORTS,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::Translucent { source, data, .. } = translucent(&again) else {
+        panic!("a pass after translucent terrain");
+    };
+    assert!(source.is_none() && data.is_none());
+    assert!(*hash != 0);
+}
+
+#[test]
+fn clearing_the_translucent_pass_leaves_the_other_passes_alone() {
+    __host::with(|s| {
+        s.post_source = None;
+        s.post_params = None;
+        s.post_data = None;
+        s.hand_post_source = None;
+        s.hand_post_params = None;
+        s.hand_post_data = None;
+        s.hud_post_source = None;
+        s.hud_post_params = None;
+        s.hud_post_data = None;
+        s.hud_post_sent = None;
+        s.translucent_source = None;
+        s.translucent_params = None;
+        s.translucent_data = None;
+        s.translucent_sent = Some((7, 9));
+    });
+    let reply = call_with(
+        &CLEAR_TRANSLUCENT_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        reply.post.as_ref().unwrap().source.as_deref(),
+        Some("fn world() {}")
+    );
+    let __host::Output::HandPost { source, .. } = hand_post(&reply) else {
+        panic!("a pass after the hand");
+    };
+    assert_eq!(source.as_deref(), Some("fn hand() {}"));
+    let __host::Output::HudPost { source, .. } = hud_post(&reply) else {
+        panic!("a pass after the HUD");
+    };
+    assert_eq!(source.as_deref(), Some("fn hud() {}"));
+    let __host::Output::Translucent { clear, .. } = translucent(&reply) else {
+        panic!("a pass after translucent terrain");
+    };
+    assert!(clear);
 }
 
 #[test]
