@@ -1478,6 +1478,28 @@ fn call_with_atlas(
     postcard::from_bytes(&out).unwrap()
 }
 
+fn call_with_atlas_version(
+    exports: &__host::Exports,
+    req: &Request,
+    version: u32,
+    atlas_version: u64,
+) -> wire::Reply {
+    let bytes = postcard::to_allocvec(req).unwrap();
+    let mut out = Vec::new();
+    let call = SdkCall {
+        version,
+        req: bytes.as_ptr(),
+        len: bytes.len(),
+        reply: take,
+        reply_ctx: (&raw mut out).cast(),
+        atlas,
+        atlas_ctx: std::ptr::null_mut(),
+        atlas_version,
+    };
+    wire::serve(exports, &call);
+    postcard::from_bytes(&out).unwrap()
+}
+
 fn call(req: &Request, version: u32) -> wire::Reply {
     call_with(&EXPORTS, req, version)
 }
@@ -2883,6 +2905,27 @@ fn a_mod_reads_and_lists_assets_during_its_callback() {
     let frame = request(Call::Frame(0.1), Input::default());
     assert!(!call_with(&ASSETS, &frame, wire::VERSION).panicked);
     assert!(resources::read(ID).is_none());
+}
+
+#[test]
+fn a_frame_sees_the_resource_version_and_a_reload_changes_it() {
+    use horizon_mod_sdk::resources;
+
+    thread_local! {
+        static SEEN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    }
+    const VERSION: __host::Exports = __host::Exports {
+        frame: |_| SEEN.with(|v| v.borrow_mut().push(resources::version())),
+        ..EXPORTS
+    };
+    SEEN.with(|v| v.borrow_mut().clear());
+    let frame = request(Call::Frame(0.1), Input::default());
+    let first = call_with_atlas_version(&VERSION, &frame, wire::VERSION, 41);
+    let second = call_with_atlas_version(&VERSION, &frame, wire::VERSION, 42);
+    assert!(!first.panicked && !second.panicked);
+    assert_eq!(SEEN.with(|v| v.borrow().clone()), [41, 42]);
+    __host::with(|s| s.atlas = None);
+    assert_eq!(resources::version(), 0);
 }
 
 #[test]
