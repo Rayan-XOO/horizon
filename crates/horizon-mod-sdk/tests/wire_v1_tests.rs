@@ -699,6 +699,27 @@ const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const NAMED_ENTITIES_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::entities()
+            .iter()
+            .map(|e| format!("{}:{}@{}", e.id, e.kind, e.name.as_deref().unwrap_or("-")))
+            .collect::<Vec<_>>()
+            .join(";");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const HUD_LAYERS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -1509,6 +1530,29 @@ extern "C" fn old_host_atlas(
             | net::CHAT_ROWS_READ
     ) {
         let out = [0u8];
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+extern "C" fn entities_v1_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::ENTITIES_WITH_NAME_READ {
+        let out: [u8; 0] = [];
+        reply(reply_ctx, out.as_ptr(), 0);
+    } else if kind == wire::ENTITIES_READ {
+        let out = postcard::to_allocvec(&vec![
+            (7, "minecraft:item".to_owned(), [-2.0, 70.5, 9.0]),
+            (42, "minecraft:zombie".to_owned(), [1.5, 64.0, -3.5]),
+        ])
+        .unwrap();
         reply(reply_ctx, out.as_ptr(), out.len());
     } else {
         atlas(ctx, kind, req, len, reply, reply_ctx);
@@ -2626,6 +2670,37 @@ fn a_frame_reads_registered_channels_and_tracked_entities() {
         o,
         __host::Output::Chat { text, .. }
             if text == "fabric:registry/sync,voxy:info|7:minecraft:item@-2.0,70.5,9.0;42:minecraft:zombie@1.5,64.0,-3.5"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_custom_names_of_tracked_entities() {
+    let reply = call_with(
+        &NAMED_ENTITIES_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "7:minecraft:item@-;42:minecraft:zombie@Zed"
+    )));
+}
+
+#[test]
+fn an_old_host_keeps_tracked_entities_but_loses_their_names() {
+    let reply = call_with_atlas(
+        &NAMED_ENTITIES_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        entities_v1_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "7:minecraft:item@-;42:minecraft:zombie@-"
     )));
 }
 
