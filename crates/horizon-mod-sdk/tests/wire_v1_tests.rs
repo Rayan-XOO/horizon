@@ -4646,6 +4646,10 @@ fn a_server_mod_announces_plugin_channels_to_players() {
                 &["mymod:state", "mymod:ready"]
             ));
             assert!(net::server_unregister_channel(player, "mymod:state"));
+            assert!(net::server_unregister_channels(
+                &[player, player],
+                &["mymod:ready", "mymod:state"]
+            ));
             assert!(!net::server_register_channel(player, "horizon:mod_net"));
             assert!(!net::server_register_channels(&[], &["mymod:state"]));
             assert!(!net::server_register_channels(&[player], &[]));
@@ -4671,6 +4675,11 @@ fn a_server_mod_announces_plugin_channels_to_players() {
                 player,
                 channel: "minecraft:unregister".into(),
                 data: b"mymod:state\0".to_vec(),
+            },
+            __host::Output::ServerPlugin {
+                player,
+                channel: "minecraft:unregister".into(),
+                data: b"mymod:ready\0mymod:state\0".to_vec(),
             },
         ]
     );
@@ -5239,4 +5248,82 @@ fn storage_round_trips_keys_and_refuses_paths_outside_its_dir() {
     assert_eq!(horizon_mod_sdk::storage::get("a.b-c_d"), None);
     horizon_mod_sdk::storage::delete("../escape");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn screen_open_refresh_and_close_are_reported_once() {
+    use horizon_mod_sdk::{input, ui};
+
+    const OPEN: __host::Exports = __host::Exports {
+        frame: |_| {
+            ui::show(&[ui::Draw::Text((
+                "Open".into(),
+                ui::Point { x: 1.0, y: 2.0 },
+                0xff_ff_ff,
+                false,
+            ))]);
+        },
+        ..EXPORTS
+    };
+    const REFRESH: __host::Exports = __host::Exports {
+        frame: |_| {
+            ui::show(&[ui::Draw::Fill((ui::Rect::default(), 0x11_22_33))]);
+        },
+        ..EXPORTS
+    };
+    const CLOSE: __host::Exports = __host::Exports {
+        frame: |_| ui::close(),
+        ..EXPORTS
+    };
+    __host::with(|s| {
+        s.screen = None;
+        s.out.clear();
+        s.typed = vec![input::Typed::Text("stale".into())];
+    });
+    let opened = call_with(
+        &OPEN,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!opened.panicked);
+    assert_eq!(
+        opened.out,
+        [__host::Output::Screen { open: true }]
+    );
+    assert_eq!(
+        opened.screen,
+        Some(vec![ui::Draw::Text((
+            "Open".into(),
+            ui::Point { x: 1.0, y: 2.0 },
+            0xff_ff_ff,
+            false,
+        ))])
+    );
+    let refreshed = call_with(
+        &REFRESH,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!refreshed.panicked);
+    assert!(refreshed.out.is_empty());
+    assert_eq!(
+        refreshed.screen,
+        Some(vec![ui::Draw::Fill((ui::Rect::default(), 0x11_22_33))])
+    );
+    let closed = call_with(
+        &CLOSE,
+        &request(Call::Frame(0.3), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!closed.panicked);
+    assert_eq!(closed.out, [__host::Output::Screen { open: false }]);
+    assert_eq!(closed.screen, None);
+    __host::with(|s| assert!(s.typed.is_empty()));
+    let again = call_with(
+        &CLOSE,
+        &request(Call::Frame(0.4), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!again.panicked);
+    assert!(again.out.is_empty());
 }
