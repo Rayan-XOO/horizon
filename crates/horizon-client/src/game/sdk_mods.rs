@@ -849,6 +849,19 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 }
             }
             host::Output::RawNet { channel, data } => game.sdk_send_raw(&channel, &data),
+            host::Output::ServerPlugin {
+                player,
+                channel,
+                data,
+            } => {
+                if !game.native_window() && net::valid_plugin_payload(&channel, &data) {
+                    if let Err(e) =
+                        game.native_send_custom_payload_to_player(player, &channel, &data)
+                    {
+                        log::debug!("[mod {id}] plugin message to player: {e}");
+                    }
+                }
+            }
             host::Output::Clipboard { text } => {
                 use horizon_client::clipboard::Clipboard;
                 game.clipboard.set(&text);
@@ -1552,6 +1565,33 @@ pub(super) fn from_client(game: &mut Game<'_>, player: u128, channel: &str, data
             .or_default()
             .push_back(data.to_vec())
     });
+}
+
+/// A plugin channel message from one player's client, for the server halves
+/// that opted into `wants_server_plugin_messages`. Horizon's own channels are
+/// routed before this hook, and the SDK's `sdk_work` path never reaches here,
+/// so the mod sees only a plain plugin channel packet.
+pub(super) fn client_payload(game: &mut Game<'_>, player: u128, channel: &str, data: &[u8]) {
+    if game.native_window() || !net::valid_plugin_payload(channel, data) {
+        return;
+    }
+    let wants: Vec<String> = ids()
+        .into_iter()
+        .filter(|id| {
+            with_mod(id, |m| {
+                m.started == Some(true) && m.lib.wants_server_plugin_messages()
+            })
+            .unwrap_or(false)
+        })
+        .collect();
+    let message = Call::ServerPluginMessage {
+        player,
+        channel: channel.to_owned(),
+        data: data.to_vec(),
+    };
+    for id in wants {
+        let _ = call(game, &id, message.clone());
+    }
 }
 
 fn uuid(u: u128) -> String {
@@ -2423,22 +2463,7 @@ impl Game<'_> {
     /// 1 MiB cap are vanilla's, `ClientboundCustomPayloadPacket`/`ServerboundCustomPayloadPacket`),
     /// to the server this window is on. Not when the game runs a server.
     fn sdk_send_raw(&mut self, channel: &str, data: &[u8]) {
-        let Some((namespace, path)) = channel.split_once(':') else {
-            return;
-        };
-        let ok = |b: u8, slash: bool| {
-            b.is_ascii_lowercase()
-                || b.is_ascii_digit()
-                || matches!(b, b'_' | b'.' | b'-')
-                || (slash && b == b'/')
-        };
-        if namespace.is_empty()
-            || path.is_empty()
-            || namespace == "horizon"
-            || !namespace.bytes().all(|b| ok(b, false))
-            || !path.bytes().all(|b| ok(b, true))
-            || data.len() > (1 << 20)
-        {
+        if !net::valid_plugin_payload(channel, data) {
             log::debug!(
                 "[sdk net] the channel {channel:?} or its {} bytes are not a plugin channel payload",
                 data.len()

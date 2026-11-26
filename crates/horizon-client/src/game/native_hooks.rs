@@ -6927,6 +6927,7 @@ impl Game<'_> {
         data: &[u8],
     ) {
         mod_api::dispatch_custom_payload_from_client(self, mod_api::mods(), player, channel, data);
+        super::sdk_mods::client_payload(self, player, channel, data);
     }
     /// `player` (`name`) is leaving the server (Bukkit's `PlayerQuitEvent`): their connection
     /// is gone (lost, kicked, or they quit), but they are still in their level and listed in

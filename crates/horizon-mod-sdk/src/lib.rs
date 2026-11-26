@@ -739,9 +739,32 @@ pub mod input {
 /// `namespace:path` channel any server takes, a vanilla one included. Both
 /// reach the server's mods: `net::send` a Horizon server's mod-message
 /// halves, `net::send_raw` their plugin channel hook. A window sends; a
-/// server half receives them in its `net_from_client` hook.
+/// server half receives them in `Mod::server_plugin_message` and answers
+/// with `net::send_to_player`.
 pub mod net {
     pub use crate::net_rows::*;
+
+    /// The channel and payload rules of a vanilla custom payload packet, used
+    /// by both `send_raw` and `send_to_player` and checked again by the host.
+    #[doc(hidden)]
+    pub fn valid_plugin_payload(channel: &str, data: &[u8]) -> bool {
+        let Some((namespace, path)) = channel.split_once(':') else {
+            return false;
+        };
+        let ok = |b: u8, slash: bool| {
+            b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || matches!(b, b'_' | b'.' | b'-')
+                || (slash && b == b'/')
+        };
+        !namespace.is_empty()
+            && !path.is_empty()
+            && namespace != "horizon"
+            && namespace.bytes().all(|b| ok(b, false))
+            && path.bytes().all(|b| ok(b, true))
+            && data.len() <= (1 << 20)
+    }
+
     /// Whether the server takes Horizon mod messages, so `net::send` works.
     pub fn available() -> bool {
         super::__host::with(|s| s.snapshot.mod_net)
@@ -770,10 +793,31 @@ pub mod net {
     pub fn send_raw(channel: &str, data: &[u8]) -> bool {
         let (channel, data) = (channel.to_owned(), data.to_vec());
         super::__host::with(|s| {
-            if s.snapshot.server == super::Server::None {
+            if s.snapshot.server == super::Server::None || !valid_plugin_payload(&channel, &data) {
                 return false;
             }
             s.out.push(super::__host::Output::RawNet { channel, data });
+            true
+        })
+    }
+
+    /// Sends `data` on `channel` to one player as a plain clientbound
+    /// plugin channel message (`native_net_send_to_player`, Bukkit's
+    /// `sendPluginMessage`), from a server half inside
+    /// [`Mod::server_plugin_message`]. The `player` is the UUID the hook
+    /// received, as 16 bytes in network order. False for a bad channel or
+    /// size; the host drops the packet if that player is gone.
+    pub fn send_to_player(player: u128, channel: &str, data: &[u8]) -> bool {
+        let (channel, data) = (channel.to_owned(), data.to_vec());
+        super::__host::with(|s| {
+            if !valid_plugin_payload(&channel, &data) {
+                return false;
+            }
+            s.out.push(super::__host::Output::ServerPlugin {
+                player,
+                channel,
+                data,
+            });
             true
         })
     }
@@ -1985,6 +2029,20 @@ pub trait Mod: Sized + 'static {
     /// [`Mod::wants_plugin_messages`] is true. Horizon's own channels do not
     /// reach it: this is a server's to its client, not a native mod's halves.
     fn plugin_message(&mut self, _channel: &str, _data: &[u8]) {}
+    /// Opt in to seeing plugin channel messages a player's client sends to
+    /// this server (SDK 0.4, `horizon_sdk_wants_server_plugin_messages`).
+    /// The game's own channels do not reach the hook. Kept opt-in so a
+    /// mod that only runs clients costs the server nothing.
+    fn wants_server_plugin_messages() -> bool {
+        false
+    }
+    /// A plugin channel message from one player's client, on this server
+    /// (the native `custom_payload_from_client` hook), called only when
+    /// [`Mod::wants_server_plugin_messages`] is true. `player` is the UUID
+    /// as 16 bytes in network order, `channel` the client's `namespace:path`
+    /// and `data` its bytes. Answer with [`net::send_to_player`] to write
+    /// back on any channel.
+    fn server_plugin_message(&mut self, _player: u128, _channel: &str, _data: &[u8]) {}
     /// Opt in to seeing each chat line with what vanilla knows about it (SDK
     /// 0.4): whether it is a system notice, whether it goes to the action
     /// bar, the sender's UUID and the chat type, beside the text. Kept opt-in
@@ -2087,6 +2145,9 @@ macro_rules! export_mod {
             plugin_message: |channel, data| {
                 __mod_with(|m| $crate::Mod::plugin_message(m, channel, data))
             },
+            server_plugin_message: |player, channel, data| {
+                __mod_with(|m| $crate::Mod::server_plugin_message(m, player, channel, data))
+            },
             chat_info: |line| __mod_with(|m| $crate::Mod::chat_info(m, line)),
             disconnect: |reason| __mod_with(|m| $crate::Mod::disconnect(m, reason)),
             incoming_chat: |text| __mod_with(|m| $crate::Mod::incoming_chat(m, text)),
@@ -2107,6 +2168,13 @@ macro_rules! export_mod {
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_wants_plugin_messages() -> u32 {
             <$t as $crate::Mod>::wants_plugin_messages() as u32
+        }
+        /// Whether this mod wants plugin channel messages from players'
+        /// clients on a server. Optional export: an old mod lacks it and the
+        /// game never sends one.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_server_plugin_messages() -> u32 {
+            <$t as $crate::Mod>::wants_server_plugin_messages() as u32
         }
         /// Whether this mod wants each chat line with its system/overlay/
         /// sender/chat-type fields. Optional export: an old mod lacks it and
@@ -2160,6 +2228,7 @@ pub mod __host {
         pub chat: fn(&str),
         pub player_chat: fn(&str),
         pub plugin_message: fn(&str, &[u8]),
+        pub server_plugin_message: fn(u128, &str, &[u8]),
         pub chat_info: fn(super::chat::ChatLine),
         pub disconnect: fn(&str),
         pub incoming_chat: fn(&str),
@@ -2419,6 +2488,13 @@ pub mod __host {
             part: String,
             pose: [f32; 9],
         },
+        /// `net.send_to_player`: one clientbound plugin channel packet to one
+        /// player, from a server-side mod.
+        ServerPlugin {
+            player: u128,
+            channel: String,
+            data: Vec<u8>,
+        },
     }
 
     #[derive(Default)]
@@ -2489,6 +2565,9 @@ pub mod wire {
     /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
     /// [`Call::PluginMessage`]. Absent on mods that don't.
     pub const PLUGIN_MESSAGES_ENTRY: &str = "horizon_sdk_wants_plugin_messages";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::ServerPluginMessage`]. Absent on mods that don't.
+    pub const SERVER_PLUGIN_MESSAGES_ENTRY: &str = "horizon_sdk_wants_server_plugin_messages";
     /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
     /// [`Call::ChatInfo`]. Absent on mods that don't.
     pub const CHAT_INFO_ENTRY: &str = "horizon_sdk_wants_chat_info";
@@ -2693,6 +2772,14 @@ pub mod wire {
         /// the incoming-chat opt-in symbol: the shown plain text. Answer with
         /// [`super::chat::intercept`] to cancel or replace it.
         IncomingChat(String),
+        /// A plugin channel message from a player's client to a server-side
+        /// mod that exports the opt-in symbol: the player's UUID, the channel
+        /// and the bytes the client sent.
+        ServerPluginMessage {
+            player: u128,
+            channel: String,
+            data: Vec<u8>,
+        },
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -2863,6 +2950,11 @@ pub mod wire {
             Call::Chat(t) => (exports.chat)(&t),
             Call::PlayerChat(t) => (exports.player_chat)(&t),
             Call::PluginMessage { channel, data } => (exports.plugin_message)(&channel, &data),
+            Call::ServerPluginMessage {
+                player,
+                channel,
+                data,
+            } => (exports.server_plugin_message)(player, &channel, &data),
             Call::ChatInfo(line) => (exports.chat_info)(line),
             Call::Disconnect(reason) => (exports.disconnect)(&reason),
             Call::IncomingChat(t) => (exports.incoming_chat)(&t),
@@ -2968,6 +3060,7 @@ pub mod host {
         legacy: Option<super::legacy::Layout>,
         wants_player_chat: bool,
         wants_plugin_messages: bool,
+        wants_server_plugin_messages: bool,
         wants_chat_info: bool,
         wants_disconnect: bool,
         wants_incoming_chat: bool,
@@ -3034,6 +3127,12 @@ pub mod host {
             .map(|f| f() != 0)
             .unwrap_or(false);
             // SAFETY: the optional symbol has this type by the ABI.
+            let wants_server_plugin_messages = unsafe {
+                lib.get::<extern "C" fn() -> u32>(wire::SERVER_PLUGIN_MESSAGES_ENTRY.as_bytes())
+            }
+            .map(|f| f() != 0)
+            .unwrap_or(false);
+            // SAFETY: the optional symbol has this type by the ABI.
             let wants_chat_info =
                 unsafe { lib.get::<extern "C" fn() -> u32>(wire::CHAT_INFO_ENTRY.as_bytes()) }
                     .map(|f| f() != 0)
@@ -3055,6 +3154,7 @@ pub mod host {
                 legacy: None,
                 wants_player_chat,
                 wants_plugin_messages,
+                wants_server_plugin_messages,
                 wants_chat_info,
                 wants_disconnect,
                 wants_incoming_chat,
@@ -3085,6 +3185,12 @@ pub mod host {
         /// Whether this mod exported the opt-in to see server plugin messages.
         pub fn wants_plugin_messages(&self) -> bool {
             self.wants_plugin_messages
+        }
+
+        /// Whether this mod exported the opt-in to see plugin messages from
+        /// players' clients on a server.
+        pub fn wants_server_plugin_messages(&self) -> bool {
+            self.wants_server_plugin_messages
         }
 
         /// Whether this mod exported the opt-in to see chat lines with their
@@ -3535,6 +3641,7 @@ mod tests {
             }
         }
         assert!(!<Quiet as super::Mod>::wants_plugin_messages());
+        assert!(!<Quiet as super::Mod>::wants_server_plugin_messages());
         let boxed: Box<Quiet> = Box::new(Quiet);
         let _ = boxed;
     }
@@ -3560,6 +3667,27 @@ mod tests {
         let chat = postcard::to_allocvec(&super::wire::Call::PlayerChat("x".into())).unwrap();
         assert_eq!(chat[0], 6);
         assert_eq!(bytes[0], 7);
+    }
+
+    /// `ServerPluginMessage` carries the player and the client's bytes through
+    /// the wire, appended after `IncomingChat` so earlier tags hold.
+    #[test]
+    fn server_plugin_message_is_an_appended_call() {
+        let call = super::wire::Call::ServerPluginMessage {
+            player: 42,
+            channel: "voicechat:secret".into(),
+            data: vec![7, 9],
+        };
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&bytes).unwrap(),
+            super::wire::Call::ServerPluginMessage { player, channel, data }
+                if player == 42 && channel == "voicechat:secret" && data == vec![7, 9]
+        ));
+        // `IncomingChat` keeps tag 10: the appended call takes 11.
+        let incoming = postcard::to_allocvec(&super::wire::Call::IncomingChat("x".into())).unwrap();
+        assert_eq!(incoming[0], 10);
+        assert_eq!(bytes[0], 11);
     }
 
     /// `ChatInfo` carries the line's system/overlay/sender/chat-type fields
@@ -3790,6 +3918,7 @@ mod tests {
             plugin_message: noop_plugin,
             chat_info: noop_chat_info,
             disconnect: noop_str,
+            server_plugin_message: |_, _, _| {},
             incoming_chat: noop_str,
         };
 
@@ -3880,6 +4009,7 @@ mod tests {
             plugin_message: noop_plugin,
             chat_info: noop_chat_info,
             disconnect: noop_str,
+            server_plugin_message: |_, _, _| {},
             incoming_chat: noop_str,
         };
 
