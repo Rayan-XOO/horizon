@@ -2093,6 +2093,96 @@ fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
     assert_eq!(CHAT.with(|c| c.borrow().clone()), ["Alice: hello"]);
 }
 
+#[test]
+fn a_tick_reads_block_and_texture_sprites_through_the_atlas() {
+    use horizon_mod_sdk::atlas;
+
+    fn sprite() -> atlas::Sprite {
+        atlas::Sprite {
+            array: 1,
+            layer: 7,
+            animated: false,
+            cutout: true,
+        }
+    }
+
+    extern "C" fn sprites_atlas(
+        _ctx: *mut c_void,
+        kind: u32,
+        req: *const u8,
+        len: usize,
+        reply: wire::ReplyFn,
+        reply_ctx: *mut c_void,
+    ) {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let names: Vec<String> = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[0], "minecraft:stone");
+        assert_eq!(names[1], "missing");
+        let out = match kind {
+            0 => postcard::to_allocvec(&vec![
+                Some(atlas::BlockFaces {
+                    sides: vec![vec![atlas::Face {
+                        sprite: sprite(),
+                        rect: (0.0, 0.0, 1.0, 1.0),
+                        inset: 0.5,
+                        uv: (0.0, 0.0, 1.0, 1.0, 2.0, 2.0),
+                        tint: atlas::Tint::Fixed(0x112233),
+                        translucent: false,
+                    }]],
+                    particle: Some(sprite()),
+                    cube: true,
+                }),
+                None,
+            ])
+            .unwrap(),
+            1 => postcard::to_allocvec(&vec![Some(sprite()), None]).unwrap(),
+            _ => vec![0],
+        };
+        reply(reply_ctx, out.as_ptr(), out.len());
+    }
+
+    const SPRITES: __host::Exports = __host::Exports {
+        tick: |_| {
+            let names = vec!["minecraft:stone".to_owned(), "missing".to_owned()];
+            let blocks = atlas::block_sprites(&names);
+            assert_eq!(blocks.len(), 2);
+            assert!(blocks[1].is_none());
+            let block = blocks[0].as_ref().unwrap();
+            assert!(block.cube);
+            assert_eq!(block.particle, Some(sprite()));
+            assert_eq!(block.sides.len(), 1);
+            assert_eq!(block.sides[0].len(), 1);
+            assert_eq!(block.sides[0][0].sprite, sprite());
+            assert_eq!(block.sides[0][0].rect, (0.0, 0.0, 1.0, 1.0));
+            assert_eq!(block.sides[0][0].inset, 0.5);
+            assert_eq!(block.sides[0][0].uv, (0.0, 0.0, 1.0, 1.0, 2.0, 2.0));
+            assert_eq!(block.sides[0][0].tint, atlas::Tint::Fixed(0x112233));
+            assert!(!block.sides[0][0].translucent);
+
+            let textures = atlas::texture_sprites(&names);
+            assert_eq!(textures, vec![Some(sprite()), None]);
+            assert_eq!(atlas::resources_version(), 17);
+        },
+        ..EXPORTS
+    };
+    let bytes = postcard::to_allocvec(&request(Call::Tick(1), Input::default())).unwrap();
+    let mut out = Vec::new();
+    let call = SdkCall {
+        version: wire::VERSION,
+        req: bytes.as_ptr(),
+        len: bytes.len(),
+        reply: take,
+        reply_ctx: (&raw mut out).cast(),
+        atlas: sprites_atlas,
+        atlas_ctx: std::ptr::null_mut(),
+        atlas_version: 17,
+    };
+    wire::serve(&SPRITES, &call);
+    let reply: wire::Reply = postcard::from_bytes(&out).unwrap();
+    assert!(!reply.panicked);
+}
+
 #[allow(dead_code)]
 #[derive(serde::Deserialize)]
 struct V1Input {
