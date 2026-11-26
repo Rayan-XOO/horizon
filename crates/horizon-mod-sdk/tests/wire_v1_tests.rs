@@ -583,6 +583,27 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const UNREGISTER_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(net::unregister_channel("cells:ready"));
+        assert!(net::unregister_channels(&["cells:state", "cells:recipe"]));
+        assert!(!net::unregister_channels(&[]));
+        assert!(!net::unregister_channel("horizon:mod_net"));
+        assert!(!net::unregister_channel("nocolon"));
+        assert!(!net::unregister_channel(&"a".repeat(257)));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const CHAT_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -2940,6 +2961,29 @@ fn a_frame_publishes_network_and_clipboard_requests() {
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
     }));
+}
+
+#[test]
+fn a_frame_withdraws_registered_channels_from_the_server() {
+    __host::with(|s| s.snapshot.server = Server::Integrated);
+    let reply = call_with(
+        &UNREGISTER_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        reply.out,
+        [
+            __host::Output::RawNet {
+                channel: "minecraft:unregister".into(),
+                data: b"cells:ready\0".to_vec(),
+            },
+            __host::Output::RawNet {
+                channel: "minecraft:unregister".into(),
+                data: b"cells:state\0cells:recipe\0".to_vec(),
+            },
+        ]
+    );
 }
 
 #[test]
