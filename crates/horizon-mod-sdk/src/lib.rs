@@ -1440,66 +1440,12 @@ pub mod render {
         });
     }
 
-    /// A WGSL pass over the frame after the camera effects and just before the HUD.
-    /// Same source rules as [`set_post`]. The game publishes it on each `Mod::frame`.
-    pub fn set_hud_pre(wgsl: &str) {
-        if wgsl.len() > super::__host::POST_SOURCE {
-            ::log::warn!(
-                "hud pass over {} KiB, ignored",
-                super::__host::POST_SOURCE >> 10
-            );
-            return;
-        }
-        super::__host::with(|s| {
-            if s.hud_pre_source
-                .as_ref()
-                .is_some_and(|(src, _)| **src == *wgsl)
-            {
-                return;
-            }
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            s.id.hash(&mut h);
-            wgsl.hash(&mut h);
-            s.hud_pre_source = Some((Arc::from(wgsl), h.finish()));
-        });
-    }
-
-    /// The 16 parameters of the pass before the HUD.
-    pub fn set_hud_pre_params(params: &[f32]) {
-        let mut p = [0.0; super::__host::POST_PARAMS];
-        for (to, from) in p.iter_mut().zip(params) {
-            *to = if from.is_finite() { *from } else { 0.0 };
-        }
-        super::__host::with(|s| s.hud_pre_params = Some(p));
-    }
-
-    /// Words the pass before the HUD reads, versioned like [`set_data`].
-    pub fn set_hud_pre_data(words: &[u32]) {
-        if words.len() > super::__host::POST_DATA_WORDS {
-            ::log::warn!(
-                "hud pass data over {} KiB, ignored",
-                (super::__host::POST_DATA_WORDS * 4) >> 10
-            );
-            return;
-        }
-        super::__host::with(|s| {
-            if s.hud_pre_data.as_ref().is_some_and(|(d, _)| **d == *words) {
-                return;
-            }
-            let version = s.hud_pre_data.as_ref().map_or(1, |(_, v)| v + 1);
-            s.hud_pre_data = Some((Arc::from(words), version));
-        });
-    }
-
-    /// Take the pass before the HUD away.
-    pub fn clear_hud_pre() {
-        super::__host::with(|s| {
-            s.hud_pre_source = None;
-            s.hud_pre_params = None;
-            s.hud_pre_data = None;
-        });
-    }
+    #[path = "hud_passes.rs"]
+    mod hud_passes;
+    pub use hud_passes::{
+        clear_hud_post, clear_hud_pre, set_hud_post, set_hud_post_data, set_hud_post_params,
+        set_hud_pre, set_hud_pre_data, set_hud_pre_params,
+    };
 
     /// Set or take away the glowing outline of one entity for this frame. The game gives the
     /// entity its own colour first; `None` here takes that outline away.
@@ -2419,6 +2365,16 @@ pub mod __host {
             part: String,
             pose: [f32; 9],
         },
+        /// `render.set_hud_post`: the pass just after the HUD, published every frame.
+        HudPost {
+            hash: u64,
+            source: Option<String>,
+            params: Option<[f32; POST_PARAMS]>,
+            data_version: u64,
+            data: Option<Vec<u32>>,
+            no_data: bool,
+            clear: bool,
+        },
     }
 
     #[derive(Default)]
@@ -2450,6 +2406,12 @@ pub mod __host {
         pub hud_pre_data: Option<(Arc<[u32]>, u64)>,
         /// What the game was last told about that pass, so only changes cross the wire.
         pub hud_pre_sent: Option<(u64, u64)>,
+        /// The pass over the frame just after the HUD.
+        pub hud_post_source: Option<(Arc<str>, u64)>,
+        pub hud_post_params: Option<[f32; POST_PARAMS]>,
+        pub hud_post_data: Option<(Arc<[u32]>, u64)>,
+        /// What the game was last told about that pass, so only changes cross the wire.
+        pub hud_post_sent: Option<(u64, u64)>,
         pub surface: Vec<world::SurfaceHeights>,
         pub columns: Vec<world::ColumnBlocks>,
         pub flying_speed: Option<f32>,
@@ -2948,6 +2910,35 @@ pub mod wire {
                         clear: true,
                     });
                     s.hud_pre_sent = None;
+                }
+                let sent = s.hud_post_sent;
+                if let Some((src, hash)) = &s.hud_post_source {
+                    let data_version = s.hud_post_data.as_ref().map_or(0, |(_, v)| *v);
+                    reply.out.push(__host::Output::HudPost {
+                        hash: *hash,
+                        source: (Some(*hash) != sent.map(|(h, _)| h)).then(|| src.to_string()),
+                        params: s.hud_post_params,
+                        data_version,
+                        data: s
+                            .hud_post_data
+                            .as_ref()
+                            .filter(|(_, v)| Some(*v) != sent.map(|(_, v)| v))
+                            .map(|(d, _)| d.to_vec()),
+                        no_data: s.hud_post_data.is_none(),
+                        clear: false,
+                    });
+                    s.hud_post_sent = Some((*hash, data_version));
+                } else if sent.is_some() {
+                    reply.out.push(__host::Output::HudPost {
+                        hash: 0,
+                        source: None,
+                        params: None,
+                        data_version: 0,
+                        data: None,
+                        no_data: true,
+                        clear: true,
+                    });
+                    s.hud_post_sent = None;
                 }
             }
         });

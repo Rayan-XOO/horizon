@@ -3,8 +3,10 @@
 //! a copy of the world's picture and its depth, the frame's camera, the mod's 16 parameters and its data words, and
 //! optionally the block sprite arrays. A second pass per mod (`set_hand`) draws after the hand, before outlines and
 //! post effects. A third pass per mod (`set_hud_pre`) draws after the screen effects, just before the HUD's own
-//! backdrop is kept. The order is fixed: world, first pass, hand, second pass, outlines, post effects, screen
-//! effects, third pass, HUD. Any mod ships its own shaders this way; the game needs no change for a new one.
+//! backdrop is kept. A fourth pass per mod (`set_hud_post`) draws after the HUD and menus, on the layered HUD
+//! target under HDR. The order is fixed: world, first pass, hand, second pass, outlines, post effects, screen
+//! effects, third pass, HUD, fourth pass. Any mod ships its own shaders this way; the game needs no change for
+//! a new one.
 //!
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O): native/engine-shim/post_hooks.rs and
 //! mod_post.rs (the Stink-O/horizon fork's gfx/mod_post.rs), made to hold a pass for each mod.
@@ -43,10 +45,11 @@ struct Captured {
     title: bool,
 }
 
-/// Each mod's pass, by mod id: one over the world, one after the hand, one before the HUD.
+/// Each mod's pass, by mod id: one over the world, one after the hand, one before the HUD, one after it.
 static PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static HAND_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static HUD_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
+static HUD_POST_PASSES: Mutex<BTreeMap<String, Pass>> = Mutex::new(BTreeMap::new());
 static CAPTURED: Mutex<Option<Captured>> = Mutex::new(None);
 /// Each mod's drawer, by mod id.
 static DRAWERS: Mutex<BTreeMap<String, Drawer>> = Mutex::new(BTreeMap::new());
@@ -100,11 +103,26 @@ pub fn set_hud_pre(id: &str, pass: Option<Pass>) {
     }
 }
 
+/// The game thread: mod `id`'s pass over the frame after the HUD, or none.
+pub fn set_hud_post(id: &str, pass: Option<Pass>) {
+    if let Ok(mut p) = HUD_POST_PASSES.lock() {
+        match pass {
+            Some(pass) => {
+                p.insert(id.to_owned(), pass);
+            }
+            None => {
+                p.remove(id);
+            }
+        }
+    }
+}
+
 /// Whether any mod has a pass.
 pub fn active() -> bool {
     PASSES.lock().is_ok_and(|p| !p.is_empty())
         || HAND_PASSES.lock().is_ok_and(|p| !p.is_empty())
         || HUD_PASSES.lock().is_ok_and(|p| !p.is_empty())
+        || HUD_POST_PASSES.lock().is_ok_and(|p| !p.is_empty())
 }
 
 /// At the start of `Renderer::render`: what the passes read of this frame.
@@ -222,6 +240,37 @@ pub fn draw_hand(hand: &mut crate::gfx::native_render::HandDrawn<'_>) {
         depth: hand.depth,
         depth_size: hand.size,
         camera: hand.camera,
+        sprites: None,
+    };
+    run_passes(&mut surface, &mut drawers, &passes, &frame);
+}
+
+/// `native_hud_post`: the pass over the frame after the HUD and menus.
+pub fn draw_hud_post(hud: &mut crate::gfx::native_render::HudPostDrawn<'_>) {
+    let passes = passes(&HUD_POST_PASSES);
+    if passes.is_empty() {
+        return;
+    }
+    let Some(frame) = CAPTURED.lock().ok().and_then(|c| *c) else {
+        return;
+    };
+    if frame.title {
+        return;
+    }
+    let Ok(mut drawers) = DRAWERS.lock() else {
+        return;
+    };
+    let mut surface = Surface {
+        device: hud.device,
+        queue: hud.queue,
+        encoder: &mut *hud.encoder,
+        color: hud.color,
+        color_view: hud.color_view,
+        color_format: hud.color_format,
+        size: hud.size,
+        depth: hud.depth,
+        depth_size: hud.size,
+        camera: hud.camera,
         sprites: None,
     };
     run_passes(&mut surface, &mut drawers, &passes, &frame);
@@ -424,5 +473,22 @@ mod tests {
         assert!(passes(&HAND_PASSES).is_empty());
         set_hud_pre("test-hud-pass", None);
         assert!(passes(&HUD_PASSES).is_empty());
+    }
+
+    #[test]
+    fn the_hud_post_pass_has_its_own_slot() {
+        let pass = Pass {
+            source: "fn tint() {}".into(),
+            version: 1,
+            params: [0.0; 16],
+            data: None,
+            day_time: 0,
+        };
+        set_hud_post("test-hud-post-pass", Some(pass));
+        assert!(active());
+        assert_eq!(passes(&HUD_POST_PASSES).len(), 1);
+        assert!(passes(&HUD_PASSES).is_empty());
+        set_hud_post("test-hud-post-pass", None);
+        assert!(passes(&HUD_POST_PASSES).is_empty());
     }
 }

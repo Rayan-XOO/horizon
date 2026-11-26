@@ -2308,6 +2308,8 @@ API 645 adds `native_terrain_surface(dimension, columns)` returns the generator'
 
 API 646 adds the render hook point `native_hud_pre(hud)`, after the camera effects and just before the HUD and its backdrop (`HudPreDrawn`). Bundles need "hooks": 646.
 
+API 647 adds the render hook point `native_hud_post(hud)`, after the HUD and menus on the HUD target (`HudPostDrawn`). Its color view holds the frame's picture; copy it out before sampling it. Under HDR the target keeps the frame's linear light before presentation. Bundles need "hooks": 647.
+
 ## What the launcher does
 
 **Developing a mod?** Run `horizon-launcher settings native-profile dev` once, or pick "Dev build" in the Mods page's
@@ -5202,6 +5204,9 @@ render thread with the frame's wgpu objects; what a mod draws there shows in tha
 - `native_hud_pre(hud)`: the camera effects are drawn, just before the HUD and its backdrop, on every frame
   `native_hand_drawn` runs. `HudPreDrawn` holds the device, queue and encoder, the frame's colour target (copy it
   out before sampling it), its view and format, the world's depth, its size and the camera's position. API 646.
+- `native_hud_post(hud)`: the HUD and menus are drawn, on every frame `native_hud_pre` runs. `HudPostDrawn` holds the
+  device, queue and encoder, the HUD's colour target (copy it out before sampling it), its view and format, the world's
+  depth, its size and the camera's position. Under HDR its target holds linear light before presentation. API 647.
 - `native_render_needs(needs)`: set `entity_spans` to have the entity geometry split into runs by entity without a
   shader pack (each run's id is stable from frame to frame: a hash of the entity type's name, a block entity's state),
   and `world_depth` to keep the world pass's depth when nothing else needs it. Set what you need and leave the rest:

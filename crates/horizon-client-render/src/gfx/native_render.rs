@@ -164,6 +164,26 @@ pub struct HudPreDrawn<'a> {
     pub camera: DVec3,
 }
 
+/// What a mod's pass draws with after the HUD and menus ([`native_hud_post`]). Under HDR this is the
+/// float HUD target, before presentation, so the pass keeps the frame's light. `color` holds the
+/// picture for the pass to copy out before reading it.
+#[non_exhaustive]
+pub struct HudPostDrawn<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The HUD's target and a view of it in `color_format`.
+    pub color: &'a wgpu::Texture,
+    pub color_view: &'a wgpu::TextureView,
+    pub color_format: wgpu::TextureFormat,
+    /// The depth the world was drawn with, for a pass that samples it.
+    pub depth: &'a wgpu::TextureView,
+    /// The size of `color`.
+    pub size: [u32; 2],
+    /// The camera's position in the world.
+    pub camera: DVec3,
+}
+
 /// What the mods need from a frame that the game doesn't make for itself. Each mod sets what it
 /// needs and leaves the rest, so several can ask.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -199,6 +219,66 @@ pub fn native_hand_drawn(hand: &mut HandDrawn<'_>) {
 pub fn native_hud_pre(hud: &mut HudPreDrawn<'_>) {
     generated::dispatch_hud_pre(RENDERERS.get().map_or(&[], |renderers| renderers), hud);
     crate::sdk_post::draw_hud_pre(hud);
+}
+
+/// Call [`native_hud_pre`] from the frame with the frame's target and view.
+#[allow(clippy::too_many_arguments)]
+pub fn native_hud_pre_call(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    color: &wgpu::Texture,
+    color_view: &wgpu::TextureView,
+    color_format: wgpu::TextureFormat,
+    depth: &wgpu::TextureView,
+    size: [u32; 2],
+    camera: DVec3,
+) {
+    native_hud_pre(&mut HudPreDrawn {
+        device,
+        queue,
+        encoder,
+        color,
+        color_view,
+        color_format,
+        depth,
+        size,
+        camera,
+    });
+}
+
+/// The HUD and menus are drawn (see [`HudPostDrawn`]), on every frame [`native_hud_pre`] runs.
+/// Prebuilt SDK mods' passes just after the HUD. API 647.
+#[inline(never)]
+pub fn native_hud_post(hud: &mut HudPostDrawn<'_>) {
+    generated::dispatch_hud_post(RENDERERS.get().map_or(&[], |renderers| renderers), hud);
+    crate::sdk_post::draw_hud_post(hud);
+}
+
+/// Call [`native_hud_post`] from the frame with the HUD's target and view.
+#[allow(clippy::too_many_arguments)]
+pub fn native_hud_post_call(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    color: &wgpu::Texture,
+    color_view: &wgpu::TextureView,
+    color_format: wgpu::TextureFormat,
+    depth: &wgpu::TextureView,
+    size: [u32; 2],
+    camera: DVec3,
+) {
+    native_hud_post(&mut HudPostDrawn {
+        device,
+        queue,
+        encoder,
+        color,
+        color_view,
+        color_format,
+        depth,
+        size,
+        camera,
+    });
 }
 
 /// Asked as a frame is built and drawn: set what your mod needs.

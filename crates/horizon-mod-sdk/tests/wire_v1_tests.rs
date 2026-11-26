@@ -258,7 +258,43 @@ const THREE_PASSES_EXPORTS: __host::Exports = __host::Exports {
         render::set_hand_post("fn hand() {}");
         render::set_hud_pre("fn hud() {}");
         render::set_hud_pre_data(&[3, 5]);
+        render::set_hud_post("fn hud_post() {}");
+        render::set_hud_post_data(&[7, 9]);
     },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
+const HUD_POST_SOURCE: &str = "fn hud_post() {}";
+
+const HUD_POST_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        let mut params = [0.0; __host::POST_PARAMS];
+        params[0] = 0.6;
+        render::set_hud_post(HUD_POST_SOURCE);
+        render::set_hud_post_params(&params);
+        render::set_hud_post_data(&[17, 19]);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
+const CLEAR_HUD_POST_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| render::clear_hud_post(),
     command: |_, _| Ok(None),
     chat: |_| {},
     player_chat: |_| {},
@@ -1975,6 +2011,14 @@ fn hud_pre(reply: &wire::Reply) -> &__host::Output {
         .expect("a pass before the HUD")
 }
 
+fn hud_post(reply: &wire::Reply) -> &__host::Output {
+    reply
+        .out
+        .iter()
+        .find(|o| matches!(o, __host::Output::HudPost { .. }))
+        .expect("a pass after the HUD")
+}
+
 #[test]
 fn a_frame_publishes_the_pass_before_the_hud() {
     __host::with(|s| {
@@ -2039,6 +2083,68 @@ fn a_frame_can_take_the_pass_before_the_hud_away() {
 }
 
 #[test]
+fn a_frame_publishes_the_pass_after_the_hud() {
+    __host::with(|s| {
+        s.hud_post_source = None;
+        s.hud_post_params = None;
+        s.hud_post_data = None;
+        s.hud_post_sent = None;
+    });
+    let first = call_with(
+        &HUD_POST_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::HudPost {
+        hash,
+        source,
+        params,
+        data_version,
+        data,
+        no_data,
+        clear,
+    } = hud_post(&first)
+    else {
+        panic!("a pass after the HUD");
+    };
+    assert_eq!(source.as_deref(), Some(HUD_POST_SOURCE));
+    assert_eq!(params.as_ref().unwrap()[0], 0.6);
+    assert_eq!(data.as_deref(), Some(&[17, 19][..]));
+    assert_eq!(*data_version, 1);
+    assert!(!no_data && !clear);
+
+    let again = call_with(
+        &HUD_POST_EXPORTS,
+        &request(Call::Frame(0.2), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::HudPost { source, data, .. } = hud_post(&again) else {
+        panic!("a pass after the HUD");
+    };
+    assert!(source.is_none() && data.is_none());
+    assert!(*hash != 0);
+}
+
+#[test]
+fn a_frame_can_take_the_pass_after_the_hud_away() {
+    __host::with(|s| {
+        s.hud_post_source = None;
+        s.hud_post_params = None;
+        s.hud_post_data = None;
+        s.hud_post_sent = Some((7, 9));
+    });
+    let reply = call_with(
+        &CLEAR_HUD_POST_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let __host::Output::HudPost { clear, .. } = hud_post(&reply) else {
+        panic!("a pass after the HUD");
+    };
+    assert!(clear);
+}
+
+#[test]
 fn the_world_hand_and_hud_passes_keep_their_own_slots() {
     __host::with(|s| {
         s.post_source = None;
@@ -2051,6 +2157,10 @@ fn the_world_hand_and_hud_passes_keep_their_own_slots() {
         s.hud_pre_params = None;
         s.hud_pre_data = None;
         s.hud_pre_sent = None;
+        s.hud_post_source = None;
+        s.hud_post_params = None;
+        s.hud_post_data = None;
+        s.hud_post_sent = None;
     });
 
     let frame = call_with(
@@ -2086,6 +2196,18 @@ fn the_world_hand_and_hud_passes_keep_their_own_slots() {
     assert_eq!(source.as_deref(), Some("fn hud() {}"));
     assert_eq!(data.as_deref(), Some(&[3, 5][..]));
     assert!(!clear);
+    let __host::Output::HudPost {
+        source,
+        data,
+        clear,
+        ..
+    } = hud_post(&frame)
+    else {
+        panic!("a pass after the HUD");
+    };
+    assert_eq!(source.as_deref(), Some("fn hud_post() {}"));
+    assert_eq!(data.as_deref(), Some(&[7, 9][..]));
+    assert!(!clear);
 
     let cleared = call_with(
         &CLEAR_HAND_ONLY_EXPORTS,
@@ -2113,6 +2235,11 @@ fn the_world_hand_and_hud_passes_keep_their_own_slots() {
         panic!("a pass before the HUD");
     };
     assert!(source.is_none() && data.is_none());
+    assert!(!clear);
+    let __host::Output::HudPost { source, clear, .. } = hud_post(&cleared) else {
+        panic!("a pass after the HUD");
+    };
+    assert!(source.is_none());
     assert!(!clear);
 }
 

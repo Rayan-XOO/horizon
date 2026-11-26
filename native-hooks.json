@@ -7520,6 +7520,15 @@
       "mod_api": {
         "contract": "listen"
       }
+    },
+    {
+      "name": "hud_post",
+      "version": 1,
+      "target": "horizon_client_render::gfx::native_render::native_hud_post",
+      "side": "client",
+      "mod_api": {
+        "contract": "listen"
+      }
     }
   ]
 }

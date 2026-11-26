@@ -29,6 +29,11 @@ pub trait RenderHooks: Send + Sync {
     fn hud_pre(&self, event: &mut HudPreEvent<'_, '_>) {
         let _ = event;
     }
+    /// The HUD and menus are drawn (see [`HudPostDrawn`]), on every frame [`native_hud_pre`] runs.
+    /// Prebuilt SDK mods' passes just after the HUD. API 647.
+    fn hud_post(&self, event: &mut HudPostEvent<'_, '_>) {
+        let _ = event;
+    }
 }
 /// What [`RenderHooks::world_drawn`] is told. Fields may be added: the struct is `#[non_exhaustive]`.
 #[non_exhaustive]
@@ -83,5 +88,16 @@ pub fn dispatch_hud_pre(mods: &[&dyn RenderHooks], hud: &mut HudPreDrawn<'_>) {
     let mut event = HudPreEvent { hud };
     for mod_hook in mods {
         mod_hook.hud_pre(&mut event);
+    }
+}
+/// What [`RenderHooks::hud_post`] is told. Fields may be added: the struct is `#[non_exhaustive]`.
+#[non_exhaustive]
+pub struct HudPostEvent<'a, 'b> {
+    pub hud: &'a mut HudPostDrawn<'b>,
+}
+pub fn dispatch_hud_post(mods: &[&dyn RenderHooks], hud: &mut HudPostDrawn<'_>) {
+    let mut event = HudPostEvent { hud };
+    for mod_hook in mods {
+        mod_hook.hud_post(&mut event);
     }
 }

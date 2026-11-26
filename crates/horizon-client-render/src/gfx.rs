@@ -12279,27 +12279,14 @@ impl Renderer {
         }
         // GameRenderer.render: the SDK's pass just before the HUD and its backdrop.
         if overlay.real && !frame.title {
-            native_render::native_hud_pre(&mut native_render::HudPreDrawn {
-                device: &self.device,
-                queue: &self.queue,
-                encoder: &mut *encoder,
-                color: target_texture,
-                color_view: view_target,
-                color_format: self.output.frame.overlay_format,
-                depth: &self.depth,
-                size: [self.config.width, self.config.height],
-                camera: frame.camera,
-            });
+            native_render::native_hud_pre_call(&self.device, &self.queue, &mut *encoder, target_texture, view_target, self.output.frame.overlay_format, &self.depth, [self.config.width, self.config.height], frame.camera);
         }
         if layered && let Some(hdr) = &self.hdr {
             hdr.keep_world(encoder, timing.as_mut());
         }
         // What the HUD and menus draw on: the layered frame's HUD target, else the frame.
-        let hud = self
-            .hdr
-            .as_ref()
-            .and_then(|h| h.hud())
-            .map(|t| t.create_view(&Default::default()));
+        let hud_texture = self.hdr.as_ref().and_then(|h| h.hud());
+        let hud = hud_texture.map(|t| t.create_view(&Default::default()));
         let hud_target = hud.as_ref().unwrap_or(view_target);
         let coverage = self.hdr.as_ref().and_then(|h| h.coverage_view());
         if let Some(view) = &coverage {
@@ -12412,6 +12399,10 @@ impl Renderer {
             blur_at..frame.hud.vertices.len() as u32,
             timing.as_mut(),
         );
+        // GameRenderer.render: the SDK's pass just after the HUD and menus.
+        if overlay.real && !frame.title {
+            native_render::native_hud_post_call(&self.device, &self.queue, &mut *encoder, hud_texture.unwrap_or(target_texture), hud_target, if hud_texture.is_some() { hud_coverage::HUD_FORMAT } else { self.output.frame.overlay_format }, &self.depth, [self.config.width, self.config.height], frame.camera);
+        }
         if overlay.real {
             self.own_timing = timing;
         }
