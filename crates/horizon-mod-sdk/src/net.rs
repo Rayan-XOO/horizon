@@ -256,6 +256,26 @@ pub fn server_players() -> Vec<ServerPlayer> {
     wire::lookup(SERVER_PLAYERS_READ, &()).unwrap_or_default()
 }
 
+/// Sets one connected player's tab-list name, the server half's side of
+/// `Player.setPlayerListName` (Bukkit's `setPlayerListName`): the name the tab
+/// list draws in place of their nickname or profile name, and `None` shows
+/// that name again. Only the tab list changes; chat keeps the display name
+/// set by other hooks. The game keeps the name until a mod sets it again or
+/// the server stops, also when the player leaves and comes back. The `player`
+/// is the UUID [`server_players`] and `server_plugin_message` carry. False in
+/// a player's window, where no server half can name another player.
+pub fn set_list_name(player: u128, name: Option<&str>) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    let name = name.map(str::to_owned);
+    crate::__host::with(|s| {
+        s.out
+            .push(crate::__host::Output::ServerListName { player, name });
+        true
+    })
+}
+
 /// The host lookup that answers [`player_channels`] from a server half.
 pub const PLAYER_CHANNELS_READ: u32 = 39;
 

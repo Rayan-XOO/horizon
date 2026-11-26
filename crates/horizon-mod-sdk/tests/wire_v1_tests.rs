@@ -4123,6 +4123,52 @@ fn a_server_mod_answers_a_players_plugin_message() {
 }
 
 #[test]
+fn a_server_mod_sets_one_players_tab_name() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::set_list_name(0x1234, Some("[ADMIN] Bob")));
+            assert!(net::set_list_name(0x1234, None));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &LIST,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerListName {
+                player: 0x1234,
+                name: Some("[ADMIN] Bob".into()),
+            },
+            __host::Output::ServerListName {
+                player: 0x1234,
+                name: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_window_cannot_set_a_players_tab_name() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| assert!(!net::set_list_name(0x1234, Some("Bob"))),
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &LIST,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+        client_window_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
 fn a_window_queues_no_answer_to_a_player() {
     const ANSWER: __host::Exports = __host::Exports {
         tick: |_| {

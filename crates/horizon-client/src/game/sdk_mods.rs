@@ -921,6 +921,14 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     }
                 }
             }
+            host::Output::ServerListName { player, name } => {
+                if !game.native_window() {
+                    let name = name.map(Text::literal);
+                    if !game.native_set_list_name(player, name.as_ref()) {
+                        log::debug!("[mod {id}] set_list_name: no player {player:032x} is on");
+                    }
+                }
+            }
             host::Output::Clipboard { text } => {
                 use horizon_client::clipboard::Clipboard;
                 game.clipboard.set(&text);

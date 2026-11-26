@@ -2399,6 +2399,12 @@ pub mod __host {
             no_data: bool,
             clear: bool,
         },
+        /// `net.set_list_name`: one player's tab-list name, or `None` to show
+        /// their nickname or profile name again. Server half only.
+        ServerListName {
+            player: u128,
+            name: Option<String>,
+        },
     }
 
     #[derive(Default)]
@@ -3574,6 +3580,28 @@ mod tests {
                 target: None,
                 text: "hi".into()
             }]
+        );
+    }
+
+    /// A server half changes one player's tab name and clears it with None.
+    #[test]
+    fn set_list_name_queues_the_tab_name_and_its_reset() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::set_list_name(0x1234, Some("[ADMIN] Bob")));
+        assert!(net::set_list_name(0x1234, None));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerListName {
+                    player: 0x1234,
+                    name: Some("[ADMIN] Bob".into()),
+                },
+                __host::Output::ServerListName {
+                    player: 0x1234,
+                    name: None,
+                },
+            ]
         );
     }
 
