@@ -352,6 +352,16 @@ impl Game<'_> {
             .unwrap_or_default()
     }
 
+    /// `net::latency_history`: the ping samples the F3+3 chart logs, oldest
+    /// first. Empty on the single-player world and with no samples yet.
+    pub(in crate::game) fn sdk_latency_history(&self) -> Vec<i32> {
+        self.debug_charts
+            .ping
+            .values()
+            .map(|ms| i32::try_from(ms).unwrap_or(if ms < 0 { i32::MIN } else { i32::MAX }))
+            .collect()
+    }
+
     /// `net::server_players`: the players on this server, as the server
     /// holds them. Empty in a client window, where there is no host.
     pub(in crate::game) fn sdk_server_players(&self) -> Vec<horizon_mod_sdk::net::ServerPlayer> {

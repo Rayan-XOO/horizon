@@ -702,6 +702,15 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
                 return postcard::to_allocvec(&live.borrow().sdk_server_players())
                     .unwrap_or_default();
             }
+            net::PLAYER_CHANNELS_READ => {
+                let player: u128 = postcard::from_bytes(query).unwrap_or_default();
+                return postcard::to_allocvec(&live.borrow().native_player_channels(player))
+                    .unwrap_or_default();
+            }
+            net::LATENCY_HISTORY_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_latency_history())
+                    .unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();

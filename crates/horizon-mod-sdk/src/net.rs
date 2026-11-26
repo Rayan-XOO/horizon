@@ -224,6 +224,33 @@ pub fn server_players() -> Vec<ServerPlayer> {
     wire::lookup(SERVER_PLAYERS_READ, &()).unwrap_or_default()
 }
 
+/// The host lookup that answers [`player_channels`] from a server half.
+pub const PLAYER_CHANNELS_READ: u32 = 39;
+
+/// The plugin channels one player's client announced with
+/// `minecraft:register` and has not withdrawn with `minecraft:unregister`,
+/// in the order it registered them. This is what [`channels`] reads on that
+/// client, seen here by a server half: the same UUID `server_players` gives
+/// and `server_plugin_message` receives. At most 128 names of 256 bytes,
+/// empty for a player who is gone, in a client window, or on an old host
+/// without this lookup. Read in any callback.
+pub fn player_channels(player: u128) -> Vec<String> {
+    wire::lookup(PLAYER_CHANNELS_READ, &player).unwrap_or_default()
+}
+
+/// The host lookup that answers [`latency_history`].
+pub const LATENCY_HISTORY_READ: u32 = 40;
+
+/// The last ping samples of this connection, in milliseconds, oldest first:
+/// the same samples the F3+3 network chart draws, up to 240. The game asks
+/// the server for a sample even with the chart closed, so a mod that redraws
+/// the tab list or shows a network graph has history from the moment it joins.
+/// Empty with no server behind the player and on a host without this lookup.
+/// Read in any callback.
+pub fn latency_history() -> Vec<i32> {
+    wire::lookup(LATENCY_HISTORY_READ, &()).unwrap_or_default()
+}
+
 /// The entities the server has added to this client level and still
 /// tracks, sorted by id so a read is stable across frames: a minimap
 /// radar, a per-mob health bar or a party list reads what the server

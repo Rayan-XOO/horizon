@@ -340,9 +340,9 @@ const HUD_POST_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+    server_plugin_message: |_, _, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
-    server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
 };
 
@@ -354,9 +354,9 @@ const CLEAR_HUD_POST_EXPORTS: __host::Exports = __host::Exports {
     chat: |_| {},
     player_chat: |_| {},
     plugin_message: |_, _| {},
+    server_plugin_message: |_, _, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
-    server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
 };
 
@@ -466,6 +466,7 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
         assert!(chat::tell(None, "hi"));
         assert!(net::send("cells:state", &[1]));
         assert!(net::send_raw("my:channel", &[2]));
+        assert!(net::register_channel("cells:ready"));
         clipboard::set("copy");
     },
     command: |_, _| Ok(None),
@@ -1115,6 +1116,20 @@ const SERVER_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const PLAYER_CHANNELS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| chat::show(&net::player_channels(0x1234).join(",")),
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
     // SAFETY: `ctx` is the test's Vec, `bytes` live for the callback.
     unsafe { (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(bytes, len)) };
@@ -1172,6 +1187,29 @@ extern "C" fn server_players_atlas(
 ) {
     if kind == net::SERVER_PLAYERS_READ {
         let bytes = postcard::to_allocvec(&connected_players()).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+extern "C" fn player_channels_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::PLAYER_CHANNELS_READ {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
+        let channels = if uuid == 0x1234 {
+            vec!["cells:state".to_owned(), "voice:talk".to_owned()]
+        } else {
+            Vec::new()
+        };
+        let bytes = postcard::to_allocvec(&channels).unwrap();
         reply(reply_ctx, bytes.as_ptr(), bytes.len());
     } else {
         atlas(ctx, kind, req, len, reply, reply_ctx);
@@ -2535,6 +2573,10 @@ fn a_frame_publishes_network_and_clipboard_requests() {
         channel: "my:channel".into(),
         data: vec![2],
     }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "minecraft:register".into(),
+        data: b"cells:ready\0".to_vec(),
+    }));
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
     }));
@@ -3022,6 +3064,36 @@ fn a_server_mod_reads_the_connected_players() {
         o,
         __host::Output::Chat { text, .. }
             if text == "4660|Alice|42|1|minecraft:overworld|4,43981|Bob|-1|3|minecraft:the_end|0"
+    )));
+}
+
+#[test]
+fn a_server_mod_reads_one_players_registered_channels() {
+    let reply = call_with_atlas(
+        &PLAYER_CHANNELS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        player_channels_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "cells:state,voice:talk"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_channels_for_a_player() {
+    let reply = call_with_atlas(
+        &PLAYER_CHANNELS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text.is_empty()
     )));
 }
 

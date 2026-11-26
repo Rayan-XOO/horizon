@@ -48,6 +48,10 @@ impl SampleLogger {
     pub fn reset(&mut self) {
         self.samples.clear();
     }
+    /// The main value of every kept sample, oldest first.
+    pub fn values(&self) -> impl Iterator<Item = i64> + '_ {
+        self.samples.iter().map(|sample| sample[0])
+    }
     fn get(&self, index: usize, dimension: usize) -> i64 {
         self.samples[index][dimension]
     }
