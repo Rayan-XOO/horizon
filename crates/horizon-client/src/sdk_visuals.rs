@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 const LAYERS_PER_ENTITY: usize = 64;
 const POSES_PER_ENTITY: usize = 64;
+const HAND_LAYERS_PER_HAND: usize = 64;
 
 thread_local! {
     static SCALES: RefCell<BTreeMap<u32, f32>> = const { RefCell::new(BTreeMap::new()) };
@@ -13,6 +14,8 @@ thread_local! {
         const { RefCell::new(BTreeMap::new()) };
     static ITEMS_SHOWN: RefCell<[bool; 2]> = const { RefCell::new([true; 2]) };
     static ARMS_SHOWN: RefCell<[bool; 2]> = const { RefCell::new([true; 2]) };
+    static HAND_LAYERS: RefCell<[Vec<HandLayerSpec>; 2]> =
+        const { RefCell::new([Vec::new(), Vec::new()]) };
 }
 
 /// One frame's render-only scale for an entity, over the entity's own model scale.
@@ -74,6 +77,44 @@ pub fn set_layer(
 /// The extra model layers asked for `entity_id`, in the order the mods published them.
 pub fn layers(entity_id: u32) -> Vec<LayerSpec> {
     LAYERS.with(|l| l.borrow().get(&entity_id).cloned().unwrap_or_default())
+}
+
+/// One extra first-person arm layer asked for a hand this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandLayerSpec {
+    pub left: bool,
+    pub texture: Cow<'static, str>,
+    pub color: u32,
+    pub full_bright: bool,
+}
+
+/// Append one extra first-person arm layer for a hand (0 main, 1 off) this frame.
+/// `color` is `0xAARRGGBB`.
+pub fn set_hand_layer(
+    hand: usize,
+    left: bool,
+    texture: &str,
+    color: Option<u32>,
+    full_bright: bool,
+) {
+    HAND_LAYERS.with(|layers| {
+        let mut layers = layers.borrow_mut();
+        let list = &mut layers[hand];
+        if list.len() >= HAND_LAYERS_PER_HAND {
+            return;
+        }
+        list.push(HandLayerSpec {
+            left,
+            texture: Cow::Owned(texture.to_owned()),
+            color: color.map(tint_color).unwrap_or(0xFFFF_FFFF),
+            full_bright,
+        });
+    });
+}
+
+/// The extra first-person arm layers asked for a hand, in publication order.
+pub fn hand_layers(hand: usize) -> Vec<HandLayerSpec> {
+    HAND_LAYERS.with(|layers| layers.borrow()[hand].clone())
 }
 
 /// Compose one part pose asked by a mod this frame with the poses already
@@ -200,6 +241,10 @@ pub fn clear() {
     SCALES.with(|s| s.borrow_mut().clear());
     TINTS.with(|t| t.borrow_mut().clear());
     LAYERS.with(|l| l.borrow_mut().clear());
+    HAND_LAYERS.with(|layers| {
+        layers.borrow_mut()[0].clear();
+        layers.borrow_mut()[1].clear();
+    });
     PART_POSES.with(|p| p.borrow_mut().clear());
     ITEMS_SHOWN.with(|shown| *shown.borrow_mut() = [true; 2]);
     ARMS_SHOWN.with(|shown| *shown.borrow_mut() = [true; 2]);
@@ -251,5 +296,22 @@ mod tests {
         super::clear();
         assert!(super::item_visible(0));
         assert!(super::arm_visible(1));
+    }
+
+    #[test]
+    fn hand_layers_keep_their_arm_and_clear_each_frame() {
+        super::clear();
+        super::set_hand_layer(0, true, "entity/cape", Some(0x80FF_0080), true);
+        super::set_hand_layer(0, false, "entity/cape", None, false);
+        let layers = super::hand_layers(0);
+        assert_eq!(layers.len(), 2);
+        assert!(layers[0].left);
+        assert_eq!(layers[0].color, super::tint_color(0x80FF_0080));
+        assert!(layers[0].full_bright);
+        assert!(!layers[1].left);
+        assert_eq!(layers[1].color, 0xFFFF_FFFF);
+        assert!(super::hand_layers(1).is_empty());
+        super::clear();
+        assert!(super::hand_layers(0).is_empty());
     }
 }

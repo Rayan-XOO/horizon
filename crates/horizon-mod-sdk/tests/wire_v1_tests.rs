@@ -286,6 +286,30 @@ const GLINT_RESTORE_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const HAND_LAYER_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::hand_layer(
+            render::Hand::Main,
+            "right_arm",
+            "entity/cape",
+            Some(0x80FF_0080),
+            true,
+        );
+        render::hand_layer(render::Hand::Off, "left_arm", "entity/cape", None, false);
+        render::hand_layer(render::Hand::Main, "missing", "entity/cape", None, false);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const VIEW_PARTS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2646,6 +2670,48 @@ fn a_frame_can_hide_an_item_without_hiding_the_arm() {
         reply
             .out
             .contains(&__host::Output::ArmVisible(render::Hand::Off, false))
+    );
+}
+
+#[test]
+fn a_v1_frame_publishes_hand_layers_and_drops_unknown_parts() {
+    let reply = call_with(
+        &HAND_LAYER_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    let layers: Vec<_> = reply
+        .out
+        .iter()
+        .filter_map(|output| match output {
+            __host::Output::HandLayer {
+                hand,
+                model,
+                texture,
+                color,
+                full_bright,
+            } => Some((
+                *hand,
+                model.as_str(),
+                texture.as_str(),
+                *color,
+                *full_bright,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        layers,
+        vec![
+            (
+                render::Hand::Main,
+                "right_arm",
+                "entity/cape",
+                Some(0x80FF_0080),
+                true,
+            ),
+            (render::Hand::Off, "left_arm", "entity/cape", None, false,),
+        ]
     );
 }
 

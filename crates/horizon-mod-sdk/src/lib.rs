@@ -2131,6 +2131,14 @@ pub mod __host {
         ItemVisible(super::render::Hand, bool),
         /// `render.arm_visible`: whether one first-person arm is drawn this frame.
         ArmVisible(super::render::Hand, bool),
+        /// `render.hand_layer`: one extra first-person arm layer this frame.
+        HandLayer {
+            hand: super::render::Hand,
+            model: String,
+            texture: String,
+            color: Option<u32>,
+            full_bright: bool,
+        },
     }
 
     #[derive(Default)]
