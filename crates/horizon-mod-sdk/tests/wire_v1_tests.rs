@@ -528,6 +528,38 @@ const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const WORLD_PRIMITIVE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        assert!(render::world_primitive(
+            render::WorldShape::Line {
+                from: [1.0, 2.0, 3.0],
+                to: [4.0, 5.0, 6.0],
+                color: 0xffff_0000,
+                width: 2.0,
+            },
+            true
+        ));
+        assert!(render::world_primitive(
+            render::WorldShape::FilledBox {
+                min: [0.0; 3],
+                max: [1.0; 3],
+                color: 0x40ff_ff00,
+            },
+            false
+        ));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const ENTITY_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -3904,6 +3936,32 @@ fn a_v1_frame_publishes_block_and_light_overlays() {
         pos: [4, 5, 6],
         block: Some(3),
         sky: Some(12),
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_world_primitives() {
+    let reply = call_with(
+        &WORLD_PRIMITIVE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::WorldPrimitive {
+        shape: render::WorldShape::Line {
+            from: [1.0, 2.0, 3.0],
+            to: [4.0, 5.0, 6.0],
+            color: 0xffff_0000,
+            width: 2.0,
+        },
+        through_walls: true,
+    }));
+    assert!(reply.out.contains(&__host::Output::WorldPrimitive {
+        shape: render::WorldShape::FilledBox {
+            min: [0.0; 3],
+            max: [1.0; 3],
+            color: 0x40ff_ff00,
+        },
+        through_walls: false,
     }));
 }
 

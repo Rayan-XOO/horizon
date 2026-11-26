@@ -2122,6 +2122,11 @@ pub mod __host {
             header: Option<String>,
             footer: Option<String>,
         },
+        /// `render.world_primitive`: one shape drawn in the world this frame.
+        WorldPrimitive {
+            shape: super::render::WorldShape,
+            through_walls: bool,
+        },
     }
 
     #[derive(Default)]
@@ -3080,6 +3085,89 @@ mod tests {
             postcard::from_bytes::<__host::Output>(&bytes).unwrap(),
             out[0]
         );
+    }
+
+    #[test]
+    fn world_primitives_are_bounded_and_appended() {
+        __host::with(|s| s.out.clear());
+        assert!(!render::world_primitive(
+            render::WorldShape::Line {
+                from: [f64::NAN, 0.0, 0.0],
+                to: [0.0; 3],
+                color: 0xffff_0000,
+                width: 1.0,
+            },
+            false
+        ));
+        assert!(render::world_primitive(
+            render::WorldShape::BoxOutline {
+                min: [0.0; 3],
+                max: [1.0, 2.0, 3.0],
+                color: 0xff00_ff00,
+                width: 99.0,
+            },
+            true
+        ));
+        assert!(render::world_primitive(
+            render::WorldShape::Beam {
+                base: [1.0, 2.0, 3.0],
+                height: 9999,
+                color: 0xff00_00ff,
+            },
+            false
+        ));
+        assert!(render::world_primitive(
+            render::WorldShape::Text {
+                at: [4.0, 5.0, 6.0],
+                text: "x".repeat(200),
+                color: 0xffff_ffff,
+                scale: f32::NAN,
+                scale_with_distance: true,
+                background: true,
+            },
+            false
+        ));
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::WorldPrimitive {
+                    shape: render::WorldShape::BoxOutline {
+                        min: [0.0; 3],
+                        max: [1.0, 2.0, 3.0],
+                        color: 0xff00_ff00,
+                        width: 4.0,
+                    },
+                    through_walls: true,
+                },
+                __host::Output::WorldPrimitive {
+                    shape: render::WorldShape::Beam {
+                        base: [1.0, 2.0, 3.0],
+                        height: 2048,
+                        color: 0xff00_00ff,
+                    },
+                    through_walls: false,
+                },
+                __host::Output::WorldPrimitive {
+                    shape: render::WorldShape::Text {
+                        at: [4.0, 5.0, 6.0],
+                        text: "x".repeat(render::WORLD_TEXT_CHARS),
+                        color: 0xffff_ffff,
+                        scale: 1.0,
+                        scale_with_distance: true,
+                        background: true,
+                    },
+                    through_walls: false,
+                },
+            ]
+        );
+        for want in &out {
+            let bytes = postcard::to_allocvec(want).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<__host::Output>(&bytes).unwrap(),
+                *want
+            );
+        }
     }
 
     #[test]

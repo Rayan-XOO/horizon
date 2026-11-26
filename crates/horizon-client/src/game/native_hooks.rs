@@ -2714,11 +2714,10 @@ impl Game<'_> {
         mod_api::dispatch_camera_shake(self, mod_api::mods(), partial, shake);
         self.sdk_camera_shake(partial, shake);
     }
-    /// Once a frame while the world is drawn, `partial` ticks past the last tick (0 to 1), the
-    /// camera at `camera`: add lines, box outlines, filled boxes, beacon-style beams and text
-    /// facing the camera, in world coordinates, to `primitives`, each depth tested or seen
-    /// through walls (`horizon_client::world_primitives`). Horizon draws them with its own
-    /// pipelines after the entities and before the first-person hand, at the world's
+    /// Once a frame while the world is drawn, `partial` ticks past the last tick (0 to 1), the camera at `camera`:
+    /// add lines, box outlines, filled boxes, beacon-style beams and text facing the camera, in world coordinates,
+    /// to `primitives`, each depth tested or seen through walls (`horizon_client::world_primitives`). Horizon draws
+    /// them with its own pipelines after the entities and before the first-person hand, at the world's
     /// resolution, depth and TAA. Not on the title screen. API 427.
     pub(super) fn native_world_primitives(
         &self,
@@ -2727,6 +2726,7 @@ impl Game<'_> {
         primitives: &mut WorldPrimitives,
     ) {
         mod_api::dispatch_world_primitives(self, mod_api::mods(), partial, camera, primitives);
+        super::sdk_mods::world_primitives_hook::draw(primitives);
     }
     /// Name tag visibility and optional replacement text. API 372.
     pub(super) fn native_render_name_tag(

@@ -1,14 +1,7 @@
-//! Prebuilt SDK mods (docs/android-mods.md): a mod written against `horizon-mod-sdk` and built as a library
-//! for this game's target, opened from its `.hnmod` where the game can't build mods from source (Android). The game
-//! hands it a snapshot and its input each call and does what it asks: its post passes (any WGSL the mod ships, drawn by
-//! `horizon_client_render::sdk_post`, one after the world and one after the hand) and first-person hand and item poses,
-//! its sounds (from its content in the same `.hnmod`), its screen of quads,
-//! sprites, items and text, its HUD panel, its camera shake, its keys, the items it claims, the player's push, carry
-//! and flying speed, and its world work: commands, direct block edits, surface heights and column reads, done by the
-//! server half in the level being ticked. Nothing here is particular to one mod: a new mod needs only its `.hnmod`.
-//!
-//! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O), native/mixins/orbital/glue.rs: the
-//! Stink-O/horizon fork's game/mods.rs host, made generic over any number of mods behind the C boundary.
+//! Prebuilt SDK mods (`docs/android-mods.md`): `.hnmod` libraries written against `horizon-mod-sdk`, opened where
+//! the game can't build from source (Android). Each call gets a snapshot and input; the game applies its post passes,
+//! hand and item poses, sounds, screens, HUD, camera shake, keys, claims, movement and world work. Nothing is mod-specific.
+//! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O) and the Stink-O/horizon fork's `game/mods.rs` host.
 #[path = "sdk_camera.rs"]
 mod camera;
 #[path = "sdk_inventory.rs"]
@@ -19,6 +12,8 @@ mod overlays;
 mod resources;
 #[path = "sdk_snapshot.rs"]
 mod snapshot;
+#[path = "sdk_world_primitives.rs"]
+pub(super) mod world_primitives_hook;
 
 use super::Game;
 use super::native_claimed_items::{NativeHeldItem, NativeHit, NativeModEvent};
@@ -1011,6 +1006,10 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     m.light_markers.push(SdkLightMarker { pos, block, sky });
                 });
             }
+            host::Output::WorldPrimitive {
+                shape,
+                through_walls,
+            } => world_primitives_hook::queue(game, id, shape, through_walls),
             host::Output::NameTag {
                 entity_id,
                 visible,
@@ -2751,6 +2750,7 @@ impl Game<'_> {
         if !self.native_window() {
             return;
         }
+        world_primitives_hook::clear();
         let turn = horizon_client::sdk_carry::turn();
         if turn != 0.0 && self.screen == super::Screen::Playing && self.player.is_some() {
             self.yaw += turn * elapsed.as_secs_f32().min(0.1) * 20.0;

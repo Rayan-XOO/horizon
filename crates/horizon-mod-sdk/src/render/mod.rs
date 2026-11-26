@@ -154,6 +154,10 @@ pub use hud_passes::{
 mod world_pass;
 pub use world_pass::{clear_world_pre, set_world_pre, set_world_pre_data, set_world_pre_params};
 
+#[path = "world_primitives.rs"]
+mod world_primitives;
+pub use world_primitives::*;
+
 /// Draw a depth-tested outline around one block this frame, in its selection shape.
 /// `width` is in pixels, kept between 0.5 and 4. Blocks far from the player are skipped.
 pub fn block_highlight(pos: [i32; 3], argb: u32, width: f32) {
