@@ -368,6 +368,11 @@ back to vanilla. Values outside the game's bounds become the identity. SDK 0.4 a
 `render::arm_pose(...)`: an extra pose for the empty arm and the arms under a held map, composed on top of that
 hand's pose. The held item keeps the hand's pose. Values, cadence and reset match `hand_pose`, and older ABI 4 /
 wire v1 mods keep working. SDK 0.4 also adds
+`render::arm_part_pose(hand, part, pose)`: an extra pose for one named part of the first-person arm model,
+such as `right_arm`, `left_arm`, `right_sleeve` or `left_sleeve`. `pose` is `[x, y, z, pitch, yaw, roll, sx, sy, sz]`
+in model units, degrees and scale factors. Call it every frame from `Mod::frame`; parts not set that frame use the
+model's pose. Values outside the game's bounds, or not finite, become identity for that component, and older ABI 4 /
+wire v1 mods keep working. SDK 0.4 also adds
 `render::hand_visible(Hand::Main` or `Hand::Off`, `false`): for one frame the game skips that hand's arm, empty
 hand, held item and map, so a mod can draw its own model. Passing `true` brings the vanilla hand back. Call it every
 frame from `Mod::frame`; a frame without a call shows the hand. Hiding works together with the pose hooks, and older

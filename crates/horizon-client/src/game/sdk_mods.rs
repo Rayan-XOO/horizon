@@ -103,6 +103,8 @@ pub(super) struct SdkMod {
     /// Vanilla HUD layers hidden or shown this frame, by `gui_layer` id.
     hidden_layers: BTreeMap<String, bool>,
     entity_layers: Vec<SdkEntityLayer>,
+    /// First-person arm part poses asked for this frame, [main, off].
+    arm_part_poses: [BTreeMap<String, [f32; 9]>; 2],
     // input waiting for its next call
     pending: Input,
     camera: camera::Overrides,
@@ -212,6 +214,7 @@ pub(super) fn open(
             entity_tints: BTreeMap::new(),
             hidden_layers: BTreeMap::new(),
             entity_layers: Vec::new(),
+            arm_part_poses: [BTreeMap::new(), BTreeMap::new()],
             pending: Input::default(),
             camera: camera::Overrides::default(),
             overlays: overlays::Overlays::default(),
@@ -253,8 +256,16 @@ fn add_pose(to: &mut [f32; 7], from: [f32; 7]) {
         (value + added).clamp(min, max)
     };
     let scale = |value: f32, factor: f32| {
-        let value = if value.is_finite() && value > 0.0 { value } else { 1.0 };
-        let factor = if factor.is_finite() && factor > 0.0 { factor } else { 1.0 };
+        let value = if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            1.0
+        };
+        let factor = if factor.is_finite() && factor > 0.0 {
+            factor
+        } else {
+            1.0
+        };
         (value * factor).clamp(0.01, 100.0)
     };
     let [x, y, z, pitch, yaw, roll, value_scale] = *to;
@@ -268,6 +279,38 @@ fn add_pose(to: &mut [f32; 7], from: [f32; 7]) {
         scale(value_scale, from[6]),
     ];
     *to = super::native_hooks::clamp_pose(*to);
+}
+
+fn add_part_pose(to: &mut [f32; 9], from: [f32; 9]) {
+    let add = |value: f32, added: f32, min: f32, max: f32| {
+        let value = if value.is_finite() { value } else { 0.0 };
+        let added = if added.is_finite() { added } else { 0.0 };
+        (value + added).clamp(min, max)
+    };
+    let scale = |value: f32, factor: f32| {
+        let value = if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            1.0
+        };
+        let factor = if factor.is_finite() && factor > 0.0 {
+            factor
+        } else {
+            1.0
+        };
+        (value * factor).clamp(0.01, 100.0)
+    };
+    *to = [
+        add(to[0], from[0], -64.0, 64.0),
+        add(to[1], from[1], -64.0, 64.0),
+        add(to[2], from[2], -64.0, 64.0),
+        add(to[3], from[3], -3600.0, 3600.0),
+        add(to[4], from[4], -3600.0, 3600.0),
+        add(to[5], from[5], -3600.0, 3600.0),
+        scale(to[6], from[6]),
+        scale(to[7], from[7]),
+        scale(to[8], from[8]),
+    ];
 }
 
 // ---- block textures (`atlas`) -----------------------------------------------------------------------------------
@@ -831,7 +874,11 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     m.light_markers.push(SdkLightMarker { pos, block, sky });
                 });
             }
-            host::Output::NameTag { entity_id, visible, text } => {
+            host::Output::NameTag {
+                entity_id,
+                visible,
+                text,
+            } => {
                 with_mod(id, |m| {
                     m.name_tags.insert(entity_id, SdkNameTag { visible, text });
                 });
@@ -844,30 +891,32 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 });
             }
             host::Output::RenderScale { entity_id, scale } => {
-                with_mod(id, |m| {
-                    match scale {
-                        Some(value) => {
-                            m.render_scales.insert(entity_id, value);
-                        }
-                        None => {
-                            m.render_scales.remove(&entity_id);
-                        }
+                with_mod(id, |m| match scale {
+                    Some(value) => {
+                        m.render_scales.insert(entity_id, value);
+                    }
+                    None => {
+                        m.render_scales.remove(&entity_id);
                     }
                 });
             }
             host::Output::EntityTint { entity_id, color } => {
-                with_mod(id, |m| {
-                    match color {
-                        Some(argb) => {
-                            m.entity_tints.insert(entity_id, argb);
-                        }
-                        None => {
-                            m.entity_tints.remove(&entity_id);
-                        }
+                with_mod(id, |m| match color {
+                    Some(argb) => {
+                        m.entity_tints.insert(entity_id, argb);
+                    }
+                    None => {
+                        m.entity_tints.remove(&entity_id);
                     }
                 });
             }
-            host::Output::EntityLayer { entity_id, model, texture, color, full_bright } => {
+            host::Output::EntityLayer {
+                entity_id,
+                model,
+                texture,
+                color,
+                full_bright,
+            } => {
                 with_mod(id, |m| {
                     if m.entity_layers.len() < LAYERS_PER_MOD {
                         m.entity_layers.push(SdkEntityLayer {
@@ -880,7 +929,23 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     }
                 });
             }
-            host::Output::HandPost { hash, source, params, data_version, data, no_data, clear } => {
+            host::Output::ArmPartPose { hand, part, pose } => {
+                let i = hand_index(hand);
+                with_mod(id, |m| {
+                    if m.arm_part_poses[i].len() < 32 || m.arm_part_poses[i].contains_key(&part) {
+                        m.arm_part_poses[i].insert(part, pose);
+                    }
+                });
+            }
+            host::Output::HandPost {
+                hash,
+                source,
+                params,
+                data_version,
+                data,
+                no_data,
+                clear,
+            } => {
                 with_mod(id, |m| {
                     if clear {
                         m.hand_post = None;
@@ -901,7 +966,15 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     }
                 });
             }
-            host::Output::HudPre { hash, source, params, data_version, data, no_data, clear } => {
+            host::Output::HudPre {
+                hash,
+                source,
+                params,
+                data_version,
+                data,
+                no_data,
+                clear,
+            } => {
                 with_mod(id, |m| {
                     if clear {
                         m.hud_pre = None;
@@ -1255,8 +1328,10 @@ pub(super) fn plugin_message(game: &mut Game<'_>, channel: &str, data: &[u8]) {
     let channel = channel.to_owned();
     let data = data.to_vec();
     for id in ids() {
-        let wants = with_mod(&id, |m| m.started == Some(true) && m.lib.wants_plugin_messages())
-            .unwrap_or(false);
+        let wants = with_mod(&id, |m| {
+            m.started == Some(true) && m.lib.wants_plugin_messages()
+        })
+        .unwrap_or(false);
         if !wants {
             continue;
         }
@@ -1729,7 +1804,15 @@ impl Game<'_> {
     pub(super) fn sdk_render_hand_pose(
         &self,
         hand: horizon_client::first_person::Hand,
-        values: (&mut f32, &mut f32, &mut f32, &mut f32, &mut f32, &mut f32, &mut f32),
+        values: (
+            &mut f32,
+            &mut f32,
+            &mut f32,
+            &mut f32,
+            &mut f32,
+            &mut f32,
+            &mut f32,
+        ),
     ) {
         if !self.native_window() {
             return;
@@ -1738,14 +1821,16 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
-        let mut pose_values =
-            [*values.0, *values.1, *values.2, *values.3, *values.4, *values.5, *values.6];
+        let mut pose_values = [
+            *values.0, *values.1, *values.2, *values.3, *values.4, *values.5, *values.6,
+        ];
         for id in ids() {
             let Some(pose) = with_mod(&id, |m| {
-                (m.started == Some(true)).then_some(m.hand_pose[i]).flatten()
+                (m.started == Some(true))
+                    .then_some(m.hand_pose[i])
+                    .flatten()
             })
-            .flatten()
-            else {
+            .flatten() else {
                 continue;
             };
             add_pose(&mut pose_values, pose);
@@ -1774,10 +1859,11 @@ impl Game<'_> {
         };
         for id in ids() {
             let Some(pose) = with_mod(&id, |m| {
-                (m.started == Some(true)).then_some(m.item_pose[i]).flatten()
+                (m.started == Some(true))
+                    .then_some(m.item_pose[i])
+                    .flatten()
             })
-            .flatten()
-            else {
+            .flatten() else {
                 continue;
             };
             add_pose(values, pose);
@@ -1801,12 +1887,39 @@ impl Game<'_> {
             let Some(pose) = with_mod(&id, |m| {
                 (m.started == Some(true)).then_some(m.arm_pose[i]).flatten()
             })
-            .flatten()
-            else {
+            .flatten() else {
                 continue;
             };
             add_pose(values, pose);
         }
+    }
+
+    /// SDK mods' added pose for named parts of the first-person arm model.
+    pub(super) fn sdk_arm_part_pose(
+        &self,
+        hand: horizon_client::first_person::Hand,
+        part: &str,
+    ) -> [f32; 9] {
+        if !self.native_window() {
+            return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        let mut pose = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        for id in ids() {
+            let Some(asked) = with_mod(&id, |m| {
+                (m.started == Some(true))
+                    .then(|| m.arm_part_poses[i].get(part).copied())
+                    .flatten()
+            })
+            .flatten() else {
+                continue;
+            };
+            add_part_pose(&mut pose, asked);
+        }
+        pose
     }
 
     /// `render.hand_visible`: whether SDK mods let one first-person hand and its item be drawn.
@@ -1819,8 +1932,10 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Off => 1,
         };
         hand_shown(ids().into_iter().map(|id| {
-            with_mod(&id, |m| (m.started == Some(true)).then_some(m.hand_visible[i]))
-                .flatten()
+            with_mod(&id, |m| {
+                (m.started == Some(true)).then_some(m.hand_visible[i])
+            })
+            .flatten()
         }))
     }
 
@@ -1847,7 +1962,9 @@ impl Game<'_> {
         }
         for id in ids() {
             let asked = with_mod(&id, |m| {
-                (m.started == Some(true)).then(|| m.outlines.get(&entity_id).copied()).flatten()
+                (m.started == Some(true))
+                    .then(|| m.outlines.get(&entity_id).copied())
+                    .flatten()
             })
             .flatten();
             if let Some(color) = asked {
@@ -2112,7 +2229,11 @@ impl Game<'_> {
             text: text.to_owned(),
             system,
             overlay,
-            sender: if sender == 0 { String::new() } else { uuid(sender) },
+            sender: if sender == 0 {
+                String::new()
+            } else {
+                uuid(sender)
+            },
             chat_type: chat_type_name,
         };
         for id in ids() {
@@ -2146,8 +2267,8 @@ impl Game<'_> {
     fn sdk_chat_line(&mut self, text: &str) {
         let text = text.to_owned();
         for id in ids() {
-            let on = with_mod(&id, |m| m.started == Some(true) && m.registration.chat)
-                .unwrap_or(false);
+            let on =
+                with_mod(&id, |m| m.started == Some(true) && m.registration.chat).unwrap_or(false);
             if !on {
                 continue;
             }
@@ -2284,6 +2405,8 @@ impl Game<'_> {
                 m.entity_tints.clear();
                 m.hidden_layers.clear();
                 m.entity_layers.clear();
+                m.arm_part_poses[0].clear();
+                m.arm_part_poses[1].clear();
             });
         }
         for id in ids() {

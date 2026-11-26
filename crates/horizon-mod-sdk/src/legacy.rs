@@ -5,6 +5,7 @@ use serde::Serialize;
 
 const HUD_LAYER_VISIBLE: u8 = 33;
 const ENTITY_LAYER: u8 = 34;
+const ARM_PART_POSE: u8 = 35;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Layout {
@@ -395,8 +396,11 @@ mod tests {
         ];
         let mut entity = postcard::to_allocvec(&expected[0]).unwrap();
         let mut hud = postcard::to_allocvec(&expected[1]).unwrap();
-        assert_eq!((entity[0], hud[0]), (34, 33));
-        for (entity_tag, hud_tag) in [(34, 33), (33, 34)] {
+        assert_eq!((entity[0], hud[0]), (ENTITY_LAYER, HUD_LAYER_VISIBLE));
+        for (entity_tag, hud_tag) in [
+            (ENTITY_LAYER, HUD_LAYER_VISIBLE),
+            (HUD_LAYER_VISIBLE, ENTITY_LAYER),
+        ] {
             entity[0] = entity_tag;
             hud[0] = hud_tag;
             let mut bytes = reply_with(&[entity.as_slice(), hud.as_slice()].concat());

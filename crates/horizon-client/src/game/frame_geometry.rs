@@ -119,6 +119,7 @@ impl Game<'_> {
     /// turned 0.1 radians outwards.
     pub(super) fn first_person_arm(
         &self,
+        hand: horizon_client::first_person::Hand,
         left: bool,
         m: glam::Mat4,
         light: u32,
@@ -153,6 +154,16 @@ impl Game<'_> {
             pose[3] = 0.0;
             pose[4] = 0.0;
             pose[5] = if p.name == arm.name { z_rot } else { 0.0 };
+            let extra = self.sdk_arm_part_pose(hand, &p.name);
+            pose[0] += extra[0];
+            pose[1] += extra[1];
+            pose[2] += extra[2];
+            pose[3] += extra[3].to_radians();
+            pose[4] += extra[4].to_radians();
+            pose[5] += extra[5].to_radians();
+            pose[6] *= extra[6];
+            pose[7] *= extra[7];
+            pose[8] *= extra[8];
             pose
         };
         horizon_client::mobs::render_model(arm, m, &pose, [r.u0, r.v0, r.u1, r.v1], light, 0, out);
@@ -282,7 +293,7 @@ impl Game<'_> {
                 let m = to_arm
                     * horizon_client::first_person::player_arm_pose(left, inverse_height, attack);
                 runs.push((out.len() as u32, 0));
-                self.first_person_arm(left, m, packed, &mut out);
+                self.first_person_arm(hand, left, m, packed, &mut out);
                 continue;
             };
             let item_id = self.rendered_item_id(&stack.item);
@@ -295,7 +306,7 @@ impl Game<'_> {
                     runs.push((out.len() as u32, 0));
                     for (arm, pose) in map_arm_poses(hold, left, self.pitch, inverse_height, attack)
                     {
-                        self.first_person_arm(arm, to_arm * pose, packed, &mut out);
+                        self.first_person_arm(hand, arm, to_arm * pose, packed, &mut out);
                     }
                 }
                 runs.push((out.len() as u32, item_id));
