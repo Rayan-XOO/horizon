@@ -1690,7 +1690,7 @@ impl GameLevel<'_> {
 mod camera_pose;
 pub use camera_pose::NativeShake;
 use camera_pose::{bounded_shake, posed_camera, shake_pose};
-pub(super) use camera_pose::{clamp_pose, hand_pose_matrix};
+pub(super) use camera_pose::{clamp_pose, hand_pose_matrix, part_pose_matrix};
 
 /// The mod screen open on this client: the block it is for, the key its
 /// slots are under, the window id of its menu, the menu's data slots as

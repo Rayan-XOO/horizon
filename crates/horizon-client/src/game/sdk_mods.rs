@@ -118,6 +118,8 @@ pub(super) struct SdkMod {
     entity_layers: Vec<SdkEntityLayer>,
     /// First-person arm part poses asked for this frame, [main, off].
     arm_part_poses: [BTreeMap<String, [f32; 9]>; 2],
+    /// Held item layer poses asked for this frame, [main, off].
+    item_part_poses: [BTreeMap<u32, [f32; 9]>; 2],
     /// Entity model part poses asked for this frame, by entity id and part name.
     entity_part_poses: BTreeMap<u32, BTreeMap<String, [f32; 9]>>,
     // input waiting for its next call
@@ -233,6 +235,7 @@ pub(super) fn open(
             hidden_layers: BTreeMap::new(),
             entity_layers: Vec::new(),
             arm_part_poses: [BTreeMap::new(), BTreeMap::new()],
+            item_part_poses: [BTreeMap::new(), BTreeMap::new()],
             entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
@@ -1015,6 +1018,15 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 with_mod(id, |m| {
                     if m.arm_part_poses[i].len() < 32 || m.arm_part_poses[i].contains_key(&part) {
                         m.arm_part_poses[i].insert(part, pose);
+                    }
+                });
+            }
+            host::Output::ItemPartPose(hand, layer, pose) => {
+                let i = hand_index(hand);
+                with_mod(id, |m| {
+                    if m.item_part_poses[i].len() < 32 || m.item_part_poses[i].contains_key(&layer)
+                    {
+                        m.item_part_poses[i].insert(layer, pose);
                     }
                 });
             }
@@ -2097,6 +2109,34 @@ impl Game<'_> {
         pose
     }
 
+    /// SDK mods' added pose for one layer of the held item in a first-person hand.
+    pub(super) fn sdk_item_part_pose(
+        &self,
+        hand: horizon_client::first_person::Hand,
+        layer: u32,
+    ) -> [f32; 9] {
+        if !self.native_window() {
+            return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        let mut pose = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        for id in ids() {
+            let Some(asked) = with_mod(&id, |m| {
+                (m.started == Some(true))
+                    .then(|| m.item_part_poses[i].get(&layer).copied())
+                    .flatten()
+            })
+            .flatten() else {
+                continue;
+            };
+            add_part_pose(&mut pose, asked);
+        }
+        pose
+    }
+
     /// `render.hand_visible`: whether SDK mods let one first-person hand and its item be drawn.
     pub(super) fn sdk_hand_visible(&self, hand: horizon_client::first_person::Hand) -> bool {
         if !self.native_window() {
@@ -2603,6 +2643,8 @@ impl Game<'_> {
                 m.entity_layers.clear();
                 m.arm_part_poses[0].clear();
                 m.arm_part_poses[1].clear();
+                m.item_part_poses[0].clear();
+                m.item_part_poses[1].clear();
                 m.entity_part_poses.clear();
             });
         }
@@ -3185,7 +3227,11 @@ mod tests {
         use horizon_mod_sdk::chat::Action;
         let mut current = "original".to_owned();
         let mut replaced = false;
-        assert!(apply_chat_answer(&mut current, &mut replaced, &Action::Send));
+        assert!(apply_chat_answer(
+            &mut current,
+            &mut replaced,
+            &Action::Send
+        ));
         assert_eq!(current, "original");
         assert!(!replaced);
         assert!(apply_chat_answer(
@@ -3207,8 +3253,16 @@ mod tests {
             &Action::Replace("   ".into())
         ));
         assert_eq!(current, "second");
-        assert!(apply_chat_answer(&mut current, &mut replaced, &Action::Send));
-        assert!(!apply_chat_answer(&mut current, &mut replaced, &Action::Cancel));
+        assert!(apply_chat_answer(
+            &mut current,
+            &mut replaced,
+            &Action::Send
+        ));
+        assert!(!apply_chat_answer(
+            &mut current,
+            &mut replaced,
+            &Action::Cancel
+        ));
     }
 
     #[test]

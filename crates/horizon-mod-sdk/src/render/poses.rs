@@ -84,6 +84,27 @@ pub fn arm_part_pose(hand: Hand, part: &str, pose: [f32; 9]) {
     });
 }
 
+/// Pose one layer of the item in a first-person hand for this frame. The layer
+/// is the zero-based index in the order the game draws the item's model layers:
+/// the root model first, then its composite children and overlays. `pose` is
+/// `[x, y, z, pitch, yaw, roll, sx, sy, sz]`: translation in model units,
+/// rotation in degrees, scale factors. It is composed inside that layer's own
+/// display transform, so a mod can move one part of a held item while the rest
+/// stays put. Values outside the game's bounds, or not finite, become identity
+/// for that component. Layers past 31 are ignored.
+pub fn item_part_pose(hand: Hand, layer: u32, pose: [f32; 9]) {
+    if layer >= 32 {
+        return;
+    }
+    __host::with(|s| {
+        s.out.push(__host::Output::ItemPartPose(
+            hand,
+            layer,
+            sanitized_part(pose),
+        ))
+    });
+}
+
 /// Pose one named part of an entity's drawn model for this frame. The name
 /// is a part of that entity's model, such as `head`, `right_arm` or
 /// `left_leg`. `pose` is `[x, y, z, pitch, yaw, roll, sx, sy, sz]`:
