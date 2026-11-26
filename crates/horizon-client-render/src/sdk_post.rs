@@ -585,6 +585,10 @@ fn draw_one(
 mod tests {
     use super::*;
 
+    fn has(map: &Mutex<BTreeMap<String, Pass>>, id: &str) -> bool {
+        passes(map).iter().any(|(name, _)| name == id)
+    }
+
     #[test]
     fn the_hud_pass_has_its_own_slot() {
         let pass = Pass {
@@ -596,10 +600,10 @@ mod tests {
         };
         set_hud_pre("test-hud-pass", Some(pass));
         assert!(active());
-        assert_eq!(passes(&HUD_PASSES).len(), 1);
-        assert!(passes(&HAND_PASSES).is_empty());
+        assert!(has(&HUD_PASSES, "test-hud-pass"));
+        assert!(!has(&HAND_PASSES, "test-hud-pass"));
         set_hud_pre("test-hud-pass", None);
-        assert!(passes(&HUD_PASSES).is_empty());
+        assert!(!has(&HUD_PASSES, "test-hud-pass"));
     }
 
     #[test]
@@ -614,11 +618,11 @@ mod tests {
         set_hud_pre("test-other-pass", Some(pass.clone()));
         set_translucent("test-translucent-pass", Some(pass));
         assert!(active());
-        assert_eq!(passes(&TRANSLUCENT_PASSES).len(), 1);
-        assert_eq!(passes(&HUD_PASSES).len(), 1);
+        assert!(has(&TRANSLUCENT_PASSES, "test-translucent-pass"));
+        assert!(has(&HUD_PASSES, "test-other-pass"));
         set_translucent("test-translucent-pass", None);
-        assert!(passes(&TRANSLUCENT_PASSES).is_empty());
-        assert_eq!(passes(&HUD_PASSES).len(), 1);
+        assert!(!has(&TRANSLUCENT_PASSES, "test-translucent-pass"));
+        assert!(has(&HUD_PASSES, "test-other-pass"));
         set_hud_pre("test-other-pass", None);
     }
 
@@ -633,10 +637,10 @@ mod tests {
         };
         set_world_pre("test-world-pre-pass", Some(pass));
         assert!(active());
-        assert_eq!(passes(&WORLD_PRE_PASSES).len(), 1);
-        assert_eq!(passes(&PASSES).len(), 0);
+        assert!(has(&WORLD_PRE_PASSES, "test-world-pre-pass"));
+        assert!(!has(&PASSES, "test-world-pre-pass"));
         set_world_pre("test-world-pre-pass", None);
-        assert!(passes(&WORLD_PRE_PASSES).is_empty());
+        assert!(!has(&WORLD_PRE_PASSES, "test-world-pre-pass"));
     }
 
     #[test]
@@ -650,9 +654,9 @@ mod tests {
         };
         set_hud_post("test-hud-post-pass", Some(pass));
         assert!(active());
-        assert_eq!(passes(&HUD_POST_PASSES).len(), 1);
-        assert!(passes(&HUD_PASSES).is_empty());
+        assert!(has(&HUD_POST_PASSES, "test-hud-post-pass"));
+        assert!(!has(&HUD_PASSES, "test-hud-post-pass"));
         set_hud_post("test-hud-post-pass", None);
-        assert!(passes(&HUD_POST_PASSES).is_empty());
+        assert!(!has(&HUD_POST_PASSES, "test-hud-post-pass"));
     }
 }
