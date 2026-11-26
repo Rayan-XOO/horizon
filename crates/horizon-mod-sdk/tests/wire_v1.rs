@@ -100,6 +100,24 @@ const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const ARM_PART_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::arm_part_pose(
+            render::Hand::Main,
+            "right_sleeve",
+            [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.0, 1.0, 1.0],
+        );
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+};
+
 const TINT_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -1504,6 +1522,20 @@ fn a_frame_publishes_a_first_person_arm_pose() {
     assert!(reply.out.contains(&__host::Output::ArmPose {
         hand: render::Hand::Main,
         pose: [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.5]
+    }));
+}
+
+#[test]
+fn a_frame_publishes_one_named_arm_part_pose() {
+    let reply = call_with(
+        &ARM_PART_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::ArmPartPose {
+        hand: render::Hand::Main,
+        part: "right_sleeve".into(),
+        pose: [0.25, -0.5, 0.75, -6.0, 12.0, -18.0, 1.0, 1.0, 1.0],
     }));
 }
 

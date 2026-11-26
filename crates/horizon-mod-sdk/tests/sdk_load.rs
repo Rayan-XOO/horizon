@@ -50,6 +50,21 @@ fn arm_pose(reply: &wire::Reply) -> [f32; 7] {
         .expect("a main arm pose")
 }
 
+fn sleeve_pose(reply: &wire::Reply, part: &str) -> [f32; 9] {
+    reply
+        .out
+        .iter()
+        .find_map(|out| match out {
+            __host::Output::ArmPartPose {
+                hand: Hand::Main,
+                part: name,
+                pose,
+            } if name == part => Some(*pose),
+            _ => None,
+        })
+        .expect("a main hand sleeve pose")
+}
+
 fn request(call: Call, input: Input) -> Request {
     Request { call, input }
 }
@@ -115,7 +130,7 @@ fn opens_an_sdk_mod_and_runs_its_frame_hook() {
         )
         .unwrap();
     assert!(!frame.panicked);
-    let (_, lines) = frame.panel.expect("the mod draws a HUD panel");
+    let (_, lines) = frame.panel.as_ref().expect("the mod draws a HUD panel");
     let words: Vec<&str> = lines[0].text.split(' ').collect();
     assert_eq!(words[0], "inspect");
     assert!(words[1].parse::<f32>().unwrap() < -30.0, "{:?}", lines[0]);
@@ -130,6 +145,7 @@ fn opens_an_sdk_mod_and_runs_its_frame_hook() {
         __host::Output::ItemPose { hand: Hand::Main, pose }
             if pose[1] > 0.0 && pose[5] > 50.0
     )));
+    assert!(sleeve_pose(&frame, "right_sleeve")[4] > 1.0);
 }
 
 #[test]
@@ -167,6 +183,7 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert!(arm_pose(&swing)[3] < -40.0);
     assert_ne!(arm_pose(&swing), pose(&swing, true));
     assert!(pose(&swing, true)[5] > 5.0);
+    assert!(sleeve_pose(&swing, "right_sleeve")[3] < -20.0);
 
     send(Call::Tick(2), key());
     let inspect = send(Call::Frame(0.1), Input::default());
@@ -187,6 +204,10 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert!((-10.0..-6.0).contains(&arm_pose(&idle)[3]));
     assert_ne!(arm_pose(&idle), pose(&idle, true));
     assert_eq!(pose(&idle, true)[5], 0.0);
+    assert_ne!(
+        sleeve_pose(&swing, "right_sleeve"),
+        sleeve_pose(&idle, "right_sleeve")
+    );
 }
 
 #[test]

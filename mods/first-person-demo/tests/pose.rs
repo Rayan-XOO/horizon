@@ -1,4 +1,4 @@
-use first_person_demo::{Action, current_pose, offhand_pose, pose_for};
+use first_person_demo::{Action, current_pose, offhand_pose, pose_for, sleeve_pose};
 use horizon_mod_sdk::{
     __host,
     input::{HandFrame, HandState, HandSwing},
@@ -194,6 +194,11 @@ fn a_frame_call_publishes_a_pose_for_the_view_model() {
             1.0,
         ],
     }));
+    assert!(frame.out.contains(&__host::Output::ArmPartPose {
+        hand: Hand::Main,
+        part: "right_sleeve".into(),
+        pose: sleeve_pose(pose.arm),
+    }));
 }
 
 #[test]
@@ -312,6 +317,11 @@ fn a_frame_with_an_interpolated_offhand_poses_the_off_view_model() {
             ..
         }
     )));
+    assert!(reply.out.contains(&__host::Output::ArmPartPose {
+        hand: Hand::Off,
+        part: "left_sleeve".into(),
+        pose: sleeve_pose(off.arm),
+    }));
 
     let old = call(Call::Frame(0.1));
     assert!(!old.out.iter().any(|out| matches!(
@@ -323,6 +333,9 @@ fn a_frame_with_an_interpolated_offhand_poses_the_off_view_model() {
             hand: Hand::Off,
             ..
         } | __host::Output::ItemPose {
+            hand: Hand::Off,
+            ..
+        } | __host::Output::ArmPartPose {
             hand: Hand::Off,
             ..
         }

@@ -2770,7 +2770,7 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_pose, hand_shown, layer_hidden, snapshot};
+    use super::{add_part_pose, add_pose, hand_shown, layer_hidden, snapshot};
 
     /// `clipboard::get` reports what Ctrl+V pastes: the live clipboard read,
     /// so a mod sees text copied outside the game, not a stale copy of the
@@ -3008,5 +3008,30 @@ mod tests {
         assert_eq!(pose, [3.0, -2.0, 0.0, 20.0, 0.0, 0.0, 2.0]);
         add_pose(&mut pose, [100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(pose, [16.0, -2.0, 0.0, 20.0, 0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn arm_part_poses_add_up_and_stay_bounded() {
+        let mut pose = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        add_part_pose(&mut pose, [1.0, -2.0, 0.0, 30.0, 0.0, 0.0, 2.0, 0.5, 1.0]);
+        add_part_pose(&mut pose, [2.0, 0.0, 0.0, -10.0, 0.0, 0.0, 1.5, 2.0, 1.0]);
+        assert_eq!(pose, [3.0, -2.0, 0.0, 20.0, 0.0, 0.0, 3.0, 1.0, 1.0]);
+        add_part_pose(
+            &mut pose,
+            [
+                f32::NAN,
+                1000.0,
+                0.0,
+                f32::INFINITY,
+                0.0,
+                0.0,
+                f32::NAN,
+                0.0,
+                1000.0,
+            ],
+        );
+        assert_eq!(pose, [3.0, 64.0, 0.0, 20.0, 0.0, 0.0, 3.0, 1.0, 100.0]);
+        add_part_pose(&mut pose, [0.0, 0.0, 0.0, 5000.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        assert_eq!(pose[3], 3600.0);
     }
 }

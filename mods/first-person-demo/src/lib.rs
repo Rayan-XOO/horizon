@@ -191,6 +191,20 @@ fn pose_array(bone: BonePose) -> render::Pose {
     ]
 }
 
+pub fn sleeve_pose(bone: BonePose) -> [f32; 9] {
+    [
+        bone.translation[0],
+        bone.translation[1],
+        bone.translation[2],
+        bone.rotation[0] * 0.5,
+        bone.rotation[1] * 0.5,
+        bone.rotation[2] * 0.5,
+        1.0,
+        1.0,
+        1.0,
+    ]
+}
+
 struct FirstPersonDemo {
     action: Action,
     action_time: f32,
@@ -260,11 +274,13 @@ impl Mod for FirstPersonDemo {
         render::hand_pose(render::Hand::Main, pose_array(pose.arm));
         render::arm_pose(render::Hand::Main, pose_array(pose.empty_arm));
         render::item_pose(render::Hand::Main, pose_array(pose.item));
+        render::arm_part_pose(render::Hand::Main, "right_sleeve", sleeve_pose(pose.arm));
         if let Some(frame) = input::hand_frame() {
             let off = offhand_pose(&frame);
             render::hand_pose(render::Hand::Off, pose_array(off.arm));
             render::arm_pose(render::Hand::Off, pose_array(off.empty_arm));
             render::item_pose(render::Hand::Off, pose_array(off.item));
+            render::arm_part_pose(render::Hand::Off, "left_sleeve", sleeve_pose(off.arm));
         }
         hud::set_panel(
             hud::Corner::TopLeft,

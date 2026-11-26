@@ -201,6 +201,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 26.11.2026: демо `first-person-demo` теперь анимирует вторую руку и предмет по выборке `input::hand_frame()`: поза следует интерполированной высоте и взмаху, без старого хоста второй руки нет. Добавлены тесты чистой функции и публикации Output для Off, а также тест загруженной библиотеки с подставным кадром.
 - 26.11.2026: проверено на хосте без телефона: демо 7 тестов, SDK lib 31, sdk_load 4, wire_v1 61, ABI 4 layout/load, `tools/mod_api_smoke.py` и упаковка `.hnmod` зелёные. Старые ABI 4 / wire v1 моды по-прежнему грузятся.
 
+- 26.11.2026: узкие тесты нового хука `render::arm_part_pose`: вызов wire v1 доставляет именованную позу `right_sleeve`, а тест хоста проверяет сложение 9 чисел, масштаб и границы. Демо двигает рукавы основной и второй руки, тесты поз и загруженной библиотеки проверяют возврат в idle. ABI 4 / wire v1 загружаются.
+  Проверено: SDK 32 lib + 64 wire_v1 + 4 sdk_load, ABI 4 (1 layout, 1 load), демо 7, хост `arm_part_poses_add_up_and_stay_bounded`, `tools/mod_api_smoke.py` с упаковкой `.hnmod`.
+
 ## Прогресс lane-net (net)
 
 - 2026-11-26 net: входящий чат можно менять/отменять из SDK (opt-in, пара к исходящему `Mod::player_chat`). Мод возвращает `true` из `Mod::wants_incoming_chat` (необязательный экспорт `horizon_sdk_wants_incoming_chat`) и получает `Mod::incoming_chat(text)`; ответ через `chat::intercept` - `Cancel` прячет строку, `Replace(text)` показывает свои слова обычным текстом. `Call::IncomingChat` добавлен в конец (тег 10, `Sync..Disconnect` 5..9 не сдвинулись), `Output::ChatAct` переиспользован; `sdk_chat_received` теперь принимает `&mut Text` и возвращает bool, `chat_received` его возвращает. Тесты SDK: opt-in, тег 10 и `an_incoming_chat_call_carries_the_mods_answer` (wire 64, lib 34), клиент `game::chat`/`game::sdk_mods` 34, clippy SDK, `mod_api_smoke`, docs ru+en.
