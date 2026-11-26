@@ -222,6 +222,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - 26.11.2026: тест снимка проверяет `game::player_flying()` и `game::get_clock()`: кадр видит флаг полёта и оба времени, без снимка получает `false` и `None`. Всего 77 тестов wire v1 зелёных.
 
+- 26.11.2026: слит проход `render::set_hud_post` из master. Тест-таргет SDK не собирался: в двух новых наборах `Exports` не хватало поля `server_plugin_message`, поле добавлено. Хостовой тест проверяет пределы исходника и данных, нечисловые параметры, версию данных и очистку прохода после HUD. Проверено: 37 тестов lib, 81 wire v1, ABI 4, демо 7, smoke ABI 4 / wire v1 с упаковкой `.hnmod` и `cargo check -p horizon-client --lib` с заголовками из sysroot. Старые моды грузятся.
+
 ## Прогресс lane-net (net)
 
 - 2026-11-26 net: `net::entities()` теперь отдаёт `name` - заданное сервером имя сущности (`SetEntityData`, `DATA_CUSTOM_NAME`) обычным текстом, `None`, пока имя не задано и после снятия, у любой сущности (моб, питомец, предмет, armor stand, серверный NPC), не только у той, что рисует модель; это закрывает радиары и полосы здоровья над именованными мобами. Новый lookup `ENTITIES_WITH_NAME_READ = 36`, старый `ENTITIES_READ` шлёт запись без имени (wire v1 мод получает `name = None`); `horizon-ctl status.net.entities` печатает `name`. `Entity`/`entities`/`tab_header`/`tab_footer`/`server_brand`/`server_address` перенесены в `net.rs` (файл-лимит 3000), `wire_v1.rs` переименован в `wire_v1_tests.rs`. Тесты: `a_set_entity_data_custom_name_reaches_the_tracked_name`, `tracked_entities_are_projected...`, `net_entities_json...`, SDK 34 lib + 65 wire + 4 sdk_load, `game::remote` 44, clippy SDK, file-size, `mod_api_smoke`, docs ru+en.
