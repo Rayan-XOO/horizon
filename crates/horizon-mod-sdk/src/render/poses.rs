@@ -150,3 +150,19 @@ pub fn entity_outline(entity_id: u32, color: Option<u32>) {
 pub fn item_glint(hand: Hand, glint: Option<bool>) {
     __host::with(|s| s.out.push(__host::Output::ItemGlint(hand, glint)));
 }
+
+/// Show or hide only the item in one first-person hand for this frame. The
+/// other part of the hand keeps its vanilla draw: an empty arm or the arms
+/// under a held map stay visible, and a hidden map keeps those arms. Call every
+/// frame from `Mod::frame`; a frame without a call shows the item again.
+pub fn item_visible(hand: Hand, visible: bool) {
+    __host::with(|s| s.out.push(__host::Output::ItemVisible(hand, visible)));
+}
+
+/// Show or hide only the first-person arm for this frame. The held item and
+/// map keep their vanilla draw; with no item this hides the empty arm, and
+/// with a held map it hides the arms under it. Call every frame from
+/// `Mod::frame`; a frame without a call shows the arm again.
+pub fn arm_visible(hand: Hand, visible: bool) {
+    __host::with(|s| s.out.push(__host::Output::ArmVisible(hand, visible)));
+}

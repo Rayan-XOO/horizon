@@ -6,10 +6,13 @@ const LAYERS_PER_ENTITY: usize = 64;
 const POSES_PER_ENTITY: usize = 64;
 
 thread_local! {
-    static SCALES: RefCell<BTreeMap<u32, f32>> = RefCell::new(BTreeMap::new());
-    static TINTS: RefCell<BTreeMap<u32, u32>> = RefCell::new(BTreeMap::new());
-    static LAYERS: RefCell<BTreeMap<u32, Vec<LayerSpec>>> = RefCell::new(BTreeMap::new());
-    static PART_POSES: RefCell<BTreeMap<u32, BTreeMap<String, [f32; 9]>>> = RefCell::new(BTreeMap::new());
+    static SCALES: RefCell<BTreeMap<u32, f32>> = const { RefCell::new(BTreeMap::new()) };
+    static TINTS: RefCell<BTreeMap<u32, u32>> = const { RefCell::new(BTreeMap::new()) };
+    static LAYERS: RefCell<BTreeMap<u32, Vec<LayerSpec>>> = const { RefCell::new(BTreeMap::new()) };
+    static PART_POSES: RefCell<BTreeMap<u32, BTreeMap<String, [f32; 9]>>> =
+        const { RefCell::new(BTreeMap::new()) };
+    static ITEMS_SHOWN: RefCell<[bool; 2]> = const { RefCell::new([true; 2]) };
+    static ARMS_SHOWN: RefCell<[bool; 2]> = const { RefCell::new([true; 2]) };
 }
 
 /// One frame's render-only scale for an entity, over the entity's own model scale.
@@ -46,7 +49,13 @@ pub struct LayerSpec {
 }
 
 /// Append one extra model layer for `entity_id` this frame. `color` is `0xAARRGGBB`.
-pub fn set_layer(entity_id: u32, model: &str, texture: &str, color: Option<u32>, full_bright: bool) {
+pub fn set_layer(
+    entity_id: u32,
+    model: &str,
+    texture: &str,
+    color: Option<u32>,
+    full_bright: bool,
+) {
     LAYERS.with(|l| {
         let mut layers = l.borrow_mut();
         let list = layers.entry(entity_id).or_default();
@@ -132,16 +141,68 @@ pub fn compose_part_pose(to: &mut [f32; 9], from: [f32; 9]) {
 
 /// Turn the SDK's `0xAARRGGBB` into the ABGR word the model renderer stores.
 pub fn tint_color(argb: u32) -> u32 {
-    let (a, r, g, b) = ((argb >> 24) & 255, (argb >> 16) & 255, (argb >> 8) & 255, argb & 255);
+    let (a, r, g, b) = (
+        (argb >> 24) & 255,
+        (argb >> 16) & 255,
+        (argb >> 8) & 255,
+        argb & 255,
+    );
     a << 24 | b << 16 | g << 8 | r
 }
 
-/// Drop every scale, colour, layer and part pose at the start of a frame.
+/// One frame's held-item visibility for a hand (0 main, 1 off). A running mod
+/// that hides it wins; mods that are not running have no say.
+pub fn set_item_visible(hand: usize, visible: bool) {
+    ITEMS_SHOWN.with(|shown| shown.borrow_mut()[hand] &= visible);
+}
+
+/// Whether a held item is drawn this frame. The arm has its own choice.
+pub fn item_visible(hand: usize) -> bool {
+    ITEMS_SHOWN.with(|shown| shown.borrow()[hand])
+}
+
+/// One frame's first-person arm visibility for a hand (0 main, 1 off).
+pub fn set_arm_visible(hand: usize, visible: bool) {
+    ARMS_SHOWN.with(|shown| shown.borrow_mut()[hand] &= visible);
+}
+
+/// Whether a first-person arm is drawn this frame. The held item has its own choice.
+pub fn arm_visible(hand: usize) -> bool {
+    ARMS_SHOWN.with(|shown| shown.borrow()[hand])
+}
+
+/// Publish one started mod's hand choices for the frame.
+pub fn set_hands(item: [bool; 2], arm: [bool; 2]) {
+    for hand in 0..2 {
+        set_item_visible(hand, item[hand]);
+        set_arm_visible(hand, arm[hand]);
+    }
+}
+
+/// A running mod that hides a hand wins; mods that are not running have no say.
+pub fn hand_shown(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
+    asks.into_iter().all(|ask| ask != Some(false))
+}
+
+/// The last mod that chose a hand's glint wins; mods that did not ask have no say.
+pub fn last_glint(asks: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+    asks.into_iter().flatten().last()
+}
+
+/// A layer is hidden when some running mod asked to hide it (`Some(false)`);
+/// `None` (a mod that didn't ask) and `Some(true)` (a mod that shows it) do not.
+pub fn layer_hidden(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
+    asks.into_iter().any(|ask| ask == Some(false))
+}
+
+/// Drop every scale, colour, layer, pose and one-frame visibility at the start of a frame.
 pub fn clear() {
     SCALES.with(|s| s.borrow_mut().clear());
     TINTS.with(|t| t.borrow_mut().clear());
     LAYERS.with(|l| l.borrow_mut().clear());
     PART_POSES.with(|p| p.borrow_mut().clear());
+    ITEMS_SHOWN.with(|shown| *shown.borrow_mut() = [true; 2]);
+    ARMS_SHOWN.with(|shown| *shown.borrow_mut() = [true; 2]);
 }
 
 #[cfg(test)]
@@ -174,5 +235,21 @@ mod tests {
             super::set_part_pose(9, &format!("part{i}"), [1.0; 9]);
         }
         assert_eq!(super::part_poses(9).len(), super::POSES_PER_ENTITY);
+    }
+
+    #[test]
+    fn hiding_an_item_does_not_hide_the_arm_and_a_show_does_not_undo_a_hide() {
+        super::clear();
+        super::set_item_visible(0, false);
+        assert!(!super::item_visible(0));
+        assert!(super::arm_visible(0));
+        super::set_item_visible(0, true);
+        assert!(!super::item_visible(0));
+        super::set_arm_visible(1, false);
+        assert!(!super::arm_visible(1));
+        assert!(super::item_visible(1));
+        super::clear();
+        assert!(super::item_visible(0));
+        assert!(super::arm_visible(1));
     }
 }

@@ -2127,6 +2127,10 @@ pub mod __host {
             shape: super::render::WorldShape,
             through_walls: bool,
         },
+        /// `render.item_visible`: whether one held item is drawn this frame.
+        ItemVisible(super::render::Hand, bool),
+        /// `render.arm_visible`: whether one first-person arm is drawn this frame.
+        ArmVisible(super::render::Hand, bool),
     }
 
     #[derive(Default)]

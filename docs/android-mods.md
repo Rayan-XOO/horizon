@@ -147,6 +147,7 @@ Android-библиотеки, там будет написано почему о
 
 - SDK 0.4 добавляет `render::arm_pose(Hand::Main` или `Hand::Off`, `[x, y, z, pitch, yaw, roll, scale]`): дополнительная поза только для пустой руки и рук, держащих карту, поверх позы этой руки. Предмет продолжает использовать позу руки. Значения и сброс каждый кадр такие же, как у `hand_pose`. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.4 добавляет `render::hand_visible(Hand::Main` или `Hand::Off`, `false`) на кадр: игра не рисует руку, пустую кисть, предмет и карту в этой руке, чтобы мод нарисовал свою модель. Вызов с `true` возвращает ванильную руку. Вызов нужно повторять каждый кадр из `Mod::frame`; кадр без вызова показывает руку. Скрытие действует вместе с позами, старые моды ABI 4 / wire v1 работают без изменений.
+- SDK 0.4 добавляет `render::item_visible(hand, false)` и `render::arm_visible(hand, false)`: на кадр можно скрыть только предмет или только руку от первого лица, не трогая вторую часть. Скрытый предмет оставляет ванильную пустую кисть и руки под картой, скрытая рука оставляет предмет и карту. Вызов с `true` возвращает ванильный вид этой части; повторять его нужно каждый кадр из `Mod::frame`, кадр без вызова показывает обе части. Если один мод прячет часть, вызов другого мода с `true` не отменяет скрытие. Старые моды ABI 4 / wire v1 работают без изменений.
 - `render::entity_outline(id, Some(color))` задаёт свечение одной сущности на кадр, `None` снимает его.
 - SDK 0.3 добавляет метки на мире на кадр: `render::block_highlight(pos, argb, width)` рисует контур одного блока по форме его выделения, ширина ограничена 0.5..4 пикселя; `render::light_marker(pos, block, sky)` показывает числа block light и sky light у блока рядом с теми, что рисует F3. Значения света больше 15 уменьшаются до 15, вызов без обоих чисел ничего не рисует. Метки нужно задавать каждый кадр из `Mod::frame`; на один мод действует предел 64 контура и 64 числа света за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.4 добавляет `render::world_primitive(shape, through_walls)`: `shape` - одна из фигур `WorldShape::Line`, `BoxOutline`, `FilledBox`, `Beam` или `Text` в мировых координатах, цвет `0xAARRGGBB`. `through_walls = true` убирает проверку глубины. Ширина линии ограничена 0.5..4 пикселя, высота луча 2048 блоков, текст обрезается до 128 символов, масштаб текста ограничен 0.1..8; нечисловые координаты отклоняются. Фигуры рисуются после сущностей и до руки вместе с нативными примитивами мира. Вызов нужно повторять каждый кадр из `Mod::frame`; на мод не более 64 фигур за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
@@ -461,7 +462,12 @@ ABI 4 / wire v1 mods keep working. SDK 0.4 also adds
 `render::hand_visible(Hand::Main` or `Hand::Off`, `false`): for one frame the game skips that hand's arm, empty
 hand, held item and map, so a mod can draw its own model. Passing `true` brings the vanilla hand back. Call it every
 frame from `Mod::frame`; a frame without a call shows the hand. Hiding works together with the pose hooks, and older
-ABI 4 / wire v1 mods keep working. `render::entity_outline(id, Some(color))` sets one entity's glow
+ABI 4 / wire v1 mods keep working. SDK 0.4 also adds `render::item_visible(hand, false)` and
+`render::arm_visible(hand, false)`: for one frame a mod can hide only the held item or only the first-person arm,
+leaving the other part alone. A hidden item keeps the vanilla empty hand and the arms under a held map; a hidden arm
+keeps the item and map. Passing `true` restores that part. Call them every frame from `Mod::frame`; a frame without a
+call shows both parts, and one mod's `true` cannot undo another mod's hide. Older ABI 4 / wire v1 mods keep working.
+`render::entity_outline(id, Some(color))` sets one entity's glow
 for the frame, `None` takes it away. It also adds one-frame world overlays: `render::block_highlight(pos, argb, width)`
 draws a depth-tested outline in the block's selection shape, with width clamped to 0.5..4 pixels, and
 `render::light_marker(pos, block, sky)` shows block or sky light numbers next to the ones F3 draws. Light values above

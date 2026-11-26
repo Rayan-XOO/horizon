@@ -283,6 +283,9 @@ impl Game<'_> {
                 continue;
             }
             let Some(stack) = item else {
+                if !horizon_client::sdk_visuals::arm_visible(i) {
+                    continue;
+                }
                 // renderArmWithItem: only the main hand's empty arm shows,
                 // on the main arm (the left one with the main hand set to
                 // left), and not while the player is invisible.
@@ -302,29 +305,31 @@ impl Game<'_> {
                 let hold = MapHold::of(hand, off_hand_empty);
                 // renderOneHandedMap and renderTwoHandedMap: the arms under
                 // the map, unless the player is invisible.
-                if !self.own_invisible() {
+                if !self.own_invisible() && horizon_client::sdk_visuals::arm_visible(i) {
                     runs.push((out.len() as u32, 0));
                     for (arm, pose) in map_arm_poses(hold, left, self.pitch, inverse_height, attack)
                     {
                         self.first_person_arm(hand, arm, to_arm * pose, packed, &mut out);
                     }
                 }
-                runs.push((out.len() as u32, item_id));
-                match hold {
-                    MapHold::TwoHanded => self.two_handed_map_geometry(
-                        to_world,
-                        attack,
-                        inverse_height,
-                        id,
-                        packed,
-                        &mut out,
-                    ),
-                    MapHold::OneHanded => self.held_map(
-                        to_world * one_handed_map_pose(left, inverse_height, attack),
-                        id,
-                        packed,
-                        &mut out,
-                    ),
+                if horizon_client::sdk_visuals::item_visible(i) {
+                    runs.push((out.len() as u32, item_id));
+                    match hold {
+                        MapHold::TwoHanded => self.two_handed_map_geometry(
+                            to_world,
+                            attack,
+                            inverse_height,
+                            id,
+                            packed,
+                            &mut out,
+                        ),
+                        MapHold::OneHanded => self.held_map(
+                            to_world * one_handed_map_pose(left, inverse_height, attack),
+                            id,
+                            packed,
+                            &mut out,
+                        ),
+                    }
                 }
                 continue;
             }
@@ -455,6 +460,9 @@ impl Game<'_> {
                     layer.matrix *= native_hooks::part_pose_matrix(pose);
                 }
                 layer.foil = held_item_foil(layer.foil, glint);
+            }
+            if !horizon_client::sdk_visuals::item_visible(i) {
+                continue;
             }
             runs.push((out.len() as u32, item_id));
             let light = self.world.light(

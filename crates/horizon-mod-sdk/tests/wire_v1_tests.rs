@@ -286,6 +286,25 @@ const GLINT_RESTORE_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const VIEW_PARTS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::item_visible(render::Hand::Main, false);
+        render::arm_visible(render::Hand::Main, true);
+        render::item_visible(render::Hand::Off, true);
+        render::arm_visible(render::Hand::Off, false);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const KEYS_AND_CLAIMS_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2503,6 +2522,35 @@ fn a_frame_can_hide_one_hand_and_show_the_other() {
         hand: render::Hand::Off,
         visible: true,
     }));
+}
+
+#[test]
+fn a_frame_can_hide_an_item_without_hiding_the_arm() {
+    let reply = call_with(
+        &VIEW_PARTS_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ItemVisible(render::Hand::Main, false))
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ArmVisible(render::Hand::Main, true))
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ItemVisible(render::Hand::Off, true))
+    );
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ArmVisible(render::Hand::Off, false))
+    );
 }
 
 #[test]

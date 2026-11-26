@@ -24,6 +24,7 @@ use crate::mod_api::{NativeBlockRim, NativeScreenView};
 use horizon_client::block_sprites::{BlockSprites, FaceSprite, Lookup, SpriteRef};
 use horizon_client::mesher::TintSource;
 use horizon_client::particles::ParticleOptions;
+use horizon_client::sdk_visuals::{hand_shown, last_glint, layer_hidden};
 use horizon_client::text::{self, Text};
 use horizon_mod_sdk::host::SdkLib;
 use horizon_mod_sdk::wire::{self, Call, Input, Reply, Request};
@@ -98,6 +99,8 @@ pub(super) struct SdkMod {
     item_pose: [Option<[f32; 7]>; 2],
     arm_pose: [Option<[f32; 7]>; 2],
     hand_visible: [bool; 2],
+    item_visible: [bool; 2],
+    arm_visible: [bool; 2],
     hud_pre: Option<(Arc<str>, u64)>,
     hud_pre_params: Option<[f32; host::POST_PARAMS]>,
     hud_pre_data: Option<(Arc<[u32]>, u64)>,
@@ -228,6 +231,8 @@ pub(super) fn open(
             item_pose: [None, None],
             arm_pose: [None, None],
             hand_visible: [true, true],
+            item_visible: [true, true],
+            arm_visible: [true, true],
             hud_pre: None,
             hud_pre_params: None,
             hud_pre_data: None,
@@ -273,22 +278,6 @@ fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
         horizon_mod_sdk::render::Hand::Main => 0,
         horizon_mod_sdk::render::Hand::Off => 1,
     }
-}
-
-/// A running mod that hides a hand wins; mods that are not running have no say.
-fn hand_shown(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
-    asks.into_iter().all(|ask| ask != Some(false))
-}
-
-/// The last mod that chose a hand's glint wins; mods that did not ask have no say.
-fn last_glint(asks: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
-    asks.into_iter().flatten().last()
-}
-
-/// A layer is hidden when some running mod asked to hide it (`Some(false)`);
-/// `None` (a mod that didn't ask) and `Some(true)` (a mod that shows it) do not.
-fn layer_hidden(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
-    asks.into_iter().any(|ask| ask == Some(false))
 }
 
 /// One mod's answer to the incoming line: `Send` leaves the shown text alone,
@@ -983,6 +972,12 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::HandVisible { hand, visible } => {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.hand_visible[i] = visible);
+            }
+            host::Output::ItemVisible(hand, visible) => {
+                with_mod(id, |m| m.item_visible[hand_index(hand)] = visible);
+            }
+            host::Output::ArmVisible(hand, visible) => {
+                with_mod(id, |m| m.arm_visible[hand_index(hand)] = visible);
             }
             host::Output::HudLayerVisible { layer, visible } => {
                 with_mod(id, |m| {
@@ -2762,6 +2757,8 @@ impl Game<'_> {
                 m.item_pose = [None, None];
                 m.arm_pose = [None, None];
                 m.hand_visible = [true, true];
+                m.item_visible = [true, true];
+                m.arm_visible = [true, true];
                 m.outlines.clear();
                 m.highlights.clear();
                 m.light_markers.clear();
@@ -2792,6 +2789,7 @@ impl Game<'_> {
         for id in ids() {
             with_mod(&id, |m| {
                 if m.started == Some(true) {
+                    horizon_client::sdk_visuals::set_hands(m.item_visible, m.arm_visible);
                     for (&entity_id, &scale) in &m.render_scales {
                         horizon_client::sdk_visuals::set(entity_id, scale);
                     }
@@ -3096,10 +3094,8 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        add_part_pose, add_pose, apply_chat_answer, hand_shown, last_glint, layer_hidden,
-        remember_part_pose, snapshot,
-    };
+    use super::{add_part_pose, add_pose, apply_chat_answer, remember_part_pose, snapshot};
+    use horizon_client::sdk_visuals::{hand_shown, last_glint, layer_hidden};
     use std::collections::BTreeMap;
 
     /// The SDK's world-work protocol rides `horizon:mod_net` on the
