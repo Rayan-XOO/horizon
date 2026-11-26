@@ -249,6 +249,38 @@ const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const THREE_PASSES_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::set_post("fn world() {}");
+        render::set_params(&[0.25, 0.5, 0.75, 1.0]);
+        render::set_hand_post("fn hand() {}");
+        render::set_hud_pre("fn hud() {}");
+        render::set_hud_pre_data(&[3, 5]);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
+const CLEAR_HAND_ONLY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| render::clear_hand_post(),
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
 const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -1953,6 +1985,84 @@ fn a_frame_can_take_the_pass_before_the_hud_away() {
         panic!("a pass before the HUD");
     };
     assert!(clear);
+}
+
+#[test]
+fn the_world_hand_and_hud_passes_keep_their_own_slots() {
+    __host::with(|s| {
+        s.post_source = None;
+        s.post_params = None;
+        s.post_data = None;
+        s.hand_post_source = None;
+        s.hand_post_params = None;
+        s.hand_post_data = None;
+        s.hud_pre_source = None;
+        s.hud_pre_params = None;
+        s.hud_pre_data = None;
+        s.hud_pre_sent = None;
+    });
+
+    let frame = call_with(
+        &THREE_PASSES_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    let world = frame.post.as_ref().expect("a pass over the world");
+    assert_eq!(world.source.as_deref(), Some("fn world() {}"));
+    assert_eq!(world.params.unwrap()[2], 0.75);
+    let __host::Output::HandPost {
+        hash,
+        source,
+        data_version,
+        clear,
+        ..
+    } = hand_post(&frame)
+    else {
+        panic!("a pass after the hand");
+    };
+    assert_eq!(source.as_deref(), Some("fn hand() {}"));
+    assert!(!clear);
+    let have_hand = (*hash, *data_version);
+    let __host::Output::HudPre {
+        source,
+        data,
+        clear,
+        ..
+    } = hud_pre(&frame)
+    else {
+        panic!("a pass before the HUD");
+    };
+    assert_eq!(source.as_deref(), Some("fn hud() {}"));
+    assert_eq!(data.as_deref(), Some(&[3, 5][..]));
+    assert!(!clear);
+
+    let cleared = call_with(
+        &CLEAR_HAND_ONLY_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                hand_post_have: have_hand,
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(cleared.post.is_some());
+    let __host::Output::HandPost { clear, .. } = hand_post(&cleared) else {
+        panic!("a pass after the hand");
+    };
+    assert!(clear);
+    let __host::Output::HudPre {
+        source,
+        data,
+        clear,
+        ..
+    } = hud_pre(&cleared)
+    else {
+        panic!("a pass before the HUD");
+    };
+    assert!(source.is_none() && data.is_none());
+    assert!(!clear);
 }
 
 #[test]
