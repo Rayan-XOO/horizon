@@ -2092,11 +2092,10 @@ impl Game<'_> {
                 return false;
             }
         }
-        // SDK 0.3 `Mod::chat`: the line the player is about to see, after the native hook settled
-        // it. Read-only: it cannot change or cancel the line. Independent of native mods.
-        let shown = line.plain();
-        self.sdk_chat_received(system, overlay, sender, chat_type, &shown);
-        true
+        // SDK 0.3 `Mod::chat` / 0.4 `Mod::incoming_chat`: the line the player is about to see,
+        // after the native hook settled it. The read-only callbacks cannot change it; an
+        // incoming-chat opt-in mod may cancel or rewrite it. Independent of native mods.
+        self.sdk_chat_received(system, overlay, sender, chat_type, line)
     }
 
     /// `ChatListener.messageDelay`: Chat Delay in milliseconds, as Java

@@ -2023,6 +2023,20 @@ pub trait Mod: Sized + 'static {
     /// overlay, sender and chat-type fields. Read only, taken after vanilla
     /// and native mods shaped the line.
     fn chat_info(&mut self, _line: chat::ChatLine) {}
+    /// Opt in to changing or cancelling a line before it shows in the chat
+    /// (SDK 0.4). Answer with [`chat::intercept`]; the default leaves the
+    /// line alone. Kept opt-in and separate from [`Mod::chat`] so a mod that
+    /// only reads incoming chat costs the game nothing.
+    fn wants_incoming_chat() -> bool {
+        false
+    }
+    /// A line about to show in the player's chat, called only when
+    /// [`Mod::wants_incoming_chat`] is true: the shown plain text, after
+    /// vanilla and the native mods shaped the line. Answer with
+    /// [`chat::intercept`]: Cancel hides it, Replace shows `text` as plain
+    /// text instead (the line's colours and formatting are not carried over,
+    /// the rewritten line is plain). A mod that never answers leaves it.
+    fn incoming_chat(&mut self, _text: &str) {}
     /// Opt in to hearing when the player is dropped from a server (a kick, a
     /// network loss, a server shutdown) or otherwise leaves it (SDK 0.4). Kept
     /// opt-in so a mod that does not track the connection pays nothing.
@@ -2100,6 +2114,7 @@ macro_rules! export_mod {
             },
             chat_info: |line| __mod_with(|m| $crate::Mod::chat_info(m, line)),
             disconnect: |reason| __mod_with(|m| $crate::Mod::disconnect(m, reason)),
+            incoming_chat: |text| __mod_with(|m| $crate::Mod::incoming_chat(m, text)),
         };
         /// The transport version requested by this prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -2130,6 +2145,13 @@ macro_rules! export_mod {
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_wants_disconnect() -> u32 {
             <$t as $crate::Mod>::wants_disconnect() as u32
+        }
+        /// Whether this mod wants to change or cancel an incoming chat line.
+        /// Optional export: an old mod lacks it and the game never sends
+        /// `incoming_chat`.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_incoming_chat() -> u32 {
+            <$t as $crate::Mod>::wants_incoming_chat() as u32
         }
         /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -2165,6 +2187,7 @@ pub mod __host {
         pub plugin_message: fn(&str, &[u8]),
         pub chat_info: fn(super::chat::ChatLine),
         pub disconnect: fn(&str),
+        pub incoming_chat: fn(&str),
     }
 
     /// The game's answers to `atlas`, given by the glue (and again when the resources load anew): lookups over the
@@ -2491,6 +2514,9 @@ pub mod wire {
     /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
     /// [`Call::Disconnect`]. Absent on mods that don't.
     pub const DISCONNECT_ENTRY: &str = "horizon_sdk_wants_disconnect";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::IncomingChat`]. Absent on mods that don't.
+    pub const INCOMING_CHAT_ENTRY: &str = "horizon_sdk_wants_incoming_chat";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
@@ -2682,6 +2708,10 @@ pub mod wire {
         /// exports the disconnect opt-in symbol: the disconnect reason as
         /// plain text, empty when the server gave none. Read-only.
         Disconnect(String),
+        /// A line about to show in the player's chat, for a mod that exports
+        /// the incoming-chat opt-in symbol: the shown plain text. Answer with
+        /// [`super::chat::intercept`] to cancel or replace it.
+        IncomingChat(String),
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -2854,6 +2884,7 @@ pub mod wire {
             Call::PluginMessage { channel, data } => (exports.plugin_message)(&channel, &data),
             Call::ChatInfo(line) => (exports.chat_info)(line),
             Call::Disconnect(reason) => (exports.disconnect)(&reason),
+            Call::IncomingChat(t) => (exports.incoming_chat)(&t),
             Call::Sync => {}
         }
         ATLAS.with(|a| a.set(None));
@@ -2958,6 +2989,7 @@ pub mod host {
         wants_plugin_messages: bool,
         wants_chat_info: bool,
         wants_disconnect: bool,
+        wants_incoming_chat: bool,
     }
 
     /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
@@ -3030,6 +3062,11 @@ pub mod host {
                 unsafe { lib.get::<extern "C" fn() -> u32>(wire::DISCONNECT_ENTRY.as_bytes()) }
                     .map(|f| f() != 0)
                     .unwrap_or(false);
+            // SAFETY: the optional symbol has this type by the ABI.
+            let wants_incoming_chat =
+                unsafe { lib.get::<extern "C" fn() -> u32>(wire::INCOMING_CHAT_ENTRY.as_bytes()) }
+                    .map(|f| f() != 0)
+                    .unwrap_or(false);
             let mut sdk = Self {
                 _lib: lib,
                 entry,
@@ -3039,6 +3076,7 @@ pub mod host {
                 wants_plugin_messages,
                 wants_chat_info,
                 wants_disconnect,
+                wants_incoming_chat,
             };
             if version == 1 {
                 sdk.legacy =
@@ -3078,6 +3116,12 @@ pub mod host {
         /// leaves a server.
         pub fn wants_disconnect(&self) -> bool {
             self.wants_disconnect
+        }
+
+        /// Whether this mod exported the opt-in to change or cancel an
+        /// incoming chat line.
+        pub fn wants_incoming_chat(&self) -> bool {
+            self.wants_incoming_chat
         }
 
         /// One call; none when the mod's answer can't be read.
@@ -3614,6 +3658,36 @@ mod tests {
         assert!(!<Quiet as super::Mod>::wants_disconnect());
     }
 
+    /// `IncomingChat` carries the shown line through the wire, appended after
+    /// `Disconnect` so the earlier variants keep their numbers.
+    #[test]
+    fn incoming_chat_is_an_appended_call() {
+        let call = super::wire::Call::IncomingChat("<Bob> hi".into());
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&bytes).unwrap(),
+            super::wire::Call::IncomingChat(t) if t == "<Bob> hi"
+        ));
+        // `Disconnect` keeps tag 9: the appended `IncomingChat` takes 10.
+        let disconnect =
+            postcard::to_allocvec(&super::wire::Call::Disconnect(String::new())).unwrap();
+        assert_eq!(disconnect[0], 9);
+        assert_eq!(bytes[0], 10);
+    }
+
+    /// The incoming-chat hook is opt-in: a mod that never overrides it neither
+    /// asks for the call nor costs the game anything extra.
+    #[test]
+    fn incoming_chat_is_opt_in() {
+        struct Quiet;
+        impl super::Mod for Quiet {
+            fn init() -> Result<(Self, super::Registration), String> {
+                Ok((Quiet, super::Registration::new()))
+            }
+        }
+        assert!(!<Quiet as super::Mod>::wants_incoming_chat());
+    }
+
     #[test]
     fn arm_part_pose_sanitizes_and_rejects_bad_names() {
         super::render::arm_part_pose(
@@ -3700,6 +3774,7 @@ mod tests {
             plugin_message: noop_plugin,
             chat_info: noop_chat_info,
             disconnect: noop_str,
+            incoming_chat: noop_str,
         };
 
         let run_once = || {
@@ -3789,6 +3864,7 @@ mod tests {
             plugin_message: noop_plugin,
             chat_info: noop_chat_info,
             disconnect: noop_str,
+            incoming_chat: noop_str,
         };
 
         let run_once = || {

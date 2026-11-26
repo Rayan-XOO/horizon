@@ -2206,33 +2206,35 @@ impl Game<'_> {
         Some(current)
     }
 
-    /// Incoming chat for the SDK mods (SDK 0.3 `Mod::chat` and 0.4 `Mod::chat_info`): the line
-    /// the player is about to see, after the native hook settled it. Each started mod that
-    /// registered `on_chat` gets the shown line's plain text through `Mod::chat`; a mod that
-    /// exported the chat-info opt-in also gets `Mod::chat_info` with the system/overlay/sender/
-    /// chat-type fields. Read-only and passive: a mod sees the line after it is decided to show,
-    /// so it can log it, count it, or play a sound, but cannot change or cancel it (that is
-    /// `Mod::player_chat` for the line the player sends, and the native `client_chat_received`
-    /// hook for the one that arrives).
+    /// Incoming chat for the SDK mods (SDK 0.3 `Mod::chat` and 0.4 `Mod::chat_info` /
+    /// `Mod::incoming_chat`): the line the player is about to see, after the native hook settled
+    /// it. Each started mod that registered `on_chat` gets the shown line's plain text through
+    /// `Mod::chat`; a mod that exported the chat-info opt-in also gets `Mod::chat_info` with the
+    /// system/overlay/sender/chat-type fields. Then a mod that exported the incoming-chat opt-in
+    /// gets `Mod::incoming_chat` and may cancel the line or show plain text instead, the last one
+    /// that answers deciding. The read-only callbacks see the line as the native hook left it,
+    /// before any rewrite. False when a mod cancelled the line; otherwise true, with `line` set to
+    /// what shows (changed or not).
     pub(super) fn sdk_chat_received(
         &mut self,
         system: bool,
         overlay: bool,
         sender: u128,
         chat_type: Option<i32>,
-        text: &str,
-    ) {
+        line: &mut Text,
+    ) -> bool {
         if !self.native_window() {
-            return;
+            return true;
         }
-        self.sdk_chat_line(text);
+        let text = line.plain();
+        self.sdk_chat_line(&text);
         let chat_type_name = chat_type
             .zip(self.remote.as_ref().map(|r| r.registries.as_ref()))
             .and_then(|(id, registries)| registries.name("minecraft:chat_type", id))
             .unwrap_or("")
             .to_owned();
-        let line = horizon_mod_sdk::chat::ChatLine {
-            text: text.to_owned(),
+        let chat_line = horizon_mod_sdk::chat::ChatLine {
+            text,
             system,
             overlay,
             sender: if sender == 0 {
@@ -2246,9 +2248,52 @@ impl Game<'_> {
             let wants = with_mod(&id, |m| m.started == Some(true) && m.lib.wants_chat_info())
                 .unwrap_or(false);
             if wants {
-                call(self, &id, Call::ChatInfo(line.clone()));
+                call(self, &id, Call::ChatInfo(chat_line.clone()));
             }
         }
+        self.sdk_incoming_chat(line)
+    }
+
+    /// Lets the SDK mods change or cancel the incoming line (SDK 0.4, the opt-in
+    /// `horizon_sdk_wants_incoming_chat` export). Runs in order over the shown plain text; a mod
+    /// may cancel the line or show plain text in its place, and the last mod that answers decides
+    /// (a rewrite drops the line's colours, the rewritten line is plain). False when a mod
+    /// cancelled; otherwise true, with `line` set to what shows.
+    fn sdk_incoming_chat(&mut self, line: &mut Text) -> bool {
+        let mut current = line.plain();
+        let mut changed = false;
+        for id in ids() {
+            let wants = with_mod(&id, |m| {
+                m.started == Some(true) && m.lib.wants_incoming_chat()
+            })
+            .unwrap_or(false);
+            if !wants {
+                continue;
+            }
+            let Some(reply) = call(self, &id, Call::IncomingChat(current.clone())) else {
+                continue;
+            };
+            for out in &reply.out {
+                if let host::Output::ChatAct { action } = out {
+                    match action {
+                        horizon_mod_sdk::chat::Action::Send => {}
+                        horizon_mod_sdk::chat::Action::Cancel => return false,
+                        horizon_mod_sdk::chat::Action::Replace(text) => {
+                            let text = text.trim().to_owned();
+                            if text.is_empty() {
+                                return false;
+                            }
+                            current = text;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            *line = Text::literal(&current);
+        }
+        true
     }
 
     /// `Mod::disconnect` for each started mod that opted in, when the player is

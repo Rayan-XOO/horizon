@@ -57,6 +57,7 @@ const EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const AFTER_HAND_SOURCE: &str = "fn tint() {}";
@@ -80,6 +81,7 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -95,6 +97,7 @@ const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const TINT_EXPORTS: __host::Exports = __host::Exports {
@@ -110,6 +113,7 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -125,6 +129,7 @@ const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const LAYER_EXPORTS: __host::Exports = __host::Exports {
@@ -140,6 +145,7 @@ const LAYER_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
@@ -152,6 +158,7 @@ const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const HUD_PRE_SOURCE: &str = "fn hud_pre() {}";
@@ -172,6 +179,7 @@ const HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
@@ -184,6 +192,7 @@ const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
@@ -199,6 +208,7 @@ const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const ENTITY_EXPORTS: __host::Exports = __host::Exports {
@@ -219,6 +229,7 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const VIEW_EXPORTS: __host::Exports = __host::Exports {
@@ -240,6 +251,7 @@ const VIEW_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const CAMERA_CONTROLS_EXPORTS: __host::Exports = __host::Exports {
@@ -261,6 +273,7 @@ const CAMERA_CONTROLS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const NET_EXPORTS: __host::Exports = __host::Exports {
@@ -278,6 +291,7 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const CHAT_EXPORTS: __host::Exports = __host::Exports {
@@ -296,6 +310,7 @@ const CHAT_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
@@ -321,6 +336,7 @@ const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const TEAMS_EXPORTS: __host::Exports = __host::Exports {
@@ -350,6 +366,7 @@ const TEAMS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const OBJECTIVES_EXPORTS: __host::Exports = __host::Exports {
@@ -383,6 +400,7 @@ const OBJECTIVES_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -409,6 +427,7 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
@@ -435,6 +454,7 @@ const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
@@ -454,6 +474,7 @@ const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
@@ -468,6 +489,7 @@ const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
@@ -489,6 +511,7 @@ const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
@@ -514,6 +537,7 @@ const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const HUD_LAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -533,6 +557,7 @@ const HUD_LAYERS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const TAB_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -552,6 +577,7 @@ const TAB_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const TAB_ROWS_EXPORTS: __host::Exports = __host::Exports {
@@ -584,6 +610,7 @@ const TAB_ROWS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const SERVER_LINKS_EXPORTS: __host::Exports = __host::Exports {
@@ -608,6 +635,7 @@ const SERVER_LINKS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const BOAT_ROWING_EXPORTS: __host::Exports = __host::Exports {
@@ -626,6 +654,7 @@ const BOAT_ROWING_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const SLEEP_STATE_EXPORTS: __host::Exports = __host::Exports {
@@ -648,6 +677,7 @@ const SLEEP_STATE_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const HAND_FRAME_NONE_EXPORTS: __host::Exports = __host::Exports {
@@ -666,6 +696,7 @@ const HAND_FRAME_NONE_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const TITLES_EXPORTS: __host::Exports = __host::Exports {
@@ -687,6 +718,7 @@ const TITLES_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
@@ -706,6 +738,7 @@ const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const BLOCK_EXPORTS: __host::Exports = __host::Exports {
@@ -741,6 +774,7 @@ const BLOCK_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const TIME_SINCE_REST_EXPORTS: __host::Exports = __host::Exports {
@@ -756,6 +790,7 @@ const TIME_SINCE_REST_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
@@ -1406,6 +1441,7 @@ fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
         plugin_message: |_, _| {},
         chat_info: |_| {},
         disconnect: |_| {},
+        incoming_chat: |_| {},
     };
     let init = call_with(
         &exports,
@@ -1816,6 +1852,51 @@ fn an_outgoing_chat_call_carries_the_mods_answer() {
     );
 }
 
+#[test]
+fn an_incoming_chat_call_carries_the_mods_answer() {
+    let cancel = call_with(
+        &INCOMING_CHAT_EXPORTS,
+        &request(Call::IncomingChat("a spam line".into()), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        cancel.out,
+        [__host::Output::ChatAct {
+            action: chat::Action::Cancel
+        }]
+    );
+    let rewrite = call_with(
+        &INCOMING_CHAT_EXPORTS,
+        &request(Call::IncomingChat("a bad line".into()), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(
+        rewrite.out,
+        [__host::Output::ChatAct {
+            action: chat::Action::Replace("a good line".into())
+        }]
+    );
+}
+
+const INCOMING_CHAT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {},
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |text| {
+        if text.contains("spam") {
+            chat::intercept(chat::Action::Cancel);
+        } else {
+            chat::intercept(chat::Action::Replace(text.replace("bad", "good")));
+        }
+    },
+};
+
 const PLUGIN_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -1828,6 +1909,7 @@ const PLUGIN_EXPORTS: __host::Exports = __host::Exports {
     },
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 const CHAT_INFO_EXPORTS: __host::Exports = __host::Exports {
@@ -1845,6 +1927,7 @@ const CHAT_INFO_EXPORTS: __host::Exports = __host::Exports {
         ));
     },
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 #[test]
@@ -2138,6 +2221,7 @@ const STAT_EXPORTS: __host::Exports = __host::Exports {
     plugin_message: |_, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    incoming_chat: |_| {},
 };
 
 #[test]
