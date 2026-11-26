@@ -236,6 +236,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - 26.11.2026: узкие тесты wire v1 на выборку 41 `net::server_chat()`: мод читает broadcast-чат хоста в кадре с UUID, именем, правами и текстом, а старый хост без выборки отдаёт пустой список. Проверено: SDK 41 lib, 2 latency, 5 sdk_load, 89 wire_v1, ABI 4, демо 7, smoke ABI 4 / wire v1 и упаковка `.hnmod`.
 - 26.11.2026: слиты два новых коммита lane-net. Хостовый тест маршрута серверной половины проверяет, что сообщение мода на `mymod:state` идёт в `server_plugin_message`, а внутренний путь `sdk_work` и безымянный канал туда не идут. Проверено: 19 тестов `game::sdk_mods`, SDK 92, ABI 4, демо 7, smoke ABI 4 / wire v1, file-size. Старые моды грузятся.
+- 26.11.2026: слит проход `render::set_translucent` из master. Тест wire v1 проверяет публикацию исходника и данных после прозрачной геометрии, замену нечисловых параметров нулём, дедупликацию кадра и очистку, не затрагивающую проходы мира, руки и HUD. Проверено: SDK 43 lib, 2 latency, 5 sdk_load, 94 wire, ABI 4, демо 7, smoke ABI 4 / wire v1, file-size, `cargo check -p horizon-client --lib`. Старые моды грузятся.
 
 ## Прогресс lane-net (net)
 
