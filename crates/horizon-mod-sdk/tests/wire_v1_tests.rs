@@ -323,6 +323,7 @@ const HUD_POST_EXPORTS: __host::Exports = __host::Exports {
     server_plugin_message: |_, _, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
 };
 
@@ -337,6 +338,7 @@ const CLEAR_HUD_POST_EXPORTS: __host::Exports = __host::Exports {
     server_plugin_message: |_, _, _| {},
     chat_info: |_| {},
     disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
 };
 
