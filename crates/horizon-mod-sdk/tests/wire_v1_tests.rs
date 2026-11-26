@@ -215,7 +215,11 @@ const PART_POSE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
     frame: |_| {
-        render::entity_part_pose(41, "right_arm", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5, 2.0, 0.5]);
+        render::entity_part_pose(
+            41,
+            "right_arm",
+            [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5, 2.0, 0.5],
+        );
         render::entity_part_pose(42, "head", [0.0; 9]);
     },
     command: |_, _| Ok(None),
@@ -704,6 +708,25 @@ const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const FLIGHT_CLOCK_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let clock = game::get_clock()
+            .map(|c| format!("{}/{}", c.game_time, c.day_time))
+            .unwrap_or_else(|| "none".into());
+        chat::show(&format!("{}|{}", game::player_flying(), clock));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -720,6 +743,27 @@ const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
             .collect::<Vec<_>>()
             .join(";");
         chat::show(&format!("{channels}|{entities}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
+const NAMED_ENTITIES_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::entities()
+            .iter()
+            .map(|e| format!("{}:{}@{}", e.id, e.kind, e.name.as_deref().unwrap_or("-")))
+            .collect::<Vec<_>>()
+            .join(";");
+        chat::show(&line);
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -1605,6 +1649,29 @@ extern "C" fn old_host_atlas(
             | net::SERVER_PLAYERS_READ
     ) {
         let out = [0u8];
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+extern "C" fn entities_v1_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::ENTITIES_WITH_NAME_READ {
+        let out: [u8; 0] = [];
+        reply(reply_ctx, out.as_ptr(), 0);
+    } else if kind == wire::ENTITIES_READ {
+        let out = postcard::to_allocvec(&vec![
+            (7, "minecraft:item".to_owned(), [-2.0, 70.5, 9.0]),
+            (42, "minecraft:zombie".to_owned(), [1.5, 64.0, -3.5]),
+        ])
+        .unwrap();
         reply(reply_ctx, out.as_ptr(), out.len());
     } else {
         atlas(ctx, kind, req, len, reply, reply_ctx);
@@ -2789,6 +2856,50 @@ fn a_frame_reads_hud_and_debug_visibility() {
 }
 
 #[test]
+fn a_frame_reads_the_flight_flag_and_the_clock_from_the_snapshot() {
+    let reply = call_with(
+        &FLIGHT_CLOCK_EXPORTS,
+        &request(
+            Call::Frame(0.1),
+            Input {
+                snapshot: Some(__host::Snapshot {
+                    flying: true,
+                    clock: Some(game::Clock {
+                        game_time: 1234,
+                        day_time: 8000,
+                    }),
+                    ..__host::Snapshot::default()
+                }),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "true|1234/8000"
+    )));
+
+    let empty = call_with(
+        &FLIGHT_CLOCK_EXPORTS,
+        &request(
+            Call::Frame(0.2),
+            Input {
+                snapshot: Some(__host::Snapshot::default()),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+    );
+    assert!(!empty.panicked);
+    assert!(empty.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "false|none"
+    )));
+}
+
+#[test]
 fn a_frame_reads_the_connection_facts() {
     let reply = call_with(
         &CONNECTION_EXPORTS,
@@ -2813,6 +2924,37 @@ fn a_frame_reads_registered_channels_and_tracked_entities() {
         o,
         __host::Output::Chat { text, .. }
             if text == "fabric:registry/sync,voxy:info|7:minecraft:item@-2.0,70.5,9.0;42:minecraft:zombie@1.5,64.0,-3.5"
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_custom_names_of_tracked_entities() {
+    let reply = call_with(
+        &NAMED_ENTITIES_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "7:minecraft:item@-;42:minecraft:zombie@Zed"
+    )));
+}
+
+#[test]
+fn an_old_host_keeps_tracked_entities_but_loses_their_names() {
+    let reply = call_with_atlas(
+        &NAMED_ENTITIES_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        entities_v1_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "7:minecraft:item@-;42:minecraft:zombie@-"
     )));
 }
 
