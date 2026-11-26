@@ -10714,7 +10714,7 @@ impl Game<'_> {
                 "channels": r.channels,
                 "latency": self.own_latency(),
                 "players": net_players_json(&r.tab_player_list()),
-                "entities": net_entities_json(&r.tracked_entities()),
+                "entities": net_entities_json(&r.tracked_entities()), "server_links": net_server_links_json(&r.server_links),
             },
         }))
     }
@@ -10899,7 +10899,7 @@ mod changed_order;
 pub(super) use changed_order::open_hash_order;
 #[path = "remote_net_status.rs"]
 mod net_status;
-use net_status::net_entities_json;
+use net_status::{net_entities_json, net_server_links_json};
 
 /// ServerboundContainerClickPacket's `ContainerInput` ordinal.
 pub(super) fn input_ordinal(input: Input) -> i32 {

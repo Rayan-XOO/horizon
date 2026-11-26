@@ -71,6 +71,29 @@ fn net_entities_json_mirrors_the_tracked_entities_a_mod_reads() {
 }
 
 #[test]
+fn net_server_links_json_mirrors_the_links_a_mod_reads() {
+    use horizon_protocol::packets::configuration::{ServerLink, ServerLinkKind};
+    let links = [
+        ServerLink {
+            kind: ServerLinkKind::Known(3),
+            link: "https://status.example.org".into(),
+        },
+        ServerLink {
+            kind: ServerLinkKind::Custom(horizon_world::nbt::Tag::String("Discord".into())),
+            link: "https://discord.example.org".into(),
+        },
+    ];
+    let json = super::net_server_links_json(&links);
+    assert_eq!(json.len(), 2);
+    assert_eq!(json[0]["kind"], 3);
+    assert_eq!(json[0]["url"], "https://status.example.org");
+    assert!(!json[0]["label"].as_str().unwrap().is_empty());
+    assert_eq!(json[1]["kind"], serde_json::Value::Null);
+    assert_eq!(json[1]["label"], "Discord");
+    assert!(super::net_server_links_json(&[]).is_empty());
+}
+
+#[test]
 fn component_names_use_the_pinned_ids_a_native_client_decodes() {
     use super::component_name_registry;
     use horizon_core::profile::GameProfile;
