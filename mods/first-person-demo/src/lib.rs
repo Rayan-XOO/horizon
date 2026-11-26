@@ -1,4 +1,8 @@
-use horizon_mod_sdk::{Mod, Registration, export_mod, hud, input, log, render};
+use horizon_mod_sdk::{
+    Mod, Registration, export_mod, hud,
+    input::{self, HandFrame},
+    log, render,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -140,6 +144,33 @@ pub fn pose_for(action: Action, t: f32) -> ViewPose {
     }
 }
 
+pub fn offhand_pose(frame: &HandFrame) -> ViewPose {
+    let height = frame.equip_height[1].clamp(0.0, 1.0);
+    let arc = (std::f32::consts::PI * frame.swing_progress[1].clamp(0.0, 1.0)).sin();
+    ViewPose {
+        arm: BonePose {
+            rotation: [
+                -8.0 - 28.0 * height - 22.0 * arc,
+                0.0,
+                6.0 * height - 8.0 * arc,
+            ],
+            translation: [0.0, -0.02 * height, -0.03 * arc],
+        },
+        empty_arm: BonePose {
+            rotation: [
+                -8.0 - 24.0 * height - 18.0 * arc,
+                0.0,
+                5.0 * height - 6.0 * arc,
+            ],
+            translation: [0.0, -0.01 * height, -0.02 * arc],
+        },
+        item: BonePose {
+            rotation: [-10.0 - 40.0 * arc, 0.0, -18.0 * height],
+            translation: [0.0, 0.02 * height, 0.0],
+        },
+    }
+}
+
 std::thread_local! {
     static POSE: std::cell::RefCell<Option<ViewPose>> = const { std::cell::RefCell::new(None) };
 }
@@ -229,6 +260,12 @@ impl Mod for FirstPersonDemo {
         render::hand_pose(render::Hand::Main, pose_array(pose.arm));
         render::arm_pose(render::Hand::Main, pose_array(pose.empty_arm));
         render::item_pose(render::Hand::Main, pose_array(pose.item));
+        if let Some(frame) = input::hand_frame() {
+            let off = offhand_pose(&frame);
+            render::hand_pose(render::Hand::Off, pose_array(off.arm));
+            render::arm_pose(render::Hand::Off, pose_array(off.empty_arm));
+            render::item_pose(render::Hand::Off, pose_array(off.item));
+        }
         hud::set_panel(
             hud::Corner::TopLeft,
             &[hud::Line {
