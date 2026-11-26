@@ -50,6 +50,10 @@ fn sdk_mod_on_path<'a>(channel: &'a str, want: &str) -> Option<&'a str> {
     let (id, path) = channel.split_once(':')?;
     (path == want).then_some(id)
 }
+fn server_plugin_recipient(channel: &str) -> Option<&str> {
+    let (id, path) = channel.split_once(':')?;
+    (path != WORK).then_some(id)
+}
 /// A message's bytes at most (the channel's 30 000, less room for its header).
 const MESSAGE: usize = 28_000;
 /// Columns a read or a height query asks in one message (8 bytes each).
@@ -1649,14 +1653,10 @@ pub(super) fn from_client(game: &mut Game<'_>, player: u128, channel: &str, data
     // (`dispatch_net_from_client`, called beside this) and must not be fed
     // to the work parser, which would read their first byte as a request kind.
     let Some(id) = sdk_mod_on_path(channel, WORK) else {
-        // A mod's own `mod_id:name` message is its client half talking to the
-        // server half (`net::send`). The SDK's server-plugin hook is the same
-        // callback a plain plugin packet reaches, so an opted-in half can
-        // hear it and answer with `net::send_to_player`.
         if game.native_window() {
             return;
         }
-        let Some(id) = channel.split_once(':').map(|(id, _)| id) else {
+        let Some(id) = server_plugin_recipient(channel) else {
             return;
         };
         let wants = with_mod(id, |m| {
@@ -3089,6 +3089,21 @@ mod tests {
         assert_eq!(super::sdk_mod_on_path("mymod:sdk_work2", super::WORK), None);
         // No namespace: not a mod message at all.
         assert_eq!(super::sdk_mod_on_path("sdk_work", super::WORK), None);
+    }
+
+    #[test]
+    fn a_mods_own_channel_reaches_the_server_half_but_the_work_channel_does_not() {
+        assert_eq!(super::server_plugin_recipient("mymod:state"), Some("mymod"));
+        assert_eq!(super::server_plugin_recipient("mymod:sdk_work"), None);
+        assert_eq!(
+            super::server_plugin_recipient("mymod:sdk_work2"),
+            Some("mymod")
+        );
+        assert_eq!(
+            super::server_plugin_recipient("mymod:sdk_answer"),
+            Some("mymod")
+        );
+        assert_eq!(super::server_plugin_recipient("state"), None);
     }
 
     /// `net::server_chat()` reads only chat that reached the players: the
