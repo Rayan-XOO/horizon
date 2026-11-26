@@ -446,6 +446,7 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
         assert!(chat::tell(None, "hi"));
         assert!(net::send("cells:state", &[1]));
         assert!(net::send_raw("my:channel", &[2]));
+        assert!(net::register_channel("cells:ready"));
         clipboard::set("copy");
     },
     command: |_, _| Ok(None),
@@ -2501,6 +2502,10 @@ fn a_frame_publishes_network_and_clipboard_requests() {
         channel: "my:channel".into(),
         data: vec![2],
     }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "minecraft:register".into(),
+        data: b"cells:ready\0".to_vec(),
+    }));
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
     }));
@@ -3000,10 +3005,12 @@ fn an_old_host_has_no_server_players_to_report() {
         old_host_atlas,
     );
     assert!(!reply.panicked);
-    assert!(reply
-        .out
-        .iter()
-        .any(|o| matches!(o, __host::Output::Chat { text, .. } if text.is_empty())));
+    assert!(
+        reply
+            .out
+            .iter()
+            .any(|o| matches!(o, __host::Output::Chat { text, .. } if text.is_empty()))
+    );
 }
 
 #[test]

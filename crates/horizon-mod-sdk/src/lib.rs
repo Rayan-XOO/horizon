@@ -740,7 +740,8 @@ pub mod input {
 /// reach the server's mods: `net::send` a Horizon server's mod-message
 /// halves, `net::send_raw` their plugin channel hook. A window sends; a
 /// server half receives them in `Mod::server_plugin_message` and answers
-/// with `net::send_to_player`.
+/// with `net::send_to_player`. `register_channel` announces a channel the
+/// same way, so the server knows a `send_raw` answer is expected.
 pub mod net {
     pub use crate::net_rows::*;
 
@@ -799,6 +800,56 @@ pub mod net {
             s.out.push(super::__host::Output::RawNet { channel, data });
             true
         })
+    }
+
+    /// Announces `channels` to the server as a `minecraft:register` plugin
+    /// message, the NUL-separated names Bukkit, Fabric and proxies use. Call
+    /// it once after connecting, from a window's mod, so a server that only
+    /// answers registered channels starts sending to `send_raw`'s channels.
+    /// Each name is a `namespace:path` channel of at most 256 bytes, not one
+    /// of Horizon's own `horizon:*` channels. False with no server behind the
+    /// player, with an empty list or a bad name; nothing is queued then.
+    pub fn register_channels(channels: &[&str]) -> bool {
+        registration_packet(channels, true)
+    }
+
+    /// Withdraws `channels` from the server with `minecraft:unregister`, in
+    /// the same NUL-separated form as [`register_channels`]. False for the
+    /// same reasons, and after the server may still send one last answer.
+    pub fn unregister_channels(channels: &[&str]) -> bool {
+        registration_packet(channels, false)
+    }
+
+    /// Announces one channel. See [`register_channels`].
+    pub fn register_channel(channel: &str) -> bool {
+        register_channels(&[channel])
+    }
+
+    /// Withdraws one channel. See [`unregister_channels`].
+    pub fn unregister_channel(channel: &str) -> bool {
+        unregister_channels(&[channel])
+    }
+
+    fn registration_packet(channels: &[&str], register: bool) -> bool {
+        if channels.is_empty() {
+            return false;
+        }
+        let mut data = Vec::new();
+        for channel in channels {
+            if channel.len() > 256 || !valid_plugin_payload(channel, &[]) {
+                return false;
+            }
+            data.extend_from_slice(channel.as_bytes());
+            data.push(0);
+        }
+        send_raw(
+            if register {
+                "minecraft:register"
+            } else {
+                "minecraft:unregister"
+            },
+            &data,
+        )
     }
 
     /// Sends `data` on `channel` to one player as a plain clientbound
@@ -3461,6 +3512,7 @@ mod tests {
         assert!(!chat::tell(Some("Bob"), "hi"));
         assert!(!net::send("cells:state", b"x"));
         assert!(!net::send_raw("my:channel", b"x"));
+        assert!(!net::register_channel("cells:state"));
         assert!(state(|s| s.out.is_empty()));
     }
 
@@ -3500,6 +3552,33 @@ mod tests {
                 channel: "cells:state".into(),
                 data: vec![7]
             }]
+        );
+    }
+
+    /// A mod tells the server which plugin channels it answers on, in one
+    /// packet per announcement, with the same names the host keeps.
+    #[test]
+    fn channel_registration_sends_the_vanilla_announcement() {
+        state(|s| s.snapshot.server = Server::Integrated);
+        assert!(net::register_channel("cells:state"));
+        assert!(net::unregister_channels(&["cells:state", "cells:recipe"]));
+        assert!(!net::register_channels(&[]));
+        assert!(!net::register_channel("horizon:mod_net"));
+        assert!(!net::register_channel("nocolon"));
+        assert!(!net::register_channel(&"a".repeat(257)));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::RawNet {
+                    channel: "minecraft:register".into(),
+                    data: b"cells:state\0".to_vec(),
+                },
+                __host::Output::RawNet {
+                    channel: "minecraft:unregister".into(),
+                    data: b"cells:state\0cells:recipe\0".to_vec(),
+                },
+            ]
         );
     }
 
