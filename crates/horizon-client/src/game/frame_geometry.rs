@@ -424,7 +424,8 @@ impl Game<'_> {
             } else {
                 horizon_client::cit::Hand::Main
             };
-            let state = self.resolve_item_in_hand(&stack, context, Some(&owner), seed, cit_hand);
+            let mut state =
+                self.resolve_item_in_hand(&stack, context, Some(&owner), seed, cit_hand);
             // Combat feel Legacy: 1.8.9's pose for a flat item drawn with vanilla's display.
             if self.pvp_legacy_look()
                 && !state.layers.is_empty()
@@ -446,6 +447,12 @@ impl Game<'_> {
             self.sdk_render_item_pose(hand, &mut item_pose);
             if item_pose != [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
                 m *= native_hooks::hand_pose_matrix(item_pose);
+            }
+            for (i, layer) in state.layers.iter_mut().enumerate() {
+                let pose = self.sdk_item_part_pose(hand, i as u32);
+                if pose != [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0] {
+                    layer.matrix *= native_hooks::part_pose_matrix(pose);
+                }
             }
             runs.push((out.len() as u32, item_id));
             let light = self.world.light(

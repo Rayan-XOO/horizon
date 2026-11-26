@@ -1241,9 +1241,7 @@ pub mod render {
 
     #[path = "poses.rs"]
     mod poses;
-    pub use poses::{
-        arm_part_pose, arm_pose, entity_part_pose, hand_pose, hand_visible, item_pose,
-    };
+    pub use poses::*;
 
     pub fn set_post(wgsl: &str) {
         if wgsl.len() > super::__host::POST_SOURCE {
@@ -2339,6 +2337,8 @@ pub mod __host {
             channel: String,
             data: Vec<u8>,
         },
+        /// `render.item_part_pose`: pose for one held-item layer this frame.
+        ItemPartPose(super::render::Hand, u32, [f32; 9]),
     }
 
     #[derive(Default)]
@@ -3707,6 +3707,37 @@ mod tests {
                     part: "right_arm".into(),
                     pose: [0.0, 1.0, 2.0, 0.0, 4.0, 5.0, 1.0, 1.0, 1.0],
                 }]
+            );
+        });
+    }
+
+    #[test]
+    fn item_part_pose_sanitizes_and_bounds_the_layer() {
+        super::__host::with(|s| s.out.clear());
+        render::item_part_pose(
+            render::Hand::Main,
+            2,
+            [
+                f32::NAN,
+                1.0,
+                2.0,
+                f32::INFINITY,
+                4.0,
+                5.0,
+                0.0,
+                -1.0,
+                f32::NAN,
+            ],
+        );
+        render::item_part_pose(render::Hand::Off, 32, [0.0; 9]);
+        super::__host::with(|s| {
+            assert_eq!(
+                s.out,
+                [super::__host::Output::ItemPartPose(
+                    render::Hand::Main,
+                    2,
+                    [0.0, 1.0, 2.0, 0.0, 4.0, 5.0, 1.0, 1.0, 1.0],
+                )]
             );
         });
     }
