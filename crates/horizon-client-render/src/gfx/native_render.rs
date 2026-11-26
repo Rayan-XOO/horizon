@@ -15,7 +15,8 @@ use std::sync::{
 /// the game's build checks that the file is current.
 mod generated;
 pub use generated::{
-    HandDrawnEvent, RenderHooks, RenderNeedsEvent, WorldDrawnEvent, WorldWarpEvent,
+    HandDrawnEvent, HudPostEvent, HudPreEvent, RenderHooks, RenderNeedsEvent,
+    TranslucentDrawnEvent, WorldDrawnEvent, WorldWarpEvent,
 };
 pub use wgpu;
 
@@ -184,6 +185,25 @@ pub struct HudPostDrawn<'a> {
     pub camera: DVec3,
 }
 
+/// What a mod's pass draws with after translucent terrain, particles and weather, before the hand.
+/// `color` holds the frame's picture (copy it out before reading it).
+#[non_exhaustive]
+pub struct TranslucentDrawn<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The frame's target and a view of it in `color_format`.
+    pub color: &'a wgpu::Texture,
+    pub color_view: &'a wgpu::TextureView,
+    pub color_format: wgpu::TextureFormat,
+    /// The depth the world was drawn with.
+    pub depth: &'a wgpu::TextureView,
+    /// The size of `color`.
+    pub size: [u32; 2],
+    /// The camera's position in the world.
+    pub camera: DVec3,
+}
+
 /// What the mods need from a frame that the game doesn't make for itself. Each mod sets what it
 /// needs and leaves the rest, so several can ask.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -269,6 +289,43 @@ pub fn native_hud_post_call(
     camera: DVec3,
 ) {
     native_hud_post(&mut HudPostDrawn {
+        device,
+        queue,
+        encoder,
+        color,
+        color_view,
+        color_format,
+        depth,
+        size,
+        camera,
+    });
+}
+
+/// Translucent terrain, particles and weather are drawn (see [`TranslucentDrawn`]), before the hand.
+/// Native mods' passes at this point can draw over the world without touching the hand/HUD.
+#[inline(never)]
+pub fn native_translucent_drawn(translucent: &mut TranslucentDrawn<'_>) {
+    generated::dispatch_translucent_drawn(
+        RENDERERS.get().map_or(&[], |renderers| renderers),
+        translucent,
+    );
+    crate::sdk_post::draw_translucent(translucent);
+}
+
+/// Call [`native_translucent_drawn`] from the frame with the frame's target and view.
+#[allow(clippy::too_many_arguments)]
+pub fn native_translucent_drawn_call(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    color: &wgpu::Texture,
+    color_view: &wgpu::TextureView,
+    color_format: wgpu::TextureFormat,
+    depth: &wgpu::TextureView,
+    size: [u32; 2],
+    camera: DVec3,
+) {
+    native_translucent_drawn(&mut TranslucentDrawn {
         device,
         queue,
         encoder,

@@ -6,7 +6,7 @@
 //! Horizon's own HUD extras do, and keep a mod's settings where the
 //! WebAssembly mod of the same id kept them.
 //!
-//! API 647 adds the render hook point `native_hud_post(hud)`, after the HUD and menus on the HUD target (`HudPostDrawn`).<br> API 646 adds the render hook point `native_hud_pre(hud)`, after the camera effects and just before the HUD and its backdrop (`HudPreDrawn`).<br> API 645 adds the terrain at columns nobody has loaded (`native_terrain_surface`).<br>
+//! API 648 adds the render hook point `native_translucent_drawn(translucent)`, after translucent terrain, particles and weather, before the hand (`TranslucentDrawn`).<br> API 647 adds the render hook point `native_hud_post(hud)`, after the HUD and menus on the HUD target (`HudPostDrawn`).<br> API 646 adds the render hook point `native_hud_pre(hud)`, after the camera effects and just before the HUD and its backdrop (`HudPreDrawn`).<br> API 645 adds the terrain at columns nobody has loaded (`native_terrain_surface`).<br>
 //! API 644 adds the entities an explosion is about to hurt and push, to spare some (`native_explosion_entities`).<br>
 //! API 643 adds line of sight between two entities (`native_has_line_of_sight`, `LivingEntity.hasLineOfSight`) and a COLLIDER block ray with no entity (`native_clear_between`, `Level.clip` missing) in the level being ticked.<br>
 //! API 642 adds the vehicle a server player or mob sits on, and the riders of a boat, minecart or mob (`native_vehicle_of`, `native_passengers_of`), as Bukkit's `Entity.getVehicle` and `getPassengers`.<br>
@@ -907,7 +907,7 @@ pub(super) use horizon_world::level::flags;
 
 /// The hook points' API version. The launcher reads this line from the
 /// source it builds; keep its form.
-pub(crate) const NATIVE_HOOKS_API: u32 = 647;
+pub(crate) const NATIVE_HOOKS_API: u32 = 648;
 
 impl GameLevel<'_> {
     /// A crop, stem, cactus, sugar cane, bamboo, mushroom or vine on an
