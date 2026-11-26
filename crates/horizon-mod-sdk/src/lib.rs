@@ -276,8 +276,9 @@ pub mod chat {
     /// starting with `/` runs as a command, any other is said as the player
     /// says it (the server's mods and filter hear it). `target`: a player's
     /// name sends the same words to that player only. False when the empty
-    /// text, an empty target, or no server behind the player: use
-    /// `chat.client` for lines only they see. True when accepted.
+    /// text, an empty target, no server behind the player, or a connection
+    /// still joining or reconfiguring: use `chat.client` for lines only they
+    /// see. True when accepted.
     pub fn tell(target: Option<&str>, text: &str) -> bool {
         let text = text.trim();
         if text.is_empty() {
@@ -286,6 +287,9 @@ pub mod chat {
         if let Some(target) = target
             && target.is_empty()
         {
+            return false;
+        }
+        if !crate::net::serverbound_ready() {
             return false;
         }
         let target = target.map(str::to_owned);

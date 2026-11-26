@@ -765,6 +765,7 @@ const WAITING_EXPORTS: __host::Exports = __host::Exports {
     tick: |_| {},
     frame: |_| {
         assert!(!net::serverbound_ready());
+        assert!(!chat::tell(None, "hi"));
         assert!(!net::send("cells:state", &[1]));
         assert!(!net::send_raw("my:channel", &[2]));
         assert!(!net::register_channel("cells:ready"));
@@ -3407,6 +3408,10 @@ fn an_old_host_keeps_sending_plugin_packets_before_join() {
         old_host_atlas,
     );
     assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::Tell {
+        target: None,
+        text: "hi".into(),
+    }));
     assert!(reply.out.contains(&__host::Output::ModNet {
         channel: "cells:state".into(),
         data: vec![1],
