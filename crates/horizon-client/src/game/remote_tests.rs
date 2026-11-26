@@ -30,25 +30,61 @@ fn net_players_json_mirrors_the_tab_list_a_mod_reads() {
 #[test]
 fn tracked_entities_are_projected_by_id_with_the_type_and_position() {
     use std::collections::HashMap;
-    let track = |kind: &str, position: [f64; 3]| super::Tracked {
+    let track = |kind: &str, position: [f64; 3], name: Option<&str>| super::Tracked {
         kind: kind.into(),
         position,
         codec_base: position,
         silent: false,
         vehicle: None,
+        name: name.map(str::to_owned),
     };
     let mut entities = HashMap::new();
-    entities.insert(44, track("minecraft:item", [0.0, 70.0, 0.0]));
-    entities.insert(12, track("minecraft:zombie", [10.5, 64.0, -3.25]));
+    entities.insert(44, track("minecraft:item", [0.0, 70.0, 0.0], None));
+    entities.insert(
+        12,
+        track("minecraft:zombie", [10.5, 64.0, -3.25], Some("Biter")),
+    );
     let list = super::tracked_entities_from(&entities);
     assert_eq!(
         list,
         vec![
-            (12, "minecraft:zombie", [10.5, 64.0, -3.25]),
-            (44, "minecraft:item", [0.0, 70.0, 0.0]),
+            (12, "minecraft:zombie", [10.5, 64.0, -3.25], Some("Biter")),
+            (44, "minecraft:item", [0.0, 70.0, 0.0], None),
         ]
     );
     assert!(super::tracked_entities_from(&HashMap::new()).is_empty());
+}
+
+/// A `SetEntityData` custom name reaches the tracked entity a mod reads: a
+/// text component sets it (plain text), an empty optional component clears
+/// it, and a packet without the name entry leaves the running name alone.
+#[test]
+fn a_set_entity_data_custom_name_reaches_the_tracked_name() {
+    use horizon_protocol::entity_data::Value;
+    use horizon_world::nbt::Tag;
+
+    let named = [(2u8, 0, Value::Text(Tag::String("Biter".into())))];
+    assert_eq!(
+        super::tracked_name_from(&named),
+        Some(Some("Biter".to_owned()))
+    );
+
+    let optional = [(
+        2u8,
+        0,
+        Value::OptText(Some(Tag::String("Wandering Trader".into()))),
+    )];
+    assert_eq!(
+        super::tracked_name_from(&optional),
+        Some(Some("Wandering Trader".to_owned()))
+    );
+
+    let cleared = [(2u8, 0, Value::OptText(None))];
+    assert_eq!(super::tracked_name_from(&cleared), Some(None));
+
+    // No DATA_CUSTOM_NAME entry (only the shared flags): the name stays.
+    let other = [(0u8, 0, Value::Byte(0))];
+    assert_eq!(super::tracked_name_from(&other), None);
 }
 
 /// The scripting socket's `status.net.entities` reports the same tracked
@@ -57,16 +93,18 @@ fn tracked_entities_are_projected_by_id_with_the_type_and_position() {
 #[test]
 fn net_entities_json_mirrors_the_tracked_entities_a_mod_reads() {
     let list = [
-        (12, "minecraft:zombie", [10.5, 64.0, -3.25]),
-        (44, "minecraft:item", [0.0, 70.0, 0.0]),
+        (12, "minecraft:zombie", [10.5, 64.0, -3.25], Some("Biter")),
+        (44, "minecraft:item", [0.0, 70.0, 0.0], None),
     ];
     let json = super::net_entities_json(&list);
     assert_eq!(json.len(), 2);
     assert_eq!(json[0]["id"], 12);
     assert_eq!(json[0]["kind"], "minecraft:zombie");
     assert_eq!(json[0]["position"], serde_json::json!([10.5, 64.0, -3.25]));
+    assert_eq!(json[0]["name"], "Biter");
     assert_eq!(json[1]["id"], 44);
     assert_eq!(json[1]["kind"], "minecraft:item");
+    assert_eq!(json[1]["name"], serde_json::Value::Null);
     assert!(super::net_entities_json(&[]).is_empty());
 }
 
@@ -1572,6 +1610,7 @@ fn any_tracked_passenger_makes_its_vehicle_a_vehicle() {
         codec_base: [0.0, 64.0, 0.0],
         silent: false,
         vehicle: None,
+        name: None,
     };
     let mut entities = HashMap::from([
         (42, tracked("minecraft:player")),
@@ -1610,6 +1649,7 @@ fn a_sound_entity_is_heard_where_its_entity_is() {
             codec_base: [8.5, 64.0, -3.5],
             silent: false,
             vehicle: None,
+            name: None,
         },
     );
     let player = Some((2, [0.5, 70.0, 0.5], false));
@@ -1654,6 +1694,7 @@ fn a_sound_entity_retains_silence_for_players_and_non_mob_targets() {
             codec_base: [8.5, 64.0, -3.5],
             silent: true,
             vehicle: None,
+            name: None,
         },
     );
     let state = super::entity_sound_state(7, None, None, &tracked, None).unwrap();

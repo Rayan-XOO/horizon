@@ -363,11 +363,26 @@ impl Game<'_> {
         remote
             .tracked_entities()
             .into_iter()
-            .map(|(id, kind, position)| horizon_mod_sdk::net::Entity {
+            .map(|(id, kind, position, name)| horizon_mod_sdk::net::Entity {
                 id,
                 kind: kind.to_owned(),
                 position,
+                name: name.map(str::to_owned),
             })
+            .collect()
+    }
+
+    /// The original, name-less `net::entities` answer, for a wire v1 mod that
+    /// only knows `ENTITIES_READ`: `(id, kind, position)` without the custom
+    /// name the newer lookup carries.
+    pub(in crate::game) fn sdk_entities_v1(&self) -> Vec<(i32, String, [f64; 3])> {
+        let Some(remote) = self.remote.as_ref() else {
+            return Vec::new();
+        };
+        remote
+            .tracked_entities()
+            .into_iter()
+            .map(|(id, kind, position, _name)| (id, kind.to_owned(), position))
             .collect()
     }
 
@@ -379,6 +394,32 @@ impl Game<'_> {
     /// the player.
     pub(in crate::game) fn sdk_server_links(&self) -> Vec<horizon_mod_sdk::net::ServerLink> {
         server_link_rows(self.server_links())
+    }
+
+    /// `net::chat_rows`: the lines the chat box shows now, oldest first, only
+    /// the messages the Chat option lets show (`visibleMessagesFilter`), each
+    /// as plain text with where it came from (`GuiMessageSource`). A mod that
+    /// hides `VanillaLayer::Chat` reads these to draw the same lines back.
+    /// Empty while the Chat option's visibility is `Hidden`, which draws no
+    /// chat layer at all.
+    pub(in crate::game) fn sdk_chat_rows(&self) -> Vec<horizon_mod_sdk::net::ChatRow> {
+        use horizon_mod_sdk::net::{ChatRow, ChatSource};
+        if !self.chat_abilities().receive_system_messages {
+            return Vec::new();
+        }
+        self.ui
+            .chat
+            .shown_messages(100)
+            .into_iter()
+            .map(|(text, source)| ChatRow {
+                text,
+                source: match source {
+                    horizon_client::chat::ChatSource::Player => ChatSource::Player,
+                    horizon_client::chat::ChatSource::Server => ChatSource::Server,
+                    horizon_client::chat::ChatSource::Client => ChatSource::Client,
+                },
+            })
+            .collect()
     }
 
     /// `net::hud_layers`: which vanilla HUD layers this frame draws, read from
@@ -462,7 +503,9 @@ impl Game<'_> {
     /// this player now, dropping the ones whose time has run out.
     pub(in crate::game) fn sdk_titles(&self) -> horizon_mod_sdk::net::Titles {
         let shown = |text: &Option<horizon_client::text::Text>, time: i32| {
-            (time > 0).then(|| text.as_ref().map(|t| t.plain())).flatten()
+            (time > 0)
+                .then(|| text.as_ref().map(|t| t.plain()))
+                .flatten()
         };
         horizon_mod_sdk::net::Titles {
             title: shown(&self.titles.title, self.titles.time),

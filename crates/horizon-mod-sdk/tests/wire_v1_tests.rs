@@ -746,6 +746,33 @@ const SERVER_LINKS_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const CHAT_ROWS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let line = net::chat_rows()
+            .iter()
+            .map(|row| {
+                let source = match row.source {
+                    net::ChatSource::Player => "player",
+                    net::ChatSource::Server => "server",
+                    net::ChatSource::Client => "client",
+                };
+                format!("{}|{}", row.text, source)
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        chat::show(&line);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    incoming_chat: |_| {},
+};
+
 const BOAT_ROWING_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new()),
     tick: |_| {},
@@ -1205,21 +1232,21 @@ extern "C" fn atlas(
             ])
             .unwrap()
         }
-        wire::ENTITIES_READ => {
+        net::ENTITIES_WITH_NAME_READ => {
             assert!(query.is_empty());
-            postcard::to_allocvec(&vec![
-                net::Entity {
-                    id: 7,
-                    kind: "minecraft:item".into(),
-                    position: [-2.0, 70.5, 9.0],
-                },
-                net::Entity {
-                    id: 42,
-                    kind: "minecraft:zombie".into(),
-                    position: [1.5, 64.0, -3.5],
-                },
-            ])
-            .unwrap()
+            let item = net::Entity {
+                id: 7,
+                kind: "minecraft:item".into(),
+                position: [-2.0, 70.5, 9.0],
+                name: None,
+            };
+            let zombie = net::Entity {
+                id: 42,
+                kind: "minecraft:zombie".into(),
+                position: [1.5, 64.0, -3.5],
+                name: Some("Zed".into()),
+            };
+            postcard::to_allocvec(&vec![item, zombie]).unwrap()
         }
         net::SERVER_LINKS_READ => {
             assert!(query.is_empty());
@@ -1233,6 +1260,24 @@ extern "C" fn atlas(
                     label: "Discord".into(),
                     kind: None,
                     url: "https://discord.example.org/invite".into(),
+                },
+            ])
+            .unwrap()
+        }
+        net::CHAT_ROWS_READ => {
+            assert!(query.is_empty());
+            postcard::to_allocvec(&vec![
+                net::ChatRow {
+                    text: "<Bob> hello".into(),
+                    source: net::ChatSource::Player,
+                },
+                net::ChatRow {
+                    text: "Welcome".into(),
+                    source: net::ChatSource::Server,
+                },
+                net::ChatRow {
+                    text: "Local note".into(),
+                    source: net::ChatSource::Client,
                 },
             ])
             .unwrap()
@@ -1392,8 +1437,14 @@ extern "C" fn old_host_atlas(
     reply: wire::ReplyFn,
     reply_ctx: *mut c_void,
 ) {
-    if kind == wire::CHANNELS_READ || kind == wire::ENTITIES_READ || kind == net::SERVER_LINKS_READ
-    {
+    if matches!(
+        kind,
+        wire::CHANNELS_READ
+            | wire::ENTITIES_READ
+            | net::ENTITIES_WITH_NAME_READ
+            | net::SERVER_LINKS_READ
+            | net::CHAT_ROWS_READ
+    ) {
         let out = [0u8];
         reply(reply_ctx, out.as_ptr(), out.len());
     } else {
@@ -2503,6 +2554,36 @@ fn a_frame_reads_the_server_links() {
 fn an_old_host_has_no_server_links_to_report() {
     let reply = call_with_atlas(
         &SERVER_LINKS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text.is_empty()
+    )));
+}
+
+#[test]
+fn a_frame_reads_the_chat_lines_in_draw_order() {
+    let reply = call_with(
+        &CHAT_ROWS_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "<Bob> hello|player;Welcome|server;Local note|client"
+    )));
+}
+
+#[test]
+fn a_host_without_chat_rows_has_nothing_to_redraw() {
+    let reply = call_with_atlas(
+        &CHAT_ROWS_EXPORTS,
         &request(Call::Frame(0.1), Input::default()),
         wire::VERSION,
         old_host_atlas,
