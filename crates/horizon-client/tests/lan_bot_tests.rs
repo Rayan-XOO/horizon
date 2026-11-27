@@ -1597,3 +1597,60 @@ fn a_1_21_11_guest_receives_a_mount_screen_with_its_columns() {
     assert_eq!(seen.columns, 5, "a chested horse's chest is five columns");
     assert_eq!(seen.entity, 4212, "the mount screen names the ridden horse");
 }
+
+/// A native 1.21.11 (774) guest is told about changes to its own inventory menu
+/// (container 0) slot by slot, not only inside an open chest. After the host
+/// puts a stack in the guest's first hotbar slot, the per-tick broadcast changes
+/// sends a `ContainerSetSlot` for container 0 slot 36 (the inventory menu's
+/// first hotbar slot), and the guest reads the item and count it holds. This
+/// pins the player-inventory half of the release's "inventory" for a 774 guest;
+/// the chest and station tests above only read a window whose container is not 0.
+#[test]
+fn a_1_21_11_guest_reads_a_change_to_its_own_inventory_menu() {
+    use horizon_client::items::ItemStack;
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Carrier", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    // The host fills the guest's first hotbar slot, as a /give or a pickup does.
+    // Inventory index 0 is the first hotbar slot, which the inventory menu names
+    // slot 36 (slots 0-4 are the craft grid, 5-8 the armor, 9-35 the backpack).
+    let diamonds = Some(ItemStack::new("minecraft:diamond", 5));
+    s.hub.guests[0].inventory[0] = diamonds.clone();
+    let expected = s.hub.stack(&diamonds);
+    let seen = run(&mut s, move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let (id, payload) = bot.recv().map_err(|e| format!("slot: {e}"))?;
+            if let Ok(C::ContainerSetSlot(p)) = C::decode(id, &payload)
+                && p.container == 0
+                && p.slot == 36
+            {
+                return Ok(p.item);
+            }
+        }
+        Err("the guest was never told about its hotbar slot".into())
+    });
+    assert_eq!(
+        seen, expected,
+        "the guest reads the diamonds the host put in its first hotbar slot"
+    );
+}
