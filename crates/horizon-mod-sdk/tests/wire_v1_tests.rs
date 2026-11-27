@@ -5034,6 +5034,60 @@ fn a_frame_publishes_camera_angles_look_distance_and_hurt_scale() {
 }
 
 #[test]
+fn a_frame_reads_the_complete_world_camera_state() {
+    const CAMERA_STATE: __host::Exports = __host::Exports {
+        frame: |_| {
+            let view = camera::get().expect("rendered camera");
+            assert_eq!(view.position, [1.0, 2.0, 3.0]);
+            assert_eq!(view.yaw, 60.0);
+            assert_eq!(view.pitch, -10.0);
+            assert_eq!(view.fov, 62.5);
+            assert_eq!(view.perspective, camera::Perspective::ThirdPersonBack);
+            assert_eq!(view.third_person_distance, Some(3.25));
+            assert_eq!(view.hurt_ticks, 4);
+            assert_eq!(view.hurt_yaw, 120.0);
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &CAMERA_STATE,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+}
+
+#[test]
+fn an_old_host_has_no_camera_state_to_report() {
+    extern "C" fn no_camera_atlas(
+        ctx: *mut c_void,
+        kind: u32,
+        req: *const u8,
+        len: usize,
+        reply: wire::ReplyFn,
+        reply_ctx: *mut c_void,
+    ) {
+        if kind == wire::CAMERA_READ {
+            let out: [u8; 0] = [];
+            reply(reply_ctx, out.as_ptr(), 0);
+        } else {
+            atlas(ctx, kind, req, len, reply, reply_ctx);
+        }
+    }
+    const NO_CAMERA: __host::Exports = __host::Exports {
+        frame: |_| assert!(camera::get().is_none()),
+        ..EXPORTS
+    };
+    let reply = call_with_atlas(
+        &NO_CAMERA,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        no_camera_atlas,
+    );
+    assert!(!reply.panicked);
+}
+
+#[test]
 fn a_frame_can_read_gameplay_actions_without_a_physical_key_snapshot() {
     use horizon_mod_sdk::input;
 
@@ -6127,6 +6181,50 @@ fn a_frame_reads_whether_the_server_takes_mod_messages() {
     );
     assert!(!first.panicked && !second.panicked);
     assert_eq!(SEEN.with(|seen| seen.borrow().clone()), [true, false]);
+}
+
+#[test]
+fn a_frame_reads_the_live_send_state() {
+    use horizon_mod_sdk::net;
+
+    extern "C" fn no_send_state_atlas(
+        ctx: *mut c_void,
+        kind: u32,
+        req: *const u8,
+        len: usize,
+        reply: wire::ReplyFn,
+        reply_ctx: *mut c_void,
+    ) {
+        if kind == net::SEND_STATE_READ {
+            let out: [u8; 0] = [];
+            reply(reply_ctx, out.as_ptr(), 0);
+        } else {
+            atlas(ctx, kind, req, len, reply, reply_ctx);
+        }
+    }
+
+    thread_local! {
+        static SEEN: RefCell<Vec<Option<net::SendState>>> = const { RefCell::new(Vec::new()) };
+    }
+    const SEND_STATE: __host::Exports = __host::Exports {
+        frame: |_| SEEN.with(|seen| seen.borrow_mut().push(net::send_state())),
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    SEEN.with(|seen| seen.borrow_mut().clear());
+    let live = call_with_atlas(&SEND_STATE, &frame, wire::VERSION, joined_send_state_atlas);
+    let old = call_with_atlas(&SEND_STATE, &frame, wire::VERSION, no_send_state_atlas);
+    assert!(!live.panicked && !old.panicked);
+    assert_eq!(
+        SEEN.with(|seen| seen.borrow().clone()),
+        [
+            Some(net::SendState {
+                server: Server::Integrated,
+                mod_net: true,
+            }),
+            None
+        ]
+    );
 }
 
 #[test]
