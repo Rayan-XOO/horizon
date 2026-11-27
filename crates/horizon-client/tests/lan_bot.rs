@@ -2528,6 +2528,73 @@ fn a_1_21_11_guest_reads_its_own_player_list_entry() {
     );
 }
 
+/// Two native 1.21.11 (774) guests: the first is told the second joined by a
+/// `PlayerInfoUpdate` that carries the second's offline UUID. The 774 play wire
+/// had only been checked for a guest reading its own list entry; another
+/// player's entry (multiplayer, the list a server player reads) is the other
+/// half, and a wrong action byte would shift the entry and misname it.
+#[test]
+fn a_1_21_11_guest_reads_another_guest_in_its_player_list() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let first = thread::spawn(move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Listed", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        bot.c.reader
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let want = offline_uuid("Otherone");
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < deadline {
+            let Ok((id, payload)) = bot.recv() else {
+                continue;
+            };
+            use horizon_protocol::ids::play::clientbound as cb;
+            if id == cb::DISCONNECT {
+                return Err("disconnected".to_string());
+            }
+            if let Ok(C::PlayerInfoUpdate(update)) = C::decode(id, &payload)
+                && let Some(entry) = update.entries.iter().find(|e| e.uuid == want)
+            {
+                return Ok(entry.name.clone());
+            }
+        }
+        Err("the first guest was never told about the second".to_string())
+    });
+    let second = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(600));
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Otherone", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        // Keep the connection open (and ticked) while the first reads its list.
+        thread::sleep(Duration::from_secs(6));
+        drop(bot);
+        Ok::<(), String>(())
+    });
+    let start = Instant::now();
+    while !first.is_finished() {
+        s.tick(&[]);
+        thread::sleep(Duration::from_millis(10));
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out");
+    }
+    let name = first.join().unwrap().unwrap();
+    second.join().unwrap().unwrap();
+    assert_eq!(
+        name.as_deref(),
+        Some("Otherone"),
+        "the first guest read the second's list entry by its real name"
+    );
+}
+
 /// A client of each older release the adapter knows (26.1 down to 1.20.5) gets past configuration and is sent chunks without being
 /// disconnected, on a server that accepts older clients.
 #[test]
