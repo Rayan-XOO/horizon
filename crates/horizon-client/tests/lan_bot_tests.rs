@@ -1414,6 +1414,84 @@ fn a_1_21_11_guest_reads_a_crafters_nine_slots() {
     }
 }
 
+/// A native 1.21.11 (774) guest opening a crafter is told its slot states as
+/// well as its stacks: the nine `disabled` flags then the `triggered` flag
+/// come as `ContainerSetData` ids 0 to 9, the way `CrafterScreen` fingers a
+/// disabled slot and lights the triggered glow. This pins the crafter's own
+/// ten-slot data shape, distinct from the furnace's four progress values.
+#[test]
+fn a_1_21_11_guest_reads_a_crafters_disabled_and_triggered_slots() {
+    use horizon_client::containers::{BlockEntity, Crafter};
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "CrafterData", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    // Slot 3 disabled, the machine triggered: two distinct non-zero ids and a
+    // zero elsewhere catch a shifted range or a dropped triggered flag.
+    let mut crafter = Crafter::default();
+    crafter.disabled[3] = true;
+    crafter.triggered = 1;
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Crafter(crafter));
+    s.hub.open_container(
+        conn,
+        "minecraft:crafter_3x3",
+        horizon_protocol::text::translatable("container.crafter", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        vec![None; 9],
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let data = run(&mut s, move || {
+        let mut slots: Vec<Option<i16>> = vec![None; 10];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && slots.iter().any(Option::is_none) {
+            let (id, payload) = bot.recv().map_err(|e| format!("data: {e}"))?;
+            if let Ok(C::ContainerSetData(p)) = C::decode(id, &payload)
+                && p.container == window
+                && let Some(slot) = slots.get_mut(p.id as usize)
+            {
+                *slot = Some(p.value);
+            }
+        }
+        Ok(slots)
+    });
+    let mut want = vec![Some(0); 10];
+    want[3] = Some(1);
+    want[9] = Some(1);
+    assert_eq!(
+        data, want,
+        "the crafter's nine disabled flags then its triggered flag"
+    );
+}
+
 /// A native 1.21.11 (774) guest opening a furnace sees its three slots as a
 /// `minecraft:furnace` screen: input, fuel, result in that order, the way the
 /// host lays them out. The brewing and dispenser tests pin a five- and a
