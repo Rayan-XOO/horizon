@@ -458,6 +458,8 @@ const ENTITY_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
