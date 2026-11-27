@@ -388,6 +388,13 @@ impl Game<'_> {
         server_player_rows(&rows)
     }
 
+    /// `net::server_list_name`: the tab-list name a server mod set for one
+    /// connected player, as plain text. None when they are offline or have
+    /// no name set.
+    pub(in crate::game) fn sdk_server_list_name(&self, player: u128) -> Option<String> {
+        self.lan.as_ref()?.hub.sdk_list_name(player)
+    }
+
     /// `net::player_client`: what one connected player's client told the server
     /// about itself. None in a client window and for a player who is not on.
     pub(in crate::game) fn sdk_player_client(

@@ -256,6 +256,17 @@ pub fn server_players() -> Vec<ServerPlayer> {
     wire::lookup(SERVER_PLAYERS_READ, &()).unwrap_or_default()
 }
 
+/// The host lookup that answers [`server_list_name`].
+pub const SERVER_LIST_NAME_READ: u32 = 48;
+
+/// The tab-list name of one connected player as the server sees it: the name
+/// a server half set with [`set_list_name`], as plain text. None when that
+/// player is offline or has no name set, in a client window, or on an old
+/// host. Read in any callback.
+pub fn server_list_name(player: u128) -> Option<String> {
+    wire::lookup(SERVER_LIST_NAME_READ, &player).unwrap_or_default()
+}
+
 /// The host lookup that answers [`player_skin`].
 pub const PLAYER_SKIN_READ: u32 = 47;
 
