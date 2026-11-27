@@ -298,6 +298,14 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// The chat-screen answer of an SDK mod, through the same native path as
+    /// T and /: a window without a player or with another screen keeps it.
+    pub(super) fn sdk_open_chat(&mut self, text: &str) {
+        if self.native_window() {
+            let _ = self.native_open_chat(text);
+        }
+    }
+
     /// Sends `packet` to the server as it is, to any server, a vanilla one
     /// included: a plugin channel's payload (`ServerboundCustomPayloadPacket`)
     /// or any other play packet. Nothing counts it, and the game doesn't apply

@@ -259,7 +259,7 @@ pub enum Server {
 }
 
 pub mod chat {
-    pub use crate::chat_impl::tell;
+    pub use crate::chat_impl::{open, tell};
 
     pub fn show(text: &str) {
         let text = text.to_owned();
@@ -2094,6 +2094,10 @@ pub mod __host {
         ServerDisplayName(u128, Option<String>),
         ServerAction(u128, super::net::ServerAction, String),
         UseAnimation(super::render::Hand, Option<super::render::UseAnimation>),
+        /// `chat::open`: the chat screen with `text` already typed in.
+        OpenChat {
+            text: String,
+        },
         /// `render.held_item_model`: an item id to draw instead of the held stack's model.
         HeldItemModel(super::render::Hand, Option<String>),
         /// `render.held_item_layer`: one extra held item model layer this frame.

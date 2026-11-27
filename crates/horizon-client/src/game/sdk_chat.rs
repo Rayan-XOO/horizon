@@ -1,5 +1,16 @@
 //! Chat answer policy for prebuilt SDK mods.
+use horizon_client::clipboard::Clipboard;
 use horizon_mod_sdk::chat;
+
+/// What `clipboard::get` reports: the live system clipboard a Ctrl+V paste reads (`KeyboardHandler.getClipboard`), not only the text the game itself last copied.
+pub(super) fn clipboard_text(clipboard: &mut dyn Clipboard) -> String {
+    clipboard.get()
+}
+
+/// The answer to `clipboard.set`, applied to the game's own clipboard.
+pub(super) fn clipboard_set(clipboard: &mut dyn Clipboard, text: &str) {
+    clipboard.set(text);
+}
 
 /// One mod's answer to the incoming line: `Send` leaves the shown text alone,
 /// `Replace` trims and shows the mod's plain words instead, and `Cancel` or an
