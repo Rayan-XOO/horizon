@@ -226,7 +226,7 @@ pub enum Server {
 }
 
 pub mod chat {
-    pub use crate::chat_impl::{broadcast, open, tell};
+    pub use crate::chat_impl::{as_player, broadcast, open, tell};
     pub fn show(text: &str) {
         let text = text.to_owned();
         super::__host::with(|s| {
@@ -2096,6 +2096,8 @@ pub mod __host {
         ShaderPackParams([[f32; 4]; 8]),
         /// `net.hide_entity_from`: one entity hidden from one viewer's client.
         ServerHideEntity(u128, u32, bool),
+        /// `chat.as_player`: one line in chat as a connected player.
+        ServerChatAs(u128, String),
     }
     #[derive(Default)]
     pub struct State {
@@ -3700,6 +3702,21 @@ mod tests {
                 __host::Output::ServerBroadcast("Ready".into()),
                 __host::Output::ServerBroadcast(String::new()),
             ]
+        );
+    }
+
+    /// A server half sends one line as the named player, with the packet's
+    /// length limit checked before the call is queued.
+    #[test]
+    fn as_player_queues_the_disguised_line_within_the_packet_limit() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(chat::as_player(0x1234, "Ready"));
+        assert!(!chat::as_player(0x1234, &"x".repeat(32768)));
+        assert!(!chat::as_player(0x1234, &"\u{1F600}".repeat(16384)));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![__host::Output::ServerChatAs(0x1234, "Ready".into())]
         );
     }
 
