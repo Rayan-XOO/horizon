@@ -2349,7 +2349,7 @@ fn a_1_21_11_guest_chat_reaches_the_host_and_comes_back() {
     };
     let mut s = server_with(&resources, net);
     let port = s.hub.lan.port;
-    let _bot = run(&mut s, move || {
+    run(&mut s, move || {
         let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Talker", true)
             .map_err(|e| format!("join: {e}"))?
             .map_err(|r| format!("refused: {r}"))?;
