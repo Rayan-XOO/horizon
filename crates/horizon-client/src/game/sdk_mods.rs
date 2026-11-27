@@ -2652,13 +2652,13 @@ impl Game<'_> {
     /// and before its mods' `broadcast_message` hook. `target` names one `native_server_players`
     /// player: only they get the line, and nobody when they are not on.
     fn sdk_server_tell(&mut self, id: &str, target: Option<&str>, text: &str) {
-        if target.is_none()
-            && let Some(command) = text.strip_prefix('/')
-        {
-            if !self.run_command(command) {
-                log::debug!("[mod {id}] tell: the command {text:?} failed");
+        if target.is_none() {
+            if let Some(command) = text.strip_prefix('/') {
+                if !self.run_command(command) {
+                    log::debug!("[mod {id}] tell: the command {text:?} failed");
+                }
+                return;
             }
-            return;
         }
         let line = Text::literal(text);
         match target {
