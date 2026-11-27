@@ -2143,6 +2143,7 @@ pub mod __host {
             color: Option<u32>,
             full_bright: bool,
         },
+        ItemTint(super::render::Hand, Option<u32>),
     }
 
     #[derive(Default)]
@@ -3833,6 +3834,24 @@ mod tests {
                     super::__host::Output::ItemGlint(render::Hand::Main, Some(true)),
                     super::__host::Output::ItemGlint(render::Hand::Off, Some(false)),
                     super::__host::Output::ItemGlint(render::Hand::Main, None),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn item_tint_keeps_each_hands_choice() {
+        super::__host::with(|s| s.out.clear());
+        render::item_tint(render::Hand::Main, Some(0x80FF_0080));
+        render::item_tint(render::Hand::Off, None);
+        render::item_tint(render::Hand::Main, None);
+        super::__host::with(|s| {
+            assert_eq!(
+                s.out,
+                [
+                    super::__host::Output::ItemTint(render::Hand::Main, Some(0x80FF_0080)),
+                    super::__host::Output::ItemTint(render::Hand::Off, None),
+                    super::__host::Output::ItemTint(render::Hand::Main, None),
                 ]
             );
         });

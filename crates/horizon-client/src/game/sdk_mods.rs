@@ -4,6 +4,8 @@
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O) and the Stink-O/horizon fork's `game/mods.rs` host.
 #[path = "sdk_camera.rs"]
 mod camera;
+#[path = "sdk_chat.rs"]
+mod chat;
 #[path = "sdk_hand_layers.rs"]
 mod hand_layers;
 #[path = "sdk_inventory.rs"]
@@ -140,6 +142,8 @@ pub(super) struct SdkMod {
     item_part_poses: [BTreeMap<u32, [f32; 9]>; 2],
     /// Held item glint choices asked for this frame, [main, off].
     item_glint: [Option<bool>; 2],
+    /// Held item tint choices asked for this frame, [main, off].
+    item_tint: [Option<u32>; 2],
     /// Entity model part poses asked for this frame, by entity id and part name.
     entity_part_poses: BTreeMap<u32, BTreeMap<String, [f32; 9]>>,
     // input waiting for its next call
@@ -266,6 +270,7 @@ pub(super) fn open(
             arm_part_poses: [BTreeMap::new(), BTreeMap::new()],
             item_part_poses: [BTreeMap::new(), BTreeMap::new()],
             item_glint: [None, None],
+            item_tint: [None, None],
             entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
@@ -286,29 +291,6 @@ fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
     match hand {
         horizon_mod_sdk::render::Hand::Main => 0,
         horizon_mod_sdk::render::Hand::Off => 1,
-    }
-}
-
-/// One mod's answer to the incoming line: `Send` leaves the shown text alone,
-/// `Replace` trims and shows the mod's plain words instead, and `Cancel` or an
-/// empty replacement hides the line. False means the line must not be shown.
-fn apply_chat_answer(
-    current: &mut String,
-    replaced: &mut bool,
-    action: &horizon_mod_sdk::chat::Action,
-) -> bool {
-    match action {
-        horizon_mod_sdk::chat::Action::Send => true,
-        horizon_mod_sdk::chat::Action::Cancel => false,
-        horizon_mod_sdk::chat::Action::Replace(text) => {
-            let text = text.trim();
-            if text.is_empty() {
-                return false;
-            }
-            *current = text.to_owned();
-            *replaced = true;
-            true
-        }
     }
 }
 
@@ -1031,6 +1013,10 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::ItemGlint(hand, glint) => {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.item_glint[i] = glint);
+            }
+            host::Output::ItemTint(hand, color) => {
+                let i = hand_index(hand);
+                with_mod(id, |m| m.item_tint[i] = color);
             }
             host::Output::EntityPartPose {
                 entity_id,
@@ -2570,7 +2556,7 @@ impl Game<'_> {
             };
             for out in &reply.out {
                 if let host::Output::ChatAct { action } = out
-                    && !apply_chat_answer(&mut current, &mut changed, action)
+                    && !chat::apply_chat_answer(&mut current, &mut changed, action)
                 {
                     return false;
                 }
@@ -2733,6 +2719,7 @@ impl Game<'_> {
                 m.item_part_poses[0].clear();
                 m.item_part_poses[1].clear();
                 m.item_glint = [None, None];
+                m.item_tint = [None, None];
                 m.entity_part_poses.clear();
             });
         }
@@ -3063,7 +3050,7 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_part_pose, add_pose, apply_chat_answer, remember_part_pose, snapshot};
+    use super::{add_part_pose, add_pose, chat::apply_chat_answer, remember_part_pose, snapshot};
     use horizon_client::sdk_visuals::{hand_shown, last_glint, layer_hidden};
     use std::collections::BTreeMap;
 

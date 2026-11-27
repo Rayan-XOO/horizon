@@ -286,6 +286,23 @@ const GLINT_RESTORE_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const ITEM_TINT_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::item_tint(render::Hand::Main, Some(0x80FF_0080));
+        render::item_tint(render::Hand::Off, None);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const HAND_LAYER_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2625,6 +2642,24 @@ fn a_frame_can_restore_vanilla_glint_for_one_hand() {
         reply
             .out
             .contains(&__host::Output::ItemGlint(render::Hand::Off, Some(true)))
+    );
+}
+
+#[test]
+fn a_frame_publishes_each_hands_tint_choice() {
+    let reply = call_with(
+        &ITEM_TINT_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::ItemTint(
+        render::Hand::Main,
+        Some(0x80FF_0080)
+    )));
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ItemTint(render::Hand::Off, None))
     );
 }
 

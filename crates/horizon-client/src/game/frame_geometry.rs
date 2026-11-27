@@ -544,12 +544,19 @@ impl Game<'_> {
                 eye[1].floor() as i32,
                 eye[2].floor() as i32,
             );
+            let item_start = out.len();
             self.submit_item_world(
                 &state,
                 m,
                 block_entity_render::vertex_light(light),
                 &mut out,
             );
+            if let Some(tint) = self.sdk_item_tint(hand) {
+                let tint = horizon_client::sdk_visuals::tint_color(tint);
+                for vertex in &mut out[item_start..] {
+                    vertex.color = tint_hand_layer(vertex.color, tint);
+                }
+            }
             self.sdk_hand_layers(hand, i, to_arm, packed, &mut out);
         }
         // The hand has its own submit storage, which never uses improved

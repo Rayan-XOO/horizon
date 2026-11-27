@@ -159,6 +159,15 @@ pub fn item_visible(hand: Hand, visible: bool) {
     __host::with(|s| s.out.push(__host::Output::ItemVisible(hand, visible)));
 }
 
+/// Tint the item in one first-person hand for this frame without changing its
+/// model, glint or state. `color` is `0xAARRGGBB` and multiplies the item's own
+/// colours, so white keeps them and a transparent colour hides them. `None` restores vanilla
+/// colours. Call every frame from `Mod::frame`; inventory, dropped and worn
+/// items keep their own colours.
+pub fn item_tint(hand: Hand, color: Option<u32>) {
+    __host::with(|s| s.out.push(__host::Output::ItemTint(hand, color)));
+}
+
 /// Show or hide only the first-person arm for this frame. The held item and
 /// map keep their vanilla draw; with no item this hides the empty arm, and
 /// with a held map it hides the arms under it. Call every frame from

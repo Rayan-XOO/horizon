@@ -230,6 +230,11 @@ pub fn last_glint(asks: impl IntoIterator<Item = Option<bool>>) -> Option<bool> 
     asks.into_iter().flatten().last()
 }
 
+/// The last mod that chose a held item's tint wins; mods that did not ask have no say.
+pub fn last_tint(asks: impl IntoIterator<Item = Option<u32>>) -> Option<u32> {
+    asks.into_iter().flatten().last()
+}
+
 /// A layer is hidden when some running mod asked to hide it (`Some(false)`);
 /// `None` (a mod that didn't ask) and `Some(true)` (a mod that shows it) do not.
 pub fn layer_hidden(asks: impl IntoIterator<Item = Option<bool>>) -> bool {
@@ -296,6 +301,20 @@ mod tests {
         super::clear();
         assert!(super::item_visible(0));
         assert!(super::arm_visible(1));
+    }
+
+    #[test]
+    fn the_last_running_mods_tint_wins_and_a_missing_ask_has_no_say() {
+        assert_eq!(super::last_tint([None, None]), None);
+        assert_eq!(
+            super::last_tint([Some(0xFFFF_0000), None]),
+            Some(0xFFFF_0000)
+        );
+        assert_eq!(
+            super::last_tint([Some(0xFFFF_0000), Some(0xFF00_FF00)]),
+            Some(0xFF00_FF00)
+        );
+        assert_eq!(super::last_tint([None, Some(1), None]), Some(1));
     }
 
     #[test]

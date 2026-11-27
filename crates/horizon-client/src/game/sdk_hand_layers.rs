@@ -1,3 +1,6 @@
+use super::{ids, with_mod};
+use crate::game::Game;
+use horizon_client::sdk_visuals::last_tint;
 use horizon_mod_sdk::__host;
 use horizon_mod_sdk::render::Hand;
 
@@ -39,6 +42,28 @@ pub(super) fn remember(
         color,
         full_bright,
     });
+}
+
+impl Game<'_> {
+    /// `render.item_tint`: the last running mod's render-only colour for one
+    /// held item, or `None` when no mod asked this frame.
+    pub(in crate::game) fn sdk_item_tint(
+        &self,
+        hand: horizon_client::first_person::Hand,
+    ) -> Option<u32> {
+        if !self.native_window() {
+            return None;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        last_tint(ids().into_iter().rev().map(|id| {
+            with_mod(&id, |m| (m.started == Some(true)).then_some(m.item_tint[i]))
+                .flatten()
+                .flatten()
+        }))
+    }
 }
 
 #[cfg(test)]
