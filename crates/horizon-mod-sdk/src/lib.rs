@@ -2088,6 +2088,8 @@ pub mod __host {
         ServerBroadcast(String),
         /// `render.equip_progress`: one first-person equip height override this frame.
         EquipProgress(super::render::Hand, Option<f32>),
+        /// `render.held_item_layer_pose`: pose for one extra held item layer this frame.
+        HeldItemLayerPose(super::render::Hand, u32, super::render::Pose),
     }
     #[derive(Default)]
     pub struct State {
@@ -3124,6 +3126,33 @@ mod tests {
                     color: None,
                     full_bright: false,
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn held_item_layer_poses_are_sanitized_bounded_and_appended() {
+        __host::with(|s| s.out.clear());
+        render::held_item_layer_pose(
+            render::Hand::Main,
+            1,
+            [0.5, -1.0, 2.0, 15.0, f32::NAN, -10.0, 2.0],
+        );
+        render::held_item_layer_pose(render::Hand::Off, 0, [0.0; 7]);
+        render::held_item_layer_pose(render::Hand::Off, 32, [9.0; 7]);
+        assert_eq!(
+            __host::with(|s| s.out.clone()),
+            vec![
+                __host::Output::HeldItemLayerPose(
+                    render::Hand::Main,
+                    1,
+                    [0.5, -1.0, 2.0, 15.0, 0.0, -10.0, 2.0],
+                ),
+                __host::Output::HeldItemLayerPose(
+                    render::Hand::Off,
+                    0,
+                    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+                ),
             ]
         );
     }

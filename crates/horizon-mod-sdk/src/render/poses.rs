@@ -168,6 +168,27 @@ pub fn entity_part_pose(entity_id: u32, part: &str, pose: [f32; 9]) {
     });
 }
 
+/// Move one extra held-item model added with `held_item_layer`, for this frame.
+/// `layer` is the zero-based index of that mod's `held_item_layer` calls, in
+/// order. The pose uses the same units as `item_pose`: x, y, z in blocks,
+/// pitch, yaw, roll in degrees and scale as a factor. It is composed on top of
+/// that layer's own pose, so the other layers keep their pose. Values outside
+/// the game's bounds, or not finite, become the identity. Layers past 31 are
+/// ignored. Call it every frame from `Mod::frame`; a frame without a call uses
+/// the layer's own pose. Older ABI 4 / wire v1 mods keep working.
+pub fn held_item_layer_pose(hand: Hand, layer: u32, pose: Pose) {
+    if layer >= 32 {
+        return;
+    }
+    __host::with(|s| {
+        s.out.push(__host::Output::HeldItemLayerPose(
+            hand,
+            layer,
+            sanitized(pose),
+        ))
+    });
+}
+
 /// Show or hide one first-person hand for this frame. Hiding skips its arm,
 /// empty hand, held item and map geometry, so a mod can draw its own instead.
 /// Call every frame from `Mod::frame`; a frame without a call shows it again.

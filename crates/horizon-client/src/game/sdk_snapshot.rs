@@ -331,6 +331,12 @@ impl Game<'_> {
         tab_rows_from(players, board, objective, online_mode, faces, &skins, &hats)
     }
 
+    /// `net::player_skin`: the head sprite of one listed profile, read from
+    /// the client's resolved skins even when the tab list is not drawn.
+    pub(in crate::game) fn sdk_player_skin(&self, uuid: u128) -> String {
+        player_skin_from(self.remote.as_ref().map(|r| &r.skins), uuid)
+    }
+
     /// `net::server_address`: the address this player connected to, as the
     /// server list holds it. Empty on the single-player world, where the
     /// server thread sets no address, and with no server behind the player.
@@ -663,6 +669,15 @@ fn server_link_rows(
         .collect()
 }
 
+/// The resolved skin sprite for a listed profile, or the vanilla default for
+/// its uuid while the texture is still on its way (or with no server at all).
+fn player_skin_from(skins: Option<&std::collections::HashMap<u128, String>>, uuid: u128) -> String {
+    skins
+        .and_then(|s| s.get(&uuid))
+        .cloned()
+        .unwrap_or_else(|| horizon_client::tab_list::default_skin(uuid).to_owned())
+}
+
 /// `net::tab_rows`: the drawn tab list rebuilt from the rows `sdk_tab_players`
 /// already sorted. Each row carries the score column (`sdk_tab_score`), the
 /// ping icon for its latency, and, when heads are drawn, the face and the
@@ -791,6 +806,31 @@ mod player_client_tests {
         assert_eq!(row.particle_status, 2);
         assert_eq!(row.sent_chunks, 441);
         assert_eq!(row.wire_bytes, Some((1234, 5678)));
+    }
+}
+
+#[cfg(test)]
+mod player_skin_tests {
+    use std::collections::HashMap;
+
+    /// The downloaded skin wins for its uuid; every other profile, including
+    /// one read with no connection at all, gets the vanilla default skin.
+    #[test]
+    fn a_resolved_skin_wins_and_other_profiles_get_their_default() {
+        let mut skins = HashMap::new();
+        skins.insert(0x1234u128, "entity/player/slim/ari".to_owned());
+        assert_eq!(
+            super::player_skin_from(Some(&skins), 0x1234),
+            "entity/player/slim/ari"
+        );
+        assert_eq!(
+            super::player_skin_from(Some(&skins), 0xabcd),
+            "entity/player/slim/sunny"
+        );
+        assert_eq!(
+            super::player_skin_from(None, 0x1234),
+            "entity/player/wide/sunny"
+        );
     }
 }
 

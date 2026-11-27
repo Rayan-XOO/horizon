@@ -47,7 +47,7 @@ use std::sync::{Arc, Mutex};
 
 use chat::clipboard_text;
 use hand_visual::hand_index;
-use pose_math::{add_part_pose, add_pose, remember_part_pose};
+use pose_math::{add_part_pose, add_pose, remember_part_pose, remember_pose};
 
 /// The operator level of the console, which the server half runs a client's world work at.
 const CONSOLE_LEVEL: u8 = 4;
@@ -163,6 +163,8 @@ pub(super) struct SdkMod {
     equip_progress: [Option<f32>; 2],
     /// Extra held item model layers asked for this frame, [main, off].
     item_layers: [Vec<hand_layers::ItemLayer>; 2],
+    /// Poses for those extra layers, indexed by the mod's own layer order.
+    held_item_layer_poses: [BTreeMap<u32, [f32; 7]>; 2],
     /// Entity model part poses asked for this frame, by entity id and part name.
     entity_part_poses: BTreeMap<u32, BTreeMap<String, [f32; 9]>>,
     // input waiting for its next call
@@ -268,6 +270,7 @@ pub(super) fn open(
             swing_progress: [None, None],
             equip_progress: [None, None],
             item_layers: [Vec::new(), Vec::new()],
+            held_item_layer_poses: [BTreeMap::new(), BTreeMap::new()],
             entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
@@ -647,6 +650,11 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             net::SEND_STATE_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_send_state()).unwrap_or_default();
             }
+            net::PLAYER_SKIN_READ => {
+                let player: u128 = postcard::from_bytes(query).unwrap_or_default();
+                return postcard::to_allocvec(&live.borrow().sdk_player_skin(player))
+                    .unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();
@@ -983,6 +991,12 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 let i = hand_index(hand);
                 with_mod(id, |m| {
                     remember_part_pose(&mut m.item_part_poses[i], layer, pose, 32);
+                });
+            }
+            host::Output::HeldItemLayerPose(hand, layer, pose) => {
+                let i = hand_index(hand);
+                with_mod(id, |m| {
+                    remember_pose(&mut m.held_item_layer_poses[i], layer, pose, 32);
                 });
             }
             host::Output::EntityPartPose {
@@ -1708,18 +1722,6 @@ fn server_player_event(game: &mut Game<'_>, event: Call) {
     }
 }
 
-fn uuid(u: u128) -> String {
-    let h = format!("{u:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
-}
-
 /// Keeps a chat message the server just broadcast for the SDK's
 /// `net::server_chat()` lookup. Only messages that reached the players are
 /// kept; the oldest line falls out once the journal is full.
@@ -1781,7 +1783,7 @@ pub(super) fn level_tick(game: &mut Game<'_>, dimension: &str) {
         if permission < CONSOLE_LEVEL {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
-                log::warn!("[mod {id}] world work from {} left out: not a level {CONSOLE_LEVEL} operator (turn cheats on)", uuid(player))
+                log::warn!("[mod {id}] world work from {} left out: not a level {CONSOLE_LEVEL} operator (turn cheats on)", chat::uuid(player))
             });
             continue;
         }
@@ -1795,7 +1797,7 @@ pub(super) fn level_tick(game: &mut Game<'_>, dimension: &str) {
                     break;
                 };
                 if serve(game, &id, player, dimension, request).is_none() {
-                    log::warn!("[mod {id}] a bad request from {}", uuid(player));
+                    log::warn!("[mod {id}] a bad request from {}", chat::uuid(player));
                 }
             }
         }
@@ -1850,7 +1852,7 @@ fn serve(
     let mut r = Reader(request);
     match r.u8()? {
         0 => {
-            let who = uuid(player);
+            let who = chat::uuid(player);
             for line in r.strs()? {
                 let line = format!(
                     "execute as {who} at @s run {}",
@@ -2519,7 +2521,7 @@ impl Game<'_> {
             sender: if sender == 0 {
                 String::new()
             } else {
-                uuid(sender)
+                chat::uuid(sender)
             },
             chat_type: chat_type_name,
         };

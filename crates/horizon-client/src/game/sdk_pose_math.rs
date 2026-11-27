@@ -75,3 +75,14 @@ pub(super) fn remember_part_pose<K: Ord>(
         poses.insert(key, pose);
     }
 }
+
+pub(super) fn remember_pose<K: Ord>(
+    poses: &mut BTreeMap<K, [f32; 7]>,
+    key: K,
+    pose: [f32; 7],
+    cap: usize,
+) {
+    if poses.len() < cap || poses.contains_key(&key) {
+        poses.insert(key, pose);
+    }
+}

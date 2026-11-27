@@ -291,6 +291,11 @@ impl Game<'_> {
         for layer in self.sdk_held_item_layers(hand) {
             let view = super::sdk_mods::hand_visual::with_item(source, layer.item);
             let state = self.resolve_item_in_hand(&view, context, Some(owner), seed, cit_hand);
+            let layer_pose = if layer.pose == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+                pose
+            } else {
+                pose * native_hooks::hand_pose_matrix(layer.pose)
+            };
             let light = if layer.full_bright {
                 horizon_client::mobs::render::FULL_BRIGHT
             } else {
@@ -298,9 +303,9 @@ impl Game<'_> {
             };
             let start = out.len();
             if layer.full_bright {
-                self.submit_item_unlit(&state, pose, light, out);
+                self.submit_item_unlit(&state, layer_pose, light, out);
             } else {
-                self.submit_item_world(&state, pose, light, out);
+                self.submit_item_world(&state, layer_pose, light, out);
             }
             if let Some(color) = layer.color {
                 let tint = horizon_client::sdk_visuals::tint_color(color);

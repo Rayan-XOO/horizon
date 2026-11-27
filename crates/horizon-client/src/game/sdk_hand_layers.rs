@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 pub(super) const HAND_LAYERS_PER_MOD: usize = 4;
 const HELD_ITEM_LAYERS_PER_FRAME: usize = 64;
+pub(super) const IDENTITY_POSE: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HandLayer {
@@ -18,11 +19,12 @@ pub(super) struct HandLayer {
     pub full_bright: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::game) struct ItemLayer {
     pub item: Arc<str>,
     pub color: Option<u32>,
     pub full_bright: bool,
+    pub pose: [f32; 7],
 }
 
 /// Remember one extra model drawn with a first-person held item. The SDK
@@ -54,6 +56,7 @@ pub(super) fn remember_item_layer(
         item: Arc::from(item),
         color,
         full_bright,
+        pose: IDENTITY_POSE,
     });
 }
 
@@ -177,6 +180,21 @@ fn collect_item_layers(asks: impl IntoIterator<Item = (bool, Vec<ItemLayer>)>) -
     out
 }
 
+fn with_layer_poses(
+    layers: &[ItemLayer],
+    poses: &std::collections::BTreeMap<u32, [f32; 7]>,
+) -> Vec<ItemLayer> {
+    layers
+        .iter()
+        .enumerate()
+        .map(|(index, layer)| {
+            let mut layer = layer.clone();
+            layer.pose = poses.get(&(index as u32)).copied().unwrap_or(IDENTITY_POSE);
+            layer
+        })
+        .collect()
+}
+
 impl Game<'_> {
     /// The extra held item models running mods asked for this frame, in mod
     /// order. The cap keeps a frame bounded when many mods add layers.
@@ -192,7 +210,10 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Off => 1,
         };
         let asks = ids().into_iter().filter_map(|id| {
-            with_mod(&id, |m| (m.started == Some(true), m.item_layers[i].clone()))
+            with_mod(&id, |m| {
+                let layers = with_layer_poses(&m.item_layers[i], &m.held_item_layer_poses[i]);
+                (m.started == Some(true), layers)
+            })
         });
         collect_item_layers(asks)
     }
@@ -333,6 +354,7 @@ mod tests {
                     item: Arc::from(format!("mymod{index}:view_{layer}").as_str()),
                     color: None,
                     full_bright: false,
+                    pose: IDENTITY_POSE,
                 })
                 .collect();
             (index != 7, layers)
@@ -355,8 +377,30 @@ mod tests {
                 item: Arc::from("mymod:hidden"),
                 color: None,
                 full_bright: false,
+                pose: IDENTITY_POSE,
             }],
         )]);
         assert!(one_mod.is_empty());
+    }
+
+    #[test]
+    fn layer_poses_bind_to_the_mods_own_layer_order() {
+        let layers: Vec<ItemLayer> = (0..3)
+            .map(|i| ItemLayer {
+                item: Arc::from(format!("mymod:view_{i}").as_str()),
+                color: None,
+                full_bright: false,
+                pose: IDENTITY_POSE,
+            })
+            .collect();
+        let mut poses = std::collections::BTreeMap::new();
+        poses.insert(1, [0.0, 2.0, 0.0, 0.0, 45.0, 0.0, 1.5]);
+        poses.insert(9, [9.0; 7]);
+
+        let bound = with_layer_poses(&layers, &poses);
+        assert_eq!(bound.len(), 3);
+        assert_eq!(bound[0].pose, IDENTITY_POSE);
+        assert_eq!(bound[1].pose, [0.0, 2.0, 0.0, 0.0, 45.0, 0.0, 1.5]);
+        assert_eq!(bound[2].pose, IDENTITY_POSE);
     }
 }

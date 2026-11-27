@@ -256,6 +256,20 @@ pub fn server_players() -> Vec<ServerPlayer> {
     wire::lookup(SERVER_PLAYERS_READ, &()).unwrap_or_default()
 }
 
+/// The host lookup that answers [`player_skin`].
+pub const PLAYER_SKIN_READ: u32 = 47;
+
+/// The atlas sprite the client shows for one listed profile's head, for
+/// example `entity/player/wide/steve`. It is the resolved skin when the
+/// texture has arrived, or the vanilla default skin for that UUID until
+/// then. Unlike [`tab_rows`], this works while the tab list is hidden, so
+/// a mod can draw heads in its own list or HUD. Empty with no server behind
+/// the player and on a host that does not answer this lookup. Read in any
+/// callback.
+pub fn player_skin(player: u128) -> String {
+    wire::lookup(PLAYER_SKIN_READ, &player).unwrap_or_default()
+}
+
 /// Sets one connected player's tab-list name, the server half's side of
 /// `Player.setPlayerListName` (Bukkit's `setPlayerListName`): the name the tab
 /// list draws in place of their nickname or profile name, and `None` shows
