@@ -93,6 +93,16 @@ impl Hub {
                 .is_some_and(|row| row.hidden_from.contains(&viewer.uuid))
     }
 
+    /// The ping override a server mod set for one connected player, read by
+    /// the SDK server half's `net::server_list_latency`. None while they are
+    /// offline or when no override was set.
+    pub fn sdk_list_latency(&self, uuid: u128) -> Option<i32> {
+        if !self.guests.iter().any(|g| g.placed && g.uuid == uuid) {
+            return None;
+        }
+        self.list_orders.get(&uuid)?.latency
+    }
+
     /// The ping a viewer should draw for a player, the mod's value when set.
     pub fn shown_latency(&self, uuid: u128, measured: i32) -> i32 {
         self.list_orders

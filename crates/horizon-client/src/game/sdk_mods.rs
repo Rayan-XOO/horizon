@@ -426,11 +426,14 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
     }
 }
 
-fn server_name_answer(game: &Game<'_>, kind: u32, query: &[u8]) -> Option<Vec<u8>> {
-    if !matches!(
-        kind,
-        net::SERVER_LIST_NAME_READ | net::SERVER_NICKNAME_READ | net::SERVER_DISPLAY_NAME_READ
-    ) {
+fn server_player_answer(game: &Game<'_>, kind: u32, query: &[u8]) -> Option<Vec<u8>> {
+    if kind == net::SERVER_LIST_LATENCY_READ {
+        let player: u128 = postcard::from_bytes(query).unwrap_or_default();
+        return Some(
+            postcard::to_allocvec(&game.sdk_server_list_latency(player)).unwrap_or_default(),
+        );
+    }
+    if !Game::is_server_name_read(kind) {
         return None;
     }
     let player: u128 = postcard::from_bytes(query).unwrap_or_default();
@@ -508,7 +511,7 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
     let context = game.pack.context.clone();
     let live = RefCell::new(&mut *game);
     let lookup = |kind: u32, query: &[u8]| -> Vec<u8> {
-        if let Some(answer) = server_name_answer(&*live.borrow(), kind, query) {
+        if let Some(answer) = server_player_answer(&*live.borrow(), kind, query) {
             return answer;
         }
         match kind {
@@ -646,11 +649,6 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             }
             net::SERVER_PLAYERS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_server_players())
-                    .unwrap_or_default();
-            }
-            kind if Game::is_server_name_read(kind) => {
-                let player: u128 = postcard::from_bytes(query).unwrap_or_default();
-                return postcard::to_allocvec(&live.borrow().sdk_server_name(kind, player))
                     .unwrap_or_default();
             }
             net::PLAYER_CHANNELS_READ => {
@@ -3760,16 +3758,25 @@ mod tests {
         assert!(game.native_set_nickname(7, Some("Nick")));
         assert!(game.native_set_list_name(7, Some(&Text::literal("Tab"))));
         assert!(game.native_set_display_name(7, Some(&Text::literal("Chat"))));
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .set_list_latency(7, Some(250));
         let query = postcard::to_allocvec(&7u128).unwrap();
         for (kind, want) in [
             (net::SERVER_LIST_NAME_READ, "Tab"),
             (net::SERVER_NICKNAME_READ, "Nick"),
             (net::SERVER_DISPLAY_NAME_READ, "Chat"),
         ] {
-            let answer = super::server_name_answer(&game, kind, &query).unwrap();
+            let answer = super::server_player_answer(&game, kind, &query).unwrap();
             let got: Option<String> = postcard::from_bytes(&answer).unwrap();
             assert_eq!(got.as_deref(), Some(want), "lookup {kind}");
         }
-        assert!(super::server_name_answer(&game, net::CHAT_ROWS_READ, &query).is_none());
+        let answer =
+            super::server_player_answer(&game, net::SERVER_LIST_LATENCY_READ, &query).unwrap();
+        let latency: Option<i32> = postcard::from_bytes(&answer).unwrap();
+        assert_eq!(latency, Some(250));
+        assert!(super::server_player_answer(&game, net::CHAT_ROWS_READ, &query).is_none());
     }
 }

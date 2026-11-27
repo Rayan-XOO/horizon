@@ -512,6 +512,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Хост переводит имена в ordinals и шлёт пакет через новый `Hub::sdk_boss_bar`; сетевой модуль ниже игрового слоя берёт уже готовые поля пакета, чтобы `horizon-client-lib` не зависел от SDK. В окне игрока и для неверного заголовка, заполнения или имени вызов возвращает false; игрок, которого нет на сервере, пакет не получит.
   Новый `Output::ServerBossBar` добавлен в конец, ABI 4 и wire v1 не тронуты. Тесты SDK на очередь и ограничения, wire v1 на доставку, два теста hub на Add/Remove и доставку только зрителю, docs ru+en обновлены.
   Проверено: 63 lib, 2 latency, 2 skin, 9 sdk_load, 165 wire, 2 hub; clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, file-size, public tree.
+- 27.11.2026 net: серверная половина получила `net::server_list_latency(player)` (`SERVER_LIST_LATENCY_READ = 53`): прочитать заданный `net::set_list_latency` пинг строки таб-листа в миллисекундах. `None`, когда игрок не подключён, переопределения нет, вызов идёт из окна игрока или хост старый. Хост берёт значение из `Hub::sdk_list_latency`, серверные выборки читаются одной веткой `server_player_answer`; ABI 4 и wire v1 не тронуты.
+  Тесты wire v1 на пинг и старый хост, хостовой тест на установку и сброс переопределения, docs ru+en. Проверено: 167 тестов SDK, focused `horizon-client-lib` 1/1, `horizon-client` 1/1, clippy SDK, file-size, public tree, smoke `.hnmod`.
 
 
 
