@@ -631,6 +631,11 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
                 return postcard::to_allocvec(&live.borrow().sdk_server_players())
                     .unwrap_or_default();
             }
+            net::SERVER_LIST_NAME_READ | net::SERVER_NICKNAME_READ => {
+                let player: u128 = postcard::from_bytes(query).unwrap_or_default();
+                return postcard::to_allocvec(&live.borrow().sdk_server_name(kind, player))
+                    .unwrap_or_default();
+            }
             net::PLAYER_CHANNELS_READ => {
                 let player: u128 = postcard::from_bytes(query).unwrap_or_default();
                 return postcard::to_allocvec(&live.borrow().native_player_channels(player))

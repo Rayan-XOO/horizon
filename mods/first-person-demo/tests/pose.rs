@@ -1,10 +1,10 @@
 use first_person_demo::{
     Action, BonePose, current_pose, held_layer_pose, inspect_blend, item_layer_pose, offhand_pose,
-    pose_for, sleeve_pose,
+    pose_for, shader_params, sleeve_pose,
 };
 use horizon_mod_sdk::{
     __host,
-    input::{HandFrame, HandState, HandSwing},
+    input::{HandFrame, HandState, HandSwing, HeldItem},
     render::Hand,
     wire::{self, Call, Input, Request, SdkCall},
 };
@@ -94,6 +94,45 @@ extern "C" fn hand_frame_atlas(
 ) {
     let out = if kind == wire::HAND_FRAME_READ {
         postcard::to_allocvec(&Some(interpolated_frame())).unwrap()
+    } else {
+        vec![0]
+    };
+    reply(reply_ctx, out.as_ptr(), out.len());
+}
+
+fn carried_frame() -> HandFrame {
+    HandFrame {
+        equip_height: [0.4, 0.8],
+        swing_progress: [0.0, 0.3],
+        items: [
+            Some(HeldItem {
+                id: "minecraft:diamond_sword".into(),
+                count: 1,
+                slot: 1,
+                custom_name: None,
+                custom_data: None,
+            }),
+            Some(HeldItem {
+                id: "minecraft:torch".into(),
+                count: 2,
+                slot: 40,
+                custom_name: None,
+                custom_data: None,
+            }),
+        ],
+    }
+}
+
+extern "C" fn carried_frame_atlas(
+    _ctx: *mut std::ffi::c_void,
+    kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut std::ffi::c_void,
+) {
+    let out = if kind == wire::HAND_FRAME_READ {
+        postcard::to_allocvec(&Some(carried_frame())).unwrap()
     } else {
         vec![0]
     };
@@ -639,5 +678,69 @@ fn view_overrides_follow_the_action_and_restore_vanilla_progress() {
         out,
         __host::Output::SwingProgress(Hand::Main, Some(_))
             | __host::Output::EquipProgress(Hand::Main, Some(_))
+    )));
+}
+
+#[test]
+fn a_frame_publishes_shader_slots_without_touching_other_slots() {
+    call(Call::Init {
+        id: "demo".into(),
+        name: "Demo".into(),
+        data_dir: "/tmp/unused".into(),
+    });
+    call(Call::Command {
+        name: "fp".into(),
+        args: "swing".into(),
+    });
+    let frame = call(Call::Frame(0.18));
+    let expected = shader_params(Action::Swing, 0.18, pose_for(Action::Swing, 0.18));
+    let got = frame
+        .out
+        .iter()
+        .find_map(|out| match out {
+            __host::Output::ShaderPackParams(params) => Some(*params),
+            _ => None,
+        })
+        .expect("shader pack params");
+    assert_eq!(got[0], expected[0]);
+    assert_eq!(got[0][0], Action::Swing as u8 as f32);
+    assert!((got[0][1] - 0.5).abs() < 1e-6);
+    for slot in &got[1..] {
+        assert!(slot.iter().all(|v| v.is_nan()), "{slot:?}");
+    }
+}
+
+#[test]
+fn an_offhand_layer_follows_the_rendered_stack() {
+    call(Call::Init {
+        id: "demo".into(),
+        name: "Demo".into(),
+        data_dir: "/tmp/unused".into(),
+    });
+    let carried = call_with_atlas(Call::Frame(0.1), carried_frame_atlas);
+    assert!(!carried.panicked);
+    let layer = __host::Output::HeldItemLayer {
+        hand: Hand::Off,
+        item: "minecraft:emerald".into(),
+        color: Some(0x40_FF_FF_FF),
+        full_bright: true,
+    };
+    assert!(carried.out.contains(&layer));
+    assert!(!carried.out.iter().any(|out| matches!(
+        out,
+        __host::Output::HeldItemLayer {
+            hand: Hand::Main,
+            ..
+        }
+    )));
+
+    let empty = call_with_atlas(Call::Frame(0.1), hand_frame_atlas);
+    assert!(!empty.panicked);
+    assert!(!empty.out.iter().any(|out| matches!(
+        out,
+        __host::Output::HeldItemLayer {
+            hand: Hand::Off,
+            ..
+        }
     )));
 }

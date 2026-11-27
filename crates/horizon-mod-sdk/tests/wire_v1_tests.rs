@@ -1885,6 +1885,63 @@ extern "C" fn server_players_atlas(
     }
 }
 
+extern "C" fn server_list_name_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_LIST_NAME_READ {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
+        let name = (uuid == 0x1234).then(|| "[ADMIN] Bob".to_owned());
+        let bytes = postcard::to_allocvec(&name).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+extern "C" fn server_nickname_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_NICKNAME_READ {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
+        let name = (uuid == 0x1234).then(|| "Count Bob".to_owned());
+        let bytes = postcard::to_allocvec(&name).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+extern "C" fn server_display_name_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_DISPLAY_NAME_READ {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
+        let name = (uuid == 0x1234).then(|| "Count Bob".to_owned());
+        let bytes = postcard::to_allocvec(&name).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
 extern "C" fn player_channels_atlas(
     ctx: *mut c_void,
     kind: u32,
@@ -4570,6 +4627,156 @@ fn a_server_mod_reads_the_connected_players() {
     )));
 }
 
+const SERVER_LIST_NAME_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let name = net::server_list_name(0x1234).unwrap_or_else(|| "none".into());
+        let missing = net::server_list_name(0xabcd).unwrap_or_else(|| "none".into());
+        chat::show(&format!("{name}|{missing}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
+#[test]
+fn a_server_mod_reads_one_players_tab_name() {
+    let reply = call_with_atlas(
+        &SERVER_LIST_NAME_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        server_list_name_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "[ADMIN] Bob|none"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_tab_name_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_LIST_NAME_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "none|none"
+    )));
+}
+
+const SERVER_NICKNAME_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let name = net::server_nickname(0x1234).unwrap_or_else(|| "none".into());
+        let missing = net::server_nickname(0xabcd).unwrap_or_else(|| "none".into());
+        chat::show(&format!("{name}|{missing}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
+#[test]
+fn a_server_mod_reads_one_players_nickname() {
+    let reply = call_with_atlas(
+        &SERVER_NICKNAME_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        server_nickname_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Count Bob|none"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_nickname_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_NICKNAME_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "none|none"
+    )));
+}
+
+const SERVER_DISPLAY_NAME_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let name = net::server_display_name(0x1234).unwrap_or_else(|| "none".into());
+        let missing = net::server_display_name(0xabcd).unwrap_or_else(|| "none".into());
+        chat::show(&format!("{name}|{missing}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
+#[test]
+fn a_server_mod_reads_one_players_chat_display_name() {
+    let reply = call_with_atlas(
+        &SERVER_DISPLAY_NAME_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        server_display_name_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Count Bob|none"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_chat_display_name_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_DISPLAY_NAME_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "none|none"
+    )));
+}
+
 #[test]
 fn a_server_mod_reads_one_players_registered_channels() {
     let reply = call_with_atlas(
@@ -5326,6 +5533,73 @@ fn an_old_host_has_no_rendered_hand_frame() {
         o,
         __host::Output::Chat { text, .. } if text == "none"
     )));
+}
+
+#[test]
+fn a_frame_reads_both_renderer_stacks_and_their_slots() {
+    extern "C" fn stacks_atlas(
+        ctx: *mut c_void,
+        kind: u32,
+        req: *const u8,
+        len: usize,
+        reply: wire::ReplyFn,
+        reply_ctx: *mut c_void,
+    ) {
+        use horizon_mod_sdk::input::{HandFrame, HeldItem};
+
+        if kind == wire::HAND_FRAME_READ {
+            let out = postcard::to_allocvec(&Some(HandFrame {
+                equip_height: [0.4, 0.8],
+                swing_progress: [0.0, 0.3],
+                items: [
+                    Some(HeldItem {
+                        id: "minecraft:diamond_sword".into(),
+                        count: 1,
+                        slot: 1,
+                        custom_name: None,
+                        custom_data: None,
+                    }),
+                    Some(HeldItem {
+                        id: "minecraft:torch".into(),
+                        count: 2,
+                        slot: 40,
+                        custom_name: None,
+                        custom_data: None,
+                    }),
+                ],
+            }))
+            .unwrap();
+            reply(reply_ctx, out.as_ptr(), out.len());
+        } else {
+            atlas(ctx, kind, req, len, reply, reply_ctx);
+        }
+    }
+    const STACKS: __host::Exports = __host::Exports {
+        frame: |_| {
+            let frame = input::hand_frame().unwrap();
+            assert_eq!(frame.equip_height, [0.4, 0.8]);
+            assert_eq!(frame.swing_progress, [0.0, 0.3]);
+            let [main, off] = frame.items;
+            let main = main.unwrap();
+            let off = off.unwrap();
+            assert_eq!(
+                (main.id.as_str(), main.count, main.slot),
+                ("minecraft:diamond_sword", 1, 1)
+            );
+            assert_eq!(
+                (off.id.as_str(), off.count, off.slot),
+                ("minecraft:torch", 2, 40)
+            );
+        },
+        ..EXPORTS
+    };
+    let reply = call_with_atlas(
+        &STACKS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        stacks_atlas,
+    );
+    assert!(!reply.panicked);
 }
 
 #[test]

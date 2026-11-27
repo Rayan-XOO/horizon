@@ -1,5 +1,5 @@
 use horizon_mod_sdk::{
-    Mod, Registration, export_mod, hud,
+    Mod, Registration, chat, export_mod, hud,
     input::{self, HandFrame},
     log, net, render,
 };
@@ -70,6 +70,22 @@ pub fn inspect_blend(t: f32) -> f32 {
     } else {
         ease((1.0 - phase) / 0.25)
     }
+}
+
+pub fn shader_params(action: Action, t: f32, pose: ViewPose) -> [[f32; 4]; 8] {
+    let mut params = [[f32::NAN; 4]; 8];
+    let duration = action.duration();
+    params[0] = [
+        action as u8 as f32,
+        if duration > 0.0 {
+            (t.max(0.0) / duration).min(1.0)
+        } else {
+            0.0
+        },
+        pose.arm.rotation[0],
+        pose.item.rotation[2],
+    ];
+    params
 }
 
 pub fn pose_for(action: Action, t: f32) -> ViewPose {
@@ -327,6 +343,7 @@ impl Mod for FirstPersonDemo {
         }
         let pose = pose_for(self.action, self.action_time);
         self.publish_overrides();
+        render::shader_pack_params(shader_params(self.action, self.action_time, pose));
         POSE.with(|p| *p.borrow_mut() = Some(pose));
         render::hand_pose(render::Hand::Main, pose_array(pose.arm));
         render::arm_pose(render::Hand::Main, pose_array(pose.empty_arm));
@@ -356,6 +373,14 @@ impl Mod for FirstPersonDemo {
             render::arm_part_pose(render::Hand::Off, "left_sleeve", sleeve_pose(off.arm));
             for layer in 0..2 {
                 render::item_part_pose(render::Hand::Off, layer, item_layer_pose(off.item, layer));
+            }
+            if frame.items[1].is_some() {
+                render::held_item_layer(
+                    render::Hand::Off,
+                    "minecraft:emerald",
+                    Some(0x40_FF_FF_FF),
+                    true,
+                );
             }
         }
         hud::set_panel(
@@ -389,6 +414,12 @@ impl Mod for FirstPersonDemo {
     }
 
     fn server_plugin_message(&mut self, player: u128, channel: &str, data: &[u8]) {
+        if channel == "fp_demo:say"
+            && let Ok(line) = std::str::from_utf8(data)
+        {
+            chat::as_player(player, line);
+            return;
+        }
         if channel != "fp_demo:pose" {
             return;
         }

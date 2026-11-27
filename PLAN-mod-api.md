@@ -377,6 +377,12 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 27.11.2026: хостовой тест нового серверного хука `net::hide_entity_from`: сущность пропадает только у зрителя, для которого мод её скрыл, и возвращается после показа; смена ждёт следующей проверки пар клиента, события stop и start приходят только ему.
   Проверено: 2887 тестов `horizon-client-lib`, SDK 60 lib и 155 wire v1, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, rustfmt, file-size и `git diff --check`. Старые моды загружаются.
 
+- 27.11.2026: демо теперь публикует `render::shader_pack_params`: слот 0 несёт индекс и фазу действия плюс поворот руки и предмета, остальные слоты остаются `NaN` и не трогают чужие значения. Серверная половина по каналу `fp_demo:say` шлёт строку через `chat::as_player`, без спама при обычных сообщениях. Тесты загруженной библиотеки проверяют оба варианта `Output`; ABI 4 и wire v1 не тронуты.
+  Проверено: 15 тестов демо, 62 SDK lib, 157 wire v1, 9 sdk_load, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, rustfmt, file-size и `git diff --check`.
+
+- 27.11.2026: демо использует стопки из `input::hand_frame()`: при предмете во второй руке рисует полносветящийся слой поверх второго view model. Узкий тест wire v1 проверяет обе стопки, число предметов и слот 40, тест демо проверяет появление и исчезновение слоя. ABI 4 и wire v1 не тронуты, старые моды грузятся.
+  Проверено: 16 тестов демо, 160 тестов SDK, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, `git diff --check`, rustfmt и file-size затронутых файлов.
+
 ## Прогресс lane-net (net)
 
 - 26.11.2026 net: `chat::tell` больше не рапортует об успехе до входа в игру: как и `net::send`, он проверяет `serverbound_ready()` и возвращает false, пока хост всё равно выбросил бы строку (вход или переконфигурация). Старый хост без выборки по-прежнему считает соединение готовым, ABI 4 / wire v1 не тронуты. Тесты wire v1: строка не ставится в очередь на ожидающем соединении и ставится на старом хосте; docs ru+en обновлены.
@@ -480,9 +486,15 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 27.11.2026 net: серверная половина получила `net::set_tab_player_visible(viewer, player, visible)`: строка одного игрока убирается из таб-листа другого (`PlayerInfoRemove`) и возвращается полной записью `PlayerInfoUpdate`. Хост хранит выбор по паре UUID в `Hub::sdk_tab_hidden`, `sync_hidden` рассылает пакеты только зрителю, при выходе игрока запись исчезает; своя строка и окно игрока не меняются. Вариант `Output::ServerTabPlayerVisible` добавлен в конец, ABI 4 / wire v1 не тронуты; docs ru+en обновлены, тесты хоста и wire_v1 зелёные.
 - 27.11.2026 net: серверная половина получила `chat::as_player(player, text)`: одна обычная строка чата от имени подключённого игрока через существующий `native_chat_as`, хост шлёт `DisguisedChat` всем, кто видит чат. UUID берётся из `net::server_players()`, ушедший игрок строку не получает.
   Предел 32 767 UTF-16 единиц и отказ в окне игрока проверены в SDK. Новый `Output::ServerChatAs` добавлен в конец, ABI 4 / wire v1 не тронуты; docs ru+en обновлены. Проверено: 62 lib, 2 latency, 2 skin, 8 sdk_load, 157 wire, clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, smoke ABI 4 / wire v1, file-size и public tree.
+- 27.11.2026 net: серверная половина получила `net::server_list_name(player)`: прочитать обычным текстом имя в таб-листе, заданное `net::set_list_name`. Хост берёт его из `Hub::list_names` только для подключённого игрока; в окне игрока, без имени и на старом хосте результат `None`.
+  Новый lookup `SERVER_LIST_NAME_READ = 48` не меняет `Output`, ABI 4 и wire v1. Тесты хоста, wire v1 на имя, пустой ответ и старый хост, docs ru+en обновлены. Проверено: 62 lib, 159 wire, 1 хостовой тест, `cargo check -p horizon-client --lib --no-default-features`, clippy SDK, smoke ABI 4 / wire v1, file-size, public tree.
+- 27.11.2026 net: серверная половина получила `net::server_nickname(player)`: прочитать обычным текстом ник, заданный `net::set_nickname`. Хост берёт его из `Hub::nicknames` только для подключённого игрока; в окне игрока, без ника и на старом хосте результат `None`. Новый lookup `SERVER_NICKNAME_READ = 49` не меняет `Output`, ABI 4 и wire v1; общая ветка разбора с `SERVER_LIST_NAME_READ` держит `sdk_mods.rs` в пределе размера файла. Тесты хоста, wire v1 на ник, пустой ответ и старый хост, docs ru+en обновлены. Проверено: 62 lib, 2 latency, 2 skin, 9 sdk_load, 161 wire, 1 хостовой тест, `cargo check -p horizon-client --lib --no-default-features`, clippy SDK, smoke ABI 4 / wire v1, file-size, public tree.
 
 
 
+
+- 27.11.2026 net: серверная половина получила `net::server_display_name(player)` (`SERVER_DISPLAY_NAME_READ = 50`): имя чата, заданное `net::set_display_name`, обычным текстом. Хост читает `Hub::display_names` через общую ветку `sdk_server_name`, в окне игрока и на старом хосте `None`; ABI 4 / wire v1 не тронуты. Тесты SDK на чтение и старый хост, хостовой тест на имя подключённого игрока, docs ru+en.
+  Проверено: 2 wire-теста и 1 тест hub зелёные, clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, `check_public_tree`.
 
 ## Обновление снимка SDK для horizon-mods-port
 Снимок для портов: ABI 5, SDK 0.4.0, wire v2. Выбирать один проверенный коммит `master` со всеми хуками P0.

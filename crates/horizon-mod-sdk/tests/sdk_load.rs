@@ -631,3 +631,59 @@ fn player_join_and_leave_reach_the_loaded_server_half() {
         data: left_data,
     }));
 }
+
+#[test]
+fn a_server_mod_can_speak_as_a_player_in_the_loaded_demo() {
+    let _guard = LIB.lock().unwrap();
+    let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
+        return;
+    };
+    let sdk = SdkLib::open(lib.as_ref())
+        .unwrap()
+        .expect("the library exports horizon_sdk_entry");
+    let lookup = |_kind: u32, _bytes: &[u8]| Vec::new();
+    let send = |call, input| {
+        sdk.call(&request(call, input), VERSION.into(), &lookup)
+            .unwrap()
+    };
+    send(
+        Call::Init {
+            id: "demo".into(),
+            name: "Demo".into(),
+            data_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+        },
+        Input::default(),
+    );
+    let player = 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff;
+    let line = "hello from the demo";
+    let reply = send(
+        Call::ServerPluginMessage {
+            player,
+            channel: "fp_demo:say".into(),
+            data: line.as_bytes().to_vec(),
+        },
+        Input::default(),
+    );
+    assert!(!reply.panicked);
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::ServerChatAs(player, line.into()))
+    );
+
+    let other = send(
+        Call::ServerPluginMessage {
+            player,
+            channel: "fp_demo:pose".into(),
+            data: b"ping".to_vec(),
+        },
+        Input::default(),
+    );
+    assert!(!other.panicked);
+    assert!(
+        !other
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::ServerChatAs(..)))
+    );
+}

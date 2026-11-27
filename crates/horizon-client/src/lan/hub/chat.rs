@@ -466,6 +466,41 @@ impl Hub {
         true
     }
 
+    /// The tab-list name a server mod set for a connected player, as plain
+    /// text. None while they are offline or when no name was set. Read by the
+    /// SDK server half's `net::server_list_name`.
+    pub fn sdk_list_name(&self, player: u128) -> Option<String> {
+        if !self.guests.iter().any(|g| g.placed && g.uuid == player) {
+            return None;
+        }
+        self.list_names.get(&player).map(|name| {
+            horizon_client::scoreboard::comp_text(&horizon_client::scoreboard::tag_to_json(name))
+                .plain()
+        })
+    }
+
+    /// The nickname a server mod set for a connected player, as plain text.
+    /// None while they are offline or when no nickname was set. Read by the
+    /// SDK server half's `net::server_nickname`.
+    pub fn sdk_nickname(&self, player: u128) -> Option<String> {
+        if !self.guests.iter().any(|g| g.placed && g.uuid == player) {
+            return None;
+        }
+        self.nicknames.get(&player).cloned()
+    }
+
+    /// The chat display name a server mod set for a connected player, as
+    /// plain text. None while they are offline or when no name was set. Read
+    /// by the SDK server half's `net::server_display_name`.
+    pub fn sdk_display_name(&self, player: u128) -> Option<String> {
+        if !self.guests.iter().any(|g| g.placed && g.uuid == player) {
+            return None;
+        }
+        self.display_names
+            .get(&player)
+            .map(|name| horizon_client::scoreboard::comp_text(name).plain())
+    }
+
     /// collectSignedArguments, or collectUnsignedArguments when the client
     /// signed none: each of the command's message arguments (`parsed`, by
     /// name) through the sender's chain.
@@ -777,5 +812,47 @@ mod chat_as_tests {
             crate::lan::data::component_nbt(&Text::literal("nobody hears this").component(),)
         ));
         assert!(contents(&rx).is_empty());
+    }
+
+    /// The server half reads back the tab name a mod gave one player.
+    #[test]
+    fn a_server_mod_reads_a_players_tab_name_back() {
+        let (mut hub, _) = hub_with_bob();
+        assert_eq!(hub.sdk_list_name(7), None);
+        hub.set_list_name(
+            7,
+            Some(crate::lan::data::component_nbt(
+                &Text::literal("[ADMIN] Bob").component(),
+            )),
+        );
+        assert_eq!(hub.sdk_list_name(7).as_deref(), Some("[ADMIN] Bob"));
+        assert_eq!(hub.sdk_list_name(1234), None);
+        hub.set_list_name(7, None);
+        assert_eq!(hub.sdk_list_name(7), None);
+    }
+
+    /// The server half reads back the nickname a mod gave one player.
+    #[test]
+    fn a_server_mod_reads_a_players_nickname_back() {
+        let (mut hub, _) = hub_with_bob();
+        assert_eq!(hub.sdk_nickname(7), None);
+        hub.set_nickname(7, Some("Count Bob".into()));
+        assert_eq!(hub.sdk_nickname(7).as_deref(), Some("Count Bob"));
+        assert_eq!(hub.sdk_nickname(1234), None);
+        hub.set_nickname(7, None);
+        assert_eq!(hub.sdk_nickname(7), None);
+    }
+
+    /// The server half reads back the chat display name a mod gave one player.
+    #[test]
+    fn a_server_mod_reads_a_players_display_name_back() {
+        let (mut hub, _) = hub_with_bob();
+        assert_eq!(hub.sdk_display_name(7), None);
+        hub.display_names
+            .insert(7, Text::literal("Count Bob").component());
+        assert_eq!(hub.sdk_display_name(7).as_deref(), Some("Count Bob"));
+        assert_eq!(hub.sdk_display_name(1234), None);
+        hub.display_names.remove(&7);
+        assert_eq!(hub.sdk_display_name(7), None);
     }
 }
