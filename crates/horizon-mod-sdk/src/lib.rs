@@ -2156,8 +2156,8 @@ pub mod __host {
         ServerNickname(u128, Option<String>),
         /// `net.set_display_name`: one player's name in chat lines.
         ServerDisplayName(u128, Option<String>),
+        ServerAction(u128, super::net::ServerAction, String),
     }
-
     #[derive(Default)]
     pub struct State {
         pub name: String,

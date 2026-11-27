@@ -377,6 +377,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - 27.11.2026 net: после слияния веток сборка тест-таргета SDK упала: в наборе `ENTITY_VISIBLE_EXPORTS` не хватало двух полей серверных событий игроков. Поля добавлены, тест по-прежнему проверяет только видимость сущности и не вызывает новых хуков.
   Проверено: 53 теста lib, 2 latency, 5 sdk_load, 135 wire_v1, `cargo test --offline -p horizon-mod-sdk --features horizon-mod-sdk/host` зелёный. ABI 4 / wire v1 не тронуты.
+- 27.11.2026 net: серверная половина получила `net::tell_player(player, text)` и `net::kick_player(player, reason)`: системная строка одному игроку без запуска команд и отключение с причиной, как Bukkit `Player.sendMessage(String)` и `Player.kickPlayer(String)`. UUID тот же, что у `server_players`, текст не больше 32 767 символов, окно игрока даёт false; игрок, ушедший до конца тика, ничего не получит.
+ Один вариант `Output::ServerAction` добавлен в конец, хост применяет его через `native_tell`/`native_kick`, причина видна клиенту, в журнале сервера и в `native_player_kicked`; ABI 4 / wire v1 не тронуты. Тесты wire v1 на оба действия и отказ в окне, SDK 53 lib + 2 latency + 5 sdk_load + 138 wire, focused `horizon-client` 27 зелёных, clippy SDK и file-size чистые, docs ru+en обновлены.
 
 
 

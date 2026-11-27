@@ -18,7 +18,7 @@ use horizon_client::{
     server::user_lists::{NameAndId, WhiteEntry},
     text::Text,
 };
-use horizon_mod_sdk::__host as host;
+use horizon_mod_sdk::{__host as host, net};
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, path::PathBuf};
@@ -711,6 +711,23 @@ impl Game<'_> {
         let name = name.map(Text::literal);
         if !self.native_set_display_name(player, name.as_ref()) {
             log::debug!("[mod {id}] set_display_name: no player {player:032x} is on");
+        }
+    }
+    /// An SDK server half's `tell_player` or `kick_player` answer: one plain
+    /// chat line or one disconnect reason, never from a player window.
+    pub(super) fn sdk_server_action(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerAction(player, action, text) = output else {
+            return;
+        };
+        let sent = match action {
+            net::ServerAction::Tell => self.native_tell(player, Text::literal(&text)),
+            net::ServerAction::Kick => self.native_kick(player, &Text::literal(&text)),
+        };
+        if !sent {
+            log::debug!("[mod {id}] server action: no player {player:032x} is on");
         }
     }
     /// Shows `name` (styled text) for that player in chat in place of their

@@ -2579,8 +2579,8 @@ fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     let init = call_with(
         &exports,
@@ -5529,6 +5529,76 @@ fn a_window_cannot_set_a_players_display_name() {
 }
 
 #[test]
+fn a_server_mod_tells_one_player() {
+    const TELL: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::tell_player(0x1234, "Ready"));
+            assert!(!net::tell_player(0x1234, &"x".repeat(32768)));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &TELL,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![__host::Output::ServerAction(
+            0x1234,
+            net::ServerAction::Tell,
+            "Ready".into(),
+        )]
+    );
+}
+
+#[test]
+fn a_server_mod_kicks_one_player() {
+    const KICK: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::kick_player(0x1234, "Bye"));
+            assert!(!net::kick_player(0x1234, &"x".repeat(32768)));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &KICK,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![__host::Output::ServerAction(
+            0x1234,
+            net::ServerAction::Kick,
+            "Bye".into(),
+        )]
+    );
+}
+
+#[test]
+fn a_window_cannot_tell_or_kick_a_player() {
+    const DENIED: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(!net::server_mode());
+            assert!(!net::tell_player(0x1234, "Ready"));
+            assert!(!net::kick_player(0x1234, "Bye"));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &DENIED,
+        &request(Call::Tick(3), Input::default()),
+        wire::VERSION,
+        client_window_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
 fn a_window_queues_no_answer_to_a_player() {
     const ANSWER: __host::Exports = __host::Exports {
         tick: |_| {
@@ -5956,8 +6026,8 @@ fn a_frame_sends_sound_commands_and_clamped_player_motion() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     __host::with(|s| {
         s.out.clear();
@@ -6064,8 +6134,8 @@ fn a_frame_sends_block_edits_and_column_reads() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     __host::with(|s| {
         s.out.clear();
@@ -6197,8 +6267,8 @@ fn a_frame_can_clear_its_hud_panel_and_add_a_local_chat_line() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     const CLEAR: __host::Exports = __host::Exports {
         frame: |_| {
@@ -6260,8 +6330,8 @@ fn storage_round_trips_keys_and_refuses_paths_outside_its_dir() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("horizon-sdk-storage-{}-{n}", std::process::id()));

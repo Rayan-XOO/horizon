@@ -30,6 +30,7 @@ use super::native_world_columns::NativeColumnBlocks;
 use super::native_world_edit::{NativeBlockEdit, NativeBlockRun, NativeHeightmap};
 use crate::mod_api::{NativeBlockRim, NativeScreenView};
 use horizon_client::block_sprites::{BlockSprites, FaceSprite, Lookup, SpriteRef};
+use horizon_client::clipboard::Clipboard;
 use horizon_client::mesher::TintSource;
 use horizon_client::particles::ParticleOptions;
 use horizon_client::sdk_visuals::{hand_shown, last_glint, layer_hidden};
@@ -848,10 +849,8 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             other @ host::Output::ServerListOrder(..) => game.sdk_set_list_order(id, other),
             other @ host::Output::ServerNickname(..) => game.sdk_set_nickname(id, other),
             other @ host::Output::ServerDisplayName(..) => game.sdk_set_display_name(id, other),
-            host::Output::Clipboard { text } => {
-                use horizon_client::clipboard::Clipboard;
-                game.clipboard.set(&text);
-            }
+            other @ host::Output::ServerAction(..) => game.sdk_server_action(id, other),
+            host::Output::Clipboard { text } => game.clipboard.set(&text),
             host::Output::Camera(change) => game.sdk_camera_change(id, change),
             host::Output::Click { attack } => game.sdk_click(attack),
             host::Output::HudOverlay { layer, draws } => {

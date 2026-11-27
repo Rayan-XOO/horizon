@@ -355,6 +355,60 @@ pub fn set_display_name(player: u128, name: Option<&str>) -> bool {
     })
 }
 
+/// Vanilla's `FriendlyByteBuf` string limit for a system chat or disconnect
+/// packet.
+const SERVER_TEXT_MAX: usize = 32767;
+
+/// Which server answer [`tell_player`] or [`kick_player`] queued.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerAction {
+    Tell,
+    Kick,
+}
+
+/// Sends one system line to a connected player, the server half's side of
+/// Bukkit's `Player.sendMessage(String)`: no sender, no `<name>` prefix, and
+/// no command is run when `text` starts with `/`. The UUID is the one
+/// [`crate::net::server_players`] and [`crate::net::server_plugin_message`]
+/// use. Plain text, rendered with the player's chat settings. False in a
+/// player's window and for text longer than 32767 characters; nothing is
+/// queued then. A player who left before the tick gets nothing. This reuses the host's
+/// output, so no wire or ABI version changes and older mods are unaffected.
+pub fn tell_player(player: u128, text: &str) -> bool {
+    if !server_mode() || text.len() > SERVER_TEXT_MAX {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerAction(
+            player,
+            ServerAction::Tell,
+            text.to_owned(),
+        ));
+        true
+    })
+}
+
+/// Disconnects one connected player with `reason`, the server half's side of
+/// Bukkit's `Player.kickPlayer(String)`. Their client shows the reason, the
+/// server log's "lost connection" line names it, and the host's
+/// `native_player_kicked` hook hears it. The UUID is the one
+/// [`crate::net::server_players`] uses. Plain text. False in a player's
+/// window and for a reason longer than 32767 characters; nothing is queued
+/// then. A player who left before the tick is not kicked.
+pub fn kick_player(player: u128, reason: &str) -> bool {
+    if !server_mode() || reason.len() > SERVER_TEXT_MAX {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerAction(
+            player,
+            ServerAction::Kick,
+            reason.to_owned(),
+        ));
+        true
+    })
+}
+
 /// The host lookup that answers [`player_channels`] from a server half.
 pub const PLAYER_CHANNELS_READ: u32 = 39;
 
