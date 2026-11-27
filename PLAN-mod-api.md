@@ -265,6 +265,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 26.11.2026: тест `render::world_primitive` расширен на все формы wire v1: `BoxOutline`, `Beam` и `Text` с проверкой ограничений ширины, высоты, длины текста и NaN-масштаба; нечисловые координаты отклоняются. Проверено: `a_v1_frame_publishes_world_primitives`, 121 wire_v1, 46 lib SDK, ABI 4, демо 8, smoke ABI 4 / wire v1 и `.hnmod`.
 - 26.11.2026: узкий хостовой тест wire v1 на восстановление ванильного свечения предмета: `render::item_glint(hand, None)` публикует `ItemGlint(Main, None)` и не мешает явному выбору второй руки. Проверено: 120 wire_v1, 2 latency, 5 sdk_load, 46 lib, smoke ABI 4 / wire v1 и `.hnmod`.
 
+- 27.11.2026: слиты master (35b6b58 с `render::item_tint`) и остальные ветки. Полный `cargo test --workspace --offline` на Linux зелёный, 1117 Python-тестов OK (8 skipped).
+  Демо `first-person-demo` окрашивает предмет основной руки на осмотре через новый хук. Хостовой тест проверяет цвет, отсутствие окраски второй руки и возврат к ванильному виду после анимации.
+  Проверено: 9 тестов демо, SDK 48 lib + 2 latency + 5 sdk_load + 126 wire_v1, `tools/mod_api_smoke.py` с загрузкой ABI 4 / wire v1 и упаковкой `.hnmod`.
+
 ## Прогресс lane-net (net)
 
 - 26.11.2026 net: `chat::tell` больше не рапортует об успехе до входа в игру: как и `net::send`, он проверяет `serverbound_ready()` и возвращает false, пока хост всё равно выбросил бы строку (вход или переконфигурация). Старый хост без выборки по-прежнему считает соединение готовым, ABI 4 / wire v1 не тронуты. Тесты wire v1: строка не ставится в очередь на ожидающем соединении и ставится на старом хосте; docs ru+en обновлены.
