@@ -1,7 +1,17 @@
 use super::{EngineUseAnimation, Game, ids, with_mod};
 use horizon_client::items::ItemStack;
-use horizon_client::sdk_visuals::last_glint;
 use std::sync::Arc;
+
+/// The choice of the last loaded, running mod. `ids` is in load order, so the
+/// last mod with a choice wins; a stopped mod or one that made no choice is
+/// skipped. One-frame render overrides use this so their priority matches the
+/// order mods are started in.
+pub(super) fn last_running_mod<T>(
+    ids: Vec<String>,
+    mut read: impl FnMut(&str) -> Option<T>,
+) -> Option<T> {
+    ids.into_iter().rev().find_map(|id| read(&id))
+}
 
 pub(super) fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
     match hand {
@@ -29,38 +39,6 @@ pub(super) fn engine_use_animation(
     }
 }
 
-pub(super) fn last_use_animation(
-    asks: impl IntoIterator<Item = Option<EngineUseAnimation>>,
-) -> Option<EngineUseAnimation> {
-    asks.into_iter().flatten().last()
-}
-
-pub(super) fn last_override(asks: impl IntoIterator<Item = Option<Arc<str>>>) -> Option<Arc<str>> {
-    asks.into_iter().flatten().last()
-}
-
-pub(super) fn last_swing_progress(asks: impl IntoIterator<Item = Option<f32>>) -> Option<f32> {
-    asks.into_iter().flatten().last()
-}
-
-fn progress_override(asks: impl IntoIterator<Item = (bool, Option<f32>)>) -> Option<f32> {
-    last_swing_progress(
-        asks.into_iter()
-            .flat_map(|(running, value)| running.then_some(value)),
-    )
-}
-
-fn held_item_view(
-    stack: &ItemStack,
-    asks: impl IntoIterator<Item = (bool, Option<Arc<str>>)>,
-) -> Option<ItemStack> {
-    let id = last_override(
-        asks.into_iter()
-            .flat_map(|(running, id)| running.then_some(id)),
-    )?;
-    Some(with_item(stack, id))
-}
-
 /// The stack to resolve for a first-person view-model override. Only the item id
 /// changes: count, damage, components and the stack in the inventory stay put.
 pub(in crate::game) fn with_item(stack: &ItemStack, item: Arc<str>) -> ItemStack {
@@ -81,13 +59,16 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
-        last_glint(ids().into_iter().rev().map(|id| {
-            with_mod(&id, |m| {
-                (m.started == Some(true)).then_some(m.item_glint[i])
+        last_running_mod(ids(), |id| {
+            with_mod(id, |m| {
+                if m.started == Some(true) {
+                    m.item_glint[i]
+                } else {
+                    None
+                }
             })
             .flatten()
-            .flatten()
-        }))
+        })
     }
 
     pub(in crate::game) fn sdk_use_animation(
@@ -102,13 +83,16 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
-        if let Some(asked) = last_use_animation(ids().into_iter().rev().map(|id| {
-            with_mod(&id, |m| {
-                (m.started == Some(true)).then_some(m.use_animation[i])
+        if let Some(asked) = last_running_mod(ids(), |id| {
+            with_mod(id, |m| {
+                if m.started == Some(true) {
+                    m.use_animation[i]
+                } else {
+                    None
+                }
             })
             .flatten()
-            .flatten()
-        })) {
+        }) {
             *animation = asked;
         }
     }
@@ -125,13 +109,16 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
-        if let Some(asked) = last_swing_progress(ids().into_iter().rev().map(|id| {
-            with_mod(&id, |m| {
-                (m.started == Some(true)).then_some(m.swing_progress[i])
+        if let Some(asked) = last_running_mod(ids(), |id| {
+            with_mod(id, |m| {
+                if m.started == Some(true) {
+                    m.swing_progress[i]
+                } else {
+                    None
+                }
             })
             .flatten()
-            .flatten()
-        })) {
+        }) {
             *progress = asked;
         }
     }
@@ -148,10 +135,16 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
-        if let Some(asked) = progress_override(ids().into_iter().rev().map(|id| {
-            with_mod(&id, |m| (m.started == Some(true), m.equip_progress[i]))
-                .unwrap_or((false, None))
-        })) {
+        if let Some(asked) = last_running_mod(ids(), |id| {
+            with_mod(id, |m| {
+                if m.started == Some(true) {
+                    m.equip_progress[i]
+                } else {
+                    None
+                }
+            })
+            .flatten()
+        }) {
             *progress = asked;
         }
     }
@@ -170,15 +163,17 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
-        held_item_view(
-            stack,
-            ids().into_iter().rev().map(|id| {
-                with_mod(&id, |m| {
-                    (m.started == Some(true), m.held_item_model[i].clone())
-                })
-                .unwrap_or((false, None))
-            }),
-        )
+        last_running_mod(ids(), |id| {
+            with_mod(id, |m| {
+                if m.started == Some(true) {
+                    m.held_item_model[i].clone()
+                } else {
+                    None
+                }
+            })
+            .flatten()
+        })
+        .map(|id| with_item(stack, id))
     }
 }
 
@@ -186,22 +181,36 @@ impl Game<'_> {
 mod tests {
     use super::*;
 
+    fn test_ids(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("mod{i}:test")).collect()
+    }
+
     #[test]
     fn the_last_running_mods_swing_progress_wins() {
-        assert_eq!(last_swing_progress([None, None]), None);
-        assert_eq!(last_swing_progress([Some(0.25), None]), Some(0.25));
-        assert_eq!(last_swing_progress([Some(0.25), Some(0.75)]), Some(0.75));
+        assert_eq!(last_running_mod(test_ids(2), |_| None::<f32>), None);
+        assert_eq!(
+            last_running_mod(test_ids(2), |id| { (id == "mod0:test").then_some(0.25) }),
+            Some(0.25)
+        );
+        assert_eq!(
+            last_running_mod(test_ids(2), |id| {
+                Some(if id == "mod0:test" { 0.25 } else { 0.75 })
+            }),
+            Some(0.75)
+        );
     }
 
     #[test]
     fn the_last_running_mods_equip_progress_wins() {
-        assert_eq!(progress_override([(true, None), (true, None)]), None);
+        assert_eq!(last_running_mod(test_ids(2), |_| None::<f32>), None);
         assert_eq!(
-            progress_override([(true, Some(0.2)), (true, None)]),
+            last_running_mod(test_ids(2), |id| { (id == "mod0:test").then_some(0.2) }),
             Some(0.2)
         );
         assert_eq!(
-            progress_override([(true, Some(0.2)), (true, Some(0.9))]),
+            last_running_mod(test_ids(2), |id| {
+                Some(if id == "mod0:test" { 0.2 } else { 0.9 })
+            }),
             Some(0.9)
         );
     }
@@ -209,22 +218,33 @@ mod tests {
     #[test]
     fn a_stopped_mod_cannot_change_the_equip_height() {
         assert_eq!(
-            progress_override([(true, Some(0.2)), (false, Some(0.9)), (true, None)]),
+            last_running_mod(test_ids(3), |id| match id {
+                "mod0:test" => Some(0.2),
+                "mod1:test" => None,
+                _ => None,
+            }),
             Some(0.2)
         );
-        assert_eq!(progress_override([(false, Some(0.9)), (true, None)]), None);
     }
 
     #[test]
     fn the_last_running_mods_item_model_wins() {
-        assert_eq!(last_override([None, None]), None);
+        assert_eq!(last_running_mod(test_ids(2), |_| None::<Arc<str>>), None);
         assert_eq!(
-            last_override([Some(Arc::from("one:first")), None]),
-            Some(Arc::from("one:first"))
+            last_running_mod(test_ids(2), |id| {
+                (id == "mod0:test").then(|| Arc::<str>::from("one:first"))
+            }),
+            Some(Arc::<str>::from("one:first"))
         );
         assert_eq!(
-            last_override([Some(Arc::from("one:first")), Some(Arc::from("two:last"))]),
-            Some(Arc::from("two:last"))
+            last_running_mod(test_ids(2), |id| {
+                Some(if id == "mod0:test" {
+                    Arc::<str>::from("one:first")
+                } else {
+                    Arc::<str>::from("two:last")
+                })
+            }),
+            Some(Arc::<str>::from("two:last"))
         );
     }
 
@@ -253,20 +273,16 @@ mod tests {
             extra: None,
         };
         assert!(
-            held_item_view(
-                &stack,
-                [(false, Some(Arc::from("old:model"))), (true, None)]
-            )
-            .is_none()
+            last_running_mod(test_ids(2), |_| None::<Arc<str>>)
+                .map(|id| with_item(&stack, id))
+                .is_none()
         );
 
-        let view = held_item_view(
-            &stack,
-            [
-                (true, Some(Arc::from("one:model"))),
-                (false, Some(Arc::from("two:stopped"))),
-            ],
-        )
+        let view = last_running_mod(test_ids(2), |id| match id {
+            "mod0:test" => Some(Arc::from("one:model")),
+            _ => None,
+        })
+        .map(|id| with_item(&stack, id))
         .unwrap();
         assert_eq!(&*view.item, "one:model");
         assert_eq!(view.count, 2);

@@ -1,7 +1,7 @@
-use super::hand_visual::{engine_use_animation, hand_index};
+use super::hand_visual::{engine_use_animation, hand_index, last_running_mod};
 use super::{ids, with_mod};
 use crate::game::Game;
-use horizon_client::sdk_visuals::{HandLayerPart, last_tint};
+use horizon_client::sdk_visuals::HandLayerPart;
 use horizon_mod_sdk::__host;
 use horizon_mod_sdk::render::Hand;
 use std::sync::Arc;
@@ -231,11 +231,16 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
-        last_tint(ids().into_iter().rev().map(|id| {
-            with_mod(&id, |m| (m.started == Some(true)).then_some(m.item_tint[i]))
-                .flatten()
-                .flatten()
-        }))
+        last_running_mod(ids(), |id| {
+            with_mod(id, |m| {
+                if m.started == Some(true) {
+                    m.item_tint[i]
+                } else {
+                    None
+                }
+            })
+            .flatten()
+        })
     }
 }
 
