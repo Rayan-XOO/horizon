@@ -604,6 +604,7 @@
 - 27.11.2026: слитый чат-тест гостя из lane-qa ронял гейт релиза: `let _bot = run(...)` в `a_1_21_11_guest_chat_reaches_the_host_and_comes_back` даёт unit-value, `cargo clippy -p horizon-client-lib --test lan_bot -- -D warnings` падал. Биндинг убран, clippy чистый, тест зелёный.
 - 27.11.2026: добавлен hub-тест смены измерения (портал гостя): Respawn называет новое измерение, keep=KEEP_ALL_DATA, старые чанки гостя сброшены. Раньше смена измерения гостя 1.21.11 в hub не покрывалась; тест зелёный, clippy чистый.
 - 27.11.2026: lan_bot-тест: все меню станций 9.4 (loom, stonecutter, grindstone, anvil, smithing, enchantment, beacon, cartography_table, merchant, crafting) есть в реестре minecraft:menu 1.21.11 и open_window шлёт гостю OpenScreen с их id по 774-проводу. Раньше путь открытия станций на 774 не покрывался; lan_bot 30/30, clippy чистый.
+- 27.11.2026: тот же тест расширен на меню контейнеров-блоков 9.4 (generic_9x3/9x6/3x3, hopper, shulker_box, furnace, blast_furnace, smoker, crafter_3x3, brewing_stand): все 20 id реестра minecraft:menu резолвятся и доходят до гостя OpenScreen. Тест зелёный, clippy чистый.
 
 ### Прогресс mods (релиз)
 
