@@ -1,5 +1,14 @@
 //! The message a mod sends as the player, moved here to keep `lib.rs` small.
 
+/// Opens the chat box with `text` already typed in and the cursor at its end,
+/// as the T and / keys do. Nothing is sent: the player finishes the line, then
+/// sends it or presses Escape. Applied after the call; a window that has no
+/// player or already has another screen open keeps its screen.
+pub fn open(text: &str) {
+    let text = text.to_owned();
+    crate::__host::with(|s| s.out.push(crate::__host::Output::OpenChat { text }));
+}
+
 /// A message to the server's players, aimed at the whole line's display
 /// (`/tellraw` and `/msg <target>`; Bukkit's broadcastMessage and PMs), as the
 /// local player has the right to send them: a line starting with `/` runs as a

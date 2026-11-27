@@ -882,6 +882,7 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
         assert!(!net::send_raw("my:channel", &[0; 32_768]));
         assert!(net::register_channel("cells:ready"));
         clipboard::set("copy");
+        chat::open("/tp ");
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -3669,6 +3670,9 @@ fn a_frame_publishes_network_and_clipboard_requests() {
     }));
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
+    }));
+    assert!(reply.out.contains(&__host::Output::OpenChat {
+        text: "/tp ".into(),
     }));
 }
 

@@ -32,7 +32,6 @@ use super::native_world_columns::NativeColumnBlocks;
 use super::native_world_edit::{NativeBlockEdit, NativeBlockRun, NativeHeightmap};
 use crate::mod_api::{NativeBlockRim, NativeScreenView};
 use horizon_client::block_sprites::{BlockSprites, FaceSprite, Lookup, SpriteRef};
-use horizon_client::clipboard::Clipboard;
 use horizon_client::mesher::TintSource;
 use horizon_client::particles::ParticleOptions;
 use horizon_client::sdk_visuals::{hand_shown, layer_hidden};
@@ -46,6 +45,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use chat::clipboard_text;
 use hand_visual::{engine_use_animation, hand_index};
 use pose_math::{add_part_pose, add_pose, remember_part_pose};
 
@@ -372,11 +372,6 @@ fn gui_centre(game: &Game<'_>) -> [f32; 2] {
         .map_or([1, 1], |r| [r.config.width, r.config.height]);
     let b = horizon_client::hud::HudBatch::new(size);
     [b.width / 2.0, b.height / 2.0]
-}
-
-/// What `clipboard::get` reports: the live system clipboard a Ctrl+V paste reads (`KeyboardHandler.getClipboard`), not only the text the game itself last copied.
-fn clipboard_text(clipboard: &mut dyn horizon_client::clipboard::Clipboard) -> String {
-    clipboard.get()
 }
 
 fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
@@ -852,6 +847,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             other @ host::Output::ServerDisplayName(..) => game.sdk_set_display_name(id, other),
             other @ host::Output::ServerAction(..) => game.sdk_server_action(id, other),
             host::Output::Clipboard { text } => game.clipboard.set(&text),
+            host::Output::OpenChat { text } => game.sdk_open_chat(&text),
             host::Output::Camera(change) => game.sdk_camera_change(id, change),
             host::Output::Click { attack } => game.sdk_click(attack),
             host::Output::HudOverlay { layer, draws } => {
