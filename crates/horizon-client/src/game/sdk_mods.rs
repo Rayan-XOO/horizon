@@ -155,6 +155,8 @@ pub(super) struct SdkMod {
     /// Held item tint choices asked for this frame, [main, off].
     item_tint: [Option<u32>; 2],
     use_animation: [Option<EngineUseAnimation>; 2],
+    /// Held item model ids asked for this frame, [main, off].
+    held_item_model: [Option<Arc<str>>; 2],
     /// Entity model part poses asked for this frame, by entity id and part name.
     entity_part_poses: BTreeMap<u32, BTreeMap<String, [f32; 9]>>,
     // input waiting for its next call
@@ -163,35 +165,7 @@ pub(super) struct SdkMod {
     overlays: overlays::Overlays,
 }
 
-/// A mod's light numbers at one block, drawn with the debug billboards this frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct SdkLightMarker {
-    pub pos: [i32; 3],
-    pub block: Option<u8>,
-    pub sky: Option<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SdkNameTag {
-    visible: Option<bool>,
-    text: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SdkParticle {
-    name: String,
-    at: [f64; 3],
-    velocity: [f64; 3],
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SdkEntityLayer {
-    entity_id: u32,
-    model: String,
-    texture: String,
-    color: Option<u32>,
-    full_bright: bool,
-}
+use frame_visuals::{SdkEntityLayer, SdkLightMarker, SdkNameTag, SdkParticle};
 
 #[derive(Default)]
 struct Client {
@@ -284,6 +258,7 @@ pub(super) fn open(
             item_glint: [None, None],
             item_tint: [None, None],
             use_animation: [None, None],
+            held_item_model: [None, None],
             entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
@@ -1031,6 +1006,12 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 let i = hand_index(hand);
                 with_mod(id, |m| {
                     m.use_animation[i] = animation.map(engine_use_animation)
+                });
+            }
+            host::Output::HeldItemModel(hand, item) => {
+                let i = hand_index(hand);
+                with_mod(id, |m| {
+                    m.held_item_model[i] = item.map(|id| Arc::from(id.as_str()))
                 });
             }
             host::Output::EntityPartPose {

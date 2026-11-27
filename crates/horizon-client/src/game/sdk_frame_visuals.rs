@@ -1,5 +1,34 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::game) struct SdkLightMarker {
+    pub(in crate::game) pos: [i32; 3],
+    pub(in crate::game) block: Option<u8>,
+    pub(in crate::game) sky: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SdkNameTag {
+    pub visible: Option<bool>,
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SdkParticle {
+    pub name: String,
+    pub at: [f64; 3],
+    pub velocity: [f64; 3],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SdkEntityLayer {
+    pub entity_id: u32,
+    pub model: String,
+    pub texture: String,
+    pub color: Option<u32>,
+    pub full_bright: bool,
+}
+
 /// Remember one entity's visibility for this frame. At the cap a new entity
 /// cannot be added, but one already recorded can still be shown again.
 pub(super) fn remember_visible(
@@ -50,6 +79,7 @@ pub(super) fn reset() {
             m.item_glint = [None, None];
             m.item_tint = [None, None];
             m.use_animation = [None, None];
+            m.held_item_model = [None, None];
             m.entity_part_poses.clear();
         });
     }

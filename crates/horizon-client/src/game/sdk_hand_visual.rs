@@ -1,5 +1,7 @@
 use super::{EngineUseAnimation, Game, ids, with_mod};
+use horizon_client::items::ItemStack;
 use horizon_client::sdk_visuals::last_glint;
+use std::sync::Arc;
 
 pub(super) fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
     match hand {
@@ -31,6 +33,18 @@ pub(super) fn last_use_animation(
     asks: impl IntoIterator<Item = Option<EngineUseAnimation>>,
 ) -> Option<EngineUseAnimation> {
     asks.into_iter().flatten().last()
+}
+
+pub(super) fn last_override(asks: impl IntoIterator<Item = Option<Arc<str>>>) -> Option<Arc<str>> {
+    asks.into_iter().flatten().last()
+}
+
+/// The stack to resolve for a first-person view-model override. Only the item id
+/// changes: count, damage, components and the stack in the inventory stay put.
+pub(super) fn with_item(stack: &ItemStack, item: Arc<str>) -> ItemStack {
+    let mut view = stack.clone();
+    view.item = item;
+    view
 }
 
 impl Game<'_> {
@@ -75,5 +89,63 @@ impl Game<'_> {
         })) {
             *animation = asked;
         }
+    }
+
+    /// The held stack drawn with a mod's first-person model override, if any.
+    /// The last running mod that chose a model wins; `None` keeps the real stack.
+    pub(in crate::game) fn sdk_held_item_view(
+        &self,
+        hand: horizon_client::first_person::Hand,
+        stack: &ItemStack,
+    ) -> Option<ItemStack> {
+        if !self.native_window() {
+            return None;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        let id = last_override(ids().into_iter().rev().map(|id| {
+            with_mod(&id, |m| {
+                (m.started == Some(true)).then(|| m.held_item_model[i].clone())
+            })
+            .flatten()
+            .flatten()
+        }))?;
+        Some(with_item(stack, id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_running_mods_item_model_wins() {
+        assert_eq!(last_override([None, None]), None);
+        assert_eq!(
+            last_override([Some(Arc::from("one:first")), None]),
+            Some(Arc::from("one:first"))
+        );
+        assert_eq!(
+            last_override([Some(Arc::from("one:first")), Some(Arc::from("two:last"))]),
+            Some(Arc::from("two:last"))
+        );
+    }
+
+    #[test]
+    fn a_view_model_keeps_the_held_stacks_components() {
+        let stack = ItemStack {
+            item: Arc::from("minecraft:sword"),
+            count: 3,
+            damage: 17,
+            extra: None,
+        };
+        let view = with_item(&stack, Arc::from("mymod:view"));
+        assert_eq!(&*view.item, "mymod:view");
+        assert_eq!(view.count, 3);
+        assert_eq!(view.damage, 17);
+        assert_eq!(view.extra, None);
+        assert_eq!(&*stack.item, "minecraft:sword");
     }
 }
