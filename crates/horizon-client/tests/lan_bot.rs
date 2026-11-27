@@ -2412,6 +2412,112 @@ fn a_1_21_11_guest_offhand_swing_reaches_the_host_with_its_hand() {
     assert!(s.hub.guests[0].left_reason.is_empty());
 }
 
+/// A native 1.21.11 (774) guest sees another 774 guest's chat: the second
+/// sends `S::Chat`, the host relays it to the first, and the first reads the
+/// broadcast `PlayerChat` with the second's line. The single-guest chat test
+/// only checked the sender reading its own echo; a line relayed to a *different*
+/// 774 client goes through the hub's chat broadcast and the 774 writer that maps
+/// the sender's uuid to its player-list entry, never exercised for a peer.
+#[test]
+fn a_1_21_11_guest_reads_another_guests_chat() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    // Reads until `line` arrives as a broadcast `PlayerChat` (any sender).
+    let reader = thread::spawn(move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Hears", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        let mut chunks = 0;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            let (id, payload) = bot.recv().map_err(|e| format!("packet: {e}"))?;
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".to_string());
+            }
+            if let Ok(C::ChunkBatchFinished(_)) = C::decode(id, &payload) {
+                bot.send(
+                    S::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick: 20.0,
+                    })
+                    .encode(),
+                )
+                .map_err(|e| format!("batch: {e}"))?;
+            } else if let Ok(C::LevelChunkWithLight(_)) = C::decode(id, &payload) {
+                chunks += 1;
+            } else if let Ok(C::PlayerChat(p)) = C::decode(id, &payload)
+                && p.content == "peer over 774"
+            {
+                return Ok(());
+            }
+        }
+        Err(format!("peer chat never arrived ({chunks} chunks)"))
+    });
+    // Sends the line once its own chunks stream, then holds open while the reader reads.
+    let speaker = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(400));
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Speaks", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        bot.c
+            .reader
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let mut chunks = 0;
+        let mut sent = false;
+        let deadline = Instant::now() + Duration::from_secs(18);
+        while Instant::now() < deadline {
+            if let Ok((id, payload)) = bot.recv() {
+                if let Ok(C::ChunkBatchFinished(_)) = C::decode(id, &payload) {
+                    bot.send(
+                        S::ChunkBatchReceived(play::ChunkBatchReceived {
+                            chunks_per_tick: 20.0,
+                        })
+                        .encode(),
+                    )
+                    .map_err(|e| format!("batch: {e}"))?;
+                } else if let Ok(C::LevelChunkWithLight(_)) = C::decode(id, &payload) {
+                    chunks += 1;
+                }
+            }
+            if chunks >= 4 && !sent {
+                sent = true;
+                bot.send(
+                    S::Chat(play::Chat {
+                        message: "peer over 774".into(),
+                        timestamp: 1_000,
+                        salt: 0,
+                        signature: None,
+                        last_seen: play::LastSeenUpdate {
+                            offset: 0,
+                            acknowledged: [0; 3],
+                            checksum: 0,
+                        },
+                    })
+                    .encode(),
+                )
+                .map_err(|e| format!("chat: {e}"))?;
+            }
+        }
+        Ok::<(), String>(())
+    });
+    let start = Instant::now();
+    while !reader.is_finished() {
+        s.tick(&[]);
+        thread::sleep(Duration::from_millis(10));
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out");
+    }
+    reader.join().unwrap().unwrap();
+    speaker.join().unwrap().unwrap();
+}
+
 /// A native 1.21.11 (774) guest's chat reaches the host and comes back to the
 /// guest as the broadcast line every player sees. The hub test feeds `S::Chat`
 /// straight into the inbox, so it reads the pinned client's packet and never the
