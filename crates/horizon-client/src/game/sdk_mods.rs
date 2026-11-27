@@ -67,13 +67,6 @@ fn server_plugin_recipient(channel: &str) -> Option<&str> {
     let (id, path) = channel.split_once(':')?;
     (path != WORK).then_some(id)
 }
-/// The three server-half name lookups share one host answer; the display
-/// name must be routed here too or the SDK read always sees `None`.
-fn is_server_name_read(kind: u32) -> bool {
-    kind == horizon_mod_sdk::net::SERVER_LIST_NAME_READ
-        || kind == horizon_mod_sdk::net::SERVER_NICKNAME_READ
-        || kind == horizon_mod_sdk::net::SERVER_DISPLAY_NAME_READ
-}
 /// A message's bytes at most (the channel's 30 000, less room for its header).
 const MESSAGE: usize = 28_000;
 /// Columns a read or a height query asks in one message (8 bytes each).
@@ -636,7 +629,7 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
                 return postcard::to_allocvec(&live.borrow().sdk_server_players())
                     .unwrap_or_default();
             }
-            kind if is_server_name_read(kind) => {
+            kind if Game::is_server_name_read(kind) => {
                 let player: u128 = postcard::from_bytes(query).unwrap_or_default();
                 return postcard::to_allocvec(&live.borrow().sdk_server_name(kind, player))
                     .unwrap_or_default();
@@ -3053,15 +3046,6 @@ mod tests {
         assert_eq!(super::sdk_mod_on_path("mymod:sdk_work2", super::WORK), None);
         // No namespace: not a mod message at all.
         assert_eq!(super::sdk_mod_on_path("sdk_work", super::WORK), None);
-    }
-
-    #[test]
-    fn the_host_routes_all_three_server_name_lookups() {
-        use horizon_mod_sdk::net;
-        assert!(super::is_server_name_read(net::SERVER_LIST_NAME_READ));
-        assert!(super::is_server_name_read(net::SERVER_NICKNAME_READ));
-        assert!(super::is_server_name_read(net::SERVER_DISPLAY_NAME_READ));
-        assert!(!super::is_server_name_read(net::PLAYER_SKIN_READ));
     }
 
     #[test]
