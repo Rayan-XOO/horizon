@@ -4995,6 +4995,105 @@ fn an_old_host_has_no_server_players_to_report() {
     );
 }
 
+extern "C" fn server_player_state_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_PLAYER_STATE_READ {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
+        let state = (uuid == 0x1234).then_some(net::PlayerState {
+            health: 14.5,
+            food: 17,
+            saturation: 2.5,
+            xp_level: 12,
+            xp_progress: 0.25,
+            sprinting: true,
+            sneaking: false,
+            gliding: false,
+            on_ground: true,
+            using_item: true,
+            blocking: true,
+        });
+        let bytes = postcard::to_allocvec(&state).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+const SERVER_PLAYER_STATE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let shown = net::server_player_state(0x1234)
+            .map(|s| {
+                format!(
+                    "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                    s.health,
+                    s.food,
+                    s.saturation,
+                    s.xp_level,
+                    s.xp_progress,
+                    s.sprinting,
+                    s.sneaking,
+                    s.gliding,
+                    s.on_ground,
+                    s.using_item,
+                    s.blocking
+                )
+            })
+            .unwrap_or_else(|| "none".to_owned());
+        let missing = net::server_player_state(0xabcd).is_none();
+        chat::show(&format!("{shown}|{missing}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
+#[test]
+fn a_server_mod_reads_one_players_body_state() {
+    let reply = call_with_atlas(
+        &SERVER_PLAYER_STATE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        server_player_state_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. }
+            if text == "14.5|17|2.5|12|0.25|true|false|false|true|true|true|true"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_server_player_state_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_PLAYER_STATE_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "none|true"
+    )));
+}
+
 #[test]
 fn a_frame_reads_the_server_links() {
     let reply = call_with(
