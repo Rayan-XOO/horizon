@@ -7,6 +7,7 @@ use horizon_mod_sdk::render::Hand;
 use std::sync::Arc;
 
 pub(super) const HAND_LAYERS_PER_MOD: usize = 4;
+const HELD_ITEM_LAYERS_PER_FRAME: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HandLayer {
@@ -148,6 +149,22 @@ pub(super) fn apply(id: &str, out: &__host::Output) -> bool {
     true
 }
 
+fn collect_item_layers(asks: impl IntoIterator<Item = (bool, Vec<ItemLayer>)>) -> Vec<ItemLayer> {
+    let mut out = Vec::new();
+    for (started, layers) in asks {
+        if !started {
+            continue;
+        }
+        for layer in layers {
+            if out.len() >= HELD_ITEM_LAYERS_PER_FRAME {
+                return out;
+            }
+            out.push(layer);
+        }
+    }
+    out
+}
+
 impl Game<'_> {
     /// The extra held item models running mods asked for this frame, in mod
     /// order. The cap keeps a frame bounded when many mods add layers.
@@ -162,21 +179,10 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
-        let mut out = Vec::new();
-        for id in ids() {
-            with_mod(&id, |m| {
-                if m.started != Some(true) {
-                    return;
-                }
-                for layer in &m.item_layers[i] {
-                    if out.len() >= 64 {
-                        return;
-                    }
-                    out.push(layer.clone());
-                }
-            });
-        }
-        out
+        let asks = ids().into_iter().filter_map(|id| {
+            with_mod(&id, |m| (m.started == Some(true), m.item_layers[i].clone()))
+        });
+        collect_item_layers(asks)
     }
 
     /// `render.item_tint`: the last running mod's render-only colour for one
@@ -289,5 +295,40 @@ mod tests {
         assert_eq!(layers[0].len(), before);
         assert_eq!(layers[1].len(), 1);
         assert!(!layers[1][0].left);
+    }
+
+    #[test]
+    fn a_frame_keeps_started_mods_layers_and_stops_at_sixty_four() {
+        let asks = (0..20).map(|index| {
+            let layers = (0..HAND_LAYERS_PER_MOD)
+                .map(|layer| ItemLayer {
+                    item: Arc::from(format!("mymod{index}:view_{layer}").as_str()),
+                    color: None,
+                    full_bright: false,
+                })
+                .collect();
+            (index != 7, layers)
+        });
+        let collected = collect_item_layers(asks);
+        assert_eq!(collected.len(), HELD_ITEM_LAYERS_PER_FRAME);
+        assert_eq!(&*collected[0].item, "mymod0:view_0");
+        assert_eq!(&*collected[27].item, "mymod6:view_3");
+        assert_eq!(&*collected[28].item, "mymod8:view_0");
+        assert_eq!(&*collected[63].item, "mymod16:view_3");
+        assert!(
+            collected
+                .iter()
+                .all(|layer| !layer.item.contains("mymod7:"))
+        );
+
+        let one_mod = collect_item_layers([(
+            false,
+            vec![ItemLayer {
+                item: Arc::from("mymod:hidden"),
+                color: None,
+                full_bright: false,
+            }],
+        )]);
+        assert!(one_mod.is_empty());
     }
 }
