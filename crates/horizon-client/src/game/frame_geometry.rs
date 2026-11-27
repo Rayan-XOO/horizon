@@ -371,7 +371,9 @@ impl Game<'_> {
                 self.sdk_hand_layers(hand, i, m, packed, &mut out);
                 continue;
             };
-            let item_id = self.rendered_item_id(&stack.item);
+            let viewed = self.sdk_held_item_view(hand, &stack);
+            let drawn = viewed.as_ref().unwrap_or(&stack);
+            let item_id = self.rendered_item_id(&drawn.item);
             if let Some(id) = maps::map_id(&stack) {
                 use horizon_client::first_person::{MapHold, map_arm_poses, one_handed_map_pose};
                 let hold = MapHold::of(hand, off_hand_empty);
@@ -503,8 +505,7 @@ impl Game<'_> {
             } else {
                 horizon_client::cit::Hand::Main
             };
-            let mut state =
-                self.resolve_item_in_hand(&stack, context, Some(&owner), seed, cit_hand);
+            let mut state = self.resolve_item_in_hand(drawn, context, Some(&owner), seed, cit_hand);
             // Combat feel Legacy: 1.8.9's pose for a flat item drawn with vanilla's display.
             if self.pvp_legacy_look()
                 && !state.layers.is_empty()

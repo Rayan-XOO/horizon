@@ -172,6 +172,33 @@ pub fn use_animation(hand: Hand, animation: Option<UseAnimation>) {
     __host::with(|s| s.out.push(__host::Output::UseAnimation(hand, animation)));
 }
 
+/// Draw another item's first-person model in one hand for this frame. `item` is a full
+/// item id such as `mymod:view_model`; `None` draws the held item's own model. The
+/// held stack, its use animation, the inventory and the server state do not change.
+/// Call it every frame from `Mod::frame`; a frame without a call uses the held item.
+/// The last mod that chose a model wins. Ids longer than 128 bytes or without a
+/// namespace are ignored.
+pub fn held_item_model(hand: Hand, item: Option<&str>) {
+    if let Some(id) = item {
+        let valid = id.len() <= __host::LAYER_NAME_MAX
+            && id.split_once(':').is_some_and(|(ns, path)| {
+                !ns.is_empty()
+                    && !path.is_empty()
+                    && id.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/' | b':')
+                    })
+            });
+        if !valid {
+            ::log::warn!("held item model id, ignored");
+            return;
+        }
+    }
+    __host::with(|s| {
+        s.out
+            .push(__host::Output::HeldItemModel(hand, item.map(str::to_owned)))
+    });
+}
+
 /// Show or hide only the first-person arm for this frame. The held item and
 /// map keep their vanilla draw; with no item this hides the empty arm, and
 /// with a held map it hides the arms under it. Call every frame from

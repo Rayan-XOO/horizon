@@ -2094,6 +2094,8 @@ pub mod __host {
         ServerDisplayName(u128, Option<String>),
         ServerAction(u128, super::net::ServerAction, String),
         UseAnimation(super::render::Hand, Option<super::render::UseAnimation>),
+        /// `render.held_item_model`: an item id to draw instead of the held stack's model.
+        HeldItemModel(super::render::Hand, Option<String>),
     }
     #[derive(Default)]
     pub struct State {
@@ -3085,6 +3087,25 @@ mod tests {
             vec![
                 __host::Output::UseAnimation(render::Hand::Main, Some(render::UseAnimation::Eat)),
                 __host::Output::UseAnimation(render::Hand::Off, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn held_item_model_is_an_appended_output() {
+        __host::with(|s| s.out.clear());
+        render::held_item_model(render::Hand::Main, Some("mymod:view_model"));
+        render::held_item_model(render::Hand::Off, Some(&"x".repeat(129)));
+        render::held_item_model(render::Hand::Off, Some("no_namespace"));
+        render::held_item_model(render::Hand::Off, None);
+        assert_eq!(
+            __host::with(|s| s.out.clone()),
+            vec![
+                __host::Output::HeldItemModel(
+                    render::Hand::Main,
+                    Some("mymod:view_model".to_owned())
+                ),
+                __host::Output::HeldItemModel(render::Hand::Off, None),
             ]
         );
     }
