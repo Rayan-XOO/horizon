@@ -350,6 +350,25 @@ const USE_ANIMATION_EXPORTS: __host::Exports = __host::Exports {
     server_player_left: |_, _| {},
 };
 
+const HELD_ITEM_MODEL_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::held_item_model(render::Hand::Main, Some("mymod:view_model"));
+        render::held_item_model(render::Hand::Off, None);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
 const HAND_LAYER_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2876,6 +2895,24 @@ fn a_frame_publishes_a_use_animation_and_a_vanilla_restore() {
         reply
             .out
             .contains(&__host::Output::UseAnimation(render::Hand::Off, None))
+    );
+}
+
+#[test]
+fn a_frame_publishes_each_hands_held_item_model() {
+    let reply = call_with(
+        &HELD_ITEM_MODEL_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::HeldItemModel(
+        render::Hand::Main,
+        Some("mymod:view_model".to_owned())
+    )));
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::HeldItemModel(render::Hand::Off, None))
     );
 }
 
