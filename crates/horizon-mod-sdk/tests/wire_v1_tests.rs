@@ -331,6 +331,25 @@ const ITEM_TINT_EXPORTS: __host::Exports = __host::Exports {
     server_player_left: |_, _| {},
 };
 
+const USE_ANIMATION_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::use_animation(render::Hand::Main, Some(render::UseAnimation::Spyglass));
+        render::use_animation(render::Hand::Off, None);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
 const HELD_ITEM_MODEL_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2859,6 +2878,24 @@ fn a_frame_publishes_each_hands_tint_choice() {
         reply
             .out
             .contains(&__host::Output::ItemTint(render::Hand::Off, None))
+    );
+}
+
+#[test]
+fn a_frame_publishes_a_use_animation_and_a_vanilla_restore() {
+    let reply = call_with(
+        &USE_ANIMATION_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::UseAnimation(
+        render::Hand::Main,
+        Some(render::UseAnimation::Spyglass)
+    )));
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::UseAnimation(render::Hand::Off, None))
     );
 }
 
@@ -5647,11 +5684,7 @@ fn a_server_mod_tells_one_player() {
         reply.out,
         vec![
             __host::Output::ServerAction(0x1234, net::ServerAction::Tell, "Ready".into()),
-            __host::Output::ServerAction(
-                0x1234,
-                net::ServerAction::Tell,
-                "\u{044F}".repeat(32767),
-            ),
+            __host::Output::ServerAction(0x1234, net::ServerAction::Tell, "\u{044F}".repeat(32767),),
         ]
     );
 }
