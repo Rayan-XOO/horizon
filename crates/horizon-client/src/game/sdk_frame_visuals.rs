@@ -120,7 +120,15 @@ pub(super) fn publish() {
                 }
                 for (i, layers) in m.hand_layers.iter().enumerate() {
                     for layer in layers {
-                        horizon_client::sdk_visuals::set_hand_layer(
+                        let publish = match layer.part {
+                            horizon_client::sdk_visuals::HandLayerPart::Arm => {
+                                horizon_client::sdk_visuals::set_hand_layer
+                            }
+                            horizon_client::sdk_visuals::HandLayerPart::Sleeve => {
+                                horizon_client::sdk_visuals::set_hand_sleeve_layer
+                            }
+                        };
+                        publish(
                             i,
                             layer.left,
                             &layer.texture,

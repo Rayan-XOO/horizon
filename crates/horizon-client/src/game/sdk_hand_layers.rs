@@ -1,7 +1,7 @@
 use super::hand_visual::{engine_use_animation, hand_index};
 use super::{ids, with_mod};
 use crate::game::Game;
-use horizon_client::sdk_visuals::last_tint;
+use horizon_client::sdk_visuals::{HandLayerPart, last_tint};
 use horizon_mod_sdk::__host;
 use horizon_mod_sdk::render::Hand;
 use std::sync::Arc;
@@ -12,6 +12,7 @@ const HELD_ITEM_LAYERS_PER_FRAME: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HandLayer {
     pub left: bool,
+    pub part: HandLayerPart,
     pub texture: String,
     pub color: Option<u32>,
     pub full_bright: bool,
@@ -56,8 +57,8 @@ pub(super) fn remember_item_layer(
     });
 }
 
-/// Keep one mod's first-person arm layer. Only the two arm parts exist in the
-/// first-person renderer; other model names cannot draw and are ignored.
+/// Keep one mod's first-person arm or sleeve layer. Other model names cannot
+/// draw and are ignored.
 pub(super) fn remember(
     layers: &mut [Vec<HandLayer>; 2],
     hand: Hand,
@@ -66,9 +67,11 @@ pub(super) fn remember(
     color: Option<u32>,
     full_bright: bool,
 ) {
-    let left = match model {
-        "left_arm" => true,
-        "right_arm" => false,
+    let (left, part) = match model {
+        "left_arm" => (true, HandLayerPart::Arm),
+        "right_arm" => (false, HandLayerPart::Arm),
+        "left_sleeve" => (true, HandLayerPart::Sleeve),
+        "right_sleeve" => (false, HandLayerPart::Sleeve),
         _ => return,
     };
     if texture.is_empty() || texture.len() > __host::LAYER_NAME_MAX {
@@ -80,6 +83,7 @@ pub(super) fn remember(
     }
     layers.push(HandLayer {
         left,
+        part,
         texture: texture.to_owned(),
         color,
         full_bright,
@@ -246,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layer_keeps_its_arm_and_stops_at_four_per_hand() {
+    fn a_layer_keeps_its_part_and_stops_at_four_per_hand() {
         let mut layers: [Vec<HandLayer>; 2] = [Vec::new(), Vec::new()];
         for i in 0..HAND_LAYERS_PER_MOD + 2 {
             remember(
@@ -260,7 +264,11 @@ mod tests {
         }
         assert_eq!(layers[0].len(), HAND_LAYERS_PER_MOD);
         assert!(layers[1].is_empty());
-        assert!(layers[0].iter().all(|layer| layer.left));
+        assert!(
+            layers[0]
+                .iter()
+                .all(|layer| layer.left && layer.part == HandLayerPart::Arm)
+        );
         assert!(
             layers[0]
                 .iter()
@@ -280,6 +288,14 @@ mod tests {
             &mut layers,
             Hand::Off,
             "left_sleeve",
+            "entity/cape/sleeve",
+            None,
+            false,
+        );
+        remember(
+            &mut layers,
+            Hand::Off,
+            "right_hat",
             "entity/cape/no",
             None,
             false,
@@ -293,8 +309,12 @@ mod tests {
             false,
         );
         assert_eq!(layers[0].len(), before);
-        assert_eq!(layers[1].len(), 1);
+        assert_eq!(layers[1].len(), 2);
         assert!(!layers[1][0].left);
+        assert_eq!(layers[1][0].part, HandLayerPart::Arm);
+        assert!(layers[1][1].left);
+        assert_eq!(layers[1][1].part, HandLayerPart::Sleeve);
+        assert_eq!(&*layers[1][1].texture, "entity/cape/sleeve");
     }
 
     #[test]

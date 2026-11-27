@@ -77,6 +77,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - Вариант `Output::HeldItemLayer` добавлен в конец, wire v1 и ABI 4 не тронуты; RU/EN документация обновлена. Ответы за первую персону вынесены в `sdk_hand_layers.rs`, чтобы `sdk_mods.rs` не рос сверх лимита.
 - Проверено: SDK 51 lib, wire v1 143, клиент 1458 lib, smoke ABI 4 / wire v1, `check_file_size.py` и `cargo check -p horizon-client --lib --no-default-features`. Полный `cargo check --workspace` в этом окружении падает на отсутствующем `libudev.h` (hidapi), не на коде.
 
+- 27.11.2026: `render::hand_layer` теперь принимает `right_sleeve` и `left_sleeve`: слой берётся из активной модели игрока и получает позу и трансформацию этой части руки. Прежние имена `right_arm` и `left_arm` работают как раньше, ABI 4 и wire v1 не тронуты.
+- Хост хранит часть слоя вместе с рукой, публикует её через `set_hand_sleeve_layer` и ограничивает теми же четырьмя слоями на мод и 64 на руку за кадр. Проверены SDK 56 lib, wire v1 143, хостовые тесты слоёв и геометрии, `cargo check -p horizon-client --lib --no-default-features --offline`, clippy SDK, rustfmt затронутых файлов, `check_file_size.py` и `tools/mod_api_smoke.py`.
+- RU/EN разделы `docs/android-mods.md` обновлены. Полная сборка и окна не запускались: в окружении нет дисплея.
+
 ## Прогресс lane-codex (codex)
 
 - 25.11.2026: ABI 5 и SDK 0.4 (wire v2) публикуют снимок движений, поз, второй руки, силы атаки и удерживаемого ввода. Время после отдыха берётся из статистики сервера.

@@ -381,6 +381,13 @@ const HAND_LAYER_EXPORTS: __host::Exports = __host::Exports {
             true,
         );
         render::hand_layer(render::Hand::Off, "left_arm", "entity/cape", None, false);
+        render::hand_layer(
+            render::Hand::Main,
+            "right_sleeve",
+            "entity/sleeve",
+            None,
+            false,
+        );
         render::hand_layer(render::Hand::Main, "missing", "entity/cape", None, false);
     },
     command: |_, _| Ok(None),
@@ -3046,6 +3053,13 @@ fn a_v1_frame_publishes_hand_layers_and_drops_unknown_parts() {
                 true,
             ),
             (render::Hand::Off, "left_arm", "entity/cape", None, false,),
+            (
+                render::Hand::Main,
+                "right_sleeve",
+                "entity/sleeve",
+                None,
+                false,
+            ),
         ]
     );
 }
