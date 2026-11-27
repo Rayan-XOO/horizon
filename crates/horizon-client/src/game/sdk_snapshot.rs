@@ -519,6 +519,23 @@ impl Game<'_> {
         })
     }
 
+    /// `net::send_state`: the live answer to the send gates the tick snapshot
+    /// used before. A mod calling `net::send` or `chat::tell` from `Mod::frame`
+    /// gets the state of this frame, not the title screen's last snapshot.
+    pub(in crate::game) fn sdk_send_state(&self) -> horizon_mod_sdk::net::SendState {
+        let server = if self.options.dedicated.is_some() {
+            horizon_mod_sdk::Server::Dedicated
+        } else if self.serving.is_some() || self.integrated.is_some() || self.remote.is_some() {
+            horizon_mod_sdk::Server::Integrated
+        } else {
+            horizon_mod_sdk::Server::None
+        };
+        horizon_mod_sdk::net::SendState {
+            server,
+            mod_net: self.remote.as_ref().is_some_and(|r| r.mod_net),
+        }
+    }
+
     /// `net::serverbound_ready`: the play-state test the native packet sender
     /// uses, so a mod does not queue a packet the host would drop while the
     /// connection joins or reconfigures.

@@ -380,6 +380,7 @@ fn clipboard_text(clipboard: &mut dyn horizon_client::clipboard::Clipboard) -> S
 }
 
 fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
+    let send = game.sdk_send_state();
     host::Snapshot {
         player: game.native_player().map(|p| g::Player {
             x: p.x,
@@ -405,15 +406,9 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             .player
             .as_ref()
             .is_some_and(|p| p.flying || p.spectator),
-        server: if game.options.dedicated.is_some() {
-            horizon_mod_sdk::Server::Dedicated
-        } else if game.serving.is_some() || game.integrated.is_some() || game.remote.is_some() {
-            horizon_mod_sdk::Server::Integrated
-        } else {
-            horizon_mod_sdk::Server::None
-        },
+        server: send.server,
         latency: game.own_latency().and_then(|ms| u32::try_from(ms).ok()),
-        mod_net: game.remote.as_ref().is_some_and(|r| r.mod_net),
+        mod_net: send.mod_net,
         clipboard: clipboard_text(&mut game.clipboard),
         tab_header: game
             .tab_list
@@ -591,6 +586,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::TAB_ROWS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_tab_rows()).unwrap_or_default();
             }
+            wire::CLIPBOARD_READ => {
+                let text = live.borrow_mut().clipboard.get();
+                return postcard::to_allocvec(&text).unwrap_or_default();
+            }
             wire::STAT_READ => {
                 let (kind, key): (String, String) = match postcard::from_bytes(query) {
                     Ok(pair) => pair,
@@ -665,6 +664,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             net::SERVERBOUND_READY_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_serverbound_ready())
                     .unwrap_or_default();
+            }
+            net::SEND_STATE_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_send_state()).unwrap_or_default();
             }
             _ => {}
         }
@@ -3486,5 +3488,80 @@ mod tests {
         remember_part_pose(&mut off, 7, [8.0; 9], 32);
         assert_eq!(off.len(), 1);
         assert_eq!(off[&7], [8.0; 9]);
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_server_mods_tell_and_kick_reach_the_named_player() {
+        use crate::game::remote::remote_text;
+        use horizon_mod_sdk::{__host as host, net, wire::Reply};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        let player = 0x1234;
+        game.lan_acting_uuid = Some(player);
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerAction(
+                    player,
+                    net::ServerAction::Tell,
+                    "Ready".into(),
+                )],
+                ..Default::default()
+            },
+        );
+        let [horizon_protocol::packets::play::Clientbound::SystemChat(chat)] =
+            game.guest_packets.as_slice()
+        else {
+            panic!("the acting player gets one system line");
+        };
+        assert!(!chat.overlay);
+        assert_eq!(remote_text(&chat.content).plain(), "Ready");
+
+        game.guest_packets.clear();
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerAction(
+                    player,
+                    net::ServerAction::Kick,
+                    "Bye".into(),
+                )],
+                ..Default::default()
+            },
+        );
+        let [(kicked, reason)] = game.native_packets.pending_kicks() else {
+            panic!("one kick waits for the tick's end");
+        };
+        assert_eq!(*kicked, player);
+        assert_eq!(reason.plain(), "Bye");
+        assert!(game.guest_packets.is_empty());
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_player_window_ignores_a_server_mods_tell_and_kick() {
+        use crate::game::execution_role::ExecutionRole;
+        use horizon_mod_sdk::{__host as host, net, wire::Reply};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        let player = 0x1234;
+        game.lan_acting_uuid = Some(player);
+        game.options.execution_role = ExecutionRole::Client;
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![
+                    host::Output::ServerAction(player, net::ServerAction::Tell, "Ready".into()),
+                    host::Output::ServerAction(player, net::ServerAction::Kick, "Bye".into()),
+                ],
+                ..Default::default()
+            },
+        );
+        assert!(game.guest_packets.is_empty());
+        assert!(game.native_packets.pending_kicks().is_empty());
     }
 }

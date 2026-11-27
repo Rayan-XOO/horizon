@@ -17,6 +17,14 @@ pub(super) struct NativePackets {
     kicks: Vec<(u128, Text)>,
 }
 
+#[cfg(test)]
+impl NativePackets {
+    /// What the SDK's `tell_player` and `kick_player` answers queued this tick.
+    pub(super) fn pending_kicks(&self) -> &[(u128, Text)] {
+        &self.kicks
+    }
+}
+
 /// `ClientboundResourcePackPushPacket.MAX_HASH_LENGTH`.
 const MAX_PACK_HASH: usize = 40;
 /// The longest URL the push's `STRING_UTF8` takes, in characters.

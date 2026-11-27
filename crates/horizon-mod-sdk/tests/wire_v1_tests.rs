@@ -873,6 +873,7 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
     frame: |_| {
+        assert!(net::available());
         assert!(chat::tell(None, "hi"));
         assert!(net::send("cells:state", &[1]));
         assert!(!net::send("bad channel", &[1]));
@@ -2319,6 +2320,7 @@ extern "C" fn atlas(
         }
         net::SERVER_MODE_READ => postcard::to_allocvec(&true).unwrap(),
         net::SERVERBOUND_READY_READ => postcard::to_allocvec(&true).unwrap(),
+        wire::CLIPBOARD_READ => Vec::new(),
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
@@ -2350,6 +2352,26 @@ extern "C" fn not_joined_atlas(
 ) {
     if kind == net::SERVERBOUND_READY_READ {
         let out = postcard::to_allocvec(&false).unwrap();
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+extern "C" fn joined_send_state_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SEND_STATE_READ {
+        let out = postcard::to_allocvec(&net::SendState {
+            server: Server::Integrated,
+            mod_net: true,
+        })
+        .unwrap();
         reply(reply_ctx, out.as_ptr(), out.len());
     } else {
         atlas(ctx, kind, req, len, reply, reply_ctx);
@@ -3647,6 +3669,37 @@ fn a_frame_publishes_network_and_clipboard_requests() {
     }));
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
+    }));
+}
+
+#[test]
+fn a_frame_sends_with_the_live_state_after_the_snapshot_lags() {
+    __host::with(|s| {
+        s.snapshot.server = Server::None;
+        s.snapshot.mod_net = false;
+    });
+    let reply = call_with_atlas(
+        &NET_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        joined_send_state_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::Tell {
+        target: None,
+        text: "hi".into(),
+    }));
+    assert!(reply.out.contains(&__host::Output::ModNet {
+        channel: "cells:state".into(),
+        data: vec![1],
+    }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "my:channel".into(),
+        data: vec![2],
+    }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "minecraft:register".into(),
+        data: b"cells:ready\0".to_vec(),
     }));
 }
 
@@ -5533,6 +5586,12 @@ fn a_server_mod_tells_one_player() {
     const TELL: __host::Exports = __host::Exports {
         tick: |_| {
             assert!(net::tell_player(0x1234, "Ready"));
+            // 32767 UTF-16 units of two bytes each still fit the vanilla limit
+            let two_bytes = "\u{044F}".repeat(32767);
+            assert!(net::tell_player(0x1234, &two_bytes));
+            // one unit more, and a char outside the BMP counting as two, do not
+            assert!(!net::tell_player(0x1234, &"\u{044F}".repeat(32768)));
+            assert!(!net::tell_player(0x1234, &"\u{1F600}".repeat(16384)));
             assert!(!net::tell_player(0x1234, &"x".repeat(32768)));
         },
         ..SERVER_PLUGIN_EXPORTS
@@ -5545,11 +5604,14 @@ fn a_server_mod_tells_one_player() {
     assert!(!reply.panicked);
     assert_eq!(
         reply.out,
-        vec![__host::Output::ServerAction(
-            0x1234,
-            net::ServerAction::Tell,
-            "Ready".into(),
-        )]
+        vec![
+            __host::Output::ServerAction(0x1234, net::ServerAction::Tell, "Ready".into()),
+            __host::Output::ServerAction(
+                0x1234,
+                net::ServerAction::Tell,
+                "\u{044F}".repeat(32767),
+            ),
+        ]
     );
 }
 
@@ -5559,6 +5621,8 @@ fn a_server_mod_kicks_one_player() {
         tick: |_| {
             assert!(net::kick_player(0x1234, "Bye"));
             assert!(!net::kick_player(0x1234, &"x".repeat(32768)));
+            // the reason is counted the same way, in UTF-16 units
+            assert!(!net::kick_player(0x1234, &"\u{1F600}".repeat(16384)));
         },
         ..SERVER_PLUGIN_EXPORTS
     };
@@ -6506,6 +6570,46 @@ fn a_mod_reads_the_clipboard_from_the_snapshot() {
     assert!(empty.out.contains(&__host::Output::Chat {
         name: String::new(),
         text: "[]".into(),
+    }));
+}
+
+extern "C" fn live_clipboard_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == wire::CLIPBOARD_READ {
+        let out = postcard::to_allocvec(&"copied outside the game").unwrap();
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+#[test]
+fn a_frame_reads_the_live_clipboard_instead_of_the_snapshot() {
+    let reply = call_with_atlas(
+        &CLIPBOARD_READ_EXPORTS,
+        &request(
+            Call::Frame(0.3),
+            Input {
+                snapshot: Some(__host::Snapshot {
+                    clipboard: "last tick".into(),
+                    ..__host::Snapshot::default()
+                }),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+        live_clipboard_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::Chat {
+        name: String::new(),
+        text: "[copied outside the game]".into(),
     }));
 }
 
