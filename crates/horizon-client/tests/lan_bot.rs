@@ -2596,6 +2596,101 @@ fn a_1_21_11_guest_reads_another_guest_in_its_player_list() {
     );
 }
 
+/// The 774 guest also sees another player as an entity, not only from the
+/// list: once it streams and keeps sending its position, the host's tracker
+/// adds the second guest to it. The 26.3 client covered this; the 774 play wire
+/// never did, and a 774 `AddEntity` names entities in 1.21.11's own type table.
+#[test]
+fn a_1_21_11_guest_sees_another_guest_entity() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let first = thread::spawn(move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Watcher", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        bot.c
+            .reader
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let want = offline_uuid("Seen");
+        let mut at: Option<[f64; 3]> = None;
+        let mut reminder = Instant::now();
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < deadline {
+            if let Some([x, y, z]) = at
+                && reminder.elapsed() >= Duration::from_secs(1)
+            {
+                bot.send(S::MovePlayerPos(play::MovePlayerPos { x, y, z, flags: 1 }).encode())
+                    .map_err(|e| format!("move: {e}"))?;
+                bot.send(S::ClientTickEnd(Empty).encode())
+                    .map_err(|e| format!("tick: {e}"))?;
+                reminder = Instant::now();
+            }
+            let Ok((id, payload)) = bot.recv() else {
+                continue;
+            };
+            use horizon_protocol::ids::play::clientbound as cb;
+            if id == cb::DISCONNECT {
+                return Err("disconnected".to_string());
+            }
+            if id == cb::PLAYER_POSITION
+                && let Ok(C::PlayerPosition(p)) = C::decode(id, &payload)
+            {
+                at = Some(p.position);
+                bot.send(
+                    S::AcceptTeleportation(play::AcceptTeleportation {
+                        id: p.teleport,
+                        x: p.position[0],
+                        y: p.position[1],
+                        z: p.position[2],
+                        yaw: 0.0,
+                        pitch: 0.0,
+                    })
+                    .encode(),
+                )
+                .map_err(|e| format!("ack: {e}"))?;
+                continue;
+            }
+            if let Ok(C::AddEntity(a)) = C::decode(id, &payload)
+                && a.uuid == want
+            {
+                return Ok(Some(a.uuid));
+            }
+        }
+        Err("the first guest never saw the second's entity".to_string())
+    });
+    let second = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(600));
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Seen", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        thread::sleep(Duration::from_secs(8));
+        drop(bot);
+        Ok::<(), String>(())
+    });
+    let start = Instant::now();
+    while !first.is_finished() {
+        s.tick(&[]);
+        thread::sleep(Duration::from_millis(10));
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out");
+    }
+    let seen = first.join().unwrap().unwrap();
+    second.join().unwrap().unwrap();
+    assert_eq!(
+        seen,
+        Some(offline_uuid("Seen")),
+        "the first guest saw the second's entity by its uuid"
+    );
+}
+
 /// A client of each older release the adapter knows (26.1 down to 1.20.5) gets past configuration and is sent chunks without being
 /// disconnected, on a server that accepts older clients.
 #[test]
