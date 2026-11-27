@@ -1642,6 +1642,71 @@ mod tests {
         assert_eq!(n.reading(), State::Configuration);
     }
 
+
+    /// The full player list entry the hub writes on a join (`INFO_ACTIONS = 0xFF`)
+    /// reaches a 774 guest: `serving_clientbound` re-numbers its packet id from the
+    /// pinned 71 to 1.21.11's 68 and carries every field, the display name's NBT
+    /// included. A wrong pin-side table entry would drop it (`Ok(None)`) and leave
+    /// the guest with no list entry. The hub tests read the pinned packet off the
+    /// channel, never through this translation, so the 774 path had no test.
+    #[test]
+    fn a_served_full_player_info_entry_reaches_a_774_guest() {
+        use crate::packets::play::{PlayerInfo, PlayerInfoUpdate};
+
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        server.set_reading(State::Play);
+        let uuid = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10;
+        let entry = PlayerInfo {
+            uuid,
+            name: Some("Bob".into()),
+            game_mode: Some(1),
+            listed: Some(true),
+            latency: Some(42),
+            display_name: Some(Some(horizon_world::nbt::Tag::String("Bob".into()))),
+            list_order: Some(5),
+            show_hat: Some(false),
+            ..PlayerInfo::default()
+        };
+        let update = PlayerInfoUpdate {
+            actions: 0xFF,
+            entries: vec![entry.clone()],
+        };
+        // The pinned action numbers as the hub writes them, before the 774 re-numbering.
+        let _pin = crate::adapter::ids::pinned();
+        let mut w = Writer::new();
+        w.varint(ids::play::clientbound::PLAYER_INFO_UPDATE);
+        PlayerInfoUpdate::write(&update, &mut w);
+        let pinned_body = w.data;
+
+        let served = server.serving_clientbound(&pinned_body).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            crate::v1_21_11_ids::play::clientbound::PLAYER_INFO_UPDATE
+        );
+        let pinned = PlayerInfoUpdate::read(&mut Reader::new(r.rest())).unwrap();
+        assert_eq!(pinned.actions, 0xFF);
+        assert_eq!(pinned.entries.len(), 1);
+        let e = &pinned.entries[0];
+        assert_eq!(e.uuid, uuid);
+        assert_eq!(e.name.as_deref(), Some("Bob"));
+        assert_eq!(e.game_mode, Some(1));
+        assert_eq!(e.latency, Some(42));
+        assert_eq!(e.listed, Some(true));
+        assert_eq!(e.list_order, Some(5));
+        assert_eq!(e.show_hat, Some(false));
+        let Some(Some(name)) = &e.display_name else {
+            panic!("display name lost");
+        };
+        match name {
+            horizon_world::nbt::Tag::String(text) => assert_eq!(text.to_string_lossy(), "Bob"),
+            other => panic!("name read as {other:?}"),
+        }
+        // The server's writing side is still in play.
+        assert_eq!(server.writing(), State::Play);
+    }
+
     /// 1.21.11 writes a tag slot display as the tag's bare name; with its quirk set, the client's
     /// own reader parses the recipe book's packets as sent, without translating them.
     #[test]
