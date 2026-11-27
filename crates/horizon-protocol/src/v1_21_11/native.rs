@@ -2377,6 +2377,43 @@ mod tests {
     }
 
     #[test]
+    fn served_place_ghost_recipe_uses_774_id_and_keeps_its_display() {
+        use crate::packets::recipes::{PlaceGhostRecipe, RecipeDisplay, SlotDisplay};
+        // A recipe book's ghost placement: a crafting menu (window 3) fading a
+        // shapeless recipe in. It shares the item-carrying serving branch but
+        // had no test, so the 9.5 "place recipe" wire was uncovered.
+        let packet = play::Clientbound::PlaceGhostRecipe(PlaceGhostRecipe {
+            container: 3,
+            display: RecipeDisplay::Shapeless {
+                ingredients: vec![SlotDisplay::Item(1403)],
+                result: SlotDisplay::ItemStack(crate::item::Stack::new(1404, 2)),
+                station: SlotDisplay::Empty,
+            },
+        });
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let served = server
+            .serving_clientbound(&packet.clone().encode())
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::PLACE_GHOST_RECIPE,
+            "a ghost recipe goes out as 774's place_ghost_recipe"
+        );
+        // The body is the same recipe in 1.21.11's own numbering: the display
+        // and slot-display types and the item ids the native client reads.
+        let play::Clientbound::PlaceGhostRecipe(ghost) = packet else {
+            unreachable!();
+        };
+        let mut w = Writer::new();
+        let _write = native_write();
+        PlaceGhostRecipe::write(&ghost, &mut w);
+        assert_eq!(r.rest(), &w.data, "the ghost recipe keeps its display");
+    }
+
+    #[test]
     fn a_served_time_reads_back_as_the_overworld_clock() {
         // The server holds the pinned packet; the client reads it in 1.21.11's own layout; a
         // client's own read of the same bytes must give the same clock back.
