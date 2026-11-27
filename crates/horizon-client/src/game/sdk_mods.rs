@@ -842,6 +842,9 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             other @ host::Output::ServerTabPlayerVisible(..) => {
                 game.sdk_set_tab_player_visible(id, other);
             }
+            other @ host::Output::ServerHideEntity(..) => {
+                game.sdk_hide_entity_from(id, other);
+            }
             other @ host::Output::ServerNickname(..) => game.sdk_set_nickname(id, other),
             other @ host::Output::ServerDisplayName(..) => game.sdk_set_display_name(id, other),
             other @ host::Output::ServerAction(..) => game.sdk_server_action(id, other),

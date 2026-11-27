@@ -2092,6 +2092,8 @@ pub mod __host {
         ServerTabPlayerVisible(u128, u128, bool),
         /// `render.held_item_layer_pose`: pose for one extra held item layer this frame.
         HeldItemLayerPose(super::render::Hand, u32, super::render::Pose),
+        /// `net.hide_entity_from`: one entity hidden from one viewer's client.
+        ServerHideEntity(u128, u32, bool),
     }
     #[derive(Default)]
     pub struct State {
@@ -3588,6 +3590,22 @@ mod tests {
             vec![
                 __host::Output::ServerListOrder(0x1234, -3),
                 __host::Output::ServerListOrder(0x1234, 7),
+            ]
+        );
+    }
+
+    /// A server half hides one entity from a viewer and shows it again.
+    #[test]
+    fn hide_entity_from_queues_the_viewers_choice() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::hide_entity_from(0x1234, 42, true));
+        assert!(net::hide_entity_from(0x1234, 42, false));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerHideEntity(0x1234, 42, true),
+                __host::Output::ServerHideEntity(0x1234, 42, false),
             ]
         );
     }
