@@ -183,8 +183,7 @@ pub mod game {
         pub game_time: u64,
         pub day_time: u64,
     }
-    /// The weather of the player's level, from what the server sends
-    /// (`/weather` or its own cycle): `raining` and `thundering` are the
+    /// The weather of the player's level, from what the server sends (`/weather` or its own cycle): `raining` and `thundering` are the
     /// level's booleans, `rain` and `thunder` the drawn levels 0..1.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Default)]
     pub struct Weather {
@@ -203,8 +202,7 @@ pub mod game {
     pub fn player_flying() -> bool {
         super::__host::with(|s| s.snapshot.flying)
     }
-    /// Whether the vanilla HUD is drawn (hotbar, health, chat, scoreboard, the
-    /// tab list and the rest): false while F1 hides it (`Options.hideGui`,
+    /// Whether the vanilla HUD is drawn (hotbar, health, chat, scoreboard, the tab list and the rest): false while F1 hides it (`Options.hideGui`,
     /// `Minecraft.options.hideGui`). A mod's own drawn layers and the debug
     /// screen are separate; read them with their own calls.
     pub fn hud_visible() -> bool {
@@ -2124,6 +2122,8 @@ pub mod __host {
         ServerListOrder(u128, i32),
         /// `net.set_nickname`: one player's name in chat and the tab list.
         ServerNickname(u128, Option<String>),
+        /// `net.set_display_name`: one player's name in chat lines.
+        ServerDisplayName(u128, Option<String>),
     }
 
     #[derive(Default)]
@@ -3515,6 +3515,22 @@ mod tests {
             vec![
                 __host::Output::ServerNickname(0x1234, Some("Sir Bob".into())),
                 __host::Output::ServerNickname(0x1234, None),
+            ]
+        );
+    }
+
+    /// A server half sets and clears one player's name in chat lines.
+    #[test]
+    fn set_display_name_queues_the_chat_line_name() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::set_display_name(0x1234, Some("Count Bob")));
+        assert!(net::set_display_name(0x1234, None));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerDisplayName(0x1234, Some("Count Bob".into())),
+                __host::Output::ServerDisplayName(0x1234, None),
             ]
         );
     }

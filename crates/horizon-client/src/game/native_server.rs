@@ -699,6 +699,20 @@ impl Game<'_> {
             log::debug!("[mod {id}] set_nickname: no player {player:032x} is on");
         }
     }
+    /// An SDK server half's `set_display_name` output: name one connected
+    /// player in chat lines, never from a player window.
+    pub(super) fn sdk_set_display_name(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerDisplayName(player, name) = output else {
+            return;
+        };
+        let name = name.map(Text::literal);
+        if !self.native_set_display_name(player, name.as_ref()) {
+            log::debug!("[mod {id}] set_display_name: no player {player:032x} is on");
+        }
+    }
     /// Shows `name` (styled text) for that player in chat in place of their
     /// nickname or name, as Bukkit's `Player.setDisplayName`: their chat
     /// messages, `/me`, `/msg` both ways, and the lines that they joined or
