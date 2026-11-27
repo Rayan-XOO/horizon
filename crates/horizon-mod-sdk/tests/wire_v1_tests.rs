@@ -7190,3 +7190,39 @@ fn a_hosted_servers_player_events_reach_the_opted_in_mod() {
         );
     });
 }
+
+#[test]
+fn a_frame_publishes_shader_pack_values_as_an_appended_output() {
+    const SHADER_PARAMS_EXPORTS: __host::Exports = __host::Exports {
+        init: || Ok(Registration::new().on_frame()),
+        tick: |_| {},
+        frame: |_| {
+            let mut params = [[0.5; 4]; 8];
+            params[1][2] = f32::NAN;
+            params[7][3] = f32::INFINITY;
+            render::shader_pack_params(params);
+        },
+        command: |_, _| Ok(None),
+        chat: |_| {},
+        player_chat: |_| {},
+        plugin_message: |_, _| {},
+        chat_info: |_| {},
+        disconnect: |_| {},
+        server_plugin_message: |_, _, _| {},
+        incoming_chat: |_| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
+    };
+    let reply = call_with(
+        &SHADER_PARAMS_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert_eq!(reply.out.len(), 1);
+    let __host::Output::ShaderPackParams(got) = &reply.out[0] else {
+        panic!("expected shader pack params");
+    };
+    assert_eq!(got[0], [0.5; 4]);
+    assert!(got[1][2].is_nan());
+    assert_eq!(got[7][3], 0.0);
+}

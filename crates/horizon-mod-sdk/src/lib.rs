@@ -2092,6 +2092,8 @@ pub mod __host {
         ServerTabPlayerVisible(u128, u128, bool),
         /// `render.held_item_layer_pose`: pose for one extra held item layer this frame.
         HeldItemLayerPose(super::render::Hand, u32, super::render::Pose),
+        /// `render.shader_pack_params`: this frame's eight shader pack `frame.mods` vectors.
+        ShaderPackParams([[f32; 4]; 8]),
         /// `net.hide_entity_from`: one entity hidden from one viewer's client.
         ServerHideEntity(u128, u32, bool),
     }

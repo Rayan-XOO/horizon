@@ -20,6 +20,8 @@ mod overlays;
 mod pose_math;
 #[path = "sdk_resources.rs"]
 mod resources;
+#[path = "sdk_shader_params.rs"]
+mod shader_params;
 #[path = "sdk_snapshot.rs"]
 mod snapshot;
 #[path = "sdk_world_primitives.rs"]
@@ -107,6 +109,8 @@ pub(super) struct SdkMod {
     post: Option<(Arc<str>, u64)>,
     params: Option<[f32; host::POST_PARAMS]>,
     data: Option<(Arc<[u32]>, u64)>,
+    /// Shader pack values asked for this frame, if any.
+    shader_params: Option<[[f32; 4]; 8]>,
     hand_post: Option<(Arc<str>, u64)>,
     hand_post_params: Option<[f32; host::POST_PARAMS]>,
     hand_post_data: Option<(Arc<[u32]>, u64)>,
@@ -229,6 +233,7 @@ pub(super) fn open(
             post: None,
             params: None,
             data: None,
+            shader_params: None,
             hand_post: None,
             hand_post_params: None,
             hand_post_data: None,
@@ -773,7 +778,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
         .any(|o| *o == host::Output::Screen { open: true });
     let leaving = with_mod(id, |m| m.client.leaving).unwrap_or(false);
     for output in reply.out.iter().cloned() {
-        if hand_layers::apply(id, &output) {
+        if hand_layers::apply(id, &output) || shader_params::apply(id, &output) {
             continue;
         }
         match output {
@@ -1180,7 +1185,8 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             | host::Output::HeldItemModel(..)
             | host::Output::HeldItemLayer { .. }
             | host::Output::SwingProgress(..)
-            | host::Output::EquipProgress(..) => {
+            | host::Output::EquipProgress(..)
+            | host::Output::ShaderPackParams(..) => {
                 unreachable!("a first-person output reached the game's match")
             }
         }

@@ -173,6 +173,7 @@ Android-библиотеки, там будет написано почему о
 - SDK 0.4 добавляет `render::swing_progress(hand, Some(progress))`: на кадр задаёт прогресс взмаха руки от 0 в покое до 1 в конце вместо ванильного.
  `None` возвращает ванильный взмах, нечисловые значения игнорируются. Выбор влияет на руку, удерживаемый предмет и его дополнительные слои, но не меняет таймер взмаха игрока и состояние на сервере. Последний мод с выбором побеждает, повторять вызов нужно каждый кадр из `Mod::frame`. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.4 добавляет `render::equip_progress(hand, Some(progress))`: на кадр задаёт высоту отсутствия предмета от 0 (опущена) до 1 (поднята) вместо ванильной. `None` возвращает ванильную высоту, нечисловые значения игнорируются. Выбор меняет смещение руки при смене предмета, удерживаемый предмет и его дополнительные слои, но не трогает инвентарь и состояние на сервере. Последний мод с выбором побеждает, повторять вызов нужно каждый кадр из `Mod::frame`. Старые моды ABI 4 / wire v1 работают без изменений.
+- SDK 0.4 добавляет `render::shader_pack_params([[f32; 4]; 8])`: восемь векторов `frame.mods` для шейдер-пака на этот кадр. Вызов нужно повторять каждый кадр из `Mod::frame`; кадр без вызова оставляет значения нативных модов. `f32::NAN` в слоте означает оставить прежнее значение, остальные нечисловые числа заменяются нулём. Если несколько модов задали один слот, побеждает последний запущенный; слоты с `f32::NAN` остаются прежними. Значения идут во все активные паки, а не только в пак мода. Старые моды ABI 4 / wire v1 работают без изменений.
 - SDK 0.4 добавляет `render::entity_tint(id, Some(color))`: цвет тела и слоёв модели одной сущности задаётся как `0xAARRGGBB`, альфа становится альфой модели, `None` возвращает ванильные цвета. Цвет задаётся каждый кадр; размеры, столкновения и состояние на сервере не меняются.
 - SDK 0.4 добавляет `render::entity_layer(id, model, texture, color, full_bright)`: поверх модели сущности рисуется ещё один слой с её позой. `model` и `texture` не длиннее 128 байт, `color` имеет вид `0xAARRGGBB` или `None` для белого, `full_bright` убирает затемнение. Слои задаются каждый кадр из `Mod::frame`; на мод действует предел 16 слоёв за кадр. Размеры, столкновения и состояние на сервере не меняются.
 - SDK 0.4 добавляет `render::entity_visible(id, false)`: на кадр убирает модель одной сущности, чтобы мод нарисовал свою. Вызов с `true` возвращает ванильную модель. Если один мод прячет сущность, вызов другого с `true` не отменяет скрытие. Повторять вызов нужно каждый кадр из `Mod::frame`; кадр без вызова показывает модель. Хитбоксы, таблички, тики и состояние на сервере не меняются. На мод действует предел 256 сущностей за кадр. Старые моды ABI 4 / wire v1 работают без изменений.
@@ -554,6 +555,11 @@ with a value from 0 (lowered) to 1 (raised). `None` restores vanilla height and 
 arm's swap displacement, the held item and its extra layers follow the chosen height; the inventory and server state
 do not change. The last mod that chose a value wins; call it every frame from `Mod::frame`. Older ABI 4 / wire v1 mods
 keep working.
+SDK 0.4 also adds `render::shader_pack_params([[f32; 4]; 8])`: the eight `frame.mods` vectors for shader packs this
+frame. Call it every frame from `Mod::frame`; a frame without a call keeps the values from native mods. `f32::NAN`
+in a slot keeps its previous value; other non-finite numbers become zero. If several mods set the same slot, the last
+started mod wins, and slots containing `f32::NAN` keep their previous values. The values reach every active pack, not
+only a mod's own pack. Older ABI 4 / wire v1 mods keep working.
 `render::entity_outline(id, Some(color))` sets one entity's glow
 for the frame, `None` takes it away. It also adds one-frame world overlays: `render::block_highlight(pos, argb, width)`
 draws a depth-tested outline in the block's selection shape, with width clamped to 0.5..4 pixels, and
