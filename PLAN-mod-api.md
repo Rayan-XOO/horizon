@@ -387,6 +387,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Проверено: 1 новый хостовой тест и 15 тестов `game::sdk_mods::tests`, SDK 57 lib и 164 wire v1, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, `cargo check -p horizon-client --lib --no-default-features`, rustfmt затронутых строк, file-size и `git diff --check`.
   Полный `cargo test --workspace --offline` снова встал на известных `gfx::arena` под параллельной нагрузкой до новой правки; остальные 30 завершённых таргетов без падений.
 
+- 27.11.2026: слиты master, lane-net и lane-codex. Конфликт в `sdk_mods.rs` решён сохранением общего помощника трёх lookup имён и хостовой проверки из master. Хук `render::entity_glow` получил тест SDK: пустое и слишком длинное имя не публикуются, цвет `None` и `0x80FF_8040` доходят в Output и переживают roundtrip. ABI 4 и wire v1 не тронуты.
+  Проверено: `cargo check` SDK/ABI и клиента без default-features, 63 теста SDK lib, 164 wire v1, 47 хостовых тестов `game::sdk_mods`, 16 тестов демо, smoke ABI 4 / wire v1 с `.hnmod`, file-size и `git diff --check`.
+
 ## Прогресс lane-net (net)
 
 - 26.11.2026 net: `chat::tell` больше не рапортует об успехе до входа в игру: как и `net::send`, он проверяет `serverbound_ready()` и возвращает false, пока хост всё равно выбросил бы строку (вход или переконфигурация). Старый хост без выборки по-прежнему считает соединение готовым, ABI 4 / wire v1 не тронуты. Тесты wire v1: строка не ставится в очередь на ожидающем соединении и ставится на старом хосте; docs ru+en обновлены.

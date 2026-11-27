@@ -3368,6 +3368,39 @@ mod tests {
     }
 
     #[test]
+    fn entity_glow_keeps_valid_names_and_colors_and_drops_bad_names() {
+        __host::with(|s| s.out.clear());
+        let long = "x".repeat(__host::LAYER_NAME_MAX + 1);
+        render::entity_glow(41, "", Some(0x40FF_0080));
+        render::entity_glow(42, &long, None);
+        render::entity_glow(43, "entity/cape", None);
+        render::entity_glow(44, "entity/spark", Some(0x80FF_8040));
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::EntityGlow {
+                    entity_id: 43,
+                    texture: "entity/cape".to_owned(),
+                    color: None,
+                },
+                __host::Output::EntityGlow {
+                    entity_id: 44,
+                    texture: "entity/spark".to_owned(),
+                    color: Some(0x80FF_8040),
+                },
+            ]
+        );
+        for want in &out {
+            let bytes = postcard::to_allocvec(want).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<__host::Output>(&bytes).unwrap(),
+                *want
+            );
+        }
+    }
+
+    #[test]
     fn a_v1_mod_decodes_an_input_with_the_appended_field() {
         let mut input = super::wire::Input::default();
         input.hand_post_have = (7, 9);
