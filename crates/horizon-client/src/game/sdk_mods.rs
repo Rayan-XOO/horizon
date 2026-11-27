@@ -3505,6 +3505,36 @@ mod tests {
 
     #[test]
     #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_server_mods_action_bar_reaches_the_named_player() {
+        use crate::game::remote::remote_text;
+        use horizon_mod_sdk::{__host as host, net, wire::Reply};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        let player = 0x1234;
+        game.lan_acting_uuid = Some(player);
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerAction(
+                    player,
+                    net::ServerAction::ActionBar,
+                    "Hold Shift".into(),
+                )],
+                ..Default::default()
+            },
+        );
+        let [horizon_protocol::packets::play::Clientbound::SystemChat(chat)] =
+            game.guest_packets.as_slice()
+        else {
+            panic!("the acting player gets one action bar line");
+        };
+        assert!(chat.overlay);
+        assert_eq!(remote_text(&chat.content).plain(), "Hold Shift");
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
     fn a_player_window_ignores_a_server_mods_tell_and_kick() {
         use crate::game::execution_role::ExecutionRole;
         use horizon_mod_sdk::{__host as host, net, wire::Reply};
@@ -3520,6 +3550,11 @@ mod tests {
                 out: vec![
                     host::Output::ServerAction(player, net::ServerAction::Tell, "Ready".into()),
                     host::Output::ServerAction(player, net::ServerAction::Kick, "Bye".into()),
+                    host::Output::ServerAction(
+                        player,
+                        net::ServerAction::ActionBar,
+                        "Hold Shift".into(),
+                    ),
                     host::Output::ServerTitle {
                         player,
                         title: "Ready".into(),
