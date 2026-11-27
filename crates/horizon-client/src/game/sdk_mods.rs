@@ -829,6 +829,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             other @ host::Output::ServerDisplayName(..) => game.sdk_set_display_name(id, other),
             other @ host::Output::ServerAction(..) => game.sdk_server_action(id, other),
             other @ host::Output::ServerTitle { .. } => game.sdk_send_title(id, other),
+            other @ host::Output::ServerBroadcast(..) => game.sdk_broadcast(other),
             host::Output::Clipboard { text } => chat::clipboard_set(&mut game.clipboard, &text),
             host::Output::OpenChat { text } => game.sdk_open_chat(&text),
             host::Output::Camera(change) => game.sdk_camera_change(id, change),
@@ -3551,10 +3552,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        let [horizon_protocol::packets::play::Clientbound::SetTitlesAnimation(times),
-             horizon_protocol::packets::play::Clientbound::SetTitleText(title),
-             horizon_protocol::packets::play::Clientbound::SetSubtitleText(subtitle)] =
-            game.guest_packets.as_slice()
+        let [
+            horizon_protocol::packets::play::Clientbound::SetTitlesAnimation(times),
+            horizon_protocol::packets::play::Clientbound::SetTitleText(title),
+            horizon_protocol::packets::play::Clientbound::SetSubtitleText(subtitle),
+        ] = game.guest_packets.as_slice()
         else {
             panic!("the acting player gets the timings, title and subtitle");
         };

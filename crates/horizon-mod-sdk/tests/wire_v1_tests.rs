@@ -5897,6 +5897,27 @@ fn a_server_mod_shows_one_player_a_title() {
 }
 
 #[test]
+fn a_server_mod_broadcasts_a_line_to_every_player() {
+    const BROADCAST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(chat::broadcast("Ready"));
+            assert!(!chat::broadcast(&"x".repeat(32768)));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &BROADCAST,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![__host::Output::ServerBroadcast("Ready".into())]
+    );
+}
+
+#[test]
 fn a_window_cannot_tell_or_kick_a_player() {
     const DENIED: __host::Exports = __host::Exports {
         tick: |_| {
@@ -5904,6 +5925,7 @@ fn a_window_cannot_tell_or_kick_a_player() {
             assert!(!net::tell_player(0x1234, "Ready"));
             assert!(!net::kick_player(0x1234, "Bye"));
             assert!(!net::send_title(0x1234, "Ready", "Go", 5, 70, 20));
+            assert!(!chat::broadcast("Ready"));
         },
         ..SERVER_PLUGIN_EXPORTS
     };

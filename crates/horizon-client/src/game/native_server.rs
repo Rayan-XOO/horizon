@@ -782,6 +782,17 @@ impl Game<'_> {
             log::debug!("[mod {id}] send_title: no player {player:032x} is on");
         }
     }
+    /// An SDK server half's `chat.broadcast` output: one system chat line for
+    /// every connected player, never from a player window.
+    pub(super) fn sdk_broadcast(&self, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerBroadcast(text) = output else {
+            return;
+        };
+        self.native_broadcast(Text::literal(&text));
+    }
     /// Shows `name` (styled text) for that player in chat in place of their
     /// nickname or name, as Bukkit's `Player.setDisplayName`: their chat
     /// messages, `/me`, `/msg` both ways, and the lines that they joined or

@@ -259,8 +259,7 @@ pub enum Server {
 }
 
 pub mod chat {
-    pub use crate::chat_impl::{open, tell};
-
+    pub use crate::chat_impl::{broadcast, open, tell};
     pub fn show(text: &str) {
         let text = text.to_owned();
         super::__host::with(|s| {
@@ -2118,6 +2117,7 @@ pub mod __host {
             stay: i32,
             fade_out: i32,
         },
+        ServerBroadcast(String),
     }
     #[derive(Default)]
     pub struct State {
@@ -3631,7 +3631,14 @@ mod tests {
         assert!(net::send_title(0x1234, "Ready", "Go", 5, 70, 20));
         assert!(net::send_title(0x1234, "", "", -1, -1, -1));
         assert!(!net::send_title(0x1234, &"x".repeat(32768), "", 0, 0, 0));
-        assert!(!net::send_title(0x1234, "t", &"\u{1F600}".repeat(16384), 0, 0, 0));
+        assert!(!net::send_title(
+            0x1234,
+            "t",
+            &"\u{1F600}".repeat(16384),
+            0,
+            0,
+            0
+        ));
         let out = state(|s| std::mem::take(&mut s.out));
         assert_eq!(
             out,
@@ -3652,6 +3659,25 @@ mod tests {
                     stay: -1,
                     fade_out: -1,
                 },
+            ]
+        );
+    }
+
+    /// A server half broadcasts one line to everyone, refusing text longer
+    /// than the system chat packet allows.
+    #[test]
+    fn broadcast_queues_the_server_line() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(chat::broadcast("Ready"));
+        assert!(chat::broadcast(""));
+        assert!(!chat::broadcast(&"x".repeat(32768)));
+        assert!(!chat::broadcast(&"\u{1F600}".repeat(16384)));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerBroadcast("Ready".into()),
+                __host::Output::ServerBroadcast(String::new()),
             ]
         );
     }

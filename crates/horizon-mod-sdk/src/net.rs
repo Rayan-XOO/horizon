@@ -376,7 +376,7 @@ pub fn set_display_name(player: u128, name: Option<&str>) -> bool {
 /// packet, counted in UTF-16 units as Java's `String` counts them.
 const SERVER_TEXT_MAX: usize = 32767;
 
-fn server_text_fits(text: &str) -> bool {
+pub(crate) fn server_text_fits(text: &str) -> bool {
     text.encode_utf16().count() <= SERVER_TEXT_MAX
 }
 
