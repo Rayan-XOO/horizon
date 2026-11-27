@@ -1921,6 +1921,25 @@ extern "C" fn server_nickname_atlas(
     }
 }
 
+extern "C" fn server_display_name_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_DISPLAY_NAME_READ {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
+        let name = (uuid == 0x1234).then(|| "Count Bob".to_owned());
+        let bytes = postcard::to_allocvec(&name).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
 extern "C" fn player_channels_atlas(
     ctx: *mut c_void,
     kind: u32,
@@ -4684,6 +4703,56 @@ fn a_server_mod_reads_one_players_nickname() {
 fn an_old_host_has_no_nickname_to_report() {
     let reply = call_with_atlas(
         &SERVER_NICKNAME_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "none|none"
+    )));
+}
+
+const SERVER_DISPLAY_NAME_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let name = net::server_display_name(0x1234).unwrap_or_else(|| "none".into());
+        let missing = net::server_display_name(0xabcd).unwrap_or_else(|| "none".into());
+        chat::show(&format!("{name}|{missing}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
+#[test]
+fn a_server_mod_reads_one_players_chat_display_name() {
+    let reply = call_with_atlas(
+        &SERVER_DISPLAY_NAME_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        server_display_name_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "Count Bob|none"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_chat_display_name_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_DISPLAY_NAME_EXPORTS,
         &request(Call::Frame(0.1), Input::default()),
         wire::VERSION,
         old_host_atlas,
