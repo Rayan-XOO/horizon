@@ -2107,6 +2107,8 @@ pub mod __host {
             color: Option<u32>,
             full_bright: bool,
         },
+        /// `net.set_list_latency`: one player's shown tab-list ping, `None` to clear it.
+        ServerListLatency(u128, Option<i32>),
     }
     #[derive(Default)]
     pub struct State {

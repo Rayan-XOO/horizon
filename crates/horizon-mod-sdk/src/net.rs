@@ -314,6 +314,23 @@ pub fn set_list_order(player: u128, order: i32) -> bool {
     })
 }
 
+/// Sets the ping shown for one connected player's tab-list row, the server
+/// half's side of `PlayerInfoUpdate` `UPDATE_LATENCY`: the number of
+/// milliseconds the row's ping icon describes, instead of the keep-alive
+/// latency the server measured. `None` shows the measured latency again. The
+/// shown value stays until a mod sets it again or the server stops, including
+/// when the player leaves and comes back. False in a player's window.
+pub fn set_list_latency(player: u128, latency: Option<i32>) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out
+            .push(crate::__host::Output::ServerListLatency(player, latency));
+        true
+    })
+}
+
 /// Names one connected player in chat and in the tab list, the server half's
 /// side of Bukkit's `Player.setNickname`: the name shown in their messages,
 /// `/me` and `/msg`, also where no list name covers it. `None` shows their

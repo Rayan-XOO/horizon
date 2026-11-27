@@ -686,6 +686,24 @@ impl Game<'_> {
         }
         host.hub.set_list_order(player, order);
     }
+    /// An SDK server half's `set_list_latency` output: the ping one connected
+    /// player's tab row shows, never from a player window.
+    pub(super) fn sdk_set_list_latency(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerListLatency(player, latency) = output else {
+            return;
+        };
+        let Some(host) = &mut self.lan else {
+            return;
+        };
+        if !host.hub.guests.iter().any(|g| g.placed && g.uuid == player) {
+            log::debug!("[mod {id}] set_list_latency: no player {player:032x} is on");
+            return;
+        }
+        host.hub.set_list_latency(player, latency);
+    }
     /// An SDK server half's `set_nickname` output: name one connected player
     /// in chat and the tab list, never from a player window.
     pub(super) fn sdk_set_nickname(&mut self, id: &str, output: host::Output) {
