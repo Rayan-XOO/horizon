@@ -2105,6 +2105,8 @@ pub mod __host {
             color: Option<u32>,
             full_bright: bool,
         },
+        /// `render.swing_progress`: one first-person swing progress override this frame.
+        SwingProgress(super::render::Hand, Option<f32>),
         /// `net.set_list_latency`: one player's shown tab-list ping, `None` to clear it.
         ServerListLatency(u128, Option<i32>),
         /// `net.send_title`: one player's title, subtitle and title timings.
@@ -2117,7 +2119,6 @@ pub mod __host {
             fade_out: i32,
         },
         ServerBroadcast(String),
-        SwingProgress(super::render::Hand, Option<f32>),
     }
     #[derive(Default)]
     pub struct State {
