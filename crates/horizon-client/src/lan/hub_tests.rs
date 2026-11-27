@@ -127,12 +127,15 @@ fn a_server_mods_shown_ping_survives_entries_and_ping_refresh() {
     hub.set_list_latency(1, Some(250));
     assert_eq!(next_ping(&rx), (0x10, 250));
     assert_eq!(hub.player_info(1, "Bob", 0, 0).latency, Some(250));
+    assert_eq!(hub.sdk_list_latency(1), Some(250));
+    assert_eq!(hub.sdk_list_latency(2), None);
     hub.ticks = 601;
     hub.end_tick();
     assert_eq!(next_ping(&rx), (0x10, 250));
     hub.set_list_latency(1, None);
     assert_eq!(next_ping(&rx), (0x10, 0));
     assert_eq!(hub.player_info(1, "Bob", 0, 0).latency, Some(0));
+    assert_eq!(hub.sdk_list_latency(1), None);
 }
 
 #[test]
