@@ -2332,6 +2332,74 @@ fn a_1_21_11_guest_offhand_swing_reaches_the_host_with_its_hand() {
     assert!(s.hub.guests[0].left_reason.is_empty());
 }
 
+/// A native 1.21.11 (774) guest's chat reaches the host and comes back to the
+/// guest as the broadcast line every player sees. The hub test feeds `S::Chat`
+/// straight into the inbox, so it reads the pinned client's packet and never the
+/// 774 wire; this goes through `join_with`'s 774 encode/decode on both legs, so a
+/// mistranslated serverbound chat id or layout shows up here.
+#[test]
+fn a_1_21_11_guest_chat_reaches_the_host_and_comes_back() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let _bot = run(&mut s, move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Talker", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        let mut chunks = 0;
+        let mut sent = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            let (id, payload) = bot.recv().map_err(|e| format!("packet: {e}"))?;
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".into());
+            }
+            if let Ok(C::ChunkBatchFinished(_)) = C::decode(id, &payload) {
+                bot.send(
+                    S::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick: 20.0,
+                    })
+                    .encode(),
+                )?;
+            } else if let Ok(C::LevelChunkWithLight(_)) = C::decode(id, &payload) {
+                chunks += 1;
+            } else if let Ok(C::PlayerChat(p)) = C::decode(id, &payload)
+                && p.content == "hello over 774"
+            {
+                // The sender gets its own broadcast line back: the host accepted
+                // and relayed it in the 774 layout the client can read.
+                return Ok(());
+            }
+            if chunks >= 9 && !sent {
+                sent = true;
+                bot.send(
+                    S::Chat(play::Chat {
+                        message: "hello over 774".into(),
+                        timestamp: 1_000,
+                        salt: 0,
+                        signature: None,
+                        last_seen: play::LastSeenUpdate {
+                            offset: 0,
+                            acknowledged: [0; 3],
+                            checksum: 0,
+                        },
+                    })
+                    .encode(),
+                )?;
+            }
+        }
+        Err("the guest's chat never came back".into())
+    });
+    assert!(s.hub.guests[0].left_reason.is_empty());
+}
+
 /// A client of each older release the adapter knows (26.1 down to 1.20.5) gets past configuration and is sent chunks without being
 /// disconnected, on a server that accepts older clients.
 #[test]
