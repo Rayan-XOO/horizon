@@ -1,5 +1,6 @@
 use first_person_demo::{
-    Action, current_pose, inspect_blend, item_layer_pose, offhand_pose, pose_for, sleeve_pose,
+    Action, BonePose, current_pose, held_layer_pose, inspect_blend, item_layer_pose, offhand_pose,
+    pose_for, sleeve_pose,
 };
 use horizon_mod_sdk::{
     __host,
@@ -359,6 +360,22 @@ fn inspecting_tints_only_the_main_hand_item_until_the_animation_ends() {
 }
 
 #[test]
+fn the_extra_held_layer_follows_its_own_pose_curve() {
+    let bone = BonePose {
+        rotation: [20.0, -30.0, 40.0],
+        translation: [0.2, -0.4, 0.6],
+    };
+    let pose = held_layer_pose(bone);
+    for (value, expected) in pose
+        .iter()
+        .zip([0.15, -0.27, 0.45, -22.0, -10.0, -20.0, 1.05])
+    {
+        assert!((value - expected).abs() < 1e-6, "{pose:?}");
+    }
+    assert_ne!(pose, held_layer_pose(BonePose::default()));
+}
+
+#[test]
 fn inspecting_adds_one_full_bright_item_layer_until_the_animation_ends() {
     call(Call::Init {
         id: "demo".into(),
@@ -383,6 +400,17 @@ fn inspecting_adds_one_full_bright_item_layer_until_the_animation_ends() {
             ..
         }
     )));
+    assert!(inspect.out.contains(&__host::Output::HeldItemLayerPose(
+        Hand::Main,
+        0,
+        held_layer_pose(pose_for(Action::Inspect, 0.25).item),
+    )));
+    assert!(
+        !inspect
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::HeldItemLayerPose(Hand::Off, _, _)))
+    );
 
     let mut idle = call(Call::Frame(0.7));
     for _ in 0..4 {
@@ -396,6 +424,12 @@ fn inspecting_adds_one_full_bright_item_layer_until_the_animation_ends() {
             ..
         }
     )));
+    assert!(
+        !idle
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::HeldItemLayerPose(Hand::Main, _, _)))
+    );
 }
 
 #[test]

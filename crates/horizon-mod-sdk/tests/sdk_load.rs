@@ -80,6 +80,13 @@ fn item_layer_pose(reply: &wire::Reply, hand: Hand, layer: u32) -> [f32; 9] {
         .expect("a held item layer pose")
 }
 
+fn extra_layer_pose(reply: &wire::Reply) -> Option<[f32; 7]> {
+    reply.out.iter().find_map(|out| match out {
+        __host::Output::HeldItemLayerPose(Hand::Main, 0, pose) => Some(*pose),
+        _ => None,
+    })
+}
+
 fn request(call: Call, input: Input) -> Request {
     Request { call, input }
 }
@@ -224,6 +231,9 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert_ne!(arm_pose(&inspect), pose(&inspect, true));
     assert!(pose(&inspect, true)[5] > 10.0);
     assert!(item_layer_pose(&inspect, Hand::Main, 0)[5] > 5.0);
+    let extra = extra_layer_pose(&inspect).expect("the demo poses its extra held layer");
+    assert_ne!(extra, pose(&inspect, true));
+    assert!(extra[4] > 5.0);
     assert!(
         inspect
             .out
@@ -255,6 +265,7 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert!((-10.0..-6.0).contains(&arm_pose(&idle)[3]));
     assert_ne!(arm_pose(&idle), pose(&idle, true));
     assert_eq!(pose(&idle, true)[5], 0.0);
+    assert!(extra_layer_pose(&idle).is_none());
     assert!(
         !idle
             .out

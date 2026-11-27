@@ -225,6 +225,18 @@ pub fn item_layer_pose(bone: BonePose, layer: u32) -> [f32; 9] {
     ]
 }
 
+pub fn held_layer_pose(bone: BonePose) -> render::Pose {
+    [
+        bone.translation[0] * 0.75,
+        bone.translation[1] * 0.75 + 0.03,
+        bone.translation[2] * 0.75,
+        bone.rotation[0] * -0.5 - 12.0,
+        bone.rotation[1] + 20.0,
+        bone.rotation[2] * -0.5,
+        1.05,
+    ]
+}
+
 struct FirstPersonDemo {
     action: Action,
     action_time: f32,
@@ -334,6 +346,7 @@ impl Mod for FirstPersonDemo {
                 Some(0x40_FF_FF_FF),
                 true,
             );
+            render::held_item_layer_pose(render::Hand::Main, 0, held_layer_pose(pose.item));
         }
         if let Some(frame) = input::hand_frame() {
             let off = offhand_pose(&frame);
