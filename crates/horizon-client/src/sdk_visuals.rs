@@ -80,10 +80,18 @@ pub fn layers(entity_id: u32) -> Vec<LayerSpec> {
     LAYERS.with(|l| l.borrow().get(&entity_id).cloned().unwrap_or_default())
 }
 
+/// The model part an extra first-person layer draws over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandLayerPart {
+    Arm,
+    Sleeve,
+}
+
 /// One extra first-person arm layer asked for a hand this frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HandLayerSpec {
     pub left: bool,
+    pub part: HandLayerPart,
     pub texture: Cow<'static, str>,
     pub color: u32,
     pub full_bright: bool,
@@ -98,6 +106,36 @@ pub fn set_hand_layer(
     color: Option<u32>,
     full_bright: bool,
 ) {
+    set_hand_layer_part(hand, left, HandLayerPart::Arm, texture, color, full_bright);
+}
+
+/// Append one extra first-person sleeve layer for a hand, using the same pose
+/// and limits as an arm layer.
+pub fn set_hand_sleeve_layer(
+    hand: usize,
+    left: bool,
+    texture: &str,
+    color: Option<u32>,
+    full_bright: bool,
+) {
+    set_hand_layer_part(
+        hand,
+        left,
+        HandLayerPart::Sleeve,
+        texture,
+        color,
+        full_bright,
+    );
+}
+
+fn set_hand_layer_part(
+    hand: usize,
+    left: bool,
+    part: HandLayerPart,
+    texture: &str,
+    color: Option<u32>,
+    full_bright: bool,
+) {
     HAND_LAYERS.with(|layers| {
         let mut layers = layers.borrow_mut();
         let list = &mut layers[hand];
@@ -106,6 +144,7 @@ pub fn set_hand_layer(
         }
         list.push(HandLayerSpec {
             left,
+            part,
             texture: Cow::Owned(texture.to_owned()),
             color: color.map(tint_color).unwrap_or(0xFFFF_FFFF),
             full_bright,
@@ -335,16 +374,19 @@ mod tests {
     }
 
     #[test]
-    fn hand_layers_keep_their_arm_and_clear_each_frame() {
+    fn hand_layers_keep_their_part_and_clear_each_frame() {
         super::clear();
         super::set_hand_layer(0, true, "entity/cape", Some(0x80FF_0080), true);
-        super::set_hand_layer(0, false, "entity/cape", None, false);
+        super::set_hand_sleeve_layer(0, false, "entity/sleeve", None, false);
         let layers = super::hand_layers(0);
         assert_eq!(layers.len(), 2);
         assert!(layers[0].left);
+        assert_eq!(layers[0].part, super::HandLayerPart::Arm);
         assert_eq!(layers[0].color, super::tint_color(0x80FF_0080));
         assert!(layers[0].full_bright);
         assert!(!layers[1].left);
+        assert_eq!(layers[1].part, super::HandLayerPart::Sleeve);
+        assert_eq!(&*layers[1].texture, "entity/sleeve");
         assert_eq!(layers[1].color, 0xFFFF_FFFF);
         assert!(super::hand_layers(1).is_empty());
         super::clear();

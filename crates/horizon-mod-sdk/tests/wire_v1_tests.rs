@@ -381,6 +381,13 @@ const HAND_LAYER_EXPORTS: __host::Exports = __host::Exports {
             true,
         );
         render::hand_layer(render::Hand::Off, "left_arm", "entity/cape", None, false);
+        render::hand_layer(
+            render::Hand::Main,
+            "right_sleeve",
+            "entity/sleeve",
+            None,
+            false,
+        );
         render::hand_layer(render::Hand::Main, "missing", "entity/cape", None, false);
     },
     command: |_, _| Ok(None),
@@ -2886,6 +2893,9 @@ const HELD_ITEM_LAYER_EXPORTS: __host::Exports = __host::Exports {
     tick: |_| {},
     frame: |_| {
         render::held_item_layer(render::Hand::Main, "mymod:view", Some(0x80FF_0080), true);
+        render::held_item_layer(render::Hand::Main, "no_namespace", None, false);
+        render::held_item_layer(render::Hand::Main, "mymod:", None, false);
+        render::held_item_layer(render::Hand::Main, "my mod:view", None, false);
         render::held_item_layer(render::Hand::Off, &"x".repeat(129), None, false);
         render::held_item_layer(render::Hand::Off, "mymod:cover", None, false);
     },
@@ -2908,6 +2918,21 @@ fn a_frame_publishes_held_item_layers_for_both_hands() {
         &request(Call::Frame(0.25), Input::default()),
         wire::VERSION,
     );
+    let layers: Vec<_> = reply
+        .out
+        .iter()
+        .filter_map(|out| match out {
+            __host::Output::HeldItemLayer { hand, item, .. } => Some((*hand, item.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        layers,
+        vec![
+            (render::Hand::Main, "mymod:view"),
+            (render::Hand::Off, "mymod:cover")
+        ]
+    );
     assert!(reply.out.contains(&__host::Output::HeldItemLayer {
         hand: render::Hand::Main,
         item: "mymod:view".to_owned(),
@@ -2920,10 +2945,6 @@ fn a_frame_publishes_held_item_layers_for_both_hands() {
         color: None,
         full_bright: false,
     }));
-    assert!(!reply.out.iter().any(|o| matches!(
-        o,
-        __host::Output::HeldItemLayer { item, .. } if item.len() > 128
-    )));
 }
 
 #[test]
@@ -3046,6 +3067,13 @@ fn a_v1_frame_publishes_hand_layers_and_drops_unknown_parts() {
                 true,
             ),
             (render::Hand::Off, "left_arm", "entity/cape", None, false,),
+            (
+                render::Hand::Main,
+                "right_sleeve",
+                "entity/sleeve",
+                None,
+                false,
+            ),
         ]
     );
 }
@@ -5020,6 +5048,60 @@ fn a_frame_publishes_camera_angles_look_distance_and_hurt_scale() {
 }
 
 #[test]
+fn a_frame_reads_the_complete_world_camera_state() {
+    const CAMERA_STATE: __host::Exports = __host::Exports {
+        frame: |_| {
+            let view = camera::get().expect("rendered camera");
+            assert_eq!(view.position, [1.0, 2.0, 3.0]);
+            assert_eq!(view.yaw, 60.0);
+            assert_eq!(view.pitch, -10.0);
+            assert_eq!(view.fov, 62.5);
+            assert_eq!(view.perspective, camera::Perspective::ThirdPersonBack);
+            assert_eq!(view.third_person_distance, Some(3.25));
+            assert_eq!(view.hurt_ticks, 4);
+            assert_eq!(view.hurt_yaw, 120.0);
+        },
+        ..EXPORTS
+    };
+    let reply = call_with(
+        &CAMERA_STATE,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+}
+
+#[test]
+fn an_old_host_has_no_camera_state_to_report() {
+    extern "C" fn no_camera_atlas(
+        ctx: *mut c_void,
+        kind: u32,
+        req: *const u8,
+        len: usize,
+        reply: wire::ReplyFn,
+        reply_ctx: *mut c_void,
+    ) {
+        if kind == wire::CAMERA_READ {
+            let out: [u8; 0] = [];
+            reply(reply_ctx, out.as_ptr(), 0);
+        } else {
+            atlas(ctx, kind, req, len, reply, reply_ctx);
+        }
+    }
+    const NO_CAMERA: __host::Exports = __host::Exports {
+        frame: |_| assert!(camera::get().is_none()),
+        ..EXPORTS
+    };
+    let reply = call_with_atlas(
+        &NO_CAMERA,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        no_camera_atlas,
+    );
+    assert!(!reply.panicked);
+}
+
+#[test]
 fn a_frame_can_read_gameplay_actions_without_a_physical_key_snapshot() {
     use horizon_mod_sdk::input;
 
@@ -6138,6 +6220,50 @@ fn a_frame_reads_whether_the_server_takes_mod_messages() {
     );
     assert!(!first.panicked && !second.panicked);
     assert_eq!(SEEN.with(|seen| seen.borrow().clone()), [true, false]);
+}
+
+#[test]
+fn a_frame_reads_the_live_send_state() {
+    use horizon_mod_sdk::net;
+
+    extern "C" fn no_send_state_atlas(
+        ctx: *mut c_void,
+        kind: u32,
+        req: *const u8,
+        len: usize,
+        reply: wire::ReplyFn,
+        reply_ctx: *mut c_void,
+    ) {
+        if kind == net::SEND_STATE_READ {
+            let out: [u8; 0] = [];
+            reply(reply_ctx, out.as_ptr(), 0);
+        } else {
+            atlas(ctx, kind, req, len, reply, reply_ctx);
+        }
+    }
+
+    thread_local! {
+        static SEEN: RefCell<Vec<Option<net::SendState>>> = const { RefCell::new(Vec::new()) };
+    }
+    const SEND_STATE: __host::Exports = __host::Exports {
+        frame: |_| SEEN.with(|seen| seen.borrow_mut().push(net::send_state())),
+        ..EXPORTS
+    };
+    let frame = request(Call::Frame(0.1), Input::default());
+    SEEN.with(|seen| seen.borrow_mut().clear());
+    let live = call_with_atlas(&SEND_STATE, &frame, wire::VERSION, joined_send_state_atlas);
+    let old = call_with_atlas(&SEND_STATE, &frame, wire::VERSION, no_send_state_atlas);
+    assert!(!live.panicked && !old.panicked);
+    assert_eq!(
+        SEEN.with(|seen| seen.borrow().clone()),
+        [
+            Some(net::SendState {
+                server: Server::Integrated,
+                mod_net: true,
+            }),
+            None
+        ]
+    );
 }
 
 #[test]

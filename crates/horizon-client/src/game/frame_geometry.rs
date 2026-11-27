@@ -9,6 +9,38 @@ fn tint_hand_layer(base: u32, tint: u32) -> u32 {
     channel(24) | channel(16) | channel(8) | channel(0)
 }
 
+fn find_hand_model_part<'a>(
+    part: &'a horizon_client::mobs::Part,
+    name: &str,
+) -> Option<&'a horizon_client::mobs::Part> {
+    if part.name == name {
+        return Some(part);
+    }
+    part.children
+        .iter()
+        .find_map(|child| find_hand_model_part(child, name))
+}
+
+fn hand_layer_part<'a>(
+    player_model: Option<&'a horizon_client::mobs::Part>,
+    arm: Option<&'a horizon_client::mobs::Part>,
+    layer: &horizon_client::sdk_visuals::HandLayerSpec,
+) -> Option<&'a horizon_client::mobs::Part> {
+    match layer.part {
+        horizon_client::sdk_visuals::HandLayerPart::Arm => arm,
+        horizon_client::sdk_visuals::HandLayerPart::Sleeve => player_model.and_then(|model| {
+            find_hand_model_part(
+                model,
+                if layer.left {
+                    "left_sleeve"
+                } else {
+                    "right_sleeve"
+                },
+            )
+        }),
+    }
+}
+
 impl Game<'_> {
     /// The cracks to draw and their stage sprite's atlas origin: our own mining and the
     /// other players' (`renderBlockDestroyAnimation`: within 32 blocks of the camera, the
@@ -188,8 +220,13 @@ impl Game<'_> {
             return;
         }
         let slim = self.player_model.as_ref().is_some_and(|m| m.slim);
+        let player_model = self.res.player_type().as_ref().map(|kind| &*kind.model);
         for layer in layers {
-            let Some(arm) = self.res.player_arm(slim, layer.left).as_ref() else {
+            let Some(part) = hand_layer_part(
+                player_model,
+                self.res.player_arm(slim, layer.left).as_ref(),
+                &layer,
+            ) else {
                 continue;
             };
             let Some(r) = self.gui.atlas.sprites.get(&*layer.texture).copied() else {
@@ -200,7 +237,7 @@ impl Game<'_> {
                 let mut pose = p.pose;
                 pose[3] = 0.0;
                 pose[4] = 0.0;
-                pose[5] = if p.name == arm.name { z_rot } else { 0.0 };
+                pose[5] = if p.name == part.name { z_rot } else { 0.0 };
                 let extra = self.sdk_arm_part_pose(hand, &p.name);
                 pose[0] += extra[0];
                 pose[1] += extra[1];
@@ -220,7 +257,7 @@ impl Game<'_> {
             };
             let start = out.len();
             horizon_client::mobs::render_model(
-                arm,
+                part,
                 m,
                 &pose,
                 [r.u0, r.v0, r.u1, r.v1],
@@ -797,13 +834,52 @@ mod held_item_foil_tests {
 
 #[cfg(test)]
 mod hand_layer_tests {
-    use super::tint_hand_layer;
+    use super::{hand_layer_part, tint_hand_layer};
+    use horizon_client::sdk_visuals::{HandLayerPart, HandLayerSpec};
+    use std::borrow::Cow;
+
+    fn part(name: &str) -> horizon_client::mobs::Part {
+        horizon_client::mobs::Part {
+            name: name.to_owned(),
+            pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            polygons: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
+    fn spec(part: HandLayerPart, left: bool) -> HandLayerSpec {
+        HandLayerSpec {
+            left,
+            part,
+            texture: Cow::Borrowed("entity/sleeve"),
+            color: 0xFFFF_FFFF,
+            full_bright: false,
+        }
+    }
 
     #[test]
     fn a_hand_layer_tint_multiplies_each_channel() {
         assert_eq!(tint_hand_layer(0xFFFF_FFFF, 0x80FF_8040), 0x80FF_8040);
         assert_eq!(tint_hand_layer(0x80FF_FF00, 0x40FF_0080), 0x20FF_0000);
         assert_eq!(tint_hand_layer(0x1234_5678, 0xFFFF_FFFF), 0x1234_5678);
+    }
+
+    #[test]
+    fn a_sleeve_layer_uses_the_named_player_part() {
+        let mut model = part("root");
+        model.children.push(part("right_sleeve"));
+        let arm = part("right_arm");
+
+        let sleeve = hand_layer_part(
+            Some(&model),
+            Some(&arm),
+            &spec(HandLayerPart::Sleeve, false),
+        );
+        assert_eq!(sleeve.unwrap().name, "right_sleeve");
+        let arm = hand_layer_part(Some(&model), Some(&arm), &spec(HandLayerPart::Arm, false));
+        assert_eq!(arm.unwrap().name, "right_arm");
+        let missing = hand_layer_part(Some(&model), None, &spec(HandLayerPart::Sleeve, true));
+        assert!(missing.is_none());
     }
 }
 
