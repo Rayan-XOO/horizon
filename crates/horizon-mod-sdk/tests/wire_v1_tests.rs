@@ -5754,12 +5754,37 @@ fn a_server_mod_sets_and_clears_one_players_shown_tab_ping() {
 }
 
 #[test]
+fn a_server_mod_hides_and_shows_one_players_row_for_one_viewer() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::set_tab_player_visible(0x1234, 0x5678, false));
+            assert!(net::set_tab_player_visible(0x1234, 0x5678, true));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &LIST,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerTabPlayerVisible(0x1234, 0x5678, false),
+            __host::Output::ServerTabPlayerVisible(0x1234, 0x5678, true),
+        ]
+    );
+}
+
+#[test]
 fn a_window_cannot_set_a_players_tab_order() {
     const LIST: __host::Exports = __host::Exports {
         tick: |_| {
             assert!(!net::server_mode());
             assert!(!net::set_list_order(0x1234, 7));
             assert!(!net::set_list_latency(0x1234, Some(250)));
+            assert!(!net::set_tab_player_visible(0x1234, 0x5678, false));
         },
         ..SERVER_PLUGIN_EXPORTS
     };

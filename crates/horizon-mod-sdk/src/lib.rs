@@ -2088,6 +2088,8 @@ pub mod __host {
         ServerBroadcast(String),
         /// `render.equip_progress`: one first-person equip height override this frame.
         EquipProgress(super::render::Hand, Option<f32>),
+        /// `net.set_tab_player_visible`: one viewer's tab list hides or shows a player.
+        ServerTabPlayerVisible(u128, u128, bool),
     }
     #[derive(Default)]
     pub struct State {

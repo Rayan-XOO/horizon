@@ -345,6 +345,25 @@ pub fn set_list_latency(player: u128, latency: Option<i32>) -> bool {
     })
 }
 
+/// Hides or shows one connected player in another player's tab list, the
+/// server half's side of `ClientboundPlayerInfoRemove` followed by a full
+/// `PlayerInfoUpdate` entry when the player is shown again. The viewer is the
+/// UUID [`server_players`] carries, and `player` is the row it should see or
+/// not see. Only that viewer's list changes; chat, commands and everyone
+/// else's lists stay as they were. The choice lasts while the viewer stays
+/// connected, then goes away with it. False in a player's window.
+pub fn set_tab_player_visible(viewer: u128, player: u128, visible: bool) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerTabPlayerVisible(
+            viewer, player, visible,
+        ));
+        true
+    })
+}
+
 /// Names one connected player in chat and in the tab list, the server half's
 /// side of Bukkit's `Player.setNickname`: the name shown in their messages,
 /// `/me` and `/msg`, also where no list name covers it. `None` shows their
