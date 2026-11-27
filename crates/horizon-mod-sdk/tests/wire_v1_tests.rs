@@ -5529,6 +5529,76 @@ fn a_window_cannot_set_a_players_display_name() {
 }
 
 #[test]
+fn a_server_mod_tells_one_player() {
+    const TELL: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::tell_player(0x1234, "Ready"));
+            assert!(!net::tell_player(0x1234, &"x".repeat(32768)));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &TELL,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![__host::Output::ServerAction(
+            0x1234,
+            net::ServerAction::Tell,
+            "Ready".into(),
+        )]
+    );
+}
+
+#[test]
+fn a_server_mod_kicks_one_player() {
+    const KICK: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::kick_player(0x1234, "Bye"));
+            assert!(!net::kick_player(0x1234, &"x".repeat(32768)));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &KICK,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![__host::Output::ServerAction(
+            0x1234,
+            net::ServerAction::Kick,
+            "Bye".into(),
+        )]
+    );
+}
+
+#[test]
+fn a_window_cannot_tell_or_kick_a_player() {
+    const DENIED: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(!net::server_mode());
+            assert!(!net::tell_player(0x1234, "Ready"));
+            assert!(!net::kick_player(0x1234, "Bye"));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &DENIED,
+        &request(Call::Tick(3), Input::default()),
+        wire::VERSION,
+        client_window_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
 fn a_window_queues_no_answer_to_a_player() {
     const ANSWER: __host::Exports = __host::Exports {
         tick: |_| {
