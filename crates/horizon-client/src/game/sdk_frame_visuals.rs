@@ -80,6 +80,7 @@ pub(super) fn reset() {
             m.item_tint = [None, None];
             m.use_animation = [None, None];
             m.held_item_model = [None, None];
+            m.swing_progress = [None, None];
             m.item_layers[0].clear();
             m.item_layers[1].clear();
             m.entity_part_poses.clear();

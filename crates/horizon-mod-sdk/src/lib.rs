@@ -276,7 +276,6 @@ pub mod chat {
             s.out.push(super::__host::Output::Chat { name, text })
         });
     }
-
     /// What [`super::Mod::player_chat`] does with the line the player is
     /// sending to the server (SDK 0.4).
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -2118,6 +2117,7 @@ pub mod __host {
             fade_out: i32,
         },
         ServerBroadcast(String),
+        SwingProgress(super::render::Hand, Option<f32>),
     }
     #[derive(Default)]
     pub struct State {

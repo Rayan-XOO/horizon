@@ -54,6 +54,27 @@ pub fn item_pose(hand: Hand, pose: Pose) {
     });
 }
 
+/// Replace one hand's swing progress for this frame, from 0 at rest to 1 at the end.
+/// `None` restores vanilla's progress, and non-finite values are ignored. The
+/// arm, the held item and its extra layers follow the chosen progress; the
+/// player's swing timer and the server state do not change. The last mod that
+/// chose a value wins; call every frame from `Mod::frame`.
+pub fn swing_progress(hand: Hand, progress: Option<f32>) {
+    let Some(progress) = progress else {
+        __host::with(|s| s.out.push(__host::Output::SwingProgress(hand, None)));
+        return;
+    };
+    if !progress.is_finite() {
+        return;
+    }
+    __host::with(|s| {
+        s.out.push(__host::Output::SwingProgress(
+            hand,
+            Some(progress.clamp(0.0, 1.0)),
+        ))
+    });
+}
+
 /// Move the empty arm or the arms under a held map on top of that hand's pose, for this frame.
 /// The held item keeps the hand's pose; call every frame from `Mod::frame`.
 pub fn arm_pose(hand: Hand, pose: Pose) {

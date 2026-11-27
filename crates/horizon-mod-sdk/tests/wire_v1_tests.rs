@@ -350,6 +350,25 @@ const USE_ANIMATION_EXPORTS: __host::Exports = __host::Exports {
     server_player_left: |_, _| {},
 };
 
+const SWING_PROGRESS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::swing_progress(render::Hand::Main, Some(0.25));
+        render::swing_progress(render::Hand::Off, None);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
 const HELD_ITEM_MODEL_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2945,6 +2964,24 @@ fn a_frame_publishes_held_item_layers_for_both_hands() {
         color: None,
         full_bright: false,
     }));
+}
+
+#[test]
+fn a_frame_publishes_each_hands_swing_progress() {
+    let reply = call_with(
+        &SWING_PROGRESS_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::SwingProgress(
+        render::Hand::Main,
+        Some(0.25)
+    )));
+    assert!(
+        reply
+            .out
+            .contains(&__host::Output::SwingProgress(render::Hand::Off, None))
+    );
 }
 
 #[test]
