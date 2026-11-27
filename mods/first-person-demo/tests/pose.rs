@@ -4,7 +4,7 @@ use first_person_demo::{
 };
 use horizon_mod_sdk::{
     __host,
-    input::{HandFrame, HandState, HandSwing},
+    input::{HandFrame, HandState, HandSwing, HeldItem},
     render::Hand,
     wire::{self, Call, Input, Request, SdkCall},
 };
@@ -94,6 +94,45 @@ extern "C" fn hand_frame_atlas(
 ) {
     let out = if kind == wire::HAND_FRAME_READ {
         postcard::to_allocvec(&Some(interpolated_frame())).unwrap()
+    } else {
+        vec![0]
+    };
+    reply(reply_ctx, out.as_ptr(), out.len());
+}
+
+fn carried_frame() -> HandFrame {
+    HandFrame {
+        equip_height: [0.4, 0.8],
+        swing_progress: [0.0, 0.3],
+        items: [
+            Some(HeldItem {
+                id: "minecraft:diamond_sword".into(),
+                count: 1,
+                slot: 1,
+                custom_name: None,
+                custom_data: None,
+            }),
+            Some(HeldItem {
+                id: "minecraft:torch".into(),
+                count: 2,
+                slot: 40,
+                custom_name: None,
+                custom_data: None,
+            }),
+        ],
+    }
+}
+
+extern "C" fn carried_frame_atlas(
+    _ctx: *mut std::ffi::c_void,
+    kind: u32,
+    _req: *const u8,
+    _len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut std::ffi::c_void,
+) {
+    let out = if kind == wire::HAND_FRAME_READ {
+        postcard::to_allocvec(&Some(carried_frame())).unwrap()
     } else {
         vec![0]
     };
@@ -669,4 +708,39 @@ fn a_frame_publishes_shader_slots_without_touching_other_slots() {
     for slot in &got[1..] {
         assert!(slot.iter().all(|v| v.is_nan()), "{slot:?}");
     }
+}
+
+#[test]
+fn an_offhand_layer_follows_the_rendered_stack() {
+    call(Call::Init {
+        id: "demo".into(),
+        name: "Demo".into(),
+        data_dir: "/tmp/unused".into(),
+    });
+    let carried = call_with_atlas(Call::Frame(0.1), carried_frame_atlas);
+    assert!(!carried.panicked);
+    let layer = __host::Output::HeldItemLayer {
+        hand: Hand::Off,
+        item: "minecraft:emerald".into(),
+        color: Some(0x40_FF_FF_FF),
+        full_bright: true,
+    };
+    assert!(carried.out.contains(&layer));
+    assert!(!carried.out.iter().any(|out| matches!(
+        out,
+        __host::Output::HeldItemLayer {
+            hand: Hand::Main,
+            ..
+        }
+    )));
+
+    let empty = call_with_atlas(Call::Frame(0.1), hand_frame_atlas);
+    assert!(!empty.panicked);
+    assert!(!empty.out.iter().any(|out| matches!(
+        out,
+        __host::Output::HeldItemLayer {
+            hand: Hand::Off,
+            ..
+        }
+    )));
 }

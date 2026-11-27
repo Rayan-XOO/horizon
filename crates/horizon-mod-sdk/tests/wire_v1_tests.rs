@@ -5385,6 +5385,73 @@ fn an_old_host_has_no_rendered_hand_frame() {
 }
 
 #[test]
+fn a_frame_reads_both_renderer_stacks_and_their_slots() {
+    extern "C" fn stacks_atlas(
+        ctx: *mut c_void,
+        kind: u32,
+        req: *const u8,
+        len: usize,
+        reply: wire::ReplyFn,
+        reply_ctx: *mut c_void,
+    ) {
+        use horizon_mod_sdk::input::{HandFrame, HeldItem};
+
+        if kind == wire::HAND_FRAME_READ {
+            let out = postcard::to_allocvec(&Some(HandFrame {
+                equip_height: [0.4, 0.8],
+                swing_progress: [0.0, 0.3],
+                items: [
+                    Some(HeldItem {
+                        id: "minecraft:diamond_sword".into(),
+                        count: 1,
+                        slot: 1,
+                        custom_name: None,
+                        custom_data: None,
+                    }),
+                    Some(HeldItem {
+                        id: "minecraft:torch".into(),
+                        count: 2,
+                        slot: 40,
+                        custom_name: None,
+                        custom_data: None,
+                    }),
+                ],
+            }))
+            .unwrap();
+            reply(reply_ctx, out.as_ptr(), out.len());
+        } else {
+            atlas(ctx, kind, req, len, reply, reply_ctx);
+        }
+    }
+    const STACKS: __host::Exports = __host::Exports {
+        frame: |_| {
+            let frame = input::hand_frame().unwrap();
+            assert_eq!(frame.equip_height, [0.4, 0.8]);
+            assert_eq!(frame.swing_progress, [0.0, 0.3]);
+            let [main, off] = frame.items;
+            let main = main.unwrap();
+            let off = off.unwrap();
+            assert_eq!(
+                (main.id.as_str(), main.count, main.slot),
+                ("minecraft:diamond_sword", 1, 1)
+            );
+            assert_eq!(
+                (off.id.as_str(), off.count, off.slot),
+                ("minecraft:torch", 2, 40)
+            );
+        },
+        ..EXPORTS
+    };
+    let reply = call_with_atlas(
+        &STACKS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        stacks_atlas,
+    );
+    assert!(!reply.panicked);
+}
+
+#[test]
 fn a_frame_reads_the_ridden_boat_paddles() {
     let frame = request(Call::Frame(0.1), Input::default());
     let reply = call_with(&BOAT_ROWING_EXPORTS, &frame, wire::VERSION);

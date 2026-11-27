@@ -374,6 +374,14 @@ impl Mod for FirstPersonDemo {
             for layer in 0..2 {
                 render::item_part_pose(render::Hand::Off, layer, item_layer_pose(off.item, layer));
             }
+            if frame.items[1].is_some() {
+                render::held_item_layer(
+                    render::Hand::Off,
+                    "minecraft:emerald",
+                    Some(0x40_FF_FF_FF),
+                    true,
+                );
+            }
         }
         hud::set_panel(
             hud::Corner::TopLeft,
