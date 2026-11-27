@@ -458,6 +458,39 @@ pub fn send_block_change(player: u128, pos: [i32; 3], block: &str) -> bool {
     })
 }
 
+/// Sends one connected player's client a block at `pos` in a chosen state that
+/// only they see, the server half's side of Bukkit's `Player.sendBlockChange`
+/// with a `BlockData`: the same as [`send_block_change`], but `properties` picks
+/// the state instead of the block's default one. `block` is a `namespace:path`
+/// block id (`stairs` means `minecraft:stairs`) and each property is by its
+/// vanilla name in plain text, e.g. `[("facing", "east"), ("half", "top")]`;
+/// a property the block does not have, or a value it does not take, makes the
+/// call return `false`. An empty slice shows the default state, like
+/// [`send_block_change`].
+pub fn send_block_state(
+    player: u128,
+    pos: [i32; 3],
+    block: &str,
+    properties: &[(&str, &str)],
+) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    let properties = properties
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerBlockState(
+            player,
+            pos,
+            block.to_owned(),
+            properties,
+        ));
+        true
+    })
+}
+
 /// The look of one boss bar a server half shows a player, the fields of
 /// `ClientboundBossEventPacket`'s `ADD` action. Colour and overlay are the
 /// vanilla names below; progress is 0..1.

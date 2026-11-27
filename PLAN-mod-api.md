@@ -399,6 +399,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 ## Прогресс lane-net (net)
 
+- 27.11.2026 net: `net::send_block_state(player, pos, block, properties)` - то же, что `send_block_change`, но состояние блока выбирают свойства (Bukkit `sendBlockChange` с `BlockData`): пары ванильных имени и значения, неизвестное свойство или значение дают `false`, пустой срез - состояние по умолчанию. Хост собирает `BlockProperties` и резолвит через реестр (`native_send_block_state`, общий путь с `native_send_block_change`). `Output::ServerBlockState` добавлен в конец, ABI 4 и wire v1 не тронуты. Тесты wire v1 (доставка и отказ в окне), docs ru+en; SDK 170 wire зелёные, `cargo check` клиента и SDK чистые.
+
 - 27.11.2026 net: серверная половина получила `net::server_list_order(player)` (`SERVER_LIST_ORDER_READ = 54`): прочитать порядок строки таб-листа, заданный `net::set_list_order`. Хост берёт его из `Hub::list_orders` через `sdk_list_order` только для подключённого игрока; в окне игрока, без заданного порядка и на старом хосте `None`. Новый lookup не меняет `Output`, ABI 4 и wire v1 не тронуты. Тесты wire v1 на порядок и старый хост, docs ru+en; 169 тестов SDK зелёные, `cargo check` клиента и SDK чистые.
 
 - 26.11.2026 net: `chat::tell` больше не рапортует об успехе до входа в игру: как и `net::send`, он проверяет `serverbound_ready()` и возвращает false, пока хост всё равно выбросил бы строку (вход или переконфигурация). Старый хост без выборки по-прежнему считает соединение готовым, ABI 4 / wire v1 не тронуты. Тесты wire v1: строка не ставится в очередь на ожидающем соединении и ставится на старом хосте; docs ru+en обновлены.

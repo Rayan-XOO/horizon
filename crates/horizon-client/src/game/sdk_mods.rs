@@ -4,6 +4,8 @@
 //! Ported from Stink-O/orbital-laser v0.5.10 (MIT, Copyright (c) 2026 Stink-O) and the Stink-O/horizon fork's `game/mods.rs` host.
 #[path = "sdk_camera.rs"]
 mod camera;
+#[path = "sdk_channel_helpers.rs"]
+mod channel_helpers;
 #[path = "sdk_chat.rs"]
 mod chat;
 #[path = "sdk_frame_visuals.rs"]
@@ -47,26 +49,16 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use channel_helpers::{sdk_mod_on_path, server_plugin_recipient};
 use chat::clipboard_text;
 use hand_visual::hand_index;
 use pose_math::{add_part_pose, add_pose, remember_part_pose, remember_pose};
 
 /// The operator level of the console, which the server half runs a client's world work at.
 const CONSOLE_LEVEL: u8 = 4;
-const WORK: &str = "sdk_work";
+pub(super) const WORK: &str = "sdk_work";
 const ANSWER: &str = "sdk_answer";
-/// The mod id of a `mod_id:path` message whose path is `want`, else `None`.
-/// The SDK's own world-work/answer protocol rides `horizon:mod_net` on the
-/// `sdk_work`/`sdk_answer` paths; a mod's own `mod_id:name` bytes on any other
-/// path are not the SDK's and must be handed on, not parsed as a request kind.
-fn sdk_mod_on_path<'a>(channel: &'a str, want: &str) -> Option<&'a str> {
-    let (id, path) = channel.split_once(':')?;
-    (path == want).then_some(id)
-}
-fn server_plugin_recipient(channel: &str) -> Option<&str> {
-    let (id, path) = channel.split_once(':')?;
-    (path != WORK).then_some(id)
-}
+
 /// A message's bytes at most (the channel's 30 000, less room for its header).
 const MESSAGE: usize = 28_000;
 /// Columns a read or a height query asks in one message (8 bytes each).
@@ -877,7 +869,9 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 game.sdk_set_tab_player_visible(id, other)
             }
             other @ host::Output::ServerBossBar(..) => game.sdk_set_boss_bar(id, other),
-            other @ (host::Output::ServerHideEntity(..) | host::Output::ServerBlockChange(..)) => game.sdk_viewer_output(id, other),
+            other @ (host::Output::ServerHideEntity(..)
+            | host::Output::ServerBlockChange(..)
+            | host::Output::ServerBlockState(..)) => game.sdk_viewer_output(id, other),
             other @ host::Output::ServerNickname(..) => game.sdk_set_nickname(id, other),
             other @ host::Output::ServerDisplayName(..) => game.sdk_set_display_name(id, other),
             other @ host::Output::ServerAction(..) => game.sdk_server_action(id, other),

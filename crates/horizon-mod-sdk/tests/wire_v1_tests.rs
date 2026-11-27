@@ -6286,6 +6286,43 @@ fn a_server_mod_sends_one_viewer_a_block() {
 }
 
 #[test]
+fn a_server_mod_sends_one_viewer_a_block_state() {
+    const STATE: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::send_block_state(
+                0x1234,
+                [10, 64, -3],
+                "minecraft:oak_stairs",
+                &[("facing", "east"), ("half", "top")],
+            ));
+            assert!(net::send_block_state(0x1234, [0, 0, 0], "stone", &[]));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &STATE,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerBlockState(
+                0x1234,
+                [10, 64, -3],
+                "minecraft:oak_stairs".into(),
+                vec![
+                    ("facing".into(), "east".into()),
+                    ("half".into(), "top".into())
+                ],
+            ),
+            __host::Output::ServerBlockState(0x1234, [0, 0, 0], "stone".into(), vec![]),
+        ]
+    );
+}
+
+#[test]
 fn a_window_cannot_set_a_players_tab_order() {
     const LIST: __host::Exports = __host::Exports {
         tick: |_| {
@@ -6295,6 +6332,12 @@ fn a_window_cannot_set_a_players_tab_order() {
             assert!(!net::set_tab_player_visible(0x1234, 0x5678, false));
             assert!(!net::hide_entity_from(0x1234, 42, true));
             assert!(!net::send_block_change(0x1234, [0, 0, 0], "stone"));
+            assert!(!net::send_block_state(
+                0x1234,
+                [0, 0, 0],
+                "stairs",
+                &[("facing", "east")]
+            ));
         },
         ..SERVER_PLUGIN_EXPORTS
     };

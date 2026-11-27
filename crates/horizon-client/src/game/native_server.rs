@@ -641,14 +641,32 @@ impl Game<'_> {
         pos: [i32; 3],
         block: &str,
     ) -> bool {
+        self.native_send_block_state(viewer, pos, block, &[])
+    }
+    /// Sends the player `viewer`'s client a block at `pos` in a chosen state
+    /// that only they see, `Player.sendBlockChange` with a `BlockData`: the
+    /// same as `native_send_block_change`, but `properties` picks the state
+    /// instead of the default one. An unknown block, a property it lacks or a
+    /// value it does not take is false. API 523.
+    pub(super) fn native_send_block_state(
+        &mut self,
+        viewer: u128,
+        pos: [i32; 3],
+        block: &str,
+        properties: &[(String, String)],
+    ) -> bool {
         let name = if block.contains(':') {
             block.to_owned()
         } else {
             format!("minecraft:{block}")
         };
+        let mut block_properties = horizon_world::chunk::BlockProperties::new();
+        for (key, value) in properties {
+            block_properties.insert(key.clone(), value.clone());
+        }
         let state = horizon_world::chunk::BlockState {
             name,
-            properties: horizon_world::chunk::BlockProperties::new(),
+            properties: block_properties,
         };
         let Ok(id) = self.pack.assets.registry.resolve(&state) else {
             return false;
@@ -778,6 +796,13 @@ impl Game<'_> {
                 if !self.native_send_block_change(player, pos, &block) {
                     log::debug!(
                         "[mod {id}] send_block_change: no player {player:032x} is on, or block `{block}` is unknown"
+                    );
+                }
+            }
+            host::Output::ServerBlockState(player, pos, block, properties) => {
+                if !self.native_send_block_state(player, pos, &block, &properties) {
+                    log::debug!(
+                        "[mod {id}] send_block_state: no player {player:032x} is on, or block `{block}` and its properties are unknown"
                     );
                 }
             }
