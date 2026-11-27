@@ -836,6 +836,63 @@ fn a_shared_flag_cleared_after_a_level_change_reaches_the_player() {
     assert_eq!(shared_flags_sent(&rx), [0]);
 }
 
+/// A guest carried to another dimension is sent `ClientboundRespawnPacket` naming the new
+/// level with `KEEP_ALL_DATA`, and its copy of the old level's chunks is cleared so the
+/// traveller receives the new level's (a portal to the Nether from a 1.21.11 guest over the
+/// 774 wire). `handleRespawn` uses the packet's dimension name to decide whether to keep the
+/// client's level, so a change that kept the old name would leave the guest in the old world.
+#[test]
+fn a_level_change_names_the_new_dimension_in_the_guests_respawn() {
+    use horizon_protocol::packets::play::Clientbound as C;
+
+    let (mut hub, rx) = hub_with_a_guest();
+    hub.guests[0].sent_chunks.insert((0, 0));
+    hub.config.dimension = "minecraft:the_nether".to_string();
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let mut next_entity = 2;
+    let border = crate::worldborder::WorldBorder::default();
+    let ctx = TickCtx {
+        sea_level: 32,
+        world: &mut world,
+        entities: &[],
+        next_entity: &mut next_entity,
+        spawn: [0.5, 64.0, 0.5],
+        spawn_angle: [0.0; 2],
+        difficulty: 2,
+        difficulty_locked: false,
+        clock_rate: 1.0,
+        tick_rate: 20.0,
+        tick_frozen: false,
+        tick_steps: Default::default(),
+        collision: None,
+        border: &border,
+        streaming: None,
+    };
+    hub.change_level(0, [8.5, 64.0, 8.5], 0.0, None, true, 0, &ctx);
+    let mut respawn = None;
+    while let Ok(out) = rx.try_recv() {
+        let crate::lan::Out::Packet(body) = out else {
+            continue;
+        };
+        let mut r = horizon_protocol::buf::Reader::new(&body);
+        let id = r.varint().unwrap();
+        if let Ok(C::Respawn(p)) = C::decode(id, r.rest()) {
+            respawn = Some(p);
+        }
+    }
+    let respawn = respawn.expect("a change of level sends a respawn");
+    assert_eq!(respawn.spawn.dimension, "minecraft:the_nether");
+    assert_eq!(
+        respawn.keep, 3,
+        "KEEP_ALL_DATA: the shared flags and the vehicle survive a portal"
+    );
+    assert_eq!(hub.guests[0].dimension, "minecraft:the_nether");
+    assert!(
+        hub.guests[0].sent_chunks.is_empty(),
+        "the old level's chunks are forgotten; the new level's are sent again"
+    );
+}
+
 /// `ServerGamePacketListenerImpl.forceSendPlayerSupportBlocks`: a client that says it stands
 /// while the last move the server resolved came down onto nothing is sent the blocks under
 /// its box again (its four corners, each once), so a client that missed a block change cannot
