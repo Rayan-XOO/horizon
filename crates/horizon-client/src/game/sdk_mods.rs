@@ -987,11 +987,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             }
             host::Output::EntityVisible { entity_id, visible } => {
                 with_mod(id, |m| {
-                    if m.entity_visible.len() < ENTITY_VISIBLE_PER_MOD
-                        || m.entity_visible.contains_key(&entity_id)
-                    {
-                        m.entity_visible.insert(entity_id, visible);
-                    }
+                    frame_visuals::remember_visible(&mut m.entity_visible, entity_id, visible)
                 });
             }
             host::Output::EntityLayer {
@@ -1002,15 +998,16 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 full_bright,
             } => {
                 with_mod(id, |m| {
-                    if m.entity_layers.len() < LAYERS_PER_MOD {
-                        m.entity_layers.push(SdkEntityLayer {
+                    frame_visuals::remember_layer(
+                        &mut m.entity_layers,
+                        SdkEntityLayer {
                             entity_id,
                             model,
                             texture,
                             color,
                             full_bright,
-                        });
-                    }
+                        },
+                    )
                 });
             }
             host::Output::ArmPartPose { hand, part, pose } => {
