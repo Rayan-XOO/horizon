@@ -668,6 +668,24 @@ impl Game<'_> {
             log::debug!("[mod {id}] set_list_header_footer: no player {player:032x} is on");
         }
     }
+    /// An SDK server half's `set_list_order` output: place one connected
+    /// player in the tab list, never from a player window.
+    pub(super) fn sdk_set_list_order(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerListOrder(player, order) = output else {
+            return;
+        };
+        let Some(host) = &mut self.lan else {
+            return;
+        };
+        if !host.hub.guests.iter().any(|g| g.placed && g.uuid == player) {
+            log::debug!("[mod {id}] set_list_order: no player {player:032x} is on");
+            return;
+        }
+        host.hub.set_list_order(player, order);
+    }
     /// Shows `name` (styled text) for that player in chat in place of their
     /// nickname or name, as Bukkit's `Player.setDisplayName`: their chat
     /// messages, `/me`, `/msg` both ways, and the lines that they joined or

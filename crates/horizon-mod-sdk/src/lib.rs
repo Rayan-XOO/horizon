@@ -95,8 +95,7 @@ pub mod game {
         pub eyes_in_water: bool,
     }
 
-    /// Reads local movement straight from the game during a mod callback.
-    /// Returns None when the player or the host lookup is unavailable.
+    /// Reads local movement during a callback, None without the player or host lookup.
     pub fn motion() -> Option<Motion> {
         super::wire::lookup(super::wire::MOTION_READ, &()).flatten()
     }
@@ -110,10 +109,8 @@ pub mod game {
         pub phase: [Option<f32>; 2],
     }
 
-    /// Reads the ridden boat's paddle phases during a mod callback.
-    ///
-    /// Uses the same partial tick as the boat renderer. Returns `None` outside a
-    /// boat or raft, or when the host lacks this lookup.
+    /// Reads the ridden boat's paddle phases during a callback, with the renderer's partial tick.
+    /// Returns `None` outside a boat or raft, or without the host lookup.
     pub fn boat_rowing() -> Option<BoatRowing> {
         super::wire::lookup(super::wire::BOAT_ROWING_READ, &()).flatten()
     }
@@ -2144,6 +2141,8 @@ pub mod __host {
             full_bright: bool,
         },
         ItemTint(super::render::Hand, Option<u32>),
+        /// `net.set_list_order`: one player's position in the tab list.
+        ServerListOrder(u128, i32),
     }
 
     #[derive(Default)]
@@ -3482,6 +3481,22 @@ mod tests {
                     header: None,
                     footer: Some(String::new()),
                 },
+            ]
+        );
+    }
+
+    /// A server half places one player in the tab list and leaves the order set.
+    #[test]
+    fn set_list_order_queues_the_tab_position() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::set_list_order(0x1234, -3));
+        assert!(net::set_list_order(0x1234, 7));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerListOrder(0x1234, -3),
+                __host::Output::ServerListOrder(0x1234, 7),
             ]
         );
     }
