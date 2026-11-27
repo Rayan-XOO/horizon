@@ -6,6 +6,8 @@
 mod camera;
 #[path = "sdk_chat.rs"]
 mod chat;
+#[path = "sdk_frame_visuals.rs"]
+mod frame_visuals;
 #[path = "sdk_hand_layers.rs"]
 mod hand_layers;
 #[path = "sdk_inventory.rs"]
@@ -67,6 +69,7 @@ const LIGHT_MARKERS_PER_MOD: usize = 64;
 const PARTICLES_PER_MOD: usize = 32;
 const SERVER_CHAT_LINES: usize = 64;
 const LAYERS_PER_MOD: usize = 16;
+const ENTITY_VISIBLE_PER_MOD: usize = 256;
 const PART_POSES_PER_MOD: usize = 64;
 const PART_POSES_PER_ENTITY: usize = 32;
 
@@ -133,6 +136,8 @@ pub(super) struct SdkMod {
     particles: Vec<SdkParticle>,
     render_scales: BTreeMap<u32, f32>,
     entity_tints: BTreeMap<u32, u32>,
+    /// Entities hidden or shown by this mod for this frame, by entity id.
+    entity_visible: BTreeMap<u32, bool>,
     /// Vanilla HUD layers hidden or shown this frame, by `gui_layer` id.
     hidden_layers: BTreeMap<String, bool>,
     entity_layers: Vec<SdkEntityLayer>,
@@ -265,6 +270,7 @@ pub(super) fn open(
             particles: Vec::new(),
             render_scales: BTreeMap::new(),
             entity_tints: BTreeMap::new(),
+            entity_visible: BTreeMap::new(),
             hidden_layers: BTreeMap::new(),
             entity_layers: Vec::new(),
             arm_part_poses: [BTreeMap::new(), BTreeMap::new()],
@@ -977,6 +983,15 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     }
                     None => {
                         m.entity_tints.remove(&entity_id);
+                    }
+                });
+            }
+            host::Output::EntityVisible { entity_id, visible } => {
+                with_mod(id, |m| {
+                    if m.entity_visible.len() < ENTITY_VISIBLE_PER_MOD
+                        || m.entity_visible.contains_key(&entity_id)
+                    {
+                        m.entity_visible.insert(entity_id, visible);
                     }
                 });
             }
@@ -2691,37 +2706,7 @@ impl Game<'_> {
         if turn != 0.0 && self.screen == super::Screen::Playing && self.player.is_some() {
             self.yaw += turn * elapsed.as_secs_f32().min(0.1) * 20.0;
         }
-        // A pose or an overlay is for one frame: a mod that stops asking gets vanilla's back.
-        for id in ids() {
-            with_mod(&id, |m| {
-                m.hand_pose = [None, None];
-                m.item_pose = [None, None];
-                m.arm_pose = [None, None];
-                m.hand_visible = [true, true];
-                m.item_visible = [true, true];
-                m.arm_visible = [true, true];
-                m.hand_layers[0].clear();
-                m.hand_layers[1].clear();
-                m.outlines.clear();
-                m.highlights.clear();
-                m.light_markers.clear();
-                m.camera = camera::Overrides::default();
-                m.overlays.clear();
-                m.name_tags.clear();
-                m.particles.clear();
-                m.render_scales.clear();
-                m.entity_tints.clear();
-                m.hidden_layers.clear();
-                m.entity_layers.clear();
-                m.arm_part_poses[0].clear();
-                m.arm_part_poses[1].clear();
-                m.item_part_poses[0].clear();
-                m.item_part_poses[1].clear();
-                m.item_glint = [None, None];
-                m.item_tint = [None, None];
-                m.entity_part_poses.clear();
-            });
-        }
+        frame_visuals::reset();
         for id in ids() {
             let on =
                 with_mod(&id, |m| m.started == Some(true) && m.registration.frame).unwrap_or(false);
@@ -2729,45 +2714,7 @@ impl Game<'_> {
                 call(self, &id, Call::Frame(elapsed.as_secs_f32()));
             }
         }
-        horizon_client::sdk_visuals::clear();
-        for id in ids() {
-            with_mod(&id, |m| {
-                if m.started == Some(true) {
-                    horizon_client::sdk_visuals::set_hands(m.item_visible, m.arm_visible);
-                    for (&entity_id, &scale) in &m.render_scales {
-                        horizon_client::sdk_visuals::set(entity_id, scale);
-                    }
-                    for (&entity_id, &argb) in &m.entity_tints {
-                        horizon_client::sdk_visuals::set_tint(entity_id, argb);
-                    }
-                    for layer in &m.entity_layers {
-                        horizon_client::sdk_visuals::set_layer(
-                            layer.entity_id,
-                            &layer.model,
-                            &layer.texture,
-                            layer.color,
-                            layer.full_bright,
-                        );
-                    }
-                    for (&entity_id, parts) in &m.entity_part_poses {
-                        for (part, &pose) in parts {
-                            horizon_client::sdk_visuals::set_part_pose(entity_id, part, pose);
-                        }
-                    }
-                    for (i, layers) in m.hand_layers.iter().enumerate() {
-                        for layer in layers {
-                            horizon_client::sdk_visuals::set_hand_layer(
-                                i,
-                                layer.left,
-                                &layer.texture,
-                                layer.color,
-                                layer.full_bright,
-                            );
-                        }
-                    }
-                }
-            });
-        }
+        frame_visuals::publish();
         self.sdk_particles();
     }
 
@@ -3059,6 +3006,22 @@ mod tests {
     /// answer path hands them on as `Mod::plugin_message`, and the server-side
     /// work path refuses them, instead of reading their first byte as a request
     /// kind.
+    #[test]
+    fn camera_shake_clamps_decays_and_expires() {
+        super::SHAKE.with(|shake| {
+            let mut state = shake.borrow_mut();
+            *state = super::Shake::default();
+            state.add(10.0, 3.0, 2.0);
+            assert!((state.trauma(10.0) - 1.0).abs() < 1e-6);
+            assert!((state.trauma(11.0) - 0.25).abs() < 1e-6);
+            assert!(state.turn(10.0).is_some());
+            assert_eq!(state.trauma(12.0), 0.0);
+            state.add(12.0, 1.0, 1.0);
+            assert_eq!(state.trauma(12.0), 1.0);
+            assert_eq!(state.trauma(11.0), 0.0);
+        });
+    }
+
     #[test]
     fn only_the_sdk_paths_belong_to_the_work_protocol() {
         // The SDK's own paths, with the mod id before the colon.

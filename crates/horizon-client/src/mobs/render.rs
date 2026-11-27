@@ -1177,7 +1177,9 @@ pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 
     // it lies in does not.
     let mut base = origin
         * sleep_offset
-        * glam::Mat4::from_scale(glam::Vec3::splat(m.model_scale() * crate::sdk_visuals::scale(m.id)))
+        * glam::Mat4::from_scale(glam::Vec3::splat(
+            m.model_scale() * crate::sdk_visuals::scale(m.id),
+        ))
         * pufferfish_bob(m, alpha)
         * rotation;
     if m.death_time > 0 && !super::creaking::tearing_down(m) {
@@ -2008,6 +2010,9 @@ fn render_visible(
     out: &mut Vec<Vertex>,
     skin: Option<&mut super::skin::Skin>,
 ) {
+    if !crate::sdk_visuals::entity_visible(m.id) {
+        return;
+    }
     // The armour is a layer: none for a spectator.
     let extra = if layers_shown(m) { extra } else { &[] };
     let overlay = u32::from(red_overlay(m));
@@ -4193,6 +4198,7 @@ mod random_texture_tests {
 #[cfg(test)]
 mod sdk_tests {
     use super::*;
+    use crate::mobs::Polygon;
     use horizon_core::geometry::Vec3;
 
     #[test]
@@ -4318,5 +4324,63 @@ mod sdk_tests {
         crate::sdk_visuals::clear();
         let mut restored = Poses::new(&model);
         assert_eq!(*restored.get("head"), plain);
+    }
+
+    #[test]
+    fn an_sdk_hidden_entity_submits_no_model_and_comes_back_next_frame() {
+        fn empty_data() -> MobData {
+            MobData {
+                states: Vec::new(),
+                placements: Default::default(),
+                heightmaps: Default::default(),
+                animations: Default::default(),
+                villager_hats: Default::default(),
+                cem: Default::default(),
+                random_textures: Default::default(),
+                emissive: Default::default(),
+                blinks: Default::default(),
+                biome_tags: Default::default(),
+                entity_tags: Default::default(),
+                pois: Default::default(),
+                species_placements: Default::default(),
+            }
+        }
+
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        let k = std::sync::Arc::make_mut(&mut kind);
+        k.species = Species::Silverfish;
+        k.texture = "entity/silverfish".into();
+        k.model = std::sync::Arc::new(Part {
+            name: "root".into(),
+            pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            polygons: vec![Polygon {
+                normal: [0.0, 0.0, -1.0],
+                cull_back: false,
+                vertices: [
+                    [0.0, 0.0, 0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0, 1.0, 0.0],
+                    [1.0, 1.0, 0.0, 1.0, 1.0],
+                    [0.0, 1.0, 0.0, 0.0, 1.0],
+                ],
+            }],
+            children: Vec::new(),
+        });
+        let m = Mob::new(45, kind, Vec3::ZERO, 0.0);
+        let data = empty_data();
+        let atlas: Atlas<'_> =
+            &|name: &str| (name == "entity/silverfish").then_some([0.0, 0.0, 0.25, 0.25]);
+        let draw = || {
+            let mut out = Vec::new();
+            render_with(&m, 0.5, glam::DVec3::ZERO, atlas, 15, &data, &[], &mut out);
+            out
+        };
+        crate::sdk_visuals::clear();
+        let plain = draw();
+        assert!(!plain.is_empty());
+
+        crate::sdk_visuals::set_entity_visible(45, false);
+        assert!(draw().is_empty());
+        crate::sdk_visuals::clear();
+        assert_eq!(draw().len(), plain.len());
     }
 }
