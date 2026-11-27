@@ -599,8 +599,8 @@ pub fn body_color(m: &Mob, alpha: f32) -> u32 {
         _ => 0xFFFF_FFFF,
     }
 }
-fn sdk_layers(entity_id: u32) -> Vec<Layer> {
-    crate::sdk_visuals::layers(entity_id)
+fn sdk_layers(m: &Mob) -> Vec<Layer> {
+    let mut layers: Vec<Layer> = crate::sdk_visuals::layers(m.id)
         .into_iter()
         .map(|spec| Layer {
             model: spec.model,
@@ -609,7 +609,19 @@ fn sdk_layers(entity_id: u32) -> Vec<Layer> {
             full_bright: spec.full_bright,
             scroll: 0.0,
         })
-        .collect()
+        .collect();
+    let glows = crate::sdk_visuals::glows(m.id);
+    if !glows.is_empty() {
+        let model = body(m).0;
+        layers.extend(glows.into_iter().map(|glow| Layer {
+            model: model.clone(),
+            texture: glow.texture,
+            color: glow.color,
+            full_bright: true,
+            scroll: 0.0,
+        }));
+    }
+    layers
 }
 
 /// Extra render layers drawn over the body with the same pose. `age` is the
@@ -618,7 +630,7 @@ pub fn layers(m: &Mob, age: f32) -> Vec<Layer> {
     use Species as S;
     let mut v = Vec::new();
     if avatar(m) {
-        v.extend(sdk_layers(m.id));
+        v.extend(sdk_layers(m));
         return v;
     }
     let white = 0xFFFF_FFFF;
@@ -1011,7 +1023,7 @@ pub fn layers(m: &Mob, age: f32) -> Vec<Layer> {
             layer.color = color;
         }
     }
-    v.extend(sdk_layers(m.id));
+    v.extend(sdk_layers(m));
     v
 }
 /// `HumanoidArmorLayer.renderArmorPiece`: a baby wears the `humanoid_baby`
@@ -4275,6 +4287,39 @@ mod sdk_tests {
         let avatar_layers = layers(&avatar, 0.0);
         assert_eq!(avatar_layers.len(), 1);
         assert_eq!(avatar_layers[0].color, 0xFFFF_FFFF);
+
+        crate::sdk_visuals::clear();
+        assert_eq!(layers(&m, 0.0).len(), plain);
+        assert!(layers(&avatar, 0.0).is_empty());
+    }
+
+    #[test]
+    fn an_sdk_entity_glow_uses_the_bodys_model_and_restores_after_clear() {
+        let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        kind.species = Species::Sheep;
+        let m = Mob::new(46, std::sync::Arc::new(kind), Vec3::ZERO, 0.0);
+        crate::sdk_visuals::clear();
+        let plain = layers(&m, 0.0).len();
+
+        crate::sdk_visuals::set_glow(46, "entity/cape", Some(0x40FF_0080));
+        let got = layers(&m, 0.0);
+        assert_eq!(got.len(), plain + 1);
+        let glow = got.last().unwrap();
+        assert_eq!(glow.model, body(&m).0);
+        assert_eq!(glow.texture, "entity/cape");
+        assert_eq!(glow.color, 0x4080_00FF);
+        assert!(glow.full_bright);
+
+        let mut avatar_kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        avatar_kind.id = "minecraft:player".into();
+        avatar_kind.species = Species::Mannequin;
+        let avatar = Mob::new(47, std::sync::Arc::new(avatar_kind), Vec3::ZERO, 0.0);
+        assert!(layers(&avatar, 0.0).is_empty());
+        crate::sdk_visuals::set_glow(47, "entity/cape", None);
+        let avatar_layers = layers(&avatar, 0.0);
+        assert_eq!(avatar_layers.len(), 1);
+        assert_eq!(avatar_layers[0].color, 0xFFFF_FFFF);
+        assert!(avatar_layers[0].full_bright);
 
         crate::sdk_visuals::clear();
         assert_eq!(layers(&m, 0.0).len(), plain);

@@ -29,6 +29,36 @@ pub(super) struct SdkEntityLayer {
     pub full_bright: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SdkEntityGlow {
+    pub entity_id: u32,
+    pub texture: String,
+    pub color: Option<u32>,
+}
+
+/// Remember one unlit texture layer over an entity's own model, up to a
+/// mod's per-frame cap.
+pub(super) fn remember_glow(id: &str, out: host::Output) {
+    let host::Output::EntityGlow {
+        entity_id,
+        texture,
+        color,
+    } = out
+    else {
+        return;
+    };
+    super::with_mod(id, |m| {
+        remember_layer(
+            &mut m.entity_glows,
+            SdkEntityGlow {
+                entity_id,
+                texture,
+                color,
+            },
+        )
+    });
+}
+
 /// Remember one entity's visibility for this frame. At the cap a new entity
 /// cannot be added, but one already recorded can still be shown again.
 pub(super) fn remember_visible(
@@ -73,6 +103,7 @@ pub(super) fn reset() {
             m.entity_visible.clear();
             m.hidden_layers.clear();
             m.entity_layers.clear();
+            m.entity_glows.clear();
             m.arm_part_poses[0].clear();
             m.arm_part_poses[1].clear();
             m.item_part_poses[0].clear();
@@ -116,6 +147,13 @@ pub(super) fn publish() {
                         &layer.texture,
                         layer.color,
                         layer.full_bright,
+                    );
+                }
+                for glow in &m.entity_glows {
+                    horizon_client::sdk_visuals::set_glow(
+                        glow.entity_id,
+                        &glow.texture,
+                        glow.color,
                     );
                 }
                 for (&entity_id, parts) in &m.entity_part_poses {
@@ -184,6 +222,32 @@ mod tests {
                 .iter()
                 .all(|(id, model)| *id < 16 && *model == "model")
         );
+    }
+
+    #[test]
+    fn entity_glows_stop_at_sixteen_per_mod() {
+        let mut glows = Vec::new();
+        for id in 0u32..16 {
+            remember_layer(
+                &mut glows,
+                SdkEntityGlow {
+                    entity_id: id,
+                    texture: "entity/cape".into(),
+                    color: None,
+                },
+            );
+        }
+        assert_eq!(glows.len(), 16);
+        remember_layer(
+            &mut glows,
+            SdkEntityGlow {
+                entity_id: 16,
+                texture: "entity/cape".into(),
+                color: None,
+            },
+        );
+        assert_eq!(glows.len(), 16);
+        assert!(glows.iter().all(|glow| glow.entity_id < 16));
     }
 
     #[test]

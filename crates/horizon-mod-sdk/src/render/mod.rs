@@ -323,3 +323,25 @@ pub fn entity_layer(
         });
     });
 }
+
+/// Draw a glowing layer over one entity's own model this frame. `texture` is
+/// an atlas sprite path: its transparent pixels keep the model's own colours.
+/// `color` is `0xAARRGGBB`, or `None` for white. The layer is unlit, without
+/// changing the world's light. Call this every frame from `Mod::frame`; up to
+/// 16 layers per mod and frame, and 64 per entity, are drawn.
+pub fn entity_glow(entity_id: u32, texture: &str, color: Option<u32>) {
+    if texture.is_empty() || texture.len() > crate::__host::LAYER_NAME_MAX {
+        ::log::warn!(
+            "entity glow texture name over {} bytes, ignored",
+            crate::__host::LAYER_NAME_MAX
+        );
+        return;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::EntityGlow {
+            entity_id,
+            texture: texture.to_owned(),
+            color,
+        });
+    });
+}
