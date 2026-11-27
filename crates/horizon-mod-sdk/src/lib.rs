@@ -2098,6 +2098,12 @@ pub mod __host {
         ServerHideEntity(u128, u32, bool),
         /// `chat.as_player`: one line in chat as a connected player.
         ServerChatAs(u128, String),
+        /// `render.entity_glow`: one full-bright texture layer over an entity's own model.
+        EntityGlow {
+            entity_id: u32,
+            texture: String,
+            color: Option<u32>,
+        },
     }
     #[derive(Default)]
     pub struct State {

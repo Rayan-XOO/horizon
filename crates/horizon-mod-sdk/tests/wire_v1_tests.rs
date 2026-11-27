@@ -572,6 +572,8 @@ const LAYER_EXPORTS: __host::Exports = __host::Exports {
     frame: |_| {
         render::entity_layer(41, "humanoid", "entity/cape", Some(0x40FF_0080), true);
         render::entity_layer(42, "humanoid", "entity/cape", None, false);
+        render::entity_glow(43, "entity/cape", Some(0x40FF_0080));
+        render::entity_glow(44, "", None);
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -3332,6 +3334,17 @@ fn a_v1_frame_publishes_entity_layers() {
         color: None,
         full_bright: false,
     }));
+    assert!(reply.out.contains(&__host::Output::EntityGlow {
+        entity_id: 43,
+        texture: "entity/cape".to_owned(),
+        color: Some(0x40FF_0080),
+    }));
+    assert!(
+        !reply
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::EntityGlow { entity_id: 44, .. }))
+    );
 }
 
 #[test]
