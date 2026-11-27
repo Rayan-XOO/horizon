@@ -134,6 +134,74 @@ fn a_server_mods_shown_ping_survives_entries_and_ping_refresh() {
 }
 
 #[test]
+fn a_server_mod_hides_and_shows_one_tab_row_for_one_viewer() {
+    use horizon_protocol::packets::play::Clientbound as C;
+
+    let (mut hub, viewer_rx) = hub_with_a_guest();
+    let (tx, other_rx) = std::sync::mpsc::channel();
+    let mut ada = Guest::new(
+        crate::lan::Joined {
+            conn: 2,
+            uuid: 2,
+            name: "Ada".into(),
+            properties: Vec::new(),
+            info: horizon_protocol::packets::configuration::ClientInformation::new(8),
+            brand: "vanilla".into(),
+            sender: crate::lan::PlayerSender::new(tx, Arc::default()),
+            latency: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            address: "127.0.0.1:25566".parse().unwrap(),
+            expected: false,
+            configured: Default::default(),
+        },
+        2,
+        [0.5, 64.0, 0.5],
+        8,
+    );
+    ada.placed = true;
+    ada.dimension = "minecraft:overworld".into();
+    hub.guests.push(ada);
+
+    let next_row = |rx: &std::sync::mpsc::Receiver<crate::lan::Out>| {
+        let crate::lan::Out::Packet(body) = rx.try_recv().expect("a tab row packet") else {
+            panic!("expected a packet");
+        };
+        let mut reader = horizon_protocol::buf::Reader::new(&body);
+        let id = reader.varint().unwrap();
+        C::decode(id, reader.rest()).unwrap()
+    };
+
+    assert!(hub.set_tab_player_visible(1, 2, false));
+    assert!(matches!(
+        next_row(&viewer_rx),
+        C::PlayerInfoRemove(remove) if remove.uuids == [2]
+    ));
+    assert!(other_rx.try_recv().is_err());
+    assert!(hub.guests[0].tab_hidden.contains(&2));
+    assert!(hub.list_orders[&2].hidden_from.contains(&1));
+
+    assert!(hub.set_tab_player_visible(1, 2, true));
+    let C::PlayerInfoUpdate(update) = next_row(&viewer_rx) else {
+        panic!("expected a player info update");
+    };
+    assert_eq!(update.actions, Hub::INFO_ACTIONS);
+    assert_eq!(update.entries[0].uuid, 2);
+    assert!(!hub.guests[0].tab_hidden.contains(&2));
+    assert!(hub.list_orders[&2].hidden_from.is_empty());
+
+    assert!(!hub.set_tab_player_visible(1, 1, false));
+    assert!(!hub.set_tab_player_visible(1, 3, false));
+
+    assert!(hub.set_tab_player_visible(1, 2, false));
+    hub.remove_guest(1, "left");
+    assert!(!hub.guests[0].tab_hidden.contains(&2));
+    assert!(
+        hub.list_orders
+            .get(&2)
+            .is_none_or(|r| r.hidden_from.is_empty())
+    );
+}
+
+#[test]
 fn a_server_mods_tab_name_wins_over_the_nickname_and_can_be_cleared() {
     use horizon_protocol::packets::play::Clientbound as C;
     use horizon_protocol::text::literal;

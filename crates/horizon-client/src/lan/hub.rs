@@ -1295,11 +1295,11 @@ impl Hub {
     /// player loses the players hidden from it (ClientboundPlayerInfoRemove)
     /// and gets back those it sees again (an ADD_PLAYER entry). A change
     /// checks the client's entity pairs again, so the tracker follows too.
-    /// Nothing runs while nobody is hidden. A player whose entity a native
-    /// mod hid from one player (`Tracker.hidden`) leaves that player's list
-    /// too.
+    /// Nothing runs while nobody is hidden. A native mod's `Tracker.hidden`
+    /// or an SDK mod's tab-row rule also leaves that player's list.
     fn sync_hidden(&mut self) {
         if self.hidden.is_empty()
+            && !self.has_sdk_hidden()
             && self
                 .guests
                 .iter()
@@ -1312,6 +1312,7 @@ impl Hub {
                 let (u, id) = (self.guests[j].uuid, self.guests[j].entity_id);
                 self.guests[j].placed
                     && (self.hidden.contains_key(&u)
+                        || self.any_sdk_hidden_target(u)
                         || self
                             .guests
                             .iter()
@@ -1327,8 +1328,7 @@ impl Hub {
                 if i == j {
                     continue;
                 }
-                let hide = !self.sees(viewer.permission, other.uuid)
-                    || viewer.tracker.hidden.contains(&other.entity_id);
+                let hide = self.hides_row(viewer, other);
                 if hide == viewer.tab_hidden.contains(&other.uuid) {
                     continue;
                 }
@@ -2627,7 +2627,7 @@ impl Hub {
         })
         .encode();
         for o in self.guests.iter_mut().filter(|o| o.placed) {
-            if o.tab_hidden.remove(&g.uuid) {
+            if o.forget_hidden_player(&mut self.list_orders, g.uuid) {
                 continue;
             }
             if !g.quiet_leave {

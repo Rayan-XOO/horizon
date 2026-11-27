@@ -704,6 +704,39 @@ impl Game<'_> {
         }
         host.hub.set_list_latency(player, latency);
     }
+    /// An SDK server half's `set_tab_player_visible` output: hide or show one
+    /// player's tab row in another player's list, never from a player window.
+    pub(super) fn sdk_set_tab_player_visible(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerTabPlayerVisible(viewer, player, visible) = output else {
+            return;
+        };
+        let Some(host) = &mut self.lan else {
+            return;
+        };
+        if !host.hub.set_tab_player_visible(viewer, player, visible) {
+            log::debug!(
+                "[mod {id}] set_tab_player_visible: no viewer {viewer:032x} and player {player:032x} are on"
+            );
+        }
+    }
+    /// An SDK server half's `hide_entity_from` output: hide one tracked
+    /// entity from one viewer, never from a player window.
+    pub(super) fn sdk_hide_entity_from(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerHideEntity(viewer, entity, hidden) = output else {
+            return;
+        };
+        if !self.native_hide_entity_from(viewer, entity, hidden) {
+            log::debug!(
+                "[mod {id}] hide_entity_from: no viewer {viewer:032x} is on, or entity {entity} is theirs"
+            );
+        }
+    }
     /// An SDK server half's `set_nickname` output: name one connected player
     /// in chat and the tab list, never from a player window.
     pub(super) fn sdk_set_nickname(&mut self, id: &str, output: host::Output) {
