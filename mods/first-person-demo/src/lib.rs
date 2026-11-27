@@ -296,6 +296,7 @@ impl Mod for FirstPersonDemo {
         }
         if self.action == Action::Inspect {
             render::item_glint(render::Hand::Main, Some(true));
+            render::item_tint(render::Hand::Main, Some(0xFF_E0_F0_FF));
         }
         if let Some(frame) = input::hand_frame() {
             let off = offhand_pose(&frame);

@@ -3008,6 +3008,22 @@ mod tests {
     /// work path refuses them, instead of reading their first byte as a request
     /// kind.
     #[test]
+    fn camera_shake_clamps_decays_and_expires() {
+        super::SHAKE.with(|shake| {
+            let mut state = shake.borrow_mut();
+            *state = super::Shake::default();
+            state.add(10.0, 3.0, 2.0);
+            assert!((state.trauma(10.0) - 1.0).abs() < 1e-6);
+            assert!((state.trauma(11.0) - 0.25).abs() < 1e-6);
+            assert!(state.turn(10.0).is_some());
+            assert_eq!(state.trauma(12.0), 0.0);
+            state.add(12.0, 1.0, 1.0);
+            assert_eq!(state.trauma(12.0), 1.0);
+            assert_eq!(state.trauma(11.0), 0.0);
+        });
+    }
+
+    #[test]
     fn only_the_sdk_paths_belong_to_the_work_protocol() {
         // The SDK's own paths, with the mod id before the colon.
         assert_eq!(

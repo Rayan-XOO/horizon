@@ -251,6 +251,42 @@ fn inspecting_glints_the_main_hand_item_only_until_the_animation_ends() {
 }
 
 #[test]
+fn inspecting_tints_only_the_main_hand_item_until_the_animation_ends() {
+    call(Call::Init {
+        id: "demo".into(),
+        name: "Demo".into(),
+        data_dir: "/tmp/unused".into(),
+    });
+    call(Call::Command {
+        name: "fp".into(),
+        args: "inspect".into(),
+    });
+    let inspect = call(Call::Frame(0.5));
+    assert!(
+        inspect
+            .out
+            .contains(&__host::Output::ItemTint(Hand::Main, Some(0xFF_E0_F0_FF)))
+    );
+    assert!(
+        !inspect
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::ItemTint(Hand::Off, _)))
+    );
+
+    let mut idle = call(Call::Frame(0.7));
+    for _ in 0..4 {
+        idle = call(Call::Frame(0.7));
+    }
+    assert!(
+        !idle
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::ItemTint(Hand::Main, Some(_))))
+    );
+}
+
+#[test]
 fn a_vanilla_swing_starts_the_view_model_animation() {
     call(Call::Init {
         id: "demo".into(),
