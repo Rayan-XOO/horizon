@@ -1,8 +1,10 @@
+use super::hand_visual::{engine_use_animation, hand_index};
 use super::{ids, with_mod};
 use crate::game::Game;
 use horizon_client::sdk_visuals::last_tint;
 use horizon_mod_sdk::__host;
 use horizon_mod_sdk::render::Hand;
+use std::sync::Arc;
 
 pub(super) const HAND_LAYERS_PER_MOD: usize = 4;
 
@@ -12,6 +14,45 @@ pub(super) struct HandLayer {
     pub texture: String,
     pub color: Option<u32>,
     pub full_bright: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::game) struct ItemLayer {
+    pub item: Arc<str>,
+    pub color: Option<u32>,
+    pub full_bright: bool,
+}
+
+/// Remember one extra model drawn with a first-person held item. The SDK
+/// validates the id, and the host checks it again for libraries that bypass
+/// the SDK. At the cap a frame's later layers are ignored.
+pub(super) fn remember_item_layer(
+    layers: &mut [Vec<ItemLayer>; 2],
+    hand: Hand,
+    item: &str,
+    color: Option<u32>,
+    full_bright: bool,
+) {
+    let valid = item.len() <= __host::LAYER_NAME_MAX
+        && item.split_once(':').is_some_and(|(ns, path)| {
+            !ns.is_empty()
+                && !path.is_empty()
+                && item.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/' | b':')
+                })
+        });
+    if !valid {
+        return;
+    }
+    let layers = &mut layers[super::hand_index(hand)];
+    if layers.len() >= HAND_LAYERS_PER_MOD {
+        return;
+    }
+    layers.push(ItemLayer {
+        item: Arc::from(item),
+        color,
+        full_bright,
+    });
 }
 
 /// Keep one mod's first-person arm layer. Only the two arm parts exist in the
@@ -44,7 +85,100 @@ pub(super) fn remember(
     });
 }
 
+/// Apply the first-person outputs that only change one mod's frame state.
+/// The match in `sdk_mods` keeps outputs that need the game itself.
+pub(super) fn apply(id: &str, out: &__host::Output) -> bool {
+    match out {
+        __host::Output::ItemVisible(hand, visible) => {
+            with_mod(id, |m| m.item_visible[hand_index(*hand)] = *visible);
+        }
+        __host::Output::ArmVisible(hand, visible) => {
+            with_mod(id, |m| m.arm_visible[hand_index(*hand)] = *visible);
+        }
+        __host::Output::HandLayer {
+            hand,
+            model,
+            texture,
+            color,
+            full_bright,
+        } => {
+            with_mod(id, |m| {
+                remember(
+                    &mut m.hand_layers,
+                    *hand,
+                    model,
+                    texture,
+                    *color,
+                    *full_bright,
+                );
+            });
+        }
+        __host::Output::ItemGlint(hand, glint) => {
+            let i = hand_index(*hand);
+            with_mod(id, |m| m.item_glint[i] = *glint);
+        }
+        __host::Output::ItemTint(hand, color) => {
+            let i = hand_index(*hand);
+            with_mod(id, |m| m.item_tint[i] = *color);
+        }
+        __host::Output::UseAnimation(hand, animation) => {
+            let i = hand_index(*hand);
+            with_mod(id, |m| {
+                m.use_animation[i] = animation.map(engine_use_animation)
+            });
+        }
+        __host::Output::HeldItemModel(hand, item) => {
+            let i = hand_index(*hand);
+            with_mod(id, |m| {
+                m.held_item_model[i] = item.as_deref().map(Arc::from)
+            });
+        }
+        __host::Output::HeldItemLayer {
+            hand,
+            item,
+            color,
+            full_bright,
+        } => {
+            with_mod(id, |m| {
+                remember_item_layer(&mut m.item_layers, *hand, item, *color, *full_bright);
+            });
+        }
+        _ => return false,
+    }
+    true
+}
+
 impl Game<'_> {
+    /// The extra held item models running mods asked for this frame, in mod
+    /// order. The cap keeps a frame bounded when many mods add layers.
+    pub(in crate::game) fn sdk_held_item_layers(
+        &self,
+        hand: horizon_client::first_person::Hand,
+    ) -> Vec<ItemLayer> {
+        if !self.native_window() {
+            return Vec::new();
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        let mut out = Vec::new();
+        for id in ids() {
+            with_mod(&id, |m| {
+                if m.started != Some(true) {
+                    return;
+                }
+                for layer in &m.item_layers[i] {
+                    if out.len() >= 64 {
+                        return;
+                    }
+                    out.push(layer.clone());
+                }
+            });
+        }
+        out
+    }
+
     /// `render.item_tint`: the last running mod's render-only colour for one
     /// held item, or `None` when no mod asked this frame.
     pub(in crate::game) fn sdk_item_tint(
@@ -69,6 +203,41 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_item_layers_keep_both_hands_and_stop_at_four_per_hand() {
+        let mut layers: [Vec<ItemLayer>; 2] = [Vec::new(), Vec::new()];
+        for i in 0..HAND_LAYERS_PER_MOD + 2 {
+            remember_item_layer(
+                &mut layers,
+                Hand::Main,
+                &format!("mymod:view_{i}"),
+                Some(0x80FF_0080),
+                true,
+            );
+        }
+        assert_eq!(layers[0].len(), HAND_LAYERS_PER_MOD);
+        assert_eq!(&*layers[0][0].item, "mymod:view_0");
+        assert!(
+            layers[0]
+                .iter()
+                .all(|layer| layer.color == Some(0x80FF_0080) && layer.full_bright)
+        );
+        assert!(layers[1].is_empty());
+
+        remember_item_layer(&mut layers, Hand::Off, "mymod:cover", None, false);
+        remember_item_layer(&mut layers, Hand::Off, "no_namespace", None, false);
+        remember_item_layer(
+            &mut layers,
+            Hand::Off,
+            &"x".repeat(__host::LAYER_NAME_MAX + 1),
+            None,
+            false,
+        );
+        assert_eq!(layers[0].len(), HAND_LAYERS_PER_MOD);
+        assert_eq!(layers[1].len(), 1);
+        assert_eq!(&*layers[1][0].item, "mymod:cover");
+    }
 
     #[test]
     fn a_layer_keeps_its_arm_and_stops_at_four_per_hand() {

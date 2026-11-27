@@ -11,7 +11,7 @@ mod frame_visuals;
 #[path = "sdk_hand_layers.rs"]
 mod hand_layers;
 #[path = "sdk_hand_visual.rs"]
-mod hand_visual;
+pub(super) mod hand_visual;
 #[path = "sdk_inventory.rs"]
 mod inventory;
 #[path = "sdk_hud.rs"]
@@ -46,7 +46,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use hand_visual::{engine_use_animation, hand_index};
+use hand_visual::hand_index;
 use pose_math::{add_part_pose, add_pose, remember_part_pose};
 
 /// The operator level of the console, which the server half runs a client's world work at.
@@ -157,6 +157,8 @@ pub(super) struct SdkMod {
     use_animation: [Option<EngineUseAnimation>; 2],
     /// Held item model ids asked for this frame, [main, off].
     held_item_model: [Option<Arc<str>>; 2],
+    /// Extra held item model layers asked for this frame, [main, off].
+    item_layers: [Vec<hand_layers::ItemLayer>; 2],
     /// Entity model part poses asked for this frame, by entity id and part name.
     entity_part_poses: BTreeMap<u32, BTreeMap<String, [f32; 9]>>,
     // input waiting for its next call
@@ -259,6 +261,7 @@ pub(super) fn open(
             item_tint: [None, None],
             use_animation: [None, None],
             held_item_model: [None, None],
+            item_layers: [Vec::new(), Vec::new()],
             entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
@@ -761,6 +764,9 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
         .any(|o| *o == host::Output::Screen { open: true });
     let leaving = with_mod(id, |m| m.client.leaving).unwrap_or(false);
     for output in reply.out.iter().cloned() {
+        if hand_layers::apply(id, &output) {
+            continue;
+        }
         match output {
             host::Output::Sound {
                 event,
@@ -875,30 +881,6 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.hand_visible[i] = visible);
             }
-            host::Output::ItemVisible(hand, visible) => {
-                with_mod(id, |m| m.item_visible[hand_index(hand)] = visible);
-            }
-            host::Output::ArmVisible(hand, visible) => {
-                with_mod(id, |m| m.arm_visible[hand_index(hand)] = visible);
-            }
-            host::Output::HandLayer {
-                hand,
-                model,
-                texture,
-                color,
-                full_bright,
-            } => {
-                with_mod(id, |m| {
-                    hand_layers::remember(
-                        &mut m.hand_layers,
-                        hand,
-                        &model,
-                        &texture,
-                        color,
-                        full_bright,
-                    );
-                });
-            }
             host::Output::HudLayerVisible { layer, visible } => {
                 with_mod(id, |m| {
                     if m.hidden_layers.len() < 32 || m.hidden_layers.contains_key(&layer) {
@@ -996,26 +978,6 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 let i = hand_index(hand);
                 with_mod(id, |m| {
                     remember_part_pose(&mut m.item_part_poses[i], layer, pose, 32);
-                });
-            }
-            host::Output::ItemGlint(hand, glint) => {
-                let i = hand_index(hand);
-                with_mod(id, |m| m.item_glint[i] = glint);
-            }
-            host::Output::ItemTint(hand, color) => {
-                let i = hand_index(hand);
-                with_mod(id, |m| m.item_tint[i] = color);
-            }
-            host::Output::UseAnimation(hand, animation) => {
-                let i = hand_index(hand);
-                with_mod(id, |m| {
-                    m.use_animation[i] = animation.map(engine_use_animation)
-                });
-            }
-            host::Output::HeldItemModel(hand, item) => {
-                let i = hand_index(hand);
-                with_mod(id, |m| {
-                    m.held_item_model[i] = item.map(|id| Arc::from(id.as_str()))
                 });
             }
             host::Output::EntityPartPose {
@@ -1184,6 +1146,16 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::Screen { open: true } => {}
             // read by `sdk_player_chat` from the call's own reply
             host::Output::ChatAct { .. } => {}
+            host::Output::ItemVisible(..)
+            | host::Output::ArmVisible(..)
+            | host::Output::HandLayer { .. }
+            | host::Output::ItemGlint(..)
+            | host::Output::ItemTint(..)
+            | host::Output::UseAnimation(..)
+            | host::Output::HeldItemModel(..)
+            | host::Output::HeldItemLayer { .. } => {
+                unreachable!("a first-person output reached the game's match")
+            }
         }
     }
     if reply.screen.is_some() {
@@ -1693,19 +1665,25 @@ pub(super) fn client_payload(game: &mut Game<'_>, player: u128, channel: &str, d
 /// `horizon_sdk_wants_server_player_events`. Read only: the SDK may read the
 /// server through its own lookups and write back with `net::send_to_player`.
 pub(super) fn server_player_joined(game: &mut Game<'_>, player: u128, name: &str) {
-    server_player_event(game, Call::ServerPlayerJoined {
-        player,
-        name: name.to_owned(),
-    });
+    server_player_event(
+        game,
+        Call::ServerPlayerJoined {
+            player,
+            name: name.to_owned(),
+        },
+    );
 }
 
 /// A player left a hosted server, for the server halves that opted into
 /// `horizon_sdk_wants_server_player_events`. Read only.
 pub(super) fn server_player_left(game: &mut Game<'_>, player: u128, name: &str) {
-    server_player_event(game, Call::ServerPlayerLeft {
-        player,
-        name: name.to_owned(),
-    });
+    server_player_event(
+        game,
+        Call::ServerPlayerLeft {
+            player,
+            name: name.to_owned(),
+        },
+    );
 }
 
 fn server_player_event(game: &mut Game<'_>, event: Call) {
@@ -2995,11 +2973,8 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::hand_visual::last_use_animation;
-    use super::{
-        add_part_pose, add_pose, chat::apply_chat_answer, engine_use_animation, remember_part_pose,
-        snapshot,
-    };
+    use super::hand_visual::{engine_use_animation, last_use_animation};
+    use super::{add_part_pose, add_pose, chat::apply_chat_answer, remember_part_pose, snapshot};
     use horizon_client::sdk_visuals::{hand_shown, last_glint, layer_hidden};
     use std::collections::BTreeMap;
 

@@ -2096,6 +2096,13 @@ pub mod __host {
         UseAnimation(super::render::Hand, Option<super::render::UseAnimation>),
         /// `render.held_item_model`: an item id to draw instead of the held stack's model.
         HeldItemModel(super::render::Hand, Option<String>),
+        /// `render.held_item_layer`: one extra held item model layer this frame.
+        HeldItemLayer {
+            hand: super::render::Hand,
+            item: String,
+            color: Option<u32>,
+            full_bright: bool,
+        },
     }
     #[derive(Default)]
     pub struct State {
@@ -3106,6 +3113,32 @@ mod tests {
                     Some("mymod:view_model".to_owned())
                 ),
                 __host::Output::HeldItemModel(render::Hand::Off, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn held_item_layers_are_validated_and_appended() {
+        __host::with(|s| s.out.clear());
+        render::held_item_layer(render::Hand::Main, "mymod:view", Some(0x80FF_0080), true);
+        render::held_item_layer(render::Hand::Off, &"x".repeat(129), None, false);
+        render::held_item_layer(render::Hand::Off, "no_namespace", None, false);
+        render::held_item_layer(render::Hand::Off, "mymod:cover", None, false);
+        assert_eq!(
+            __host::with(|s| s.out.clone()),
+            vec![
+                __host::Output::HeldItemLayer {
+                    hand: render::Hand::Main,
+                    item: "mymod:view".to_owned(),
+                    color: Some(0x80FF_0080),
+                    full_bright: true,
+                },
+                __host::Output::HeldItemLayer {
+                    hand: render::Hand::Off,
+                    item: "mymod:cover".to_owned(),
+                    color: None,
+                    full_bright: false,
+                },
             ]
         );
     }

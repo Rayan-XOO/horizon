@@ -73,6 +73,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 27.11.2026: вариант `Output::HeldItemModel` добавлен в конец, wire v1 и ABI 4 не тронуты. RU/EN документация обновлена, frame-визуальные структуры вынесены из `sdk_mods.rs`, чтобы file-size проходил.
 - 27.11.2026: проверены SDK (55 lib), wire v1 (141), два хостовых теста выбора модели, `cargo check -p horizon-client --lib --no-default-features --offline`, clippy SDK с `-D warnings`, rustfmt затронутых файлов и `python3 tools/check_file_size.py --base HEAD`. Общерепозиторные rustfmt/clippy остаются красными на существующих файлах.
 
+- 27.11.2026: SDK 0.4 получил `render::held_item_layer(hand, item, color, full_bright)`: дополнительная модель предмета рисуется поверх удерживаемой с той же позой, взмахом и анимацией использования. Хост проверяет имя и ограничение четыре слоя на руку за мод, сброс идёт в `sdk_frame_visuals`, слои рисуются даже при скрытом обычном предмете.
+- Вариант `Output::HeldItemLayer` добавлен в конец, wire v1 и ABI 4 не тронуты; RU/EN документация обновлена. Ответы за первую персону вынесены в `sdk_hand_layers.rs`, чтобы `sdk_mods.rs` не рос сверх лимита.
+- Проверено: SDK 51 lib, wire v1 142, клиент 1458 lib, smoke ABI 4 / wire v1, `check_file_size.py` и `cargo check -p horizon-client --lib --no-default-features`. Полный `cargo check --workspace` в этом окружении падает на отсутствующем `libudev.h` (hidapi), не на коде.
+
 ## Прогресс lane-codex (codex)
 
 - 25.11.2026: ABI 5 и SDK 0.4 (wire v2) публикуют снимок движений, поз, второй руки, силы атаки и удерживаемого ввода. Время после отдыха берётся из статистики сервера.

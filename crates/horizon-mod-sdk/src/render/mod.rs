@@ -33,6 +33,9 @@ pub use poses::*;
 #[path = "hand_layers.rs"]
 mod hand_layers;
 pub use hand_layers::hand_layer;
+#[path = "item_layers.rs"]
+mod item_layers;
+pub use item_layers::held_item_layer;
 
 pub fn set_post(wgsl: &str) {
     if wgsl.len() > crate::__host::POST_SOURCE {
