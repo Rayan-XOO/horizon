@@ -1234,6 +1234,117 @@ fn a_1_21_11_guest_reads_a_dispensers_nine_slots() {
     }
 }
 
+/// A native 1.21.11 (774) guest opening a crafter sees its nine slots through
+/// the crafter's own `minecraft:crafter_3x3` menu, not a plain chest: the
+/// crafter is a block entity of its own (`Crafter`, disabled flags and all),
+/// so its contents can be lost on the wire if the host ever sent the chest
+/// menu for it. The stacks sit in slots 1 and 7 so a wrong stride or a menu
+/// that reads the chest layout shows up as a shifted or missing count.
+#[test]
+fn a_1_21_11_guest_reads_a_crafters_nine_slots() {
+    use horizon_client::{
+        containers::{BlockEntity, Crafter},
+        items::ItemStack,
+    };
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Crafter", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    let mut crafter = Crafter::default();
+    crafter.items[1] = Some(ItemStack::new("minecraft:iron_ingot", 6));
+    crafter.items[7] = Some(ItemStack::new("minecraft:gold_ingot", 3));
+    // The crafting grid slot: its redstone signal counts a filled slot, so a
+    // menu that reads the wrong entity would also read the wrong signal.
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Crafter(crafter));
+    let items: Vec<Option<ItemStack>> = vec![
+        None,
+        Some(ItemStack::new("minecraft:iron_ingot", 6)),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(ItemStack::new("minecraft:gold_ingot", 3)),
+        None,
+    ];
+    s.hub.open_container(
+        conn,
+        "minecraft:crafter_3x3",
+        horizon_protocol::text::translatable("container.crafter", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        items,
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let seen = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                return Ok(p.items[..9]
+                    .iter()
+                    .map(|s| s.as_ref().map(|s| (s.item, s.count)))
+                    .collect::<Vec<_>>());
+            }
+        }
+    });
+    let named: Vec<Option<(&str, i32)>> = seen
+        .iter()
+        .map(|slot| {
+            slot.map(|(item, count)| {
+                (
+                    s.hub.registry_name("minecraft:item", item).unwrap_or("?"),
+                    count,
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        named[1],
+        Some(("minecraft:iron_ingot", 6)),
+        "slot 1 is the crafter's first stack: {seen:?}"
+    );
+    assert_eq!(
+        named[7],
+        Some(("minecraft:gold_ingot", 3)),
+        "slot 7 is the crafter's second stack: {seen:?}"
+    );
+    for (i, slot) in named.iter().enumerate() {
+        if i != 1 && i != 7 {
+            assert_eq!(*slot, None, "slot {i} is empty: {seen:?}");
+        }
+    }
+}
+
 /// A native 1.21.11 (774) guest opening a furnace sees its three slots as a
 /// `minecraft:furnace` screen: input, fuel, result in that order, the way the
 /// host lays them out. The brewing and dispenser tests pin a five- and a
