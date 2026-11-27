@@ -3784,3 +3784,96 @@ fn a_1_21_11_guest_reads_a_shulker_boxs_contents() {
         }
     }
 }
+
+/// A native 1.21.11 (774) guest opening a hopper sees its five slots under
+/// `minecraft:hopper`. A hopper's menu is a one-row container whose slots 0-4
+/// are distinct from a chest's stride, so a wrong menu id or slot count shows
+/// up as a shifted stack. This pins the hopper, one of the 9.4 containers still
+/// uncovered by a 774 guest.
+#[test]
+fn a_1_21_11_guest_reads_a_hoppers_five_slots() {
+    use horizon_client::{containers::BlockEntity, items::ItemStack};
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Hoppers", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    let sand = Some(ItemStack::new("minecraft:sand", 9));
+    let mut slots: Vec<Option<ItemStack>> = vec![None; 5];
+    slots[0] = sand.clone();
+    slots[4] = Some(ItemStack::new("minecraft:gravel", 6));
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Chest(slots.clone()));
+    s.hub.open_container(
+        conn,
+        "minecraft:hopper",
+        horizon_protocol::text::translatable("container.hopper", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        slots.clone(),
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let seen = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                return Ok(p.items[..5]
+                    .iter()
+                    .map(|s| s.as_ref().map(|s| (s.item, s.count)))
+                    .collect::<Vec<_>>());
+            }
+        }
+    });
+    let named: Vec<Option<(&str, i32)>> = seen
+        .iter()
+        .map(|slot| {
+            slot.map(|(item, count)| {
+                (
+                    s.hub.registry_name("minecraft:item", item).unwrap_or("?"),
+                    count,
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        named[0],
+        Some(("minecraft:sand", 9)),
+        "slot 0 is the hopper's first stack: {seen:?}"
+    );
+    assert_eq!(
+        named[4],
+        Some(("minecraft:gravel", 6)),
+        "slot 4 is the hopper's last stack: {seen:?}"
+    );
+    for i in 1..4 {
+        assert_eq!(named[i], None, "slot {i} is empty: {seen:?}");
+    }
+}
