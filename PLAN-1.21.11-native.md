@@ -1237,6 +1237,9 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 123 (27.11, mod ABI/SDK: серверный boss bar одному игроку). Слияния master/lane-qa/lane-codex уже предки, конфликтов нет.
+  Серверная половина SDK получила `net::set_boss_bar(player, id, bar)` и `BossBarSettings`: полоса показывается одному игроку, `None` снимает её по id мода. Хост переводит имена цвета и стиля в ordinals пакета и шлёт `BossEvent` через новый `Hub::sdk_boss_bar`; модуль ниже игрового слоя не зависит от SDK. Новый `Output::ServerBossBar` добавлен в конец, ABI 4 и wire v1 не тронуты.
+  Тесты SDK на очередь и лимиты, wire v1 на доставку, два теста hub на Add/Remove и доставку только зрителю, docs ru+en. Проверено: 63 lib, 2 latency, 2 skin, 9 sdk_load, 165 wire, 2 hub, clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, file-size, public tree.
 - Прогон 122 (27.11, mod ABI/SDK: широкий чат от серверной половины). Слияния master/lane-qa/lane-codex уже предки, конфликтов нет.
   Мод мог писать одному игроку через `net::tell_player`, но не мог отправить системную строку всем: добавлен `chat::broadcast(text)` через `native_broadcast` с его хуками и серверным логом. В окне игрока и для строки длиннее 32767 UTF-16 единиц вызов возвращает false; `Output::ServerBroadcast` добавлен в конец, ABI 4 и wire v1 не тронуты. Тесты SDK и wire v1 на доставку и отказы, docs ru+en; проверено 58 lib, 149 wire, 8 sdk_load, clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, smoke `.hnmod`.
 - Прогон 121 (27.11, mod ABI/SDK: титр одному игроку). Слияния master/lane-qa/lane-codex уже предки, конфликтов нет.

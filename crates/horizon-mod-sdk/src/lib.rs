@@ -2104,6 +2104,8 @@ pub mod __host {
             texture: String,
             color: Option<u32>,
         },
+        /// `net.set_boss_bar`: one boss bar shown to or removed from a player.
+        ServerBossBar(u128, u128, Option<super::net::BossBarSettings>),
     }
     #[derive(Default)]
     pub struct State {
@@ -3724,6 +3726,58 @@ mod tests {
             out,
             vec![__host::Output::ServerChatAs(0x1234, "Ready".into())]
         );
+    }
+
+    /// A server half shows one bar and removes it again, with the packet's
+    /// title and progress limits checked before anything is queued.
+    #[test]
+    fn set_boss_bar_queues_the_bar_and_its_removal() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        let bar = net::BossBarSettings {
+            title: "Warden".into(),
+            progress: 0.5,
+            color: "green".into(),
+            overlay: "notched_10".into(),
+            darken: true,
+            music: false,
+            fog: false,
+        };
+        assert!(net::set_boss_bar(0x1234, 0x55, Some(bar.clone())));
+        let bad = net::BossBarSettings {
+            title: "x".repeat(32768),
+            ..bar.clone()
+        };
+        assert!(!net::set_boss_bar(0x1234, 0x55, Some(bad)));
+        let bad = net::BossBarSettings {
+            progress: 2.0,
+            ..bar.clone()
+        };
+        assert!(!net::set_boss_bar(0x1234, 0x55, Some(bad)));
+        let bad = net::BossBarSettings {
+            color: "cyan".into(),
+            ..bar
+        };
+        assert!(!net::set_boss_bar(0x1234, 0x55, Some(bad)));
+        assert!(net::set_boss_bar(0x1234, 0x55, None));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            out[0],
+            __host::Output::ServerBossBar(
+                0x1234,
+                0x55,
+                Some(net::BossBarSettings {
+                    title: "Warden".into(),
+                    progress: 0.5,
+                    color: "green".into(),
+                    overlay: "notched_10".into(),
+                    darken: true,
+                    music: false,
+                    fog: false,
+                })
+            )
+        );
+        assert_eq!(out[1], __host::Output::ServerBossBar(0x1234, 0x55, None));
     }
 
     /// The ping is the snapshot's, and none before the server samples it.

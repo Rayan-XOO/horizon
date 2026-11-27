@@ -7535,3 +7535,58 @@ fn a_frame_publishes_shader_pack_values_as_an_appended_output() {
     assert!(got[1][2].is_nan());
     assert_eq!(got[7][3], 0.0);
 }
+
+#[test]
+fn a_server_mod_shows_and_removes_one_players_boss_bar() {
+    const BOSS_BAR_EXPORTS: __host::Exports = __host::Exports {
+        tick: |_| {
+            let bar = net::BossBarSettings {
+                title: "Warden".into(),
+                progress: 0.5,
+                color: "green".into(),
+                overlay: "notched_10".into(),
+                darken: true,
+                music: false,
+                fog: false,
+            };
+            assert!(net::set_boss_bar(0x1234, 0x55, Some(bar.clone())));
+            assert!(!net::set_boss_bar(
+                0x1234,
+                0x55,
+                Some(net::BossBarSettings {
+                    color: "cyan".into(),
+                    ..bar
+                })
+            ));
+            assert!(net::set_boss_bar(0x1234, 0x55, None));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &BOSS_BAR_EXPORTS,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(reply.out.len(), 2);
+    assert_eq!(
+        reply.out[0],
+        __host::Output::ServerBossBar(
+            0x1234,
+            0x55,
+            Some(net::BossBarSettings {
+                title: "Warden".into(),
+                progress: 0.5,
+                color: "green".into(),
+                overlay: "notched_10".into(),
+                darken: true,
+                music: false,
+                fog: false,
+            })
+        )
+    );
+    assert_eq!(
+        reply.out[1],
+        __host::Output::ServerBossBar(0x1234, 0x55, None)
+    );
+}

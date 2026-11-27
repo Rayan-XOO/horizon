@@ -415,6 +415,59 @@ pub fn hide_entity_from(viewer: u128, entity: u32, hidden: bool) -> bool {
     })
 }
 
+/// The look of one boss bar a server half shows a player, the fields of
+/// `ClientboundBossEventPacket`'s `ADD` action. Colour and overlay are the
+/// vanilla names below; progress is 0..1.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BossBarSettings {
+    pub title: String,
+    pub progress: f32,
+    pub color: String,
+    pub overlay: String,
+    pub darken: bool,
+    pub music: bool,
+    pub fog: bool,
+}
+
+/// The colour names of `BossBarColor`, in their packet ordinal order.
+pub const BOSS_COLORS: [&str; 7] = ["pink", "blue", "red", "green", "yellow", "purple", "white"];
+
+/// The overlay names of `BossBarOverlay`, in their packet ordinal order.
+pub const BOSS_OVERLAYS: [&str; 5] = [
+    "progress",
+    "notched_6",
+    "notched_10",
+    "notched_12",
+    "notched_20",
+];
+
+/// Whether the bar can be sent: a title a chat packet can carry, a finite
+/// progress in 0..1, and names the client knows.
+pub fn valid_boss_bar(bar: &BossBarSettings) -> bool {
+    server_text_fits(&bar.title)
+        && bar.progress.is_finite()
+        && (0.0..=1.0).contains(&bar.progress)
+        && BOSS_COLORS.contains(&bar.color.as_str())
+        && BOSS_OVERLAYS.contains(&bar.overlay.as_str())
+}
+
+/// Shows or removes one boss bar for one connected player, the server half's
+/// side of Bukkit's `BossBar` (`ClientboundBossEventPacket`). The id is the
+/// mod's own, so one player can have several bars; `None` removes that id.
+/// Only that player sees the change. The bar stays until it is removed or the
+/// player leaves, and a mod sets it again after a reconnect. The UUID is the
+/// one [`server_players`] carries. False in a player's window and for a bar
+/// that fails [`valid_boss_bar`]; nothing is queued then.
+pub fn set_boss_bar(player: u128, id: u128, bar: Option<BossBarSettings>) -> bool {
+    if !server_mode() || bar.as_ref().is_some_and(|b| !valid_boss_bar(b)) {
+        return false;
+    }
+    __host::with(|s| {
+        s.out.push(__host::Output::ServerBossBar(player, id, bar));
+        true
+    })
+}
+
 /// Names one connected player in chat and in the tab list, the server half's
 /// side of Bukkit's `Player.setNickname`: the name shown in their messages,
 /// `/me` and `/msg`, also where no list name covers it. `None` shows their

@@ -13,15 +13,22 @@ pub(crate) use horizon_client::mod_api::{NativeCommand, NativeServerPlayer};
 use horizon_client::{
     command::{Dispatcher, vanilla},
     items::ItemStack,
-    lan::data::component_nbt,
+    lan::{data::component_nbt, sdk_boss_bar::SdkBossBar},
     mod_api::{NativeCommandInfo, NativeCommandResult},
     server::user_lists::{NameAndId, WhiteEntry},
     text::Text,
 };
-use horizon_mod_sdk::{__host as host, net};
+use horizon_mod_sdk::{
+    __host as host,
+    net::{self, BOSS_COLORS, BOSS_OVERLAYS},
+};
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, path::PathBuf};
+
+fn boss_ordinal(names: &[&str], name: &str) -> i32 {
+    names.iter().position(|n| *n == name).unwrap_or(0) as i32
+}
 
 /// A sidebar a server mod shows one player (`native_sidebar`): its title and
 /// up to 15 lines, top first, each a text on the left and, where the score's
@@ -814,6 +821,33 @@ impl Game<'_> {
         ];
         if !self.native_send_all(player, packets) {
             log::debug!("[mod {id}] send_title: no player {player:032x} is on");
+        }
+    }
+    /// An SDK server half's `net.set_boss_bar` output: one bar shown to or
+    /// removed from a single connected player, never from a player window.
+    pub(super) fn sdk_set_boss_bar(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerBossBar(player, bar_id, bar) = output else {
+            return;
+        };
+        let bar = bar.map(|bar| {
+            SdkBossBar::new(
+                &bar.title,
+                bar.progress.clamp(0.0, 1.0),
+                boss_ordinal(&BOSS_COLORS, &bar.color),
+                boss_ordinal(&BOSS_OVERLAYS, &bar.overlay),
+                bar.darken,
+                bar.music,
+                bar.fog,
+            )
+        });
+        let Some(host) = &mut self.lan else {
+            return;
+        };
+        if !host.hub.sdk_boss_bar(player, bar_id, bar) {
+            log::debug!("[mod {id}] set_boss_bar: no player {player:032x} is on");
         }
     }
     /// An SDK server half's `chat.broadcast` output: one system chat line for

@@ -497,6 +497,13 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Проверено: 2 wire-теста и 1 тест hub зелёные, clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, `check_public_tree`.
 - 27.11.2026 net: исправлена маршрутизация `net::server_display_name` в хосте. Ответ `Hub::display_names` был готов, но ветка разбора в `sdk_mods.rs` принимала только `SERVER_LIST_NAME_READ` и `SERVER_NICKNAME_READ`, поэтому в игре чтение всегда давало `None`. Все три lookup-а теперь идут через общий помощник, тест помощника проверяет, что имя чата не теряется. ABI 4 и wire v1 не тронуты; 46 тестов `game::sdk_mods` зелёных.
 - 27.11.2026 net: помощник маршрутизации перенесён в `sdk_snapshot.rs`, чтобы `sdk_mods.rs` не рос сверх лимита; ветка разбора осталась одной строкой. Тест помощника, file-size и те же 46 тестов зелёные.
+- 27.11.2026 net: серверная половина получила `net::set_boss_bar(player, id, bar)` с типом `BossBarSettings`: один `ClientboundBossEventPacket` одному игроку, как Bukkit `BossBar`, с обычным заголовком, заполнением 0..1, цветом и стилем ванильными именами и тремя флагами; `None` снимает полосу с этим id.
+  Хост переводит имена в ordinals и шлёт пакет через новый `Hub::sdk_boss_bar`; сетевой модуль ниже игрового слоя берёт уже готовые поля пакета, чтобы `horizon-client-lib` не зависел от SDK. В окне игрока и для неверного заголовка, заполнения или имени вызов возвращает false; игрок, которого нет на сервере, пакет не получит.
+  Новый `Output::ServerBossBar` добавлен в конец, ABI 4 и wire v1 не тронуты. Тесты SDK на очередь и ограничения, wire v1 на доставку, два теста hub на Add/Remove и доставку только зрителю, docs ru+en обновлены.
+  Проверено: 63 lib, 2 latency, 2 skin, 9 sdk_load, 165 wire, 2 hub; clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, file-size, public tree.
+
+
+
 
 ## Обновление снимка SDK для horizon-mods-port
 Снимок для портов: ABI 5, SDK 0.4.0, wire v2. Выбирать один проверенный коммит `master` со всеми хуками P0.

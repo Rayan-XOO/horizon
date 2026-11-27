@@ -38,6 +38,7 @@ pub mod prediction;
 pub mod recipes;
 mod registry_names;
 pub mod scoreboard;
+pub mod sdk_boss_bar;
 mod sound_order;
 pub mod tracking;
 pub mod waypoints;
