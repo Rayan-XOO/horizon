@@ -366,6 +366,64 @@ fn an_interpolated_offhand_reaches_the_loaded_library() {
 }
 
 #[test]
+fn an_inspect_reaches_the_loaded_library_as_a_use_animation() {
+    let _guard = LIB.lock().unwrap();
+    let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
+        return;
+    };
+    let sdk = SdkLib::open(lib.as_ref())
+        .unwrap()
+        .expect("the library exports horizon_sdk_entry");
+    let lookup = |_kind: u32, _bytes: &[u8]| Vec::new();
+    let send = |call, input| {
+        sdk.call(&request(call, input), VERSION.into(), &lookup)
+            .unwrap()
+    };
+    send(
+        Call::Init {
+            id: "demo".into(),
+            name: "Demo".into(),
+            data_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+        },
+        Input::default(),
+    );
+    let command = send(
+        Call::Command {
+            name: "fp".into(),
+            args: "inspect".into(),
+        },
+        Input::default(),
+    );
+    assert_eq!(
+        command.command,
+        Some(Ok(Some("view model: inspect".into())))
+    );
+    let inspect = send(Call::Frame(0.5), Input::default());
+    assert!(!inspect.panicked);
+    assert!(inspect.out.contains(&__host::Output::UseAnimation(
+        Hand::Main,
+        Some(horizon_mod_sdk::render::UseAnimation::Spyglass)
+    )));
+    assert!(
+        !inspect
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::UseAnimation(Hand::Off, _)))
+    );
+
+    let mut idle = send(Call::Frame(0.7), Input::default());
+    for _ in 0..4 {
+        idle = send(Call::Frame(0.7), Input::default());
+    }
+    assert!(
+        !idle
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::UseAnimation(Hand::Main, _)))
+    );
+}
+
+#[test]
 fn a_plugin_message_from_a_player_reaches_the_loaded_server_half() {
     let _guard = LIB.lock().unwrap();
     let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {

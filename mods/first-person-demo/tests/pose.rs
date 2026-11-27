@@ -251,6 +251,42 @@ fn inspecting_glints_the_main_hand_item_only_until_the_animation_ends() {
 }
 
 #[test]
+fn inspecting_sets_a_use_animation_until_the_animation_ends() {
+    call(Call::Init {
+        id: "demo".into(),
+        name: "Demo".into(),
+        data_dir: "/tmp/unused".into(),
+    });
+    call(Call::Command {
+        name: "fp".into(),
+        args: "inspect".into(),
+    });
+    let inspect = call(Call::Frame(0.5));
+    assert!(inspect.out.contains(&__host::Output::UseAnimation(
+        Hand::Main,
+        Some(horizon_mod_sdk::render::UseAnimation::Spyglass)
+    )));
+    assert!(
+        !inspect
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::UseAnimation(Hand::Off, _)))
+    );
+
+    let mut idle = call(Call::Frame(0.7));
+    for _ in 0..4 {
+        idle = call(Call::Frame(0.7));
+    }
+    assert_eq!(current_pose(), Some(pose_for(Action::Idle, 0.25)));
+    assert!(
+        !idle
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::UseAnimation(Hand::Main, _)))
+    );
+}
+
+#[test]
 fn inspecting_tints_only_the_main_hand_item_until_the_animation_ends() {
     call(Call::Init {
         id: "demo".into(),
