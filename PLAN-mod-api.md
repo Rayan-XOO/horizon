@@ -383,6 +383,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 27.11.2026: демо использует стопки из `input::hand_frame()`: при предмете во второй руке рисует полносветящийся слой поверх второго view model. Узкий тест wire v1 проверяет обе стопки, число предметов и слот 40, тест демо проверяет появление и исчезновение слоя. ABI 4 и wire v1 не тронуты, старые моды грузятся.
   Проверено: 16 тестов демо, 160 тестов SDK, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, `git diff --check`, rustfmt и file-size затронутых файлов.
 
+- 27.11.2026: хостовой lookup `net::server_display_name` не отвечал: таблица `sdk_mods.rs` перехватывала только `SERVER_LIST_NAME_READ` и `SERVER_NICKNAME_READ`. Чтение трёх имён вынесено в `server_name_answer`; тест с живым гостем проверяет имя в таб-листе, ник, имя чата и отказ чужого lookup. ABI 4 и wire v1 не тронуты.
+  Проверено: 1 новый хостовой тест и 15 тестов `game::sdk_mods::tests`, SDK 57 lib и 164 wire v1, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, `cargo check -p horizon-client --lib --no-default-features`, rustfmt затронутых строк, file-size и `git diff --check`.
+  Полный `cargo test --workspace --offline` снова встал на известных `gfx::arena` под параллельной нагрузкой до новой правки; остальные 30 завершённых таргетов без падений.
+
 ## Прогресс lane-net (net)
 
 - 26.11.2026 net: `chat::tell` больше не рапортует об успехе до входа в игру: как и `net::send`, он проверяет `serverbound_ready()` и возвращает false, пока хост всё равно выбросил бы строку (вход или переконфигурация). Старый хост без выборки по-прежнему считает соединение готовым, ABI 4 / wire v1 не тронуты. Тесты wire v1: строка не ставится в очередь на ожидающем соединении и ставится на старом хосте; docs ru+en обновлены.

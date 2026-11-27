@@ -423,6 +423,17 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
     }
 }
 
+fn server_name_answer(game: &Game<'_>, kind: u32, query: &[u8]) -> Option<Vec<u8>> {
+    if !matches!(
+        kind,
+        net::SERVER_LIST_NAME_READ | net::SERVER_NICKNAME_READ | net::SERVER_DISPLAY_NAME_READ
+    ) {
+        return None;
+    }
+    let player: u128 = postcard::from_bytes(query).unwrap_or_default();
+    Some(postcard::to_allocvec(&game.sdk_server_name(kind, player)).unwrap_or_default())
+}
+
 /// Calls mod `id` with `call`, then does what it asked. None when it isn't running.
 fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
     // (a frame reads the tick's snapshot and input: the view's raycast and the item events stay the tick's)
@@ -494,6 +505,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
     let context = game.pack.context.clone();
     let live = RefCell::new(&mut *game);
     let lookup = |kind: u32, query: &[u8]| -> Vec<u8> {
+        if let Some(answer) = server_name_answer(&*live.borrow(), kind, query) {
+            return answer;
+        }
         match kind {
             wire::CAMERA_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_camera_state())
@@ -3684,5 +3698,80 @@ mod tests {
         assert_eq!((times.fade_in, times.stay, times.fade_out), (5, 70, 20));
         assert_eq!(remote_text(&title.text).plain(), "Ready");
         assert_eq!(remote_text(&subtitle.text).plain(), "Go");
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn the_sdk_lookup_reads_all_three_names_of_a_player() {
+        use crate::game::lan::LanSettings;
+        use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+        use horizon_client::text::Text;
+        use horizon_mod_sdk::net;
+        use horizon_protocol::packets::configuration::ClientInformation;
+        use std::sync::{Arc, atomic::AtomicI32, mpsc};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.lan_host(
+            LanSettings {
+                port: 0,
+                guest_commands: false,
+                force_game_mode: false,
+            },
+            NetConfig {
+                listen: false,
+                announce: false,
+                ..NetConfig::loopback(0, String::new(), 2)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: false,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 20,
+                integrated: true,
+                levels: Default::default(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 1,
+                uuid: 7,
+                name: "Bob".into(),
+                properties: Vec::new(),
+                info: ClientInformation::new(2),
+                brand: String::new(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:1".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            1,
+            [0.5, 80.0, 0.5],
+            2,
+        );
+        guest.placed = true;
+        game.lan.as_mut().unwrap().hub.guests.push(guest);
+        assert!(game.native_set_nickname(7, Some("Nick")));
+        assert!(game.native_set_list_name(7, Some(&Text::literal("Tab"))));
+        assert!(game.native_set_display_name(7, Some(&Text::literal("Chat"))));
+        let query = postcard::to_allocvec(&7u128).unwrap();
+        for (kind, want) in [
+            (net::SERVER_LIST_NAME_READ, "Tab"),
+            (net::SERVER_NICKNAME_READ, "Nick"),
+            (net::SERVER_DISPLAY_NAME_READ, "Chat"),
+        ] {
+            let answer = super::server_name_answer(&game, kind, &query).unwrap();
+            let got: Option<String> = postcard::from_bytes(&answer).unwrap();
+            assert_eq!(got.as_deref(), Some(want), "lookup {kind}");
+        }
+        assert!(super::server_name_answer(&game, net::CHAT_ROWS_READ, &query).is_none());
     }
 }
