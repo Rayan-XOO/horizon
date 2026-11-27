@@ -7,6 +7,22 @@ pub enum Hand {
     Off,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseAnimation {
+    None,
+    Eat,
+    Drink,
+    Block,
+    Bow,
+    Trident,
+    Crossbow,
+    Spyglass,
+    TootHorn,
+    Brush,
+    Bundle,
+    Spear,
+}
+
 /// First-person pose values: x, y, z in blocks, pitch, yaw, roll in degrees, scale as a factor.
 /// Values outside the game's bounds, or not finite, become the identity.
 pub type Pose = [f32; 7];

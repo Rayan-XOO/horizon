@@ -1,0 +1,79 @@
+use super::{EngineUseAnimation, Game, ids, with_mod};
+use horizon_client::sdk_visuals::last_glint;
+
+pub(super) fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
+    match hand {
+        horizon_mod_sdk::render::Hand::Main => 0,
+        horizon_mod_sdk::render::Hand::Off => 1,
+    }
+}
+
+pub(super) fn engine_use_animation(
+    animation: horizon_mod_sdk::render::UseAnimation,
+) -> EngineUseAnimation {
+    match animation {
+        horizon_mod_sdk::render::UseAnimation::None => EngineUseAnimation::None,
+        horizon_mod_sdk::render::UseAnimation::Eat => EngineUseAnimation::Eat,
+        horizon_mod_sdk::render::UseAnimation::Drink => EngineUseAnimation::Drink,
+        horizon_mod_sdk::render::UseAnimation::Block => EngineUseAnimation::Block,
+        horizon_mod_sdk::render::UseAnimation::Bow => EngineUseAnimation::Bow,
+        horizon_mod_sdk::render::UseAnimation::Trident => EngineUseAnimation::Trident,
+        horizon_mod_sdk::render::UseAnimation::Crossbow => EngineUseAnimation::Crossbow,
+        horizon_mod_sdk::render::UseAnimation::Spyglass => EngineUseAnimation::Spyglass,
+        horizon_mod_sdk::render::UseAnimation::TootHorn => EngineUseAnimation::TootHorn,
+        horizon_mod_sdk::render::UseAnimation::Brush => EngineUseAnimation::Brush,
+        horizon_mod_sdk::render::UseAnimation::Bundle => EngineUseAnimation::Bundle,
+        horizon_mod_sdk::render::UseAnimation::Spear => EngineUseAnimation::Spear,
+    }
+}
+
+pub(super) fn last_use_animation(
+    asks: impl IntoIterator<Item = Option<EngineUseAnimation>>,
+) -> Option<EngineUseAnimation> {
+    asks.into_iter().flatten().last()
+}
+
+impl Game<'_> {
+    pub(in crate::game) fn sdk_item_glint(
+        &self,
+        hand: horizon_client::first_person::Hand,
+    ) -> Option<bool> {
+        if !self.native_window() {
+            return None;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        last_glint(ids().into_iter().rev().map(|id| {
+            with_mod(&id, |m| {
+                (m.started == Some(true)).then_some(m.item_glint[i])
+            })
+            .flatten()
+            .flatten()
+        }))
+    }
+
+    pub(in crate::game) fn sdk_use_animation(
+        &self,
+        hand: horizon_client::first_person::Hand,
+        animation: &mut EngineUseAnimation,
+    ) {
+        if !self.native_window() {
+            return;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        if let Some(asked) = last_use_animation(ids().into_iter().rev().map(|id| {
+            with_mod(&id, |m| {
+                (m.started == Some(true)).then_some(m.use_animation[i])
+            })
+            .flatten()
+            .flatten()
+        })) {
+            *animation = asked;
+        }
+    }
+}

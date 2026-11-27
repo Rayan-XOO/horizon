@@ -460,6 +460,7 @@ impl Game<'_> {
                             horizon_client::first_person::consumable_animation(c)
                         });
                     self.native_use_animation(&stack, &mut animation);
+                    self.sdk_use_animation(hand, &mut animation);
                     item_use::use_pose(
                         animation,
                         owner.use_item_remaining_ticks as f32,

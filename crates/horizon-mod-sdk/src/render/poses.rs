@@ -1,4 +1,4 @@
-use super::{Hand, Pose};
+use super::{Hand, Pose, UseAnimation};
 use crate::__host;
 
 /// First-person pose values without finite components: turns keep zero and a
@@ -166,6 +166,10 @@ pub fn item_visible(hand: Hand, visible: bool) {
 /// items keep their own colours.
 pub fn item_tint(hand: Hand, color: Option<u32>) {
     __host::with(|s| s.out.push(__host::Output::ItemTint(hand, color)));
+}
+
+pub fn use_animation(hand: Hand, animation: Option<UseAnimation>) {
+    __host::with(|s| s.out.push(__host::Output::UseAnimation(hand, animation)));
 }
 
 /// Show or hide only the first-person arm for this frame. The held item and

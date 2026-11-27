@@ -49,6 +49,7 @@ pub(super) fn reset() {
             m.item_part_poses[1].clear();
             m.item_glint = [None, None];
             m.item_tint = [None, None];
+            m.use_animation = [None, None];
             m.entity_part_poses.clear();
         });
     }

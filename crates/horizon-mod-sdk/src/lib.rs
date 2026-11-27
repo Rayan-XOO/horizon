@@ -15,7 +15,6 @@
 //! Append new `Output` variants to preserve existing postcard tags. Version the transport
 //! through [`wire::VERSION`] when an existing request or reply layout changes.
 #![allow(dead_code, clippy::all)]
-
 pub mod log {
     #[derive(
         serde::Serialize,
@@ -2149,7 +2148,10 @@ pub mod __host {
         },
         ItemTint(super::render::Hand, Option<u32>),
         /// `render.entity_visible`: whether one entity's model is drawn this frame.
-        EntityVisible { entity_id: u32, visible: bool },
+        EntityVisible {
+            entity_id: u32,
+            visible: bool,
+        },
         /// `net.set_list_order`: one player's position in the tab list.
         ServerListOrder(u128, i32),
         /// `net.set_nickname`: one player's name in chat and the tab list.
@@ -2157,6 +2159,7 @@ pub mod __host {
         /// `net.set_display_name`: one player's name in chat lines.
         ServerDisplayName(u128, Option<String>),
         ServerAction(u128, super::net::ServerAction, String),
+        UseAnimation(super::render::Hand, Option<super::render::UseAnimation>),
     }
     #[derive(Default)]
     pub struct State {
@@ -2465,10 +2468,16 @@ pub mod wire {
         },
         /// A player joined a server this game hosts, for a mod that exports
         /// the opt-in symbol: the UUID in network order and the plain name.
-        ServerPlayerJoined { player: u128, name: String },
+        ServerPlayerJoined {
+            player: u128,
+            name: String,
+        },
         /// A player left a server this game hosts, for a mod that exports the
         /// opt-in symbol: the UUID in network order and the plain name.
-        ServerPlayerLeft { player: u128, name: String },
+        ServerPlayerLeft {
+            player: u128,
+            name: String,
+        },
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -3125,6 +3134,21 @@ mod tests {
                     entity_id: 46,
                     visible: true
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn use_animation_is_an_appended_output() {
+        __host::with(|s| s.out.clear());
+        render::use_animation(render::Hand::Main, Some(render::UseAnimation::Eat));
+        render::use_animation(render::Hand::Off, None);
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::UseAnimation(render::Hand::Main, Some(render::UseAnimation::Eat)),
+                __host::Output::UseAnimation(render::Hand::Off, None),
             ]
         );
     }

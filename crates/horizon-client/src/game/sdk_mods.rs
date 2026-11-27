@@ -10,6 +10,8 @@ mod chat;
 mod frame_visuals;
 #[path = "sdk_hand_layers.rs"]
 mod hand_layers;
+#[path = "sdk_hand_visual.rs"]
+mod hand_visual;
 #[path = "sdk_inventory.rs"]
 mod inventory;
 #[path = "sdk_hud.rs"]
@@ -33,16 +35,18 @@ use horizon_client::block_sprites::{BlockSprites, FaceSprite, Lookup, SpriteRef}
 use horizon_client::clipboard::Clipboard;
 use horizon_client::mesher::TintSource;
 use horizon_client::particles::ParticleOptions;
-use horizon_client::sdk_visuals::{hand_shown, last_glint, layer_hidden};
+use horizon_client::sdk_visuals::{hand_shown, layer_hidden};
 use horizon_client::text::{self, Text};
 use horizon_mod_sdk::host::SdkLib;
 use horizon_mod_sdk::wire::{self, Call, Input, Reply, Request};
 use horizon_mod_sdk::{__host as host, Registration, atlas, game as g, hud, input, net, ui, world};
+use horizon_world::consumable::UseAnimation as EngineUseAnimation;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use hand_visual::{engine_use_animation, hand_index};
 use pose_math::{add_part_pose, add_pose, remember_part_pose};
 
 /// The operator level of the console, which the server half runs a client's world work at.
@@ -150,6 +154,7 @@ pub(super) struct SdkMod {
     item_glint: [Option<bool>; 2],
     /// Held item tint choices asked for this frame, [main, off].
     item_tint: [Option<u32>; 2],
+    use_animation: [Option<EngineUseAnimation>; 2],
     /// Entity model part poses asked for this frame, by entity id and part name.
     entity_part_poses: BTreeMap<u32, BTreeMap<String, [f32; 9]>>,
     // input waiting for its next call
@@ -278,6 +283,7 @@ pub(super) fn open(
             item_part_poses: [BTreeMap::new(), BTreeMap::new()],
             item_glint: [None, None],
             item_tint: [None, None],
+            use_animation: [None, None],
             entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
             camera: camera::Overrides::default(),
@@ -292,13 +298,6 @@ fn ids() -> Vec<String> {
 }
 fn with_mod<T>(id: &str, f: impl FnOnce(&mut SdkMod) -> T) -> Option<T> {
     MODS.with(|m| m.borrow_mut().iter_mut().find(|m| m.id == id).map(f))
-}
-
-fn hand_index(hand: horizon_mod_sdk::render::Hand) -> usize {
-    match hand {
-        horizon_mod_sdk::render::Hand::Main => 0,
-        horizon_mod_sdk::render::Hand::Off => 1,
-    }
 }
 
 // ---- block textures (`atlas`) -----------------------------------------------------------------------------------
@@ -1029,6 +1028,12 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             host::Output::ItemTint(hand, color) => {
                 let i = hand_index(hand);
                 with_mod(id, |m| m.item_tint[i] = color);
+            }
+            host::Output::UseAnimation(hand, animation) => {
+                let i = hand_index(hand);
+                with_mod(id, |m| {
+                    m.use_animation[i] = animation.map(engine_use_animation)
+                });
             }
             host::Output::EntityPartPose {
                 entity_id,
@@ -2234,25 +2239,6 @@ impl Game<'_> {
         pose
     }
 
-    /// `render.item_glint`: the last running mod's choice for one held item,
-    /// or `None` when no mod asked this frame.
-    pub(super) fn sdk_item_glint(&self, hand: horizon_client::first_person::Hand) -> Option<bool> {
-        if !self.native_window() {
-            return None;
-        }
-        let i = match hand {
-            horizon_client::first_person::Hand::Main => 0,
-            horizon_client::first_person::Hand::Off => 1,
-        };
-        last_glint(ids().into_iter().rev().map(|id| {
-            with_mod(&id, |m| {
-                (m.started == Some(true)).then_some(m.item_glint[i])
-            })
-            .flatten()
-            .flatten()
-        }))
-    }
-
     /// `render.hand_visible`: whether SDK mods let one first-person hand and its item be drawn.
     pub(super) fn sdk_hand_visible(&self, hand: horizon_client::first_person::Hand) -> bool {
         if !self.native_window() {
@@ -3026,7 +3012,11 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_part_pose, add_pose, chat::apply_chat_answer, remember_part_pose, snapshot};
+    use super::hand_visual::last_use_animation;
+    use super::{
+        add_part_pose, add_pose, chat::apply_chat_answer, engine_use_animation, remember_part_pose,
+        snapshot,
+    };
     use horizon_client::sdk_visuals::{hand_shown, last_glint, layer_hidden};
     use std::collections::BTreeMap;
 
@@ -3404,6 +3394,49 @@ mod tests {
         assert_eq!(last_glint([Some(true), None]), Some(true));
         assert_eq!(last_glint([Some(true), Some(false)]), Some(false));
         assert_eq!(last_glint([None, Some(false), Some(true)]), Some(true));
+    }
+
+    #[test]
+    fn sdk_use_animation_variants_reach_the_engine() {
+        use horizon_mod_sdk::render::UseAnimation as Sdk;
+        use horizon_world::consumable::UseAnimation as Engine;
+
+        let pairs = [
+            (Sdk::None, Engine::None),
+            (Sdk::Eat, Engine::Eat),
+            (Sdk::Drink, Engine::Drink),
+            (Sdk::Block, Engine::Block),
+            (Sdk::Bow, Engine::Bow),
+            (Sdk::Trident, Engine::Trident),
+            (Sdk::Crossbow, Engine::Crossbow),
+            (Sdk::Spyglass, Engine::Spyglass),
+            (Sdk::TootHorn, Engine::TootHorn),
+            (Sdk::Brush, Engine::Brush),
+            (Sdk::Bundle, Engine::Bundle),
+            (Sdk::Spear, Engine::Spear),
+        ];
+        for (sdk, engine) in pairs {
+            assert_eq!(engine_use_animation(sdk), engine);
+        }
+    }
+
+    #[test]
+    fn the_last_running_mods_use_animation_choice_wins() {
+        use horizon_world::consumable::UseAnimation as Engine;
+
+        assert_eq!(last_use_animation([None, None]), None);
+        assert_eq!(
+            last_use_animation([Some(Engine::Eat), None]),
+            Some(Engine::Eat)
+        );
+        assert_eq!(
+            last_use_animation([Some(Engine::Eat), Some(Engine::Block)]),
+            Some(Engine::Block)
+        );
+        assert_eq!(
+            last_use_animation([None, Some(Engine::None), Some(Engine::Drink)]),
+            Some(Engine::Drink)
+        );
     }
 
     #[test]
