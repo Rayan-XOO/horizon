@@ -827,6 +827,19 @@ impl Game<'_> {
         };
         self.native_broadcast(Text::literal(&text));
     }
+    /// An SDK server half's `chat.as_player` output: one plain line in chat
+    /// as a connected player, never from a player window.
+    pub(super) fn sdk_chat_as(&self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerChatAs(player, text) = output else {
+            return;
+        };
+        if !self.native_chat_as(player, Text::literal(&text)) {
+            log::debug!("[mod {id}] chat.as_player: no player {player:032x} is on");
+        }
+    }
     /// Shows `name` (styled text) for that player in chat in place of their
     /// nickname or name, as Bukkit's `Player.setDisplayName`: their chat
     /// messages, `/me`, `/msg` both ways, and the lines that they joined or

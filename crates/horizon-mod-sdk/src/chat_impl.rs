@@ -58,3 +58,20 @@ pub fn broadcast(text: &str) -> bool {
         true
     })
 }
+
+/// A plain chat line as a connected player, as the server's
+/// `native_chat_as` sends it: unsigned and named as that player is shown, to
+/// every player who shows chat. `player` is the UUID from
+/// `net::server_players()`. False in a player window or when the text is
+/// longer than the system chat packet allows, counted in UTF-16 units. The
+/// host drops the line if that player is no longer on.
+pub fn as_player(player: u128, text: &str) -> bool {
+    if !crate::net::server_mode() || !crate::net::server_text_fits(text) {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out
+            .push(crate::__host::Output::ServerChatAs(player, text.to_owned()));
+        true
+    })
+}
