@@ -3367,4 +3367,66 @@ mod interact_tests {
         assert_eq!(params.color, Some(12));
         assert_eq!(params.options, 1);
     }
+
+    /// A villager trade a host opens reaches a 1.21.11 client as 774's
+    /// `merchant_offers` (id 50, not the pinned 53), with its cost and result
+    /// stacks intact. `MERCHANT_OFFERS` shares the item-carrying branch of the
+    /// serving rewrite but had no test over it, so a villager on a 1.21.11
+    /// server could lose its offers silently.
+    #[test]
+    fn served_merchant_offers_use_774_id_with_their_stacks() {
+        use crate::item::Stack;
+        use crate::packets::play::{MerchantOffers, NetCost, NetOffer};
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        let _pinned = crate::adapter::ids::pinned();
+        let offers = MerchantOffers {
+            container: 4,
+            offers: vec![NetOffer {
+                cost_a: NetCost {
+                    item: 5,
+                    count: 1,
+                    components: Vec::new(),
+                },
+                result: Stack::new(300, 2),
+                cost_b: Some(NetCost {
+                    item: 7,
+                    count: 3,
+                    components: Vec::new(),
+                }),
+                out_of_stock: false,
+                uses: 12,
+                max_uses: 16,
+                xp: 5,
+                special_price: 0,
+                price_multiplier: 0.05,
+                demand: 0,
+            }],
+            level: 2,
+            xp: 40,
+            show_progress: true,
+            can_restock: false,
+        };
+        let mut w = Writer::new();
+        w.varint(ids::play::clientbound::MERCHANT_OFFERS);
+        MerchantOffers::write(&offers, &mut w);
+        let served = server.serving_clientbound(&w.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::MERCHANT_OFFERS,
+            "offers go out as 774's merchant_offers"
+        );
+        let back = MerchantOffers::read(&mut Reader::new(r.rest())).unwrap();
+        assert_eq!(back.container, 4);
+        assert_eq!((back.level, back.xp), (2, 40));
+        assert!(back.show_progress);
+        assert!(!back.can_restock);
+        let offer = &back.offers[0];
+        assert_eq!((offer.cost_a.item, offer.cost_a.count), (5, 1));
+        assert_eq!((offer.result.item, offer.result.count), (300, 2));
+        let cost_b = offer.cost_b.as_ref().expect("the second cost is kept");
+        assert_eq!((cost_b.item, cost_b.count), (7, 3));
+        assert_eq!((offer.uses, offer.max_uses), (12, 16));
+    }
 }
