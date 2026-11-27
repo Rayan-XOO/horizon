@@ -2549,7 +2549,8 @@ fn a_1_21_11_guest_reads_another_guest_in_its_player_list() {
         let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Listed", true)
             .map_err(|e| format!("join: {e}"))?
             .map_err(|r| format!("refused: {r}"))?;
-        bot.c.reader
+        bot.c
+            .reader
             .set_read_timeout(Some(Duration::from_millis(200)))
             .unwrap();
         let want = offline_uuid("Otherone");
