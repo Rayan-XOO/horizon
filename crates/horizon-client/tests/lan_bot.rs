@@ -3567,3 +3567,116 @@ fn a_1_21_11_guest_reads_a_dispensers_nine_slots() {
         }
     }
 }
+
+/// A native 1.21.11 (774) guest opening a furnace sees its three slots as a
+/// `minecraft:furnace` screen: input, fuel, result in that order, the way the
+/// host lays them out. The brewing and dispenser tests pin a five- and a
+/// nine-slot menu's contents; this pins the furnace's three-slot layout, one of
+/// the 9.4 containers still uncovered by a 774 guest. An independent read back
+/// is not the host's own stacks: the guest packet carries wire ids, named here
+/// with the host's item registry, and the counts come from the packet.
+#[test]
+fn a_1_21_11_guest_reads_a_furnaces_input_fuel_and_result() {
+    use horizon_client::{
+        containers::{BlockEntity, Furnace, FurnaceKind},
+        items::ItemStack,
+    };
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Smelter", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    // input, fuel, result. Distinct counts tell a swapped slot apart.
+    let input = Some(ItemStack::new("minecraft:iron_ore", 4));
+    let fuel = Some(ItemStack::new("minecraft:coal", 7));
+    let result = Some(ItemStack::new("minecraft:iron_ingot", 2));
+    let furnace = Furnace {
+        kind: FurnaceKind::Furnace,
+        items: [input.clone(), fuel.clone(), result.clone()],
+        lit_remaining: 0,
+        lit_total: 0,
+        cooking_timer: 0,
+        cooking_total: 0,
+        speed: 1.0,
+        recipes_used: Default::default(),
+    };
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Furnace(furnace));
+    let items = vec![input.clone(), fuel.clone(), result.clone()];
+    s.hub.open_container(
+        conn,
+        "minecraft:furnace",
+        horizon_protocol::text::translatable("container.furnace", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        items,
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let seen = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                return Ok(p.items[..3]
+                    .iter()
+                    .map(|s| s.as_ref().map(|s| (s.item, s.count)))
+                    .collect::<Vec<_>>());
+            }
+        }
+    });
+    let named: Vec<Option<(&str, i32)>> = seen
+        .iter()
+        .map(|slot| {
+            slot.map(|(item, count)| {
+                (
+                    s.hub.registry_name("minecraft:item", item).unwrap_or("?"),
+                    count,
+                )
+            })
+        })
+        .collect();
+    // Slots 0/1/2 are input/fuel/result: a wrong order or a furnace that
+    // reported its own stacks back would leave these counts elsewhere.
+    assert_eq!(
+        named[0],
+        Some(("minecraft:iron_ore", 4)),
+        "slot 0 is the furnace's input: {seen:?}"
+    );
+    assert_eq!(
+        named[1],
+        Some(("minecraft:coal", 7)),
+        "slot 1 is the furnace's fuel: {seen:?}"
+    );
+    assert_eq!(
+        named[2],
+        Some(("minecraft:iron_ingot", 2)),
+        "slot 2 is the furnace's result: {seen:?}"
+    );
+}
