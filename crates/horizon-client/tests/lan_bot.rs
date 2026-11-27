@@ -3877,3 +3877,54 @@ fn a_1_21_11_guest_reads_a_hoppers_five_slots() {
         assert_eq!(named[i], None, "slot {i} is empty: {seen:?}");
     }
 }
+
+/// A native 1.21.11 (774) guest opening a mount's inventory gets the mount's own
+/// screen (`ClientboundMountScreenOpenPacket`), not an `OpenScreen`: the
+/// columns of the horse's or llama's chest and the mount's entity id travel in
+/// one packet. This pins the mount path, the last 9.4 open still without a 774
+/// guest check, and reads the packet's own fields rather than the host's.
+#[test]
+fn a_1_21_11_guest_receives_a_mount_screen_with_its_columns() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Rider", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    // A chested horse: five inventory columns, entity id 4212. Distinct values
+    // catch a swapped container/columns/entity field.
+    let window = s
+        .hub
+        .open_mount_window(conn, 5, 4212)
+        .expect("the mount window opens for the guest");
+    let seen = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("mount: {e}"))?;
+            if let Ok(C::MountScreenOpen(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                return Ok(p);
+            }
+        }
+    });
+    assert_eq!(seen.container, window, "the mount screen names the open window");
+    assert_eq!(seen.columns, 5, "a chested horse's chest is five columns");
+    assert_eq!(seen.entity, 4212, "the mount screen names the ridden horse");
+}
