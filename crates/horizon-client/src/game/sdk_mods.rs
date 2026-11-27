@@ -159,6 +159,8 @@ pub(super) struct SdkMod {
     held_item_model: [Option<Arc<str>>; 2],
     /// Swing progress overrides asked for this frame, [main, off].
     swing_progress: [Option<f32>; 2],
+    /// Equip height overrides asked for this frame, [main, off].
+    equip_progress: [Option<f32>; 2],
     /// Extra held item model layers asked for this frame, [main, off].
     item_layers: [Vec<hand_layers::ItemLayer>; 2],
     /// Entity model part poses asked for this frame, by entity id and part name.
@@ -264,6 +266,7 @@ pub(super) fn open(
             use_animation: [None, None],
             held_item_model: [None, None],
             swing_progress: [None, None],
+            equip_progress: [None, None],
             item_layers: [Vec::new(), Vec::new()],
             entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
@@ -1161,7 +1164,8 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             | host::Output::UseAnimation(..)
             | host::Output::HeldItemModel(..)
             | host::Output::HeldItemLayer { .. }
-            | host::Output::SwingProgress(..) => {
+            | host::Output::SwingProgress(..)
+            | host::Output::EquipProgress(..) => {
                 unreachable!("a first-person output reached the game's match")
             }
         }
@@ -3494,6 +3498,36 @@ mod tests {
 
     #[test]
     #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_server_mods_action_bar_reaches_the_named_player() {
+        use crate::game::remote::remote_text;
+        use horizon_mod_sdk::{__host as host, net, wire::Reply};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        let player = 0x1234;
+        game.lan_acting_uuid = Some(player);
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerAction(
+                    player,
+                    net::ServerAction::ActionBar,
+                    "Hold Shift".into(),
+                )],
+                ..Default::default()
+            },
+        );
+        let [horizon_protocol::packets::play::Clientbound::SystemChat(chat)] =
+            game.guest_packets.as_slice()
+        else {
+            panic!("the acting player gets one action bar line");
+        };
+        assert!(chat.overlay);
+        assert_eq!(remote_text(&chat.content).plain(), "Hold Shift");
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
     fn a_player_window_ignores_a_server_mods_tell_and_kick() {
         use crate::game::execution_role::ExecutionRole;
         use horizon_mod_sdk::{__host as host, net, wire::Reply};
@@ -3509,6 +3543,11 @@ mod tests {
                 out: vec![
                     host::Output::ServerAction(player, net::ServerAction::Tell, "Ready".into()),
                     host::Output::ServerAction(player, net::ServerAction::Kick, "Bye".into()),
+                    host::Output::ServerAction(
+                        player,
+                        net::ServerAction::ActionBar,
+                        "Hold Shift".into(),
+                    ),
                     host::Output::ServerTitle {
                         player,
                         title: "Ready".into(),

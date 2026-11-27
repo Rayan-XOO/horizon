@@ -64,6 +64,23 @@
     }
 
     #[test]
+    fn equip_progress_is_bounded_and_appended() {
+        __host::with(|s| s.out.clear());
+        render::equip_progress(render::Hand::Main, Some(-2.0));
+        render::equip_progress(render::Hand::Off, Some(2.0));
+        render::equip_progress(render::Hand::Main, Some(f32::NAN));
+        render::equip_progress(render::Hand::Off, None);
+        assert_eq!(
+            __host::with(|s| s.out.clone()),
+            vec![
+                __host::Output::EquipProgress(render::Hand::Main, Some(0.0)),
+                __host::Output::EquipProgress(render::Hand::Off, Some(1.0)),
+                __host::Output::EquipProgress(render::Hand::Off, None),
+            ]
+        );
+    }
+
+    #[test]
     fn entity_outline_is_an_appended_output() {
         __host::with(|s| s.out.clear());
         render::entity_outline(42, Some(0xff0000));

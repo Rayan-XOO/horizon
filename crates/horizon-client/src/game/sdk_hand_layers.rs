@@ -152,6 +152,10 @@ pub(super) fn apply(id: &str, out: &__host::Output) -> bool {
             let i = hand_index(*hand);
             with_mod(id, |m| m.swing_progress[i] = *progress);
         }
+        __host::Output::EquipProgress(hand, progress) => {
+            let i = hand_index(*hand);
+            with_mod(id, |m| m.equip_progress[i] = *progress);
+        }
         _ => return false,
     }
     true

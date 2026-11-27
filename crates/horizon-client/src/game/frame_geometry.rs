@@ -339,7 +339,7 @@ impl Game<'_> {
         // FirstPersonHandsAndItemsRenderer: the swing goes to the hand that
         // swings; each hand has its inverse arm height (the swap scale is 1
         // for every item but spears).
-        let (heights, attacks) = self.first_person_hand_animation(a);
+        let (mut heights, attacks) = self.first_person_hand_animation(a);
         // The hand sway: both hands turn by a tenth of the bobs' lag.
         let to_world = self.sway.to_world(a, &self.view);
         let eye = self.eye_position().unwrap_or_default();
@@ -384,6 +384,7 @@ impl Game<'_> {
             });
             let mut attack = attacks[i];
             self.sdk_swing_progress(hand, &mut attack);
+            self.sdk_equip_progress(hand, &mut heights[i]);
             let inverse_height =
                 horizon_client::first_person::equip_displacement(heights[i], scale);
             let mut canceled = false;

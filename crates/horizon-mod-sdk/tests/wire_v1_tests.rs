@@ -369,6 +369,27 @@ const SWING_PROGRESS_EXPORTS: __host::Exports = __host::Exports {
     server_player_left: |_, _| {},
 };
 
+const EQUIP_PROGRESS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::equip_progress(render::Hand::Main, Some(-2.0));
+        render::equip_progress(render::Hand::Off, Some(2.0));
+        render::equip_progress(render::Hand::Main, Some(f32::NAN));
+        render::equip_progress(render::Hand::Off, None);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
 const HELD_ITEM_MODEL_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2981,6 +3002,24 @@ fn a_frame_publishes_each_hands_swing_progress() {
         reply
             .out
             .contains(&__host::Output::SwingProgress(render::Hand::Off, None))
+    );
+}
+
+#[test]
+fn a_frame_publishes_each_hands_equip_progress_and_ignores_bad_values() {
+    let reply = call_with(
+        &EQUIP_PROGRESS_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::EquipProgress(render::Hand::Main, Some(0.0)),
+            __host::Output::EquipProgress(render::Hand::Off, Some(1.0)),
+            __host::Output::EquipProgress(render::Hand::Off, None),
+        ]
     );
 }
 
