@@ -97,8 +97,7 @@ pub mod game {
         pub eyes_in_water: bool,
     }
 
-    /// Reads local movement straight from the game during a mod callback.
-    /// Returns None when the player or the host lookup is unavailable.
+    /// Reads local movement during a callback, None without the player or host lookup.
     pub fn motion() -> Option<Motion> {
         super::wire::lookup(super::wire::MOTION_READ, &()).flatten()
     }
@@ -112,10 +111,8 @@ pub mod game {
         pub phase: [Option<f32>; 2],
     }
 
-    /// Reads the ridden boat's paddle phases during a mod callback.
-    ///
-    /// Uses the same partial tick as the boat renderer. Returns `None` outside a
-    /// boat or raft, or when the host lacks this lookup.
+    /// Reads the ridden boat's paddle phases during a callback, with the renderer's partial tick.
+    /// Returns `None` outside a boat or raft, or without the host lookup.
     pub fn boat_rowing() -> Option<BoatRowing> {
         super::wire::lookup(super::wire::BOAT_ROWING_READ, &()).flatten()
     }
@@ -136,8 +133,7 @@ pub mod game {
         },
     }
 
-    /// Reads the local player's bed transition during a mod callback.
-    /// Returns `None` without a local player or when the host lacks this lookup.
+    /// Reads the local player's bed transition during a mod callback; `None` without a local player or lookup.
     pub fn sleep_state() -> Option<SleepState> {
         super::wire::lookup(super::wire::SLEEP_STATE_READ, &()).flatten()
     }
@@ -219,8 +215,7 @@ pub mod game {
     pub fn debug_screen() -> bool {
         super::__host::with(|s| s.snapshot.debug_screen)
     }
-    /// The player's round trip to the server, milliseconds, from the
-    /// server's own keep-alive sampling (vanilla's `PlayerInfo` ping): the
+    /// The player's round trip to the server, milliseconds, from the server's own keep-alive sampling (vanilla's `PlayerInfo` ping): the
     /// same number the F3 screen's ping line shows and the tab list draws.
     /// None until the server has sampled it (its first sample is a while
     /// after joining) and with no server behind the player.
@@ -2124,10 +2119,11 @@ pub mod __host {
         },
         ItemTint(super::render::Hand, Option<u32>),
         /// `render.entity_visible`: whether one entity's model is drawn this frame.
-        EntityVisible {
-            entity_id: u32,
-            visible: bool,
-        },
+        EntityVisible { entity_id: u32, visible: bool },
+        /// `net.set_list_order`: one player's position in the tab list.
+        ServerListOrder(u128, i32),
+        /// `net.set_nickname`: one player's name in chat and the tab list.
+        ServerNickname(u128, Option<String>),
     }
 
     #[derive(Default)]
@@ -3487,6 +3483,38 @@ mod tests {
                     header: None,
                     footer: Some(String::new()),
                 },
+            ]
+        );
+    }
+
+    /// A server half places one player in the tab list and leaves the order set.
+    #[test]
+    fn set_list_order_queues_the_tab_position() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::set_list_order(0x1234, -3));
+        assert!(net::set_list_order(0x1234, 7));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerListOrder(0x1234, -3),
+                __host::Output::ServerListOrder(0x1234, 7),
+            ]
+        );
+    }
+
+    /// A server half renames one player in chat and clears the name again.
+    #[test]
+    fn set_nickname_queues_the_chat_name() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::set_nickname(0x1234, Some("Sir Bob")));
+        assert!(net::set_nickname(0x1234, None));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerNickname(0x1234, Some("Sir Bob".into())),
+                __host::Output::ServerNickname(0x1234, None),
             ]
         );
     }

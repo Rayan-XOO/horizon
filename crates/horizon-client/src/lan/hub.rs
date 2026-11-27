@@ -45,6 +45,7 @@ mod acknowledgements;
 pub mod chat;
 pub mod chat_filter;
 mod chunk_batch;
+mod list_order;
 mod spawn_info;
 
 pub mod game_event {
@@ -381,15 +382,12 @@ pub struct Hub {
     /// Where a server mod points a player's compass (`native_set_compass_target`), by UUID,
     /// while they are on: sent in place of the world spawn whenever the world spawn is.
     pub compass_targets: std::collections::HashMap<u128, play::GlobalPos>,
-    /// The Tab list names a server mod gave players (`native_set_list_name`),
-    /// by UUID, as component NBT: they take a nickname's place there.
+    /// The Tab list names a server mod gave players (`native_set_list_name`), by UUID, as component NBT: they replace a nickname there.
     pub list_names: std::collections::HashMap<u128, Tag>,
-    /// The names a server mod shows for players in chat
-    /// (`native_set_display_name`), by UUID, as component JSON: they take
-    /// a nickname's place in `player_display_name`.
+    pub list_orders: std::collections::HashMap<u128, i32>,
+    /// The names a server mod shows for players in chat (`native_set_display_name`), by UUID, as component JSON: they replace a nickname in `player_display_name`.
     pub display_names: std::collections::HashMap<u128, serde_json::Value>,
-    /// The names a server mod shows over players' heads
-    /// (`native_set_name_tag`), by UUID: their list entries' profile name.
+    /// The names a server mod shows over players' heads (`native_set_name_tag`), by UUID: their list entries' profile name.
     pub name_tags: std::collections::HashMap<u128, String>,
     /// The name the server's user cache knew a joining player by, by UUID, looked up before the
     /// cache learns the new one (PlayerList.placeNewPlayer's `oldName`); taken by the join line.
@@ -782,6 +780,7 @@ impl Hub {
             nicknames: std::collections::HashMap::new(),
             compass_targets: std::collections::HashMap::new(),
             list_names: std::collections::HashMap::new(),
+            list_orders: std::collections::HashMap::new(),
             display_names: std::collections::HashMap::new(),
             name_tags: std::collections::HashMap::new(),
             former_names: std::collections::HashMap::new(),
@@ -1382,7 +1381,7 @@ impl Hub {
             listed: Some(true),
             latency: Some(latency),
             display_name: Some(self.list_name(uuid)),
-            list_order: Some(0),
+            list_order: Some(self.list_orders.get(&uuid).copied().unwrap_or(0)),
             show_hat: Some(guest.is_none_or(|g| g.info.model_customisation & 0x40 != 0)),
         }
     }

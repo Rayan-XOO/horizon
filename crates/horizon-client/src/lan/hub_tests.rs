@@ -82,6 +82,29 @@ fn hub_with_sync_and_profile(
     (hub, rx)
 }
 
+#[test]
+fn a_server_mods_list_order_reaches_viewers_and_later_entries() {
+    use horizon_protocol::packets::play::Clientbound as C;
+
+    let (mut hub, rx) = hub_with_a_guest();
+    hub.set_list_order(1, 7);
+    let crate::lan::Out::Packet(body) = rx.try_recv().expect("a list order packet") else {
+        panic!("expected a packet");
+    };
+    let mut reader = horizon_protocol::buf::Reader::new(&body);
+    let id = reader.varint().unwrap();
+    let C::PlayerInfoUpdate(update) = C::decode(id, reader.rest()).unwrap() else {
+        panic!("expected a player info update");
+    };
+    assert_eq!(update.actions, 0x40);
+    assert_eq!(update.entries.len(), 1);
+    assert_eq!(update.entries[0].uuid, 1);
+    assert_eq!(update.entries[0].list_order, Some(7));
+    assert_eq!(hub.player_info(1, "Bob", 0, 0).list_order, Some(7));
+    hub.set_list_order(1, -3);
+    assert_eq!(hub.player_info(1, "Bob", 0, 0).list_order, Some(-3));
+}
+
 // Added after the old connected/Game pair: sender lifecycle controls only.
 #[test]
 fn self_pose_wire_lifecycle_preserves_existing_publishers() {

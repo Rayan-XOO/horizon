@@ -5188,6 +5188,92 @@ fn a_window_cannot_set_a_players_tab_header_or_footer() {
 }
 
 #[test]
+fn a_server_mod_sets_one_players_tab_order() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::set_list_order(0x1234, -3));
+            assert!(net::set_list_order(0x1234, 7));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &LIST,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerListOrder(0x1234, -3),
+            __host::Output::ServerListOrder(0x1234, 7),
+        ]
+    );
+}
+
+#[test]
+fn a_window_cannot_set_a_players_tab_order() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(!net::server_mode());
+            assert!(!net::set_list_order(0x1234, 7));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &LIST,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+        client_window_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
+fn a_server_mod_renames_a_player_in_chat() {
+    const NAME: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::set_nickname(0x1234, Some("Sir Bob")));
+            assert!(net::set_nickname(0x1234, None));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &NAME,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerNickname(0x1234, Some("Sir Bob".into())),
+            __host::Output::ServerNickname(0x1234, None),
+        ]
+    );
+}
+
+#[test]
+fn a_window_cannot_rename_a_player() {
+    const NAME: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(!net::server_mode());
+            assert!(!net::set_nickname(0x1234, Some("Sir Bob")));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with_atlas(
+        &NAME,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+        client_window_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.is_empty());
+}
+
+#[test]
 fn a_window_queues_no_answer_to_a_player() {
     const ANSWER: __host::Exports = __host::Exports {
         tick: |_| {

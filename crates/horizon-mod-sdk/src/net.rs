@@ -297,6 +297,43 @@ pub fn set_list_header_footer(player: u128, header: Option<&str>, footer: Option
     })
 }
 
+/// Sets one connected player's position in the tab list, the server half's
+/// side of `PlayerInfo.updateListOrder` (the `UPDATE_LIST_ORDER` action of
+/// `PlayerInfoUpdate`). A higher number draws above lower ones; `0` is the
+/// default order. Only this player's list entry changes, and the game keeps
+/// the order until a mod sets it again or the server stops, also when the
+/// player leaves and comes back. False in a player's window.
+pub fn set_list_order(player: u128, order: i32) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out
+            .push(crate::__host::Output::ServerListOrder(player, order));
+        true
+    })
+}
+
+/// Names one connected player in chat and in the tab list, the server half's
+/// side of Bukkit's `Player.setNickname`: the name shown in their messages,
+/// `/me` and `/msg`, also where no list name covers it. `None` shows their
+/// profile name again. Hovering the shown name still reveals the real one,
+/// which commands and selectors keep using. Plain text, kept until a mod
+/// sets it again or the server stops, also if the player leaves and comes
+/// back. False in a player's window.
+pub fn set_nickname(player: u128, nickname: Option<&str>) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerNickname(
+            player,
+            nickname.map(str::to_owned),
+        ));
+        true
+    })
+}
+
 /// The host lookup that answers [`player_channels`] from a server half.
 pub const PLAYER_CHANNELS_READ: u32 = 39;
 
