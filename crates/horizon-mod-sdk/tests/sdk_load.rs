@@ -424,6 +424,60 @@ fn an_inspect_reaches_the_loaded_library_as_a_use_animation() {
 }
 
 #[test]
+fn an_inspect_swaps_the_loaded_librarys_main_hand_item_model() {
+    let _guard = LIB.lock().unwrap();
+    let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
+        return;
+    };
+    let sdk = SdkLib::open(lib.as_ref())
+        .unwrap()
+        .expect("the library exports horizon_sdk_entry");
+    let lookup = |_kind: u32, _bytes: &[u8]| Vec::new();
+    let send = |call, input| {
+        sdk.call(&request(call, input), VERSION.into(), &lookup)
+            .unwrap()
+    };
+    send(
+        Call::Init {
+            id: "demo".into(),
+            name: "Demo".into(),
+            data_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+        },
+        Input::default(),
+    );
+    send(
+        Call::Command {
+            name: "fp".into(),
+            args: "inspect".into(),
+        },
+        Input::default(),
+    );
+    let inspect = send(Call::Frame(0.5), Input::default());
+    assert!(!inspect.panicked);
+    assert!(inspect.out.contains(&__host::Output::HeldItemModel(
+        Hand::Main,
+        Some("minecraft:spyglass".to_owned())
+    )));
+    assert!(
+        !inspect
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::HeldItemModel(Hand::Off, _)))
+    );
+
+    let mut idle = send(Call::Frame(0.7), Input::default());
+    for _ in 0..4 {
+        idle = send(Call::Frame(0.7), Input::default());
+    }
+    assert!(
+        !idle
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::HeldItemModel(Hand::Main, _)))
+    );
+}
+
+#[test]
 fn a_plugin_message_from_a_player_reaches_the_loaded_server_half() {
     let _guard = LIB.lock().unwrap();
     let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
