@@ -59,6 +59,30 @@ pub(super) fn remember_glow(id: &str, out: host::Output) {
     });
 }
 
+/// Remember one entity's name tag for this frame.
+pub(super) fn remember_name_tag(id: &str, out: host::Output) {
+    let host::Output::NameTag {
+        entity_id,
+        visible,
+        text,
+    } = out
+    else {
+        return;
+    };
+    with_mod(id, |m| {
+        m.name_tags.insert(entity_id, SdkNameTag { visible, text });
+    });
+}
+
+/// Remember one particle id a mod hid or showed this frame, up to its cap.
+pub(super) fn remember_particle_visible(id: &str, name: String, visible: bool) {
+    with_mod(id, |m| {
+        if m.particle_visible.len() < PARTICLES_PER_MOD || m.particle_visible.contains_key(&name) {
+            m.particle_visible.insert(name, visible);
+        }
+    });
+}
+
 /// Remember one entity's visibility for this frame. At the cap a new entity
 /// cannot be added, but one already recorded can still be shown again.
 pub(super) fn remember_visible(
@@ -81,6 +105,7 @@ pub(super) fn remember_layer<T>(layers: &mut Vec<T>, layer: T) {
 /// A pose or an overlay is for one frame: a mod that stops asking gets vanilla's back.
 pub(super) fn reset() {
     for id in ids() {
+        horizon_client_render::sdk_particle_filter::clear(&id);
         with_mod(&id, |m| {
             m.hand_pose = [None, None];
             m.item_pose = [None, None];
@@ -97,6 +122,7 @@ pub(super) fn reset() {
             m.camera = camera::Overrides::default();
             m.overlays.clear();
             m.name_tags.clear();
+            m.particle_visible.clear();
             m.particles.clear();
             m.render_scales.clear();
             m.entity_tints.clear();
@@ -130,6 +156,9 @@ pub(super) fn publish() {
     for id in ids() {
         with_mod(&id, |m| {
             if m.started == Some(true) {
+                for (name, &visible) in &m.particle_visible {
+                    horizon_client_render::sdk_particle_filter::set(&id, name, visible);
+                }
                 horizon_client::sdk_visuals::set_hands(m.item_visible, m.arm_visible);
                 for (&entity_id, &scale) in &m.render_scales {
                     horizon_client::sdk_visuals::set(entity_id, scale);

@@ -142,6 +142,8 @@ pub(super) struct SdkMod {
     light_markers: Vec<SdkLightMarker>,
     /// Name tags, particles and render changes asked for this frame.
     name_tags: BTreeMap<u32, SdkNameTag>,
+    /// Particle ids hidden or shown by this mod for this frame.
+    particle_visible: BTreeMap<String, bool>,
     particles: Vec<SdkParticle>,
     render_scales: BTreeMap<u32, f32>,
     entity_tints: BTreeMap<u32, u32>,
@@ -261,6 +263,7 @@ pub(super) fn open(
             highlights: Vec::new(),
             light_markers: Vec::new(),
             name_tags: BTreeMap::new(),
+            particle_visible: BTreeMap::new(),
             particles: Vec::new(),
             render_scales: BTreeMap::new(),
             entity_tints: BTreeMap::new(),
@@ -953,14 +956,9 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 shape,
                 through_walls,
             } => world_primitives_hook::queue(game, id, shape, through_walls),
-            host::Output::NameTag {
-                entity_id,
-                visible,
-                text,
-            } => {
-                with_mod(id, |m| {
-                    m.name_tags.insert(entity_id, SdkNameTag { visible, text });
-                });
+            other @ host::Output::NameTag { .. } => frame_visuals::remember_name_tag(id, other),
+            host::Output::ParticleVisible(name, visible) => {
+                frame_visuals::remember_particle_visible(id, name, visible);
             }
             host::Output::Particle { name, at, velocity } => {
                 with_mod(id, |m| {

@@ -256,6 +256,29 @@ pub fn particle(name: &str, at: [f64; 3], velocity: [f64; 3]) -> bool {
     true
 }
 
+/// Hide or show one particle id from the next spawn on. `name` is `namespace:path` and at most
+/// `PARTICLE_NAME_MAX` bytes. `false` stops that particle from spawning, including one this mod
+/// spawns itself with [`particle`] in the same frame; a frame without a call shows it again.
+/// Particles already in the air stay. False when the name is malformed or too long. Call it
+/// every frame from `Mod::frame`.
+pub fn particle_visible(name: &str, visible: bool) -> bool {
+    let mut parts = name.split(':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(ns), Some(path), None) if !ns.is_empty() && !path.is_empty() => {}
+        _ => return false,
+    }
+    if name.len() > crate::__host::PARTICLE_NAME_MAX {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ParticleVisible(
+            name.to_owned(),
+            visible,
+        ))
+    });
+    true
+}
+
 /// Draw one entity's model bigger or smaller this frame, without changing
 /// its size in the world. `scale` is a positive factor clamped to 0.01..100;
 /// a non-finite number is ignored, `None` goes back to vanilla's scale.

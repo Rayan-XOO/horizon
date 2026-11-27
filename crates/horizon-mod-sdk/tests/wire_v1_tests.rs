@@ -893,6 +893,8 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
             [4.0, 5.0, 6.0]
         ));
         assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
+        assert!(render::particle_visible("minecraft:rain", false));
+        assert!(!render::particle_visible("spark", false));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -5180,6 +5182,10 @@ fn a_v1_frame_publishes_name_tags_and_particles() {
         at: [1.0, 2.0, 3.0],
         velocity: [4.0, 5.0, 6.0],
     }));
+    assert!(reply.out.contains(&__host::Output::ParticleVisible(
+        "minecraft:rain".into(),
+        false
+    )));
 }
 
 #[test]
