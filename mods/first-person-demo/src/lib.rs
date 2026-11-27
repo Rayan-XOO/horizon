@@ -243,6 +243,12 @@ impl FirstPersonDemo {
         };
         self.set_action(next);
     }
+
+    fn announce_server_event(&self, player: u128, kind: &str, name: &str) {
+        let mut data = format!("{kind}:{name}").into_bytes();
+        data.extend_from_slice(&player.to_be_bytes());
+        net::send_to_player(player, &format!("fp_demo:{kind}"), &data);
+    }
 }
 
 impl Mod for FirstPersonDemo {
@@ -346,6 +352,18 @@ impl Mod for FirstPersonDemo {
         answer.push(self.action as u8);
         answer.extend_from_slice(data);
         net::send_to_player(player, "fp_demo:answer", &answer);
+    }
+
+    fn wants_server_player_events() -> bool {
+        true
+    }
+
+    fn server_player_joined(&mut self, player: u128, name: &str) {
+        self.announce_server_event(player, "joined", name);
+    }
+
+    fn server_player_left(&mut self, player: u128, name: &str) {
+        self.announce_server_event(player, "left", name);
     }
 }
 

@@ -420,3 +420,60 @@ fn a_plugin_message_from_a_player_reaches_the_loaded_server_half() {
             .any(|out| matches!(out, __host::Output::ServerPlugin { .. }))
     );
 }
+
+#[test]
+fn player_join_and_leave_reach_the_loaded_server_half() {
+    let _guard = LIB.lock().unwrap();
+    let Some(lib) = std::env::var_os("HORIZON_SDK_TEST_LIB") else {
+        return;
+    };
+    let sdk = SdkLib::open(lib.as_ref())
+        .unwrap()
+        .expect("the library exports horizon_sdk_entry");
+    assert!(sdk.wants_server_player_events());
+    let lookup = |_kind: u32, _bytes: &[u8]| Vec::new();
+    let send = |call, input| {
+        sdk.call(&request(call, input), VERSION.into(), &lookup)
+            .unwrap()
+    };
+    send(
+        Call::Init {
+            id: "demo".into(),
+            name: "Demo".into(),
+            data_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+        },
+        Input::default(),
+    );
+    let player = 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff;
+    let joined = send(
+        Call::ServerPlayerJoined {
+            player,
+            name: "Bob".into(),
+        },
+        Input::default(),
+    );
+    assert!(!joined.panicked);
+    let mut joined_data = b"joined:Bob".to_vec();
+    joined_data.extend_from_slice(&player.to_be_bytes());
+    assert!(joined.out.contains(&__host::Output::ServerPlugin {
+        player,
+        channel: "fp_demo:joined".into(),
+        data: joined_data,
+    }));
+
+    let left = send(
+        Call::ServerPlayerLeft {
+            player,
+            name: "Bob".into(),
+        },
+        Input::default(),
+    );
+    assert!(!left.panicked);
+    let mut left_data = b"left:Bob".to_vec();
+    left_data.extend_from_slice(&player.to_be_bytes());
+    assert!(left.out.contains(&__host::Output::ServerPlugin {
+        player,
+        channel: "fp_demo:left".into(),
+        data: left_data,
+    }));
+}

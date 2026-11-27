@@ -295,6 +295,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Обработка ответа мода стала короче, поведение не изменилось.
   Проверено: 3 теста `frame_visuals`, SDK 52 lib + 2 latency + 5 sdk_load + 134 wire_v1, ABI 4, демо 9, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, rustfmt, file-size и public tree.
 
+- 27.11.2026: слиты lane-net 4821e71 и 6c5d647 без конфликтов. Демо-мод включается на события входа и выхода игроков; загруженный тест проверяет, что UUID и имя доходят до серверной половины и мод отвечает отдельными каналами. Фикстура wire v1 после слитого изменения списка экспортов дополнена пустыми колбэками.
+  Проверено: SDK 53 lib + 2 latency + 6 sdk_load + 135 wire_v1, демо 9, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, `cargo check -p horizon-client --lib --no-default-features` с заголовками из sysroot, rustfmt, file-size и public tree. ABI 4 и wire v1 не тронуты.
+
 ## Прогресс lane-net (net)
 
 - 26.11.2026 net: `chat::tell` больше не рапортует об успехе до входа в игру: как и `net::send`, он проверяет `serverbound_ready()` и возвращает false, пока хост всё равно выбросил бы строку (вход или переконфигурация). Старый хост без выборки по-прежнему считает соединение готовым, ABI 4 / wire v1 не тронуты. Тесты wire v1: строка не ставится в очередь на ожидающем соединении и ставится на старом хосте; docs ru+en обновлены.

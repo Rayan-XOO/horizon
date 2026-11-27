@@ -458,6 +458,8 @@ const ENTITY_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -2577,8 +2579,8 @@ fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     let init = call_with(
         &exports,
@@ -5954,8 +5956,8 @@ fn a_frame_sends_sound_commands_and_clamped_player_motion() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     __host::with(|s| {
         s.out.clear();
@@ -6062,8 +6064,8 @@ fn a_frame_sends_block_edits_and_column_reads() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     __host::with(|s| {
         s.out.clear();
@@ -6195,8 +6197,8 @@ fn a_frame_can_clear_its_hud_panel_and_add_a_local_chat_line() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     const CLEAR: __host::Exports = __host::Exports {
         frame: |_| {
@@ -6258,8 +6260,8 @@ fn storage_round_trips_keys_and_refuses_paths_outside_its_dir() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
-    server_player_joined: |_, _| {},
-    server_player_left: |_, _| {},
+        server_player_joined: |_, _| {},
+        server_player_left: |_, _| {},
     };
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("horizon-sdk-storage-{}-{n}", std::process::id()));
