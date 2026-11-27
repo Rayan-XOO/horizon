@@ -1642,7 +1642,6 @@ mod tests {
         assert_eq!(n.reading(), State::Configuration);
     }
 
-
     /// The full player list entry the hub writes on a join (`INFO_ACTIONS = 0xFF`)
     /// reaches a 774 guest: `serving_clientbound` re-numbers its packet id from the
     /// pinned 71 to 1.21.11's 68 and carries every field, the display name's NBT
