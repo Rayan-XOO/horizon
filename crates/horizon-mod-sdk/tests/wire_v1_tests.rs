@@ -5586,6 +5586,12 @@ fn a_server_mod_tells_one_player() {
     const TELL: __host::Exports = __host::Exports {
         tick: |_| {
             assert!(net::tell_player(0x1234, "Ready"));
+            // 32767 UTF-16 units of two bytes each still fit the vanilla limit
+            let two_bytes = "\u{044F}".repeat(32767);
+            assert!(net::tell_player(0x1234, &two_bytes));
+            // one unit more, and a char outside the BMP counting as two, do not
+            assert!(!net::tell_player(0x1234, &"\u{044F}".repeat(32768)));
+            assert!(!net::tell_player(0x1234, &"\u{1F600}".repeat(16384)));
             assert!(!net::tell_player(0x1234, &"x".repeat(32768)));
         },
         ..SERVER_PLUGIN_EXPORTS
@@ -5598,11 +5604,14 @@ fn a_server_mod_tells_one_player() {
     assert!(!reply.panicked);
     assert_eq!(
         reply.out,
-        vec![__host::Output::ServerAction(
-            0x1234,
-            net::ServerAction::Tell,
-            "Ready".into(),
-        )]
+        vec![
+            __host::Output::ServerAction(0x1234, net::ServerAction::Tell, "Ready".into()),
+            __host::Output::ServerAction(
+                0x1234,
+                net::ServerAction::Tell,
+                "\u{044F}".repeat(32767),
+            ),
+        ]
     );
 }
 
@@ -5612,6 +5621,8 @@ fn a_server_mod_kicks_one_player() {
         tick: |_| {
             assert!(net::kick_player(0x1234, "Bye"));
             assert!(!net::kick_player(0x1234, &"x".repeat(32768)));
+            // the reason is counted the same way, in UTF-16 units
+            assert!(!net::kick_player(0x1234, &"\u{1F600}".repeat(16384)));
         },
         ..SERVER_PLUGIN_EXPORTS
     };

@@ -356,8 +356,12 @@ pub fn set_display_name(player: u128, name: Option<&str>) -> bool {
 }
 
 /// Vanilla's `FriendlyByteBuf` string limit for a system chat or disconnect
-/// packet.
+/// packet, counted in UTF-16 units as Java's `String` counts them.
 const SERVER_TEXT_MAX: usize = 32767;
+
+fn server_text_fits(text: &str) -> bool {
+    text.encode_utf16().count() <= SERVER_TEXT_MAX
+}
 
 /// Which server answer [`tell_player`] or [`kick_player`] queued.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,11 +375,12 @@ pub enum ServerAction {
 /// no command is run when `text` starts with `/`. The UUID is the one
 /// [`crate::net::server_players`] and [`crate::net::server_plugin_message`]
 /// use. Plain text, rendered with the player's chat settings. False in a
-/// player's window and for text longer than 32767 characters; nothing is
-/// queued then. A player who left before the tick gets nothing. This reuses the host's
-/// output, so no wire or ABI version changes and older mods are unaffected.
+/// player's window and for text longer than 32767 UTF-16 units; a character
+/// outside the BMP counts twice. Nothing is queued then. A player who left
+/// before the tick gets nothing. This reuses the host's output, so no wire or
+/// ABI version changes and older mods are unaffected.
 pub fn tell_player(player: u128, text: &str) -> bool {
-    if !server_mode() || text.len() > SERVER_TEXT_MAX {
+    if !server_mode() || !server_text_fits(text) {
         return false;
     }
     crate::__host::with(|s| {
@@ -393,10 +398,11 @@ pub fn tell_player(player: u128, text: &str) -> bool {
 /// server log's "lost connection" line names it, and the host's
 /// `native_player_kicked` hook hears it. The UUID is the one
 /// [`crate::net::server_players`] uses. Plain text. False in a player's
-/// window and for a reason longer than 32767 characters; nothing is queued
-/// then. A player who left before the tick is not kicked.
+/// window and for a reason longer than 32767 UTF-16 units; a character
+/// outside the BMP counts twice. Nothing is queued then. A player who left
+/// before the tick is not kicked.
 pub fn kick_player(player: u128, reason: &str) -> bool {
-    if !server_mode() || reason.len() > SERVER_TEXT_MAX {
+    if !server_mode() || !server_text_fits(reason) {
         return false;
     }
     crate::__host::with(|s| {
