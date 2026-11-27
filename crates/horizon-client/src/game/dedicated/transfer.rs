@@ -332,6 +332,7 @@ impl Game<'_> {
             super::log("INFO", &format!("System chat: {name} joined the game"));
         }
         self.native_player_logged_in(uuid, name);
+        crate::game::sdk_mods::server_player_joined(self, uuid, name);
     }
 
     fn export_from(&mut self, host: &mut LanHost, uuid: u128, freeze: bool) -> Value {

@@ -1607,6 +1607,24 @@ pub trait Mod: Sized + 'static {
     /// and `data` its bytes. Answer with [`net::send_to_player`] to write
     /// back on any channel.
     fn server_plugin_message(&mut self, _player: u128, _channel: &str, _data: &[u8]) {}
+    /// Opt in to hearing when players join or leave a server this game hosts
+    /// (SDK 0.4, `horizon_sdk_wants_server_player_events`). Kept opt-in so a
+    /// mod that only runs in a window pays nothing on a server.
+    fn wants_server_player_events() -> bool {
+        false
+    }
+    /// A player joined this server (SDK 0.4), called only when
+    /// [`Mod::wants_server_player_events`] is true. `player` is the UUID as
+    /// 16 bytes in network order and `name` their plain game name. The player
+    /// is already placed and listed by `net::server_players()` when this runs;
+    /// `net::send_to_player` reaches them. Read only.
+    fn server_player_joined(&mut self, _player: u128, _name: &str) {}
+    /// A player left this server (SDK 0.4), called only when
+    /// [`Mod::wants_server_player_events`] is true. `player` is the UUID as
+    /// 16 bytes in network order and `name` their plain game name. They have
+    /// left `net::server_players()`, except when the server is stopping, which
+    /// tells before saving while they are still listed. Read only.
+    fn server_player_left(&mut self, _player: u128, _name: &str) {}
     /// Opt in to seeing each chat line with what vanilla knows about it (SDK
     /// 0.4): whether it is a system notice, whether it goes to the action
     /// bar, the sender's UUID and the chat type, beside the text. Kept opt-in
@@ -1715,6 +1733,12 @@ macro_rules! export_mod {
             chat_info: |line| __mod_with(|m| $crate::Mod::chat_info(m, line)),
             disconnect: |reason| __mod_with(|m| $crate::Mod::disconnect(m, reason)),
             incoming_chat: |text| __mod_with(|m| $crate::Mod::incoming_chat(m, text)),
+            server_player_joined: |player, name| {
+                __mod_with(|m| $crate::Mod::server_player_joined(m, player, name))
+            },
+            server_player_left: |player, name| {
+                __mod_with(|m| $crate::Mod::server_player_left(m, player, name))
+            },
         };
         /// The transport version requested by this prebuilt SDK mod.
         #[unsafe(no_mangle)]
@@ -1760,6 +1784,12 @@ macro_rules! export_mod {
         pub extern "C" fn horizon_sdk_wants_incoming_chat() -> u32 {
             <$t as $crate::Mod>::wants_incoming_chat() as u32
         }
+        /// Whether this mod wants to hear when players join or leave a server.
+        /// Optional export: an old mod lacks it and the game never sends one.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn horizon_sdk_wants_server_player_events() -> u32 {
+            <$t as $crate::Mod>::wants_server_player_events() as u32
+        }
         /// The game's one call into a prebuilt SDK mod.
         #[unsafe(no_mangle)]
         pub extern "C" fn horizon_sdk_entry(call: &$crate::wire::SdkCall) {
@@ -1796,6 +1826,8 @@ pub mod __host {
         pub chat_info: fn(super::chat::ChatLine),
         pub disconnect: fn(&str),
         pub incoming_chat: fn(&str),
+        pub server_player_joined: fn(u128, &str),
+        pub server_player_left: fn(u128, &str),
     }
 
     /// The game's answers to `atlas`, given by the glue (and again when the resources load anew): lookups over the
@@ -2224,6 +2256,10 @@ pub mod wire {
     /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
     /// [`Call::IncomingChat`]. Absent on mods that don't.
     pub const INCOMING_CHAT_ENTRY: &str = "horizon_sdk_wants_incoming_chat";
+    /// Optional export: `extern "C" fn() -> u32`, nonzero when the mod wants
+    /// [`Call::ServerPlayerJoined`] and [`Call::ServerPlayerLeft`]. Absent on
+    /// mods that don't.
+    pub const SERVER_PLAYER_EVENTS_ENTRY: &str = "horizon_sdk_wants_server_player_events";
     /// The symbol an SDK mod exports: `extern "C" fn(&SdkCall)`.
     pub const ENTRY: &str = "horizon_sdk_entry";
 
@@ -2427,6 +2463,12 @@ pub mod wire {
             channel: String,
             data: Vec<u8>,
         },
+        /// A player joined a server this game hosts, for a mod that exports
+        /// the opt-in symbol: the UUID in network order and the plain name.
+        ServerPlayerJoined { player: u128, name: String },
+        /// A player left a server this game hosts, for a mod that exports the
+        /// opt-in symbol: the UUID in network order and the plain name.
+        ServerPlayerLeft { player: u128, name: String },
     }
 
     #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -2605,6 +2647,10 @@ pub mod wire {
             Call::ChatInfo(line) => (exports.chat_info)(line),
             Call::Disconnect(reason) => (exports.disconnect)(&reason),
             Call::IncomingChat(t) => (exports.incoming_chat)(&t),
+            Call::ServerPlayerJoined { player, name } => {
+                (exports.server_player_joined)(player, &name)
+            }
+            Call::ServerPlayerLeft { player, name } => (exports.server_player_left)(player, &name),
             Call::Sync => {}
         }
         ATLAS.with(|a| a.set(None));
@@ -2798,6 +2844,7 @@ pub mod host {
         wants_chat_info: bool,
         wants_disconnect: bool,
         wants_incoming_chat: bool,
+        wants_server_player_events: bool,
     }
 
     /// The game's atlas and resource lookups for one call. See [`wire::AtlasFn`].
@@ -2881,6 +2928,11 @@ pub mod host {
                 unsafe { lib.get::<extern "C" fn() -> u32>(wire::INCOMING_CHAT_ENTRY.as_bytes()) }
                     .map(|f| f() != 0)
                     .unwrap_or(false);
+            let wants_server_player_events = unsafe {
+                lib.get::<extern "C" fn() -> u32>(wire::SERVER_PLAYER_EVENTS_ENTRY.as_bytes())
+            }
+            .map(|f| f() != 0)
+            .unwrap_or(false);
             let mut sdk = Self {
                 _lib: lib,
                 entry,
@@ -2892,6 +2944,7 @@ pub mod host {
                 wants_chat_info,
                 wants_disconnect,
                 wants_incoming_chat,
+                wants_server_player_events,
             };
             if version == 1 {
                 sdk.legacy =
@@ -2943,6 +2996,12 @@ pub mod host {
         /// incoming chat line.
         pub fn wants_incoming_chat(&self) -> bool {
             self.wants_incoming_chat
+        }
+
+        /// Whether this mod exported the opt-in to hear players joining and
+        /// leaving a hosted server.
+        pub fn wants_server_player_events(&self) -> bool {
+            self.wants_server_player_events
         }
 
         /// One call; none when the mod's answer can't be read.
@@ -3649,6 +3708,7 @@ mod tests {
         }
         assert!(!<Quiet as super::Mod>::wants_plugin_messages());
         assert!(!<Quiet as super::Mod>::wants_server_plugin_messages());
+        assert!(!<Quiet as super::Mod>::wants_server_player_events());
         let boxed: Box<Quiet> = Box::new(Quiet);
         let _ = boxed;
     }
@@ -3695,6 +3755,40 @@ mod tests {
         let incoming = postcard::to_allocvec(&super::wire::Call::IncomingChat("x".into())).unwrap();
         assert_eq!(incoming[0], 10);
         assert_eq!(bytes[0], 11);
+    }
+
+    /// Join and leave calls carry the player's UUID and plain name, appended
+    /// after `ServerPluginMessage` so an older mod never decodes one.
+    #[test]
+    fn server_player_events_are_appended_calls() {
+        let player = 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff;
+        let joined = super::wire::Call::ServerPlayerJoined {
+            player,
+            name: "Bob".into(),
+        };
+        let left = super::wire::Call::ServerPlayerLeft {
+            player,
+            name: "Bob".into(),
+        };
+        let joined_bytes = postcard::to_allocvec(&joined).unwrap();
+        let left_bytes = postcard::to_allocvec(&left).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&joined_bytes).unwrap(),
+            super::wire::Call::ServerPlayerJoined { player: p, name } if p == player && name == "Bob"
+        ));
+        assert!(matches!(
+            postcard::from_bytes::<super::wire::Call>(&left_bytes).unwrap(),
+            super::wire::Call::ServerPlayerLeft { player: p, name } if p == player && name == "Bob"
+        ));
+        let plugin = postcard::to_allocvec(&super::wire::Call::ServerPluginMessage {
+            player,
+            channel: "a:b".into(),
+            data: vec![1],
+        })
+        .unwrap();
+        assert_eq!(plugin[0], 11);
+        assert_eq!(joined_bytes[0], 12);
+        assert_eq!(left_bytes[0], 13);
     }
 
     /// `ChatInfo` carries the line's system/overlay/sender/chat-type fields
@@ -3994,6 +4088,8 @@ mod tests {
             disconnect: noop_str,
             server_plugin_message: |_, _, _| {},
             incoming_chat: noop_str,
+            server_player_joined: |_, _| {},
+            server_player_left: |_, _| {},
         };
 
         let run_once = || {
@@ -4085,6 +4181,8 @@ mod tests {
             disconnect: noop_str,
             server_plugin_message: |_, _, _| {},
             incoming_chat: noop_str,
+            server_player_joined: |_, _| {},
+            server_player_left: |_, _| {},
         };
 
         let run_once = || {
@@ -4200,6 +4298,8 @@ mod tests {
             disconnect: noop_str,
             server_plugin_message: |_, _, _| {},
             incoming_chat: noop_str,
+            server_player_joined: |_, _| {},
+            server_player_left: |_, _| {},
         };
 
         let run_once = || {

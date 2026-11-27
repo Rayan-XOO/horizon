@@ -1705,6 +1705,40 @@ pub(super) fn client_payload(game: &mut Game<'_>, player: u128, channel: &str, d
     }
 }
 
+/// A player joined a hosted server, for the server halves that opted into
+/// `horizon_sdk_wants_server_player_events`. Read only: the SDK may read the
+/// server through its own lookups and write back with `net::send_to_player`.
+pub(super) fn server_player_joined(game: &mut Game<'_>, player: u128, name: &str) {
+    server_player_event(game, Call::ServerPlayerJoined {
+        player,
+        name: name.to_owned(),
+    });
+}
+
+/// A player left a hosted server, for the server halves that opted into
+/// `horizon_sdk_wants_server_player_events`. Read only.
+pub(super) fn server_player_left(game: &mut Game<'_>, player: u128, name: &str) {
+    server_player_event(game, Call::ServerPlayerLeft {
+        player,
+        name: name.to_owned(),
+    });
+}
+
+fn server_player_event(game: &mut Game<'_>, event: Call) {
+    if game.native_window() {
+        return;
+    }
+    for id in ids() {
+        let wants = with_mod(&id, |m| {
+            m.started == Some(true) && m.lib.wants_server_player_events()
+        })
+        .unwrap_or(false);
+        if wants {
+            let _ = call(game, &id, event.clone());
+        }
+    }
+}
+
 fn uuid(u: u128) -> String {
     let h = format!("{u:032x}");
     format!(
