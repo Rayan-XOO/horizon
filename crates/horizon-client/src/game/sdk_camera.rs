@@ -10,6 +10,15 @@ pub(super) struct Overrides {
     hurt_scale: Option<f32>,
 }
 
+fn last_override<'a, T>(
+    mods: impl DoubleEndedIterator<Item = (bool, bool, &'a Overrides)>,
+    read: impl Fn(&Overrides) -> Option<T>,
+) -> Option<T> {
+    mods.rev()
+        .filter(|(started, enabled, _)| *started && *enabled)
+        .find_map(|(_, _, o)| read(o))
+}
+
 impl Game<'_> {
     pub(in crate::game) fn mods_read_camera(&self) -> bool {
         !horizon_client::mod_api::mods().is_empty()
@@ -85,10 +94,11 @@ impl Game<'_> {
             return None;
         }
         MODS.with_borrow(|mods| {
-            mods.iter()
-                .rev()
-                .filter(|m| m.started == Some(true) && self.native_on(&m.id))
-                .find_map(|m| read(&m.camera))
+            last_override(
+                mods.iter()
+                    .map(|m| (m.started == Some(true), self.native_on(&m.id), &m.camera)),
+                read,
+            )
         })
     }
 
@@ -110,5 +120,46 @@ impl Game<'_> {
     ) -> (glam::DVec3, f32, f32) {
         self.sdk_camera_override(|o| o.angles)
             .map_or(view, |(yaw, pitch)| (view.0, yaw, pitch))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_enabled_camera_override_wins() {
+        let first = Overrides {
+            fov: Some(70.0),
+            ..Overrides::default()
+        };
+        let second = Overrides {
+            fov: Some(90.0),
+            ..Overrides::default()
+        };
+        let stopped = Overrides {
+            fov: Some(110.0),
+            ..Overrides::default()
+        };
+        let disabled = Overrides {
+            fov: Some(130.0),
+            ..Overrides::default()
+        };
+        let empty = Overrides::default();
+        let mods = [
+            (true, true, &first),
+            (true, true, &second),
+            (false, true, &stopped),
+            (true, false, &disabled),
+        ];
+        assert_eq!(last_override(mods.iter().copied(), |o| o.fov), Some(90.0));
+        assert_eq!(
+            last_override(mods[..1].iter().copied(), |o| o.fov),
+            Some(70.0)
+        );
+        assert_eq!(
+            last_override([(true, true, &empty)].into_iter(), |o| o.fov),
+            None
+        );
     }
 }
