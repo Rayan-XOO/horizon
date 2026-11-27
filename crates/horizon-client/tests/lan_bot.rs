@@ -3680,3 +3680,107 @@ fn a_1_21_11_guest_reads_a_furnaces_input_fuel_and_result() {
         "slot 2 is the furnace's result: {seen:?}"
     );
 }
+
+/// A native 1.21.11 (774) guest opening a shulker box sees its 27 slots under
+/// `minecraft:shulker_box`, not a plain `generic_9x3` chest. `block_menu_type`
+/// maps the block to the shulker's own menu, so the wire carries the distinct
+/// menu id and the guest reads the box's contents slot by slot. This pins the
+/// shulker case, one of the 9.4 containers still uncovered by a 774 guest; the
+/// expected slots are named through the host's item registry and their counts
+/// come from the guest's packet.
+#[test]
+fn a_1_21_11_guest_reads_a_shulker_boxs_contents() {
+    use horizon_client::{containers::BlockEntity, items::ItemStack};
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Storer", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    // Three rows, 27 slots: a stack at the first, middle and last slot tells a
+    // wrong row stride or a truncated content apart.
+    let mut slots: Vec<Option<ItemStack>> = vec![None; 27];
+    slots[0] = Some(ItemStack::new("minecraft:diamond", 5));
+    slots[13] = Some(ItemStack::new("minecraft:gold_ingot", 11));
+    slots[26] = Some(ItemStack::new("minecraft:redstone", 3));
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Chest(slots.clone()));
+    s.hub.open_container(
+        conn,
+        "minecraft:shulker_box",
+        horizon_protocol::text::translatable("container.shulkerBox", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        slots.clone(),
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let seen = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                return Ok(p.items[..27]
+                    .iter()
+                    .map(|s| s.as_ref().map(|s| (s.item, s.count)))
+                    .collect::<Vec<_>>());
+            }
+        }
+    });
+    let named: Vec<Option<(&str, i32)>> = seen
+        .iter()
+        .map(|slot| {
+            slot.map(|(item, count)| {
+                (
+                    s.hub.registry_name("minecraft:item", item).unwrap_or("?"),
+                    count,
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        named[0],
+        Some(("minecraft:diamond", 5)),
+        "slot 0 is the box's first stack: {seen:?}"
+    );
+    assert_eq!(
+        named[13],
+        Some(("minecraft:gold_ingot", 11)),
+        "slot 13 is the box's middle stack: {seen:?}"
+    );
+    assert_eq!(
+        named[26],
+        Some(("minecraft:redstone", 3)),
+        "slot 26 is the box's last stack: {seen:?}"
+    );
+    for (i, slot) in named.iter().enumerate() {
+        if !matches!(i, 0 | 13 | 26) {
+            assert_eq!(*slot, None, "slot {i} is empty: {seen:?}");
+        }
+    }
+}
