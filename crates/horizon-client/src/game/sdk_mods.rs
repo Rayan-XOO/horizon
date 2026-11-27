@@ -582,7 +582,7 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
                 return postcard::to_allocvec(&live.borrow().sdk_tab_rows()).unwrap_or_default();
             }
             wire::CLIPBOARD_READ => {
-                let text = live.borrow_mut().clipboard.get();
+                let text = chat::clipboard_text(&mut live.borrow_mut().clipboard);
                 return postcard::to_allocvec(&text).unwrap_or_default();
             }
             wire::STAT_READ => {
@@ -846,7 +846,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             other @ host::Output::ServerNickname(..) => game.sdk_set_nickname(id, other),
             other @ host::Output::ServerDisplayName(..) => game.sdk_set_display_name(id, other),
             other @ host::Output::ServerAction(..) => game.sdk_server_action(id, other),
-            host::Output::Clipboard { text } => game.clipboard.set(&text),
+            host::Output::Clipboard { text } => chat::clipboard_set(&mut game.clipboard, &text),
             host::Output::OpenChat { text } => game.sdk_open_chat(&text),
             host::Output::Camera(change) => game.sdk_camera_change(id, change),
             host::Output::Click { attack } => game.sdk_click(attack),

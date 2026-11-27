@@ -7,6 +7,11 @@ pub(super) fn clipboard_text(clipboard: &mut dyn Clipboard) -> String {
     clipboard.get()
 }
 
+/// The answer to `clipboard.set`, applied to the game's own clipboard.
+pub(super) fn clipboard_set(clipboard: &mut dyn Clipboard, text: &str) {
+    clipboard.set(text);
+}
+
 /// One mod's answer to the incoming line: `Send` leaves the shown text alone,
 /// `Replace` trims and shows the mod's plain words instead, and `Cancel` or an
 /// empty replacement hides the line. False means the line must not be shown.
