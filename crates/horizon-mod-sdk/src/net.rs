@@ -334,6 +334,27 @@ pub fn set_nickname(player: u128, nickname: Option<&str>) -> bool {
     })
 }
 
+/// Shows `name` in that player's chat lines, the server half's side of
+/// Bukkit's `Player.setDisplayName`: their messages, `/me` and `/msg` both
+/// ways, and their join and leave lines. `None` shows their nickname or
+/// profile name again. Their team's prefix, suffix and colour still go
+/// around it, and hovering reveals the real name, which stays in the log,
+/// commands and selectors. The tab list keeps the list name or nickname.
+/// Plain text, kept until a mod sets it again or the server stops, also if
+/// the player leaves and comes back. False in a player's window.
+pub fn set_display_name(player: u128, name: Option<&str>) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerDisplayName(
+            player,
+            name.map(str::to_owned),
+        ));
+        true
+    })
+}
+
 /// The host lookup that answers [`player_channels`] from a server half.
 pub const PLAYER_CHANNELS_READ: u32 = 39;
 

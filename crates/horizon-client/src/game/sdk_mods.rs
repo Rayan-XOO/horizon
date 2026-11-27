@@ -841,6 +841,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             }
             other @ host::Output::ServerListOrder(..) => game.sdk_set_list_order(id, other),
             other @ host::Output::ServerNickname(..) => game.sdk_set_nickname(id, other),
+            other @ host::Output::ServerDisplayName(..) => game.sdk_set_display_name(id, other),
             host::Output::Clipboard { text } => {
                 use horizon_client::clipboard::Clipboard;
                 game.clipboard.set(&text);
@@ -1665,8 +1666,7 @@ pub(super) fn from_client(game: &mut Game<'_>, player: u128, channel: &str, data
 
 /// A plugin channel message from one player's client, for the server halves
 /// that opted into `wants_server_plugin_messages`. Horizon's own channels are
-/// routed before this hook, and the SDK's `sdk_work` path never reaches here,
-/// so the mod sees only a plain plugin channel packet.
+/// routed before this hook, and the SDK's `sdk_work` path never reaches here, so the mod sees only a plain plugin channel packet.
 pub(super) fn client_payload(game: &mut Game<'_>, player: u128, channel: &str, data: &[u8]) {
     if game.native_window() || !net::valid_serverbound_payload(channel, data) {
         return;
