@@ -2220,6 +2220,7 @@ impl Game<'_> {
                     {
                         self.lan = Some(host);
                         self.native_player_logged_in(uuid, &name);
+                        super::sdk_mods::server_player_joined(self, uuid, &name);
                         // What the client said in its configuration (native_packets.rs).
                         self.configuration_heard(uuid, &name);
                         // A hook's command can close the hub.
@@ -2307,6 +2308,7 @@ impl Game<'_> {
                     if guest.placed && !host.players_told_left {
                         self.lan = Some(host);
                         self.native_player_logged_out(guest.uuid, &guest.name);
+                        super::sdk_mods::server_player_left(self, guest.uuid, &guest.name);
                         host = self.lan.take()?;
                     }
                 }

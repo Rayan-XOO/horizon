@@ -59,6 +59,8 @@ const EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const AFTER_HAND_SOURCE: &str = "fn tint() {}";
@@ -84,6 +86,8 @@ const AFTER_HAND_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const WORLD_POST_SOURCE: &str = "fn world_pass() {}";
@@ -107,6 +111,8 @@ const WORLD_POST_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const WORLD_PRE_SOURCE: &str = "fn world_pre() {}";
@@ -129,6 +135,8 @@ const WORLD_PRE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CLEAR_WORLD_PRE_EXPORTS: __host::Exports = __host::Exports {
@@ -143,6 +151,8 @@ const CLEAR_WORLD_PRE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CLEAR_WORLD_POST_EXPORTS: __host::Exports = __host::Exports {
@@ -157,6 +167,8 @@ const CLEAR_WORLD_POST_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -174,6 +186,8 @@ const HAND_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const LOG_EXPORTS: __host::Exports = __host::Exports {
@@ -196,6 +210,8 @@ const LOG_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CLIPBOARD_READ_EXPORTS: __host::Exports = __host::Exports {
@@ -210,6 +226,8 @@ const CLIPBOARD_READ_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const ARM_PART_EXPORTS: __host::Exports = __host::Exports {
@@ -230,6 +248,8 @@ const ARM_PART_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const ITEM_PART_EXPORTS: __host::Exports = __host::Exports {
@@ -250,6 +270,8 @@ const ITEM_PART_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const GLINT_EXPORTS: __host::Exports = __host::Exports {
@@ -267,6 +289,8 @@ const GLINT_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const GLINT_RESTORE_EXPORTS: __host::Exports = __host::Exports {
@@ -284,6 +308,8 @@ const GLINT_RESTORE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const ITEM_TINT_EXPORTS: __host::Exports = __host::Exports {
@@ -301,6 +327,8 @@ const ITEM_TINT_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const HAND_LAYER_EXPORTS: __host::Exports = __host::Exports {
@@ -325,6 +353,8 @@ const HAND_LAYER_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const VIEW_PARTS_EXPORTS: __host::Exports = __host::Exports {
@@ -344,6 +374,8 @@ const VIEW_PARTS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const KEYS_AND_CLAIMS_EXPORTS: __host::Exports = __host::Exports {
@@ -365,6 +397,8 @@ const KEYS_AND_CLAIMS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const SERVER_CHAT_EXPORTS: __host::Exports = __host::Exports {
@@ -386,6 +420,8 @@ const SERVER_CHAT_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const TINT_EXPORTS: __host::Exports = __host::Exports {
@@ -403,6 +439,8 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const ENTITY_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
@@ -437,6 +475,8 @@ const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const LAYER_EXPORTS: __host::Exports = __host::Exports {
@@ -454,6 +494,8 @@ const LAYER_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const PART_POSE_EXPORTS: __host::Exports = __host::Exports {
@@ -475,6 +517,8 @@ const PART_POSE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
@@ -489,6 +533,8 @@ const CLEAR_HAND_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const HUD_PRE_SOURCE: &str = "fn hud_pre() {}";
@@ -511,6 +557,8 @@ const HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
@@ -525,6 +573,8 @@ const CLEAR_HUD_PRE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const THREE_PASSES_EXPORTS: __host::Exports = __host::Exports {
@@ -547,6 +597,8 @@ const THREE_PASSES_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const HUD_POST_SOURCE: &str = "fn hud_post() {}";
@@ -569,6 +621,8 @@ const HUD_POST_EXPORTS: __host::Exports = __host::Exports {
     chat_info: |_| {},
     disconnect: |_| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const TRANSLUCENT_SOURCE: &str = "fn translucent() {}";
@@ -592,6 +646,8 @@ const TRANSLUCENT_EXPORTS: __host::Exports = __host::Exports {
     chat_info: |_| {},
     disconnect: |_| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CLEAR_TRANSLUCENT_EXPORTS: __host::Exports = __host::Exports {
@@ -611,6 +667,8 @@ const CLEAR_TRANSLUCENT_EXPORTS: __host::Exports = __host::Exports {
     chat_info: |_| {},
     disconnect: |_| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CLEAR_HUD_POST_EXPORTS: __host::Exports = __host::Exports {
@@ -625,6 +683,8 @@ const CLEAR_HUD_POST_EXPORTS: __host::Exports = __host::Exports {
     chat_info: |_| {},
     disconnect: |_| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CLEAR_HAND_ONLY_EXPORTS: __host::Exports = __host::Exports {
@@ -639,6 +699,8 @@ const CLEAR_HAND_ONLY_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
@@ -656,6 +718,8 @@ const OVERLAY_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const WORLD_PRIMITIVE_EXPORTS: __host::Exports = __host::Exports {
@@ -725,6 +789,8 @@ const WORLD_PRIMITIVE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const ENTITY_EXPORTS: __host::Exports = __host::Exports {
@@ -747,6 +813,8 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const VIEW_EXPORTS: __host::Exports = __host::Exports {
@@ -770,6 +838,8 @@ const VIEW_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CAMERA_CONTROLS_EXPORTS: __host::Exports = __host::Exports {
@@ -793,6 +863,8 @@ const CAMERA_CONTROLS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const NET_EXPORTS: __host::Exports = __host::Exports {
@@ -816,6 +888,8 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const WAITING_EXPORTS: __host::Exports = __host::Exports {
@@ -836,6 +910,8 @@ const WAITING_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const UNREGISTER_EXPORTS: __host::Exports = __host::Exports {
@@ -857,6 +933,8 @@ const UNREGISTER_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const REGISTER_EXPORTS: __host::Exports = __host::Exports {
@@ -878,6 +956,8 @@ const REGISTER_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CHAT_EXPORTS: __host::Exports = __host::Exports {
@@ -898,6 +978,8 @@ const CHAT_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
@@ -925,6 +1007,8 @@ const SCOREBOARD_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const TEAMS_EXPORTS: __host::Exports = __host::Exports {
@@ -956,6 +1040,8 @@ const TEAMS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const OBJECTIVES_EXPORTS: __host::Exports = __host::Exports {
@@ -991,6 +1077,8 @@ const OBJECTIVES_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -1019,6 +1107,8 @@ const PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
@@ -1047,6 +1137,8 @@ const SERVER_INFO_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const SERVER_TEXT_EXPORTS: __host::Exports = __host::Exports {
@@ -1070,6 +1162,8 @@ const SERVER_TEXT_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
@@ -1091,6 +1185,8 @@ const HUD_VISIBILITY_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
@@ -1107,6 +1203,8 @@ const SERVER_ADDRESS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
@@ -1130,6 +1228,8 @@ const CONNECTION_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const FLIGHT_CLOCK_EXPORTS: __host::Exports = __host::Exports {
@@ -1149,6 +1249,8 @@ const FLIGHT_CLOCK_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
@@ -1176,6 +1278,8 @@ const SERVER_STATE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const NAMED_ENTITIES_EXPORTS: __host::Exports = __host::Exports {
@@ -1197,6 +1301,8 @@ const NAMED_ENTITIES_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const HUD_LAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -1218,6 +1324,8 @@ const HUD_LAYERS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const TAB_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -1239,6 +1347,8 @@ const TAB_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const TAB_ROWS_EXPORTS: __host::Exports = __host::Exports {
@@ -1273,6 +1383,8 @@ const TAB_ROWS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const SERVER_LINKS_EXPORTS: __host::Exports = __host::Exports {
@@ -1299,6 +1411,8 @@ const SERVER_LINKS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CHAT_ROWS_EXPORTS: __host::Exports = __host::Exports {
@@ -1327,6 +1441,8 @@ const CHAT_ROWS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const BOAT_ROWING_EXPORTS: __host::Exports = __host::Exports {
@@ -1347,6 +1463,8 @@ const BOAT_ROWING_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const SLEEP_STATE_EXPORTS: __host::Exports = __host::Exports {
@@ -1371,6 +1489,8 @@ const SLEEP_STATE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const HAND_FRAME_NONE_EXPORTS: __host::Exports = __host::Exports {
@@ -1391,6 +1511,8 @@ const HAND_FRAME_NONE_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const TITLES_EXPORTS: __host::Exports = __host::Exports {
@@ -1414,6 +1536,8 @@ const TITLES_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
@@ -1435,6 +1559,8 @@ const BOSS_BARS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const BLOCK_EXPORTS: __host::Exports = __host::Exports {
@@ -1472,6 +1598,8 @@ const BLOCK_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const TIME_SINCE_REST_EXPORTS: __host::Exports = __host::Exports {
@@ -1489,6 +1617,8 @@ const TIME_SINCE_REST_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const SERVER_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
@@ -1515,6 +1645,8 @@ const SERVER_PLAYERS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const PLAYER_CHANNELS_EXPORTS: __host::Exports = __host::Exports {
@@ -1529,6 +1661,8 @@ const PLAYER_CHANNELS_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const PLAYER_CLIENT_EXPORTS: __host::Exports = __host::Exports {
@@ -1560,6 +1694,8 @@ const PLAYER_CLIENT_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 extern "C" fn take(ctx: *mut c_void, bytes: *const u8, len: usize) {
@@ -2441,6 +2577,8 @@ fn on_chat_registers_the_flag_and_a_chat_call_reaches_the_mod() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
     };
     let init = call_with(
         &exports,
@@ -3667,6 +3805,8 @@ const INCOMING_CHAT_EXPORTS: __host::Exports = __host::Exports {
             chat::intercept(chat::Action::Replace(text.replace("bad", "good")));
         }
     },
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const PLUGIN_EXPORTS: __host::Exports = __host::Exports {
@@ -3683,6 +3823,8 @@ const PLUGIN_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 const CHAT_INFO_EXPORTS: __host::Exports = __host::Exports {
@@ -3702,6 +3844,8 @@ const CHAT_INFO_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 #[test]
@@ -4240,6 +4384,8 @@ const STAT_EXPORTS: __host::Exports = __host::Exports {
     disconnect: |_| {},
     server_plugin_message: |_, _, _| {},
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 #[test]
@@ -5087,6 +5233,8 @@ const SERVER_PLUGIN_EXPORTS: __host::Exports = __host::Exports {
         assert!(!net::send_to_player(player, "horizon:mod_net", b"no"));
     },
     incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
 };
 
 #[test]
@@ -5806,6 +5954,8 @@ fn a_frame_sends_sound_commands_and_clamped_player_motion() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
     };
     __host::with(|s| {
         s.out.clear();
@@ -5912,6 +6062,8 @@ fn a_frame_sends_block_edits_and_column_reads() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
     };
     __host::with(|s| {
         s.out.clear();
@@ -6043,6 +6195,8 @@ fn a_frame_can_clear_its_hud_panel_and_add_a_local_chat_line() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
     };
     const CLEAR: __host::Exports = __host::Exports {
         frame: |_| {
@@ -6104,6 +6258,8 @@ fn storage_round_trips_keys_and_refuses_paths_outside_its_dir() {
         disconnect: |_| {},
         server_plugin_message: |_, _, _| {},
         incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
     };
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("horizon-sdk-storage-{}-{n}", std::process::id()));
@@ -6279,4 +6435,59 @@ fn a_mod_reads_the_clipboard_from_the_snapshot() {
         name: String::new(),
         text: "[]".into(),
     }));
+}
+
+const SERVER_PLAYER_EVENTS_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {},
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |player, name| note(format!("joined:{player:032x}|{name}")),
+    server_player_left: |player, name| note(format!("left:{player:032x}|{name}")),
+};
+
+#[test]
+fn a_hosted_servers_player_events_reach_the_opted_in_mod() {
+    CALLS.with(|c| c.borrow_mut().clear());
+    let player = 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff;
+    let joined = call_with(
+        &SERVER_PLAYER_EVENTS_EXPORTS,
+        &request(
+            Call::ServerPlayerJoined {
+                player,
+                name: "Bob".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert!(!joined.panicked);
+    let left = call_with(
+        &SERVER_PLAYER_EVENTS_EXPORTS,
+        &request(
+            Call::ServerPlayerLeft {
+                player,
+                name: "Bob".into(),
+            },
+            Input::default(),
+        ),
+        wire::VERSION,
+    );
+    assert!(!left.panicked);
+    CALLS.with(|c| {
+        assert_eq!(
+            c.borrow().as_slice(),
+            [
+                "joined:00112233445566778899aabbccddeeff|Bob",
+                "left:00112233445566778899aabbccddeeff|Bob",
+            ]
+        );
+    });
 }

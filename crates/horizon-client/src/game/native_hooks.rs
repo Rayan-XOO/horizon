@@ -11649,6 +11649,7 @@ impl Game<'_> {
             .collect();
         for (player, name) in players {
             self.native_player_logged_out(player, &name);
+            super::sdk_mods::server_player_left(self, player, &name);
         }
         // No tick follows to send what they said.
         if let Some(mut host) = self.lan.take() {
