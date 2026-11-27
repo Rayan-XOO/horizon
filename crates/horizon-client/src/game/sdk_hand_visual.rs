@@ -195,9 +195,15 @@ mod tests {
 
     #[test]
     fn the_last_running_mods_equip_progress_wins() {
-        assert_eq!(last_swing_progress([None, None]), None);
-        assert_eq!(last_swing_progress([Some(0.2), None]), Some(0.2));
-        assert_eq!(last_swing_progress([Some(0.2), Some(0.9)]), Some(0.9));
+        assert_eq!(progress_override([(true, None), (true, None)]), None);
+        assert_eq!(
+            progress_override([(true, Some(0.2)), (true, None)]),
+            Some(0.2)
+        );
+        assert_eq!(
+            progress_override([(true, Some(0.2)), (true, Some(0.9))]),
+            Some(0.9)
+        );
     }
 
     #[test]
