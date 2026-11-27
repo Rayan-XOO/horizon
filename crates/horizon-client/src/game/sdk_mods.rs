@@ -3456,4 +3456,79 @@ mod tests {
         assert_eq!(off.len(), 1);
         assert_eq!(off[&7], [8.0; 9]);
     }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_server_mods_tell_and_kick_reach_the_named_player() {
+        use crate::game::remote::remote_text;
+        use horizon_mod_sdk::{__host as host, net, wire::Reply};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        let player = 0x1234;
+        game.lan_acting_uuid = Some(player);
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerAction(
+                    player,
+                    net::ServerAction::Tell,
+                    "Ready".into(),
+                )],
+                ..Default::default()
+            },
+        );
+        let [horizon_protocol::packets::play::Clientbound::SystemChat(chat)] =
+            game.guest_packets.as_slice()
+        else {
+            panic!("the acting player gets one system line");
+        };
+        assert!(!chat.overlay);
+        assert_eq!(remote_text(&chat.content).plain(), "Ready");
+
+        game.guest_packets.clear();
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerAction(
+                    player,
+                    net::ServerAction::Kick,
+                    "Bye".into(),
+                )],
+                ..Default::default()
+            },
+        );
+        let [(kicked, reason)] = game.native_packets.pending_kicks() else {
+            panic!("one kick waits for the tick's end");
+        };
+        assert_eq!(*kicked, player);
+        assert_eq!(reason.plain(), "Bye");
+        assert!(game.guest_packets.is_empty());
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_player_window_ignores_a_server_mods_tell_and_kick() {
+        use crate::game::execution_role::ExecutionRole;
+        use horizon_mod_sdk::{__host as host, net, wire::Reply};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        let player = 0x1234;
+        game.lan_acting_uuid = Some(player);
+        game.options.execution_role = ExecutionRole::Client;
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![
+                    host::Output::ServerAction(player, net::ServerAction::Tell, "Ready".into()),
+                    host::Output::ServerAction(player, net::ServerAction::Kick, "Bye".into()),
+                ],
+                ..Default::default()
+            },
+        );
+        assert!(game.guest_packets.is_empty());
+        assert!(game.native_packets.pending_kicks().is_empty());
+    }
 }
