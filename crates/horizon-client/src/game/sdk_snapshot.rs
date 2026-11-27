@@ -415,6 +415,12 @@ impl Game<'_> {
         self.lan.as_ref()?.hub.sdk_list_latency(player)
     }
 
+    /// `net::server_list_order`: the tab-row order a server mod set for one
+    /// connected player. None when they are offline or no order was set.
+    pub(in crate::game) fn sdk_server_list_order(&self, player: u128) -> Option<i32> {
+        self.lan.as_ref()?.hub.sdk_list_order(player)
+    }
+
     /// The three server-half name lookups share one host answer. The display
     /// name must be routed here too or the SDK read always sees `None`.
     pub(super) fn is_server_name_read(lookup: u32) -> bool {

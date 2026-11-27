@@ -1963,6 +1963,25 @@ extern "C" fn server_list_latency_atlas(
     }
 }
 
+extern "C" fn server_list_order_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_LIST_ORDER_READ {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
+        let order = (uuid == 0x1234).then_some(4);
+        let bytes = postcard::to_allocvec(&order).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
 extern "C" fn player_channels_atlas(
     ctx: *mut c_void,
     kind: u32,
@@ -4837,6 +4856,56 @@ fn a_server_mod_reads_one_players_shown_tab_ping() {
 fn an_old_host_has_no_shown_tab_ping_to_report() {
     let reply = call_with_atlas(
         &SERVER_LIST_LATENCY_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "-1|-1"
+    )));
+}
+
+const SERVER_LIST_ORDER_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let set = net::server_list_order(0x1234).unwrap_or(-1);
+        let missing = net::server_list_order(0xabcd).unwrap_or(-1);
+        chat::show(&format!("{set}|{missing}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
+#[test]
+fn a_server_mod_reads_one_players_tab_order() {
+    let reply = call_with_atlas(
+        &SERVER_LIST_ORDER_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        server_list_order_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "4|-1"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_tab_order_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_LIST_ORDER_EXPORTS,
         &request(Call::Frame(0.1), Input::default()),
         wire::VERSION,
         old_host_atlas,

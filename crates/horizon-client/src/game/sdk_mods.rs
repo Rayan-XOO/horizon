@@ -433,6 +433,12 @@ fn server_player_answer(game: &Game<'_>, kind: u32, query: &[u8]) -> Option<Vec<
             postcard::to_allocvec(&game.sdk_server_list_latency(player)).unwrap_or_default(),
         );
     }
+    if kind == net::SERVER_LIST_ORDER_READ {
+        let player: u128 = postcard::from_bytes(query).unwrap_or_default();
+        return Some(
+            postcard::to_allocvec(&game.sdk_server_list_order(player)).unwrap_or_default(),
+        );
+    }
     if !Game::is_server_name_read(kind) {
         return None;
     }
@@ -3957,6 +3963,7 @@ mod tests {
             .unwrap()
             .hub
             .set_list_latency(7, Some(250));
+        game.lan.as_mut().unwrap().hub.set_list_order(7, 4);
         let query = postcard::to_allocvec(&7u128).unwrap();
         for (kind, want) in [
             (net::SERVER_LIST_NAME_READ, "Tab"),
@@ -3971,6 +3978,10 @@ mod tests {
             super::server_player_answer(&game, net::SERVER_LIST_LATENCY_READ, &query).unwrap();
         let latency: Option<i32> = postcard::from_bytes(&answer).unwrap();
         assert_eq!(latency, Some(250));
+        let answer =
+            super::server_player_answer(&game, net::SERVER_LIST_ORDER_READ, &query).unwrap();
+        let order: Option<i32> = postcard::from_bytes(&answer).unwrap();
+        assert_eq!(order, Some(4));
         assert!(super::server_player_answer(&game, net::CHAT_ROWS_READ, &query).is_none());
     }
 }

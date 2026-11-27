@@ -300,6 +300,17 @@ pub fn server_list_latency(player: u128) -> Option<i32> {
     wire::lookup(SERVER_LIST_LATENCY_READ, &player).unwrap_or_default()
 }
 
+/// The host lookup that answers [`server_list_order`].
+pub const SERVER_LIST_ORDER_READ: u32 = 54;
+
+/// The position a server half set for one connected player's tab row with
+/// [`set_list_order`], the `UPDATE_LIST_ORDER` value. None when that player is
+/// offline, no order was set, the call comes from a player's window, or the
+/// host does not answer this lookup. Read in any callback.
+pub fn server_list_order(player: u128) -> Option<i32> {
+    wire::lookup(SERVER_LIST_ORDER_READ, &player).unwrap_or_default()
+}
+
 /// The host lookup that answers [`player_skin`].
 pub const PLAYER_SKIN_READ: u32 = 47;
 
