@@ -2807,6 +2807,50 @@ mod tests {
         assert!(c.trackers[0].is_tracking(9) && !c.trackers[1].is_tracking(9));
     }
 
+    /// An entity a server mod hid from one viewer is unpaired for that client
+    /// alone on its next move, and paired again once shown.
+    #[test]
+    fn an_entity_hidden_from_one_viewer_disappears_and_returns_for_that_one() {
+        let mut level = Entities::default();
+        let mut c = Clients::new();
+        let mut me = state(0.0);
+        (me.id, me.kind) = (1, "minecraft:player".into());
+        let mut other = state(0.0);
+        (other.id, other.uuid, other.kind) = (2, 2, "minecraft:player".into());
+        let zombie = state(0.0);
+        c.tick(&mut level, &[&me, &other, &zombie]);
+        assert!(c.trackers[0].is_tracking(7) && c.trackers[1].is_tracking(7));
+        for t in &mut c.trackers {
+            t.take_events();
+        }
+        // The choice waits for the next time this client's pairs are checked.
+        c.trackers[0].hidden.insert(7);
+        c.tick(&mut level, &[&me, &other, &zombie]);
+        assert!(c.trackers[0].is_tracking(7));
+        c.moved[0] = true;
+        c.tick(&mut level, &[&me, &other, &zombie]);
+        assert!(!c.trackers[0].is_tracking(7), "hidden from this viewer");
+        assert!(c.trackers[1].is_tracking(7), "still shown to the other");
+        let stopped = c.trackers[0].take_events();
+        assert!(
+            matches!(&stopped[..], [e] if !e.start && e.entity == 7),
+            "{stopped:?}"
+        );
+        assert!(c.trackers[1].take_events().is_empty());
+        // Showing it again also waits for that client's move.
+        c.moved[0] = false;
+        c.trackers[0].hidden.remove(&7);
+        c.tick(&mut level, &[&me, &other, &zombie]);
+        assert!(!c.trackers[0].is_tracking(7));
+        c.moved[0] = true;
+        c.tick(&mut level, &[&me, &other, &zombie]);
+        let started = c.trackers[0].take_events();
+        assert!(
+            matches!(&started[..], [e] if e.start && e.entity == 7),
+            "{started:?}"
+        );
+    }
+
     #[test]
     fn pairing_and_unpairing_are_kept_for_the_game() {
         let mut level = Entities::default();
