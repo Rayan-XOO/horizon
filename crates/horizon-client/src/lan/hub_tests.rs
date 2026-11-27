@@ -106,6 +106,34 @@ fn a_server_mods_list_order_reaches_viewers_and_later_entries() {
 }
 
 #[test]
+fn a_server_mods_shown_ping_survives_entries_and_ping_refresh() {
+    use horizon_protocol::packets::play::Clientbound as C;
+
+    fn next_ping(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> (u8, i32) {
+        let crate::lan::Out::Packet(body) = rx.try_recv().expect("a latency packet") else {
+            panic!("expected a packet");
+        };
+        let mut reader = horizon_protocol::buf::Reader::new(&body);
+        let id = reader.varint().unwrap();
+        let C::PlayerInfoUpdate(update) = C::decode(id, reader.rest()).unwrap() else {
+            panic!("expected a player info update");
+        };
+        (update.actions, update.entries[0].latency.unwrap())
+    }
+
+    let (mut hub, rx) = hub_with_a_guest();
+    hub.set_list_latency(1, Some(250));
+    assert_eq!(next_ping(&rx), (0x10, 250));
+    assert_eq!(hub.player_info(1, "Bob", 0, 0).latency, Some(250));
+    hub.ticks = 601;
+    hub.end_tick();
+    assert_eq!(next_ping(&rx), (0x10, 250));
+    hub.set_list_latency(1, None);
+    assert_eq!(next_ping(&rx), (0x10, 0));
+    assert_eq!(hub.player_info(1, "Bob", 0, 0).latency, Some(0));
+}
+
+#[test]
 fn a_server_mods_tab_name_wins_over_the_nickname_and_can_be_cleared() {
     use horizon_protocol::packets::play::Clientbound as C;
     use horizon_protocol::text::literal;

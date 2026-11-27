@@ -827,9 +827,12 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 game.sdk_set_list_header_footer(id, other);
             }
             other @ host::Output::ServerListOrder(..) => game.sdk_set_list_order(id, other),
+            other @ host::Output::ServerListLatency(..) => game.sdk_set_list_latency(id, other),
             other @ host::Output::ServerNickname(..) => game.sdk_set_nickname(id, other),
             other @ host::Output::ServerDisplayName(..) => game.sdk_set_display_name(id, other),
             other @ host::Output::ServerAction(..) => game.sdk_server_action(id, other),
+            other @ host::Output::ServerTitle { .. } => game.sdk_send_title(id, other),
+            other @ host::Output::ServerBroadcast(..) => game.sdk_broadcast(other),
             host::Output::Clipboard { text } => chat::clipboard_set(&mut game.clipboard, &text),
             host::Output::OpenChat { text } => game.sdk_open_chat(&text),
             host::Output::Camera(change) => game.sdk_camera_change(id, change),
@@ -3513,11 +3516,56 @@ mod tests {
                 out: vec![
                     host::Output::ServerAction(player, net::ServerAction::Tell, "Ready".into()),
                     host::Output::ServerAction(player, net::ServerAction::Kick, "Bye".into()),
+                    host::Output::ServerTitle {
+                        player,
+                        title: "Ready".into(),
+                        subtitle: "Go".into(),
+                        fade_in: 5,
+                        stay: 70,
+                        fade_out: 20,
+                    },
                 ],
                 ..Default::default()
             },
         );
         assert!(game.guest_packets.is_empty());
         assert!(game.native_packets.pending_kicks().is_empty());
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_server_mods_title_reaches_the_named_player() {
+        use crate::game::remote::remote_text;
+        use horizon_mod_sdk::{__host as host, wire::Reply};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        let player = 0x1234;
+        game.lan_acting_uuid = Some(player);
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerTitle {
+                    player,
+                    title: "Ready".into(),
+                    subtitle: "Go".into(),
+                    fade_in: 5,
+                    stay: 70,
+                    fade_out: 20,
+                }],
+                ..Default::default()
+            },
+        );
+        let [
+            horizon_protocol::packets::play::Clientbound::SetTitlesAnimation(times),
+            horizon_protocol::packets::play::Clientbound::SetTitleText(title),
+            horizon_protocol::packets::play::Clientbound::SetSubtitleText(subtitle),
+        ] = game.guest_packets.as_slice()
+        else {
+            panic!("the acting player gets the timings, title and subtitle");
+        };
+        assert_eq!((times.fade_in, times.stay, times.fade_out), (5, 70, 20));
+        assert_eq!(remote_text(&title.text).plain(), "Ready");
+        assert_eq!(remote_text(&subtitle.text).plain(), "Go");
     }
 }

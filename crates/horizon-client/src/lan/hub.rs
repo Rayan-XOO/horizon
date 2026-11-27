@@ -384,7 +384,7 @@ pub struct Hub {
     pub compass_targets: std::collections::HashMap<u128, play::GlobalPos>,
     /// The Tab list names a server mod gave players (`native_set_list_name`), by UUID, as component NBT: they replace a nickname there.
     pub list_names: std::collections::HashMap<u128, Tag>,
-    pub list_orders: std::collections::HashMap<u128, i32>,
+    pub list_orders: std::collections::HashMap<u128, list_order::ListRow>,
     /// The names a server mod shows for players in chat (`native_set_display_name`), by UUID, as component JSON: they replace a nickname in `player_display_name`.
     pub display_names: std::collections::HashMap<u128, serde_json::Value>,
     /// The names a server mod shows over players' heads (`native_set_name_tag`), by UUID: their list entries' profile name.
@@ -1379,9 +1379,9 @@ impl Hub {
             chat_session: guest.and_then(|g| g.chain.session()).map(|s| s.data()),
             game_mode: Some(mode),
             listed: Some(true),
-            latency: Some(latency),
+            latency: Some(self.shown_latency(uuid, latency)),
             display_name: Some(self.list_name(uuid)),
-            list_order: Some(self.list_orders.get(&uuid).copied().unwrap_or(0)),
+            list_order: Some(self.list_orders.get(&uuid).map_or(0, |r| r.order)),
             show_hat: Some(guest.is_none_or(|g| g.info.model_customisation & 0x40 != 0)),
         }
     }
@@ -2542,7 +2542,7 @@ impl Hub {
                 .iter()
                 .map(|(uuid, latency)| play::PlayerInfo {
                     uuid: *uuid,
-                    latency: Some(*latency),
+                    latency: Some(self.shown_latency(*uuid, *latency)),
                     ..Default::default()
                 })
                 .collect();

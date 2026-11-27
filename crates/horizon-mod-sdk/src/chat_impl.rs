@@ -44,3 +44,17 @@ pub fn tell(target: Option<&str>, text: &str) -> bool {
         true
     })
 }
+
+/// A system chat line for every connected player, as the server sends one
+/// through its broadcast hooks. False in a player window or when the text is
+/// longer than the system chat packet allows, counted in UTF-16 units.
+pub fn broadcast(text: &str) -> bool {
+    if !crate::net::server_mode() || !crate::net::server_text_fits(text) {
+        return false;
+    }
+    let text = text.to_owned();
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerBroadcast(text));
+        true
+    })
+}

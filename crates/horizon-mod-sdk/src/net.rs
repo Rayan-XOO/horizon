@@ -314,6 +314,23 @@ pub fn set_list_order(player: u128, order: i32) -> bool {
     })
 }
 
+/// Sets the ping shown for one connected player's tab-list row, the server
+/// half's side of `PlayerInfoUpdate` `UPDATE_LATENCY`: the number of
+/// milliseconds the row's ping icon describes, instead of the keep-alive
+/// latency the server measured. `None` shows the measured latency again. The
+/// shown value stays until a mod sets it again or the server stops, including
+/// when the player leaves and comes back. False in a player's window.
+pub fn set_list_latency(player: u128, latency: Option<i32>) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out
+            .push(crate::__host::Output::ServerListLatency(player, latency));
+        true
+    })
+}
+
 /// Names one connected player in chat and in the tab list, the server half's
 /// side of Bukkit's `Player.setNickname`: the name shown in their messages,
 /// `/me` and `/msg`, also where no list name covers it. `None` shows their
@@ -359,7 +376,7 @@ pub fn set_display_name(player: u128, name: Option<&str>) -> bool {
 /// packet, counted in UTF-16 units as Java's `String` counts them.
 const SERVER_TEXT_MAX: usize = 32767;
 
-fn server_text_fits(text: &str) -> bool {
+pub(crate) fn server_text_fits(text: &str) -> bool {
     text.encode_utf16().count() <= SERVER_TEXT_MAX
 }
 
@@ -411,6 +428,40 @@ pub fn kick_player(player: u128, reason: &str) -> bool {
             ServerAction::Kick,
             reason.to_owned(),
         ));
+        true
+    })
+}
+
+/// Shows a title and a subtitle on one connected player's screen, the server
+/// half's side of Bukkit's `Player.sendTitle(player, title, subtitle, fadeIn,
+/// stay, fadeOut)` and vanilla's `title` command: the three clientbound title
+/// packets, with the timings in ticks and the two lines as plain text. An
+/// empty line shows nothing there. A negative timing leaves that part of the
+/// timing the client already has, as vanilla's `Titles.setTimes` does. False
+/// in a player's window and when either line is longer than 32767 UTF-16
+/// units; nothing is queued then. A player who left before the tick gets
+/// nothing. This reuses a new host output appended at the end, so wire v1 and
+/// ABI 4 are unaffected.
+pub fn send_title(
+    player: u128,
+    title: &str,
+    subtitle: &str,
+    fade_in: i32,
+    stay: i32,
+    fade_out: i32,
+) -> bool {
+    if !server_mode() || !server_text_fits(title) || !server_text_fits(subtitle) {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerTitle {
+            player,
+            title: title.to_owned(),
+            subtitle: subtitle.to_owned(),
+            fade_in,
+            stay,
+            fade_out,
+        });
         true
     })
 }

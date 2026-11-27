@@ -686,6 +686,24 @@ impl Game<'_> {
         }
         host.hub.set_list_order(player, order);
     }
+    /// An SDK server half's `set_list_latency` output: the ping one connected
+    /// player's tab row shows, never from a player window.
+    pub(super) fn sdk_set_list_latency(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerListLatency(player, latency) = output else {
+            return;
+        };
+        let Some(host) = &mut self.lan else {
+            return;
+        };
+        if !host.hub.guests.iter().any(|g| g.placed && g.uuid == player) {
+            log::debug!("[mod {id}] set_list_latency: no player {player:032x} is on");
+            return;
+        }
+        host.hub.set_list_latency(player, latency);
+    }
     /// An SDK server half's `set_nickname` output: name one connected player
     /// in chat and the tab list, never from a player window.
     pub(super) fn sdk_set_nickname(&mut self, id: &str, output: host::Output) {
@@ -729,6 +747,51 @@ impl Game<'_> {
         if !sent {
             log::debug!("[mod {id}] server action: no player {player:032x} is on");
         }
+    }
+    /// An SDK server half's `send_title` output: the title, subtitle and
+    /// timings one connected player sees, never from a player window.
+    pub(super) fn sdk_send_title(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerTitle {
+            player,
+            title,
+            subtitle,
+            fade_in,
+            stay,
+            fade_out,
+        } = output
+        else {
+            return;
+        };
+        let packets = vec![
+            C::SetTitlesAnimation(play::TitlesAnimation {
+                fade_in,
+                stay,
+                fade_out,
+            }),
+            C::SetTitleText(play::Text {
+                text: component_nbt(&Text::literal(title).component()),
+            }),
+            C::SetSubtitleText(play::Text {
+                text: component_nbt(&Text::literal(subtitle).component()),
+            }),
+        ];
+        if !self.native_send_all(player, packets) {
+            log::debug!("[mod {id}] send_title: no player {player:032x} is on");
+        }
+    }
+    /// An SDK server half's `chat.broadcast` output: one system chat line for
+    /// every connected player, never from a player window.
+    pub(super) fn sdk_broadcast(&self, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerBroadcast(text) = output else {
+            return;
+        };
+        self.native_broadcast(Text::literal(&text));
     }
     /// Shows `name` (styled text) for that player in chat in place of their
     /// nickname or name, as Bukkit's `Player.setDisplayName`: their chat

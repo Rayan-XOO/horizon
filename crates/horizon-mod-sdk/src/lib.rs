@@ -259,8 +259,7 @@ pub enum Server {
 }
 
 pub mod chat {
-    pub use crate::chat_impl::{open, tell};
-
+    pub use crate::chat_impl::{broadcast, open, tell};
     pub fn show(text: &str) {
         let text = text.to_owned();
         super::__host::with(|s| {
@@ -2109,6 +2108,18 @@ pub mod __host {
         },
         /// `render.swing_progress`: one first-person swing progress override this frame.
         SwingProgress(super::render::Hand, Option<f32>),
+        /// `net.set_list_latency`: one player's shown tab-list ping, `None` to clear it.
+        ServerListLatency(u128, Option<i32>),
+        /// `net.send_title`: one player's title, subtitle and title timings.
+        ServerTitle {
+            player: u128,
+            title: String,
+            subtitle: String,
+            fade_in: i32,
+            stay: i32,
+            fade_out: i32,
+        },
+        ServerBroadcast(String),
     }
     #[derive(Default)]
     pub struct State {
@@ -3610,6 +3621,65 @@ mod tests {
             vec![
                 __host::Output::ServerDisplayName(0x1234, Some("Count Bob".into())),
                 __host::Output::ServerDisplayName(0x1234, None),
+            ]
+        );
+    }
+
+    /// A server half shows one player a title, keeping negative timings so
+    /// the client holds the ones it already has, and refusing bad text.
+    #[test]
+    fn send_title_queues_the_title_subtitle_and_timings() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::send_title(0x1234, "Ready", "Go", 5, 70, 20));
+        assert!(net::send_title(0x1234, "", "", -1, -1, -1));
+        assert!(!net::send_title(0x1234, &"x".repeat(32768), "", 0, 0, 0));
+        assert!(!net::send_title(
+            0x1234,
+            "t",
+            &"\u{1F600}".repeat(16384),
+            0,
+            0,
+            0
+        ));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerTitle {
+                    player: 0x1234,
+                    title: "Ready".into(),
+                    subtitle: "Go".into(),
+                    fade_in: 5,
+                    stay: 70,
+                    fade_out: 20,
+                },
+                __host::Output::ServerTitle {
+                    player: 0x1234,
+                    title: String::new(),
+                    subtitle: String::new(),
+                    fade_in: -1,
+                    stay: -1,
+                    fade_out: -1,
+                },
+            ]
+        );
+    }
+
+    /// A server half broadcasts one line to everyone, refusing text longer
+    /// than the system chat packet allows.
+    #[test]
+    fn broadcast_queues_the_server_line() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(chat::broadcast("Ready"));
+        assert!(chat::broadcast(""));
+        assert!(!chat::broadcast(&"x".repeat(32768)));
+        assert!(!chat::broadcast(&"\u{1F600}".repeat(16384)));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerBroadcast("Ready".into()),
+                __host::Output::ServerBroadcast(String::new()),
             ]
         );
     }
