@@ -381,6 +381,7 @@ fn clipboard_text(clipboard: &mut dyn horizon_client::clipboard::Clipboard) -> S
 }
 
 fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
+    let send = game.sdk_send_state();
     host::Snapshot {
         player: game.native_player().map(|p| g::Player {
             x: p.x,
@@ -406,15 +407,9 @@ fn snapshot(game: &mut Game<'_>) -> host::Snapshot {
             .player
             .as_ref()
             .is_some_and(|p| p.flying || p.spectator),
-        server: if game.options.dedicated.is_some() {
-            horizon_mod_sdk::Server::Dedicated
-        } else if game.serving.is_some() || game.integrated.is_some() || game.remote.is_some() {
-            horizon_mod_sdk::Server::Integrated
-        } else {
-            horizon_mod_sdk::Server::None
-        },
+        server: send.server,
         latency: game.own_latency().and_then(|ms| u32::try_from(ms).ok()),
-        mod_net: game.remote.as_ref().is_some_and(|r| r.mod_net),
+        mod_net: send.mod_net,
         clipboard: clipboard_text(&mut game.clipboard),
         tab_header: game
             .tab_list
@@ -666,6 +661,9 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             net::SERVERBOUND_READY_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_serverbound_ready())
                     .unwrap_or_default();
+            }
+            net::SEND_STATE_READ => {
+                return postcard::to_allocvec(&live.borrow().sdk_send_state()).unwrap_or_default();
             }
             _ => {}
         }

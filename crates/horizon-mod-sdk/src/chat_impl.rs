@@ -21,14 +21,17 @@ pub fn tell(target: Option<&str>, text: &str) -> bool {
     if !crate::net::serverbound_ready() {
         return false;
     }
+    let has_server = crate::net::send_state().map_or_else(
+        || crate::__host::with(|s| s.snapshot.server != crate::Server::None),
+        |state| state.server != crate::Server::None,
+    );
+    if !has_server {
+        return false;
+    }
     let target = target.map(str::to_owned);
     let text = text.to_owned();
     crate::__host::with(|s| {
-        if s.snapshot.server != crate::Server::None {
-            s.out.push(crate::__host::Output::Tell { target, text });
-            true
-        } else {
-            false
-        }
+        s.out.push(crate::__host::Output::Tell { target, text });
+        true
     })
 }

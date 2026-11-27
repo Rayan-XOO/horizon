@@ -57,14 +57,14 @@ mod legacy;
 
 /// Local view and camera controls (SDK 0.4).
 pub mod camera;
+#[path = "chat_impl.rs"]
+mod chat_impl;
 #[path = "clipboard.rs"]
 pub mod clipboard;
 /// Player inventory, equipment and open menus (SDK 0.4).
 pub mod inventory;
 #[path = "net.rs"]
 mod net_rows;
-#[path = "chat_impl.rs"]
-mod chat_impl;
 
 pub mod game {
     /// A status effect active on the local player.
@@ -712,43 +712,6 @@ pub mod net {
             && namespace.bytes().all(|b| ok(b, false))
             && path.bytes().all(|b| ok(b, true))
             && data.len() <= (1 << 20)
-    }
-
-    /// Whether the server takes Horizon mod messages, so `net::send` works.
-    pub fn available() -> bool {
-        super::__host::with(|s| s.snapshot.mod_net)
-    }
-    /// Sends `data` on `mod_id:name` (at most 30 000 bytes) to the server's mods
-    /// via `horizon:mod_net`; false for a bad channel, size, server or play state.
-    pub fn send(channel: &str, data: &[u8]) -> bool {
-        let (channel, data) = (channel.to_owned(), data.to_vec());
-        if !valid_mod_net_message(&channel, &data) || !crate::net::serverbound_ready() {
-            return false;
-        }
-        super::__host::with(|s| {
-            if !s.snapshot.mod_net || s.snapshot.server == super::Server::None {
-                return false;
-            }
-            s.out.push(super::__host::Output::ModNet { channel, data });
-            true
-        })
-    }
-    /// Sends `data` on `channel` (`namespace:path`, at most 32 767 bytes) as a
-    /// plain serverbound plugin channel packet, refused for a bad channel, an
-    /// oversized payload, no server or a connection still joining/reconfiguring.
-    /// The 1 MiB cap belongs to clientbound answers.
-    pub fn send_raw(channel: &str, data: &[u8]) -> bool {
-        let (channel, data) = (channel.to_owned(), data.to_vec());
-        super::__host::with(|s| {
-            if s.snapshot.server == super::Server::None
-                || !crate::net::serverbound_ready()
-                || !valid_serverbound_payload(&channel, &data)
-            {
-                return false;
-            }
-            s.out.push(super::__host::Output::RawNet { channel, data });
-            true
-        })
     }
 
     /// Announces `channels` to the server as a `minecraft:register` plugin
