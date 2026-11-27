@@ -711,6 +711,16 @@ fn configure(c: &mut Connection) -> Result<()> {
                 c.send(&configuration::Serverbound::FinishConfiguration(crate::packets::Empty).encode())?;
                 return Ok(());
             }
+            ids::configuration::clientbound::COOKIE_REQUEST => {
+                let query = configuration::CookieRequest::read(&mut Reader::new(&payload))?;
+                c.send(
+                    &configuration::Serverbound::CookieResponse(configuration::CookieResponse {
+                        key: query.key,
+                        payload: None,
+                    })
+                    .encode(),
+                )?;
+            }
             ids::configuration::clientbound::DISCONNECT => {
                 return Err(Error::new(format!(
                     "configuration disconnect ({} bytes)",
@@ -730,8 +740,7 @@ fn configure(c: &mut Connection) -> Result<()> {
             | ids::configuration::clientbound::STORE_COOKIE
             | ids::configuration::clientbound::TRANSFER
             | ids::configuration::clientbound::RESOURCE_PACK_POP
-            | ids::configuration::clientbound::RESOURCE_PACK_PUSH
-            | ids::configuration::clientbound::COOKIE_REQUEST => {}
+            | ids::configuration::clientbound::RESOURCE_PACK_PUSH => {}
             other => {
                 let name = ids::name(State::Configuration, Direction::Clientbound, other).unwrap_or("?");
                 return Err(Error::new(format!(
@@ -771,6 +780,31 @@ mod tests {
         assert_eq!(read.name, "Steve");
         w.bytes(&[0; 16]);
         assert!(read_login_finished(&w.data).is_err());
+    }
+
+    #[test]
+    fn configuration_cookie_answer_carries_the_requested_key_and_no_payload() {
+        let mut w = Writer::new();
+        configuration::CookieRequest::write(
+            &configuration::CookieRequest {
+                key: "horizon:probe".into(),
+            },
+            &mut w,
+        );
+        let request = configuration::CookieRequest::read(&mut Reader::new(&w.data)).unwrap();
+        assert_eq!(request.key, "horizon:probe");
+
+        let body = configuration::Serverbound::CookieResponse(configuration::CookieResponse {
+            key: request.key,
+            payload: None,
+        })
+        .encode();
+        let mut r = Reader::new(&body);
+        assert_eq!(r.varint().unwrap(), ids::configuration::serverbound::COOKIE_RESPONSE);
+        let reply = configuration::CookieResponse::read(&mut r).unwrap();
+        assert_eq!(reply.key, "horizon:probe");
+        assert_eq!(reply.payload, None);
+        assert_eq!(r.remaining(), 0);
     }
 
     #[test]
