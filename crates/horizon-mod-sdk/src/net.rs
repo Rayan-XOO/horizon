@@ -437,6 +437,27 @@ pub fn hide_entity_from(viewer: u128, entity: u32, hidden: bool) -> bool {
     })
 }
 
+/// Sends one connected player's client a block at `pos` that only they see,
+/// the server half's side of Bukkit's `Player.sendBlockChange`: the world keeps
+/// the real block, and a later real change overwrites the fake one, so a mod
+/// draws a block it does not place. `block` is a `namespace:path` block id
+/// (`stone` means `minecraft:stone`) and shows that block's default state. The
+/// player is a UUID from [`server_players`]. False in a player's window, for an
+/// unknown block, and when the player is not on.
+pub fn send_block_change(player: u128, pos: [i32; 3], block: &str) -> bool {
+    if !server_mode() {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerBlockChange(
+            player,
+            pos,
+            block.to_owned(),
+        ));
+        true
+    })
+}
+
 /// The look of one boss bar a server half shows a player, the fields of
 /// `ClientboundBossEventPacket`'s `ADD` action. Colour and overlay are the
 /// vanilla names below; progress is 0..1.

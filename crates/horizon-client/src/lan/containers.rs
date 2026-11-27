@@ -73,6 +73,19 @@ impl Hub {
         }
     }
 
+    /// Sends one player's client a block at one position without changing the
+    /// world (`ServerPlayer.sendBlockChange`): the viewer sees `state` there
+    /// until the server tells it otherwise, everyone else keeps the real
+    /// block. The caller resolves the block to a state id. False while that
+    /// player is not on.
+    pub fn send_block_change(&self, viewer: u128, pos: [i32; 3], state: i32) -> bool {
+        let Some(g) = self.guests.iter().find(|g| g.placed && g.uuid == viewer) else {
+            return false;
+        };
+        g.send(&C::BlockUpdate(play::BlockUpdate { pos, state }));
+        true
+    }
+
     /// `ChunkMap.sendToTrackingPlayers`: send to every placed guest that
     /// tracks the entity `id`.
     pub fn send_to_tracking(&self, id: i32, packet: &C) {

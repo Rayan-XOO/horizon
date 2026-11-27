@@ -877,7 +877,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 game.sdk_set_tab_player_visible(id, other)
             }
             other @ host::Output::ServerBossBar(..) => game.sdk_set_boss_bar(id, other),
-            other @ host::Output::ServerHideEntity(..) => game.sdk_hide_entity_from(id, other),
+            other @ (host::Output::ServerHideEntity(..) | host::Output::ServerBlockChange(..)) => game.sdk_viewer_output(id, other),
             other @ host::Output::ServerNickname(..) => game.sdk_set_nickname(id, other),
             other @ host::Output::ServerDisplayName(..) => game.sdk_set_display_name(id, other),
             other @ host::Output::ServerAction(..) => game.sdk_server_action(id, other),
@@ -3983,5 +3983,88 @@ mod tests {
         let order: Option<i32> = postcard::from_bytes(&answer).unwrap();
         assert_eq!(order, Some(4));
         assert!(super::server_player_answer(&game, net::CHAT_ROWS_READ, &query).is_none());
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_server_mod_sends_one_viewer_a_block_by_name() {
+        use crate::game::lan::LanSettings;
+        use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+        use horizon_protocol::packets::configuration::ClientInformation;
+        use horizon_protocol::packets::play::Clientbound as C;
+        use std::sync::{Arc, atomic::AtomicI32, mpsc};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.lan_host(
+            LanSettings {
+                port: 0,
+                guest_commands: false,
+                force_game_mode: false,
+            },
+            NetConfig {
+                listen: false,
+                announce: false,
+                ..NetConfig::loopback(0, String::new(), 2)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: false,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 20,
+                integrated: true,
+                levels: Default::default(),
+            },
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 1,
+                uuid: 7,
+                name: "Bob".into(),
+                properties: Vec::new(),
+                info: ClientInformation::new(2),
+                brand: String::new(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:1".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            1,
+            [0.5, 80.0, 0.5],
+            2,
+        );
+        guest.placed = true;
+        game.lan.as_mut().unwrap().hub.guests.push(guest);
+
+        let next_block = || {
+            let horizon_client::lan::Out::Packet(body) = rx.try_recv().expect("a block packet")
+            else {
+                panic!("expected a packet");
+            };
+            let mut reader = horizon_protocol::buf::Reader::new(&body);
+            let id = reader.varint().unwrap();
+            C::decode(id, reader.rest()).unwrap()
+        };
+
+        assert!(game.native_send_block_change(7, [10, 64, -3], "stone"));
+        let C::BlockUpdate(update) = next_block() else {
+            panic!("expected a block update");
+        };
+        assert_eq!(update.pos, [10, 64, -3]);
+        assert_ne!(update.state, 0, "stone is not air");
+        assert!(game.native_send_block_change(7, [10, 64, -3], "minecraft:glass"));
+        assert!(matches!(next_block(), C::BlockUpdate(_)));
+
+        assert!(!game.native_send_block_change(7, [0, 0, 0], "minecraft:not_a_block"));
+        assert!(rx.try_recv().is_err());
+        assert!(!game.native_send_block_change(99, [0, 0, 0], "stone"));
     }
 }

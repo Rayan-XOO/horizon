@@ -628,6 +628,36 @@ impl Game<'_> {
         g.moved |= changed;
         true
     }
+    /// Sends the player `viewer`'s client a block at `pos` that only they see,
+    /// as Bukkit's `Player.sendBlockChange`: the world keeps the real block and
+    /// a later real change overwrites it, so this fakes a block a mod shows.
+    /// `block` is a `namespace:path` id (`stone` means `minecraft:stone`) of a
+    /// block's default state. Only where no player's state is swapped in, as
+    /// `native_run_command`; false there, for an unknown block and when the
+    /// viewer isn't on. API 523.
+    pub(super) fn native_send_block_change(
+        &mut self,
+        viewer: u128,
+        pos: [i32; 3],
+        block: &str,
+    ) -> bool {
+        let name = if block.contains(':') {
+            block.to_owned()
+        } else {
+            format!("minecraft:{block}")
+        };
+        let state = horizon_world::chunk::BlockState {
+            name,
+            properties: horizon_world::chunk::BlockProperties::new(),
+        };
+        let Ok(id) = self.pack.assets.registry.resolve(&state) else {
+            return false;
+        };
+        let Some(host) = &self.lan else {
+            return false;
+        };
+        host.hub.send_block_change(viewer, pos, id.0 as i32)
+    }
     /// Shows `name` (styled text: colours, a rank prefix) for that player in
     /// everyone's Tab list in place of their nickname or name, as Bukkit's
     /// `Player.setPlayerListName`; None shows their nickname or name again.
@@ -729,19 +759,29 @@ impl Game<'_> {
             );
         }
     }
-    /// An SDK server half's `hide_entity_from` output: hide one tracked
-    /// entity from one viewer, never from a player window.
-    pub(super) fn sdk_hide_entity_from(&mut self, id: &str, output: host::Output) {
+    /// An SDK server half's output about one viewer's client, never from a
+    /// player window: `hide_entity_from` hides one tracked entity, and
+    /// `send_block_change` shows one block only that viewer sees.
+    pub(super) fn sdk_viewer_output(&mut self, id: &str, output: host::Output) {
         if self.native_window() {
             return;
         }
-        let host::Output::ServerHideEntity(viewer, entity, hidden) = output else {
-            return;
-        };
-        if !self.native_hide_entity_from(viewer, entity, hidden) {
-            log::debug!(
-                "[mod {id}] hide_entity_from: no viewer {viewer:032x} is on, or entity {entity} is theirs"
-            );
+        match output {
+            host::Output::ServerHideEntity(viewer, entity, hidden) => {
+                if !self.native_hide_entity_from(viewer, entity, hidden) {
+                    log::debug!(
+                        "[mod {id}] hide_entity_from: no viewer {viewer:032x} is on, or entity {entity} is theirs"
+                    );
+                }
+            }
+            host::Output::ServerBlockChange(player, pos, block) => {
+                if !self.native_send_block_change(player, pos, &block) {
+                    log::debug!(
+                        "[mod {id}] send_block_change: no player {player:032x} is on, or block `{block}` is unknown"
+                    );
+                }
+            }
+            _ => {}
         }
     }
     /// An SDK server half's `set_nickname` output: name one connected player

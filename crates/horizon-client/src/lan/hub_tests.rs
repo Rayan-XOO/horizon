@@ -207,6 +207,54 @@ fn a_server_mod_hides_and_shows_one_tab_row_for_one_viewer() {
 }
 
 #[test]
+fn a_server_mod_sends_a_block_to_one_viewer_only() {
+    use horizon_protocol::packets::play::Clientbound as C;
+
+    let (mut hub, viewer_rx) = hub_with_a_guest();
+    let (tx, other_rx) = std::sync::mpsc::channel();
+    let mut ada = Guest::new(
+        crate::lan::Joined {
+            conn: 2,
+            uuid: 2,
+            name: "Ada".into(),
+            properties: Vec::new(),
+            info: horizon_protocol::packets::configuration::ClientInformation::new(8),
+            brand: "vanilla".into(),
+            sender: crate::lan::PlayerSender::new(tx, Arc::default()),
+            latency: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            address: "127.0.0.1:25566".parse().unwrap(),
+            expected: false,
+            configured: Default::default(),
+        },
+        2,
+        [0.5, 64.0, 0.5],
+        8,
+    );
+    ada.placed = true;
+    ada.dimension = "minecraft:overworld".into();
+    hub.guests.push(ada);
+
+    let next_block = |rx: &std::sync::mpsc::Receiver<crate::lan::Out>| {
+        let crate::lan::Out::Packet(body) = rx.try_recv().expect("a block packet") else {
+            panic!("expected a packet");
+        };
+        let mut reader = horizon_protocol::buf::Reader::new(&body);
+        let id = reader.varint().unwrap();
+        C::decode(id, reader.rest()).unwrap()
+    };
+
+    assert!(hub.send_block_change(1, [10, 64, -3], 7));
+    assert!(matches!(
+        next_block(&viewer_rx),
+        C::BlockUpdate(update) if update.pos == [10, 64, -3] && update.state == 7
+    ));
+    assert!(other_rx.try_recv().is_err());
+
+    assert!(!hub.send_block_change(3, [0, 0, 0], 7));
+    assert!(viewer_rx.try_recv().is_err());
+}
+
+#[test]
 fn a_server_mods_tab_name_wins_over_the_nickname_and_can_be_cleared() {
     use horizon_protocol::packets::play::Clientbound as C;
     use horizon_protocol::text::literal;
@@ -719,9 +767,17 @@ fn a_1211_guest_plain_chat_reaches_the_host() {
 
     for profile in [GameProfile::V1_21_11, GameProfile::Pinned] {
         let (mut hub, _rx) = hub_with_sync_and_profile(SyncData::empty(), Some(profile));
-        assert_eq!(guest_plain_chat(&mut hub, "hello from the guest"), ["hello from the guest"], "{profile:?}");
+        assert_eq!(
+            guest_plain_chat(&mut hub, "hello from the guest"),
+            ["hello from the guest"],
+            "{profile:?}"
+        );
         hub.guests[0].dead = true;
-        assert_eq!(guest_plain_chat(&mut hub, "still here"), ["still here"], "dead {profile:?}");
+        assert_eq!(
+            guest_plain_chat(&mut hub, "still here"),
+            ["still here"],
+            "dead {profile:?}"
+        );
     }
 }
 

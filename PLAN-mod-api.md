@@ -519,6 +519,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Проверено: 63 lib, 2 latency, 2 skin, 9 sdk_load, 165 wire, 2 hub; clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, file-size, public tree.
 - 27.11.2026 net: серверная половина получила `net::server_list_latency(player)` (`SERVER_LIST_LATENCY_READ = 53`): прочитать заданный `net::set_list_latency` пинг строки таб-листа в миллисекундах. `None`, когда игрок не подключён, переопределения нет, вызов идёт из окна игрока или хост старый. Хост берёт значение из `Hub::sdk_list_latency`, серверные выборки читаются одной веткой `server_player_answer`; ABI 4 и wire v1 не тронуты.
   Тесты wire v1 на пинг и старый хост, хостовой тест на установку и сброс переопределения, docs ru+en. Проверено: 167 тестов SDK, focused `horizon-client-lib` 1/1, `horizon-client` 1/1, clippy SDK, file-size, public tree, smoke `.hnmod`.
+- 27.11.2026 net: серверная половина получила `net::send_block_change(player, pos, block)` - блок, который видит только клиент одного игрока, как Bukkit `Player.sendBlockChange`, не меняя мир. `block` - id `namespace:path` (`stone` = `minecraft:stone`), показывается состояние по умолчанию; `Hub::send_block_change` шлёт `ClientboundBlockUpdatePacket` только этому зрителю. Вариант `ServerBlockChange` добавлен в конец `Output`, ABI 4 / wire v1 не тронуты, окно игрока и неизвестный блок дают `false`.
+  Проверено: wire v1 на доставку и отказ окна, hub-тест на одного зрителя и отсутствующего игрока, clippy SDK и клиента, file-size, public tree, docs ru+en. Хостовой тест резолва имени помечен `#[ignore]` как соседние (нужны подготовленные ресурсы).
 
 
 

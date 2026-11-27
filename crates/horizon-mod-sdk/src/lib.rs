@@ -2108,6 +2108,8 @@ pub mod __host {
         ServerBossBar(u128, u128, Option<super::net::BossBarSettings>),
         /// `render.particle_visible`: one namespaced particle id hidden or shown this frame.
         ParticleVisible(String, bool),
+        /// `net.send_block_change`: one block sent to one viewer's client only.
+        ServerBlockChange(u128, [i32; 3], String),
     }
     #[derive(Default)]
     pub struct State {

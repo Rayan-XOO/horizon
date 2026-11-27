@@ -6258,16 +6258,20 @@ fn a_server_mod_hides_and_shows_one_players_row_for_one_viewer() {
 }
 
 #[test]
-fn a_server_mod_hides_an_entity_from_one_viewer() {
-    const LIST: __host::Exports = __host::Exports {
+fn a_server_mod_sends_one_viewer_a_block() {
+    const BLOCK: __host::Exports = __host::Exports {
         tick: |_| {
-            assert!(net::hide_entity_from(0x1234, 42, true));
-            assert!(net::hide_entity_from(0x1234, 42, false));
+            assert!(net::send_block_change(
+                0x1234,
+                [10, 64, -3],
+                "minecraft:stone"
+            ));
+            assert!(net::send_block_change(0x1234, [0, 0, 0], "glass"));
         },
         ..SERVER_PLUGIN_EXPORTS
     };
     let reply = call_with(
-        &LIST,
+        &BLOCK,
         &request(Call::Tick(1), Input::default()),
         wire::VERSION,
     );
@@ -6275,8 +6279,8 @@ fn a_server_mod_hides_an_entity_from_one_viewer() {
     assert_eq!(
         reply.out,
         vec![
-            __host::Output::ServerHideEntity(0x1234, 42, true),
-            __host::Output::ServerHideEntity(0x1234, 42, false),
+            __host::Output::ServerBlockChange(0x1234, [10, 64, -3], "minecraft:stone".into()),
+            __host::Output::ServerBlockChange(0x1234, [0, 0, 0], "glass".into()),
         ]
     );
 }
@@ -6290,6 +6294,7 @@ fn a_window_cannot_set_a_players_tab_order() {
             assert!(!net::set_list_latency(0x1234, Some(250)));
             assert!(!net::set_tab_player_visible(0x1234, 0x5678, false));
             assert!(!net::hide_entity_from(0x1234, 42, true));
+            assert!(!net::send_block_change(0x1234, [0, 0, 0], "stone"));
         },
         ..SERVER_PLUGIN_EXPORTS
     };
