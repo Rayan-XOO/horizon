@@ -395,6 +395,22 @@ impl Game<'_> {
         self.lan.as_ref()?.hub.sdk_list_name(player)
     }
 
+    /// `net::server_nickname`: the nickname a server mod set for one connected
+    /// player, as plain text. None when they are offline or have no nickname.
+    pub(in crate::game) fn sdk_server_nickname(&self, player: u128) -> Option<String> {
+        self.lan.as_ref()?.hub.sdk_nickname(player)
+    }
+
+    /// The server-side tab name or nickname a server mod set for one connected
+    /// player, as plain text, chosen by the SDK lookup that asked for it.
+    pub(in crate::game) fn sdk_server_name(&self, lookup: u32, player: u128) -> Option<String> {
+        if lookup == horizon_mod_sdk::net::SERVER_LIST_NAME_READ {
+            self.sdk_server_list_name(player)
+        } else {
+            self.sdk_server_nickname(player)
+        }
+    }
+
     /// `net::player_client`: what one connected player's client told the server
     /// about itself. None in a client window and for a player who is not on.
     pub(in crate::game) fn sdk_player_client(

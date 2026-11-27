@@ -267,6 +267,17 @@ pub fn server_list_name(player: u128) -> Option<String> {
     wire::lookup(SERVER_LIST_NAME_READ, &player).unwrap_or_default()
 }
 
+/// The host lookup that answers [`server_nickname`].
+pub const SERVER_NICKNAME_READ: u32 = 49;
+
+/// The nickname of one connected player as the server sees it: the name a
+/// server half set with [`set_nickname`], as plain text. None when that player
+/// is offline or has no nickname set, in a client window, or on an old host.
+/// Read in any callback.
+pub fn server_nickname(player: u128) -> Option<String> {
+    wire::lookup(SERVER_NICKNAME_READ, &player).unwrap_or_default()
+}
+
 /// The host lookup that answers [`player_skin`].
 pub const PLAYER_SKIN_READ: u32 = 47;
 

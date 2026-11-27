@@ -479,6 +479,16 @@ impl Hub {
         })
     }
 
+    /// The nickname a server mod set for a connected player, as plain text.
+    /// None while they are offline or when no nickname was set. Read by the
+    /// SDK server half's `net::server_nickname`.
+    pub fn sdk_nickname(&self, player: u128) -> Option<String> {
+        if !self.guests.iter().any(|g| g.placed && g.uuid == player) {
+            return None;
+        }
+        self.nicknames.get(&player).cloned()
+    }
+
     /// collectSignedArguments, or collectUnsignedArguments when the client
     /// signed none: each of the command's message arguments (`parsed`, by
     /// name) through the sender's chain.
@@ -807,5 +817,17 @@ mod chat_as_tests {
         assert_eq!(hub.sdk_list_name(1234), None);
         hub.set_list_name(7, None);
         assert_eq!(hub.sdk_list_name(7), None);
+    }
+
+    /// The server half reads back the nickname a mod gave one player.
+    #[test]
+    fn a_server_mod_reads_a_players_nickname_back() {
+        let (mut hub, _) = hub_with_bob();
+        assert_eq!(hub.sdk_nickname(7), None);
+        hub.set_nickname(7, Some("Count Bob".into()));
+        assert_eq!(hub.sdk_nickname(7).as_deref(), Some("Count Bob"));
+        assert_eq!(hub.sdk_nickname(1234), None);
+        hub.set_nickname(7, None);
+        assert_eq!(hub.sdk_nickname(7), None);
     }
 }
