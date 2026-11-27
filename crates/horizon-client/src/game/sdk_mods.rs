@@ -288,6 +288,7 @@ pub(super) fn open(
 fn ids() -> Vec<String> {
     MODS.with(|m| m.borrow().iter().map(|m| m.id.clone()).collect())
 }
+
 fn with_mod<T>(id: &str, f: impl FnOnce(&mut SdkMod) -> T) -> Option<T> {
     MODS.with(|m| m.borrow_mut().iter_mut().find(|m| m.id == id).map(f))
 }
@@ -2995,7 +2996,7 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::hand_visual::{engine_use_animation, last_use_animation};
+    use super::hand_visual::engine_use_animation;
     use super::{add_part_pose, add_pose, chat::apply_chat_answer, remember_part_pose, snapshot};
     use horizon_client::sdk_visuals::{hand_shown, last_glint, layer_hidden};
     use std::collections::BTreeMap;
@@ -3369,6 +3370,41 @@ mod tests {
     }
 
     #[test]
+    fn the_last_loaded_running_mod_makes_the_choice() {
+        let ids = vec!["one:first".to_owned(), "two:last".to_owned()];
+        let choices = [("one:first", Some(0.25)), ("two:last", Some(0.75))];
+        let read = |id: &str| {
+            choices
+                .iter()
+                .find(|(name, _)| *name == id)
+                .and_then(|(_, value)| *value)
+        };
+        assert_eq!(super::hand_visual::last_running_mod(ids.clone(), read), Some(0.75));
+
+        let choices = [("one:first", Some(0.25)), ("two:last", None)];
+        let read = |id: &str| {
+            choices
+                .iter()
+                .find(|(name, _)| *name == id)
+                .and_then(|(_, value)| *value)
+        };
+        assert_eq!(super::hand_visual::last_running_mod(ids.clone(), read), Some(0.25));
+
+        let choices = [("one:first", None::<f64>), ("two:last", None)];
+        let read = |id: &str| {
+            choices
+                .iter()
+                .find(|(name, _)| *name == id)
+                .and_then(|(_, value)| *value)
+        };
+        assert_eq!(super::hand_visual::last_running_mod(ids, read), None);
+        assert_eq!(
+            super::hand_visual::last_running_mod(Vec::<String>::new(), |_| Some(1.0)),
+            None
+        );
+    }
+
+    #[test]
     fn the_last_running_mods_glint_choice_wins() {
         assert_eq!(last_glint([None, None]), None);
         assert_eq!(last_glint([Some(true), None]), Some(true));
@@ -3404,19 +3440,30 @@ mod tests {
     fn the_last_running_mods_use_animation_choice_wins() {
         use horizon_world::consumable::UseAnimation as Engine;
 
-        assert_eq!(last_use_animation([None, None]), None);
+        let ids = vec!["one:first".to_owned(), "two:last".to_owned()];
+        let choices = [("one:first", Some(Engine::Eat)), ("two:last", None)];
+        let read = |id: &str| {
+            choices
+                .iter()
+                .find(|(name, _)| *name == id)
+                .and_then(|(_, value)| *value)
+        };
         assert_eq!(
-            last_use_animation([Some(Engine::Eat), None]),
+            super::hand_visual::last_running_mod(ids.clone(), read),
             Some(Engine::Eat)
         );
-        assert_eq!(
-            last_use_animation([Some(Engine::Eat), Some(Engine::Block)]),
-            Some(Engine::Block)
-        );
-        assert_eq!(
-            last_use_animation([None, Some(Engine::None), Some(Engine::Drink)]),
-            Some(Engine::Drink)
-        );
+
+        let choices = [
+            ("one:first", Some(Engine::Eat)),
+            ("two:last", Some(Engine::Block)),
+        ];
+        let read = |id: &str| {
+            choices
+                .iter()
+                .find(|(name, _)| *name == id)
+                .and_then(|(_, value)| *value)
+        };
+        assert_eq!(super::hand_visual::last_running_mod(ids, read), Some(Engine::Block));
     }
 
     #[test]

@@ -22,25 +22,39 @@ fn merge_params(mut params: [[f32; 4]; 8], asked: [[f32; 4]; 8]) -> [[f32; 4]; 8
     params
 }
 
+/// Apply running mods in load order so the last one with a slot wins. A slot
+/// that is not finite in a mod's answer keeps the value set before it.
+fn merge_loaded_params(
+    ids: Vec<String>,
+    mut params: [[f32; 4]; 8],
+    mut read: impl FnMut(&str) -> Option<[[f32; 4]; 8]>,
+) -> [[f32; 4]; 8] {
+    for id in ids {
+        if let Some(asked) = read(&id) {
+            params = merge_params(params, asked);
+        }
+    }
+    params
+}
+
 impl Game<'_> {
     /// Native mod values first, then each running SDK mod in load order. A
     /// slot that is not finite in a mod's answer keeps the previous value.
     pub(in crate::game) fn sdk_shader_params_now(&self, partial: f32) -> [[f32; 4]; 8] {
-        let mut params = self.native_shader_params_now(partial);
+        let params = self.native_shader_params_now(partial);
         if !self.native_window() {
             return params;
         }
-        for id in ids().into_iter().rev() {
-            let asked = with_mod(&id, |m| {
-                (m.started == Some(true)).then_some(m.shader_params)
+        merge_loaded_params(ids(), params, |id| {
+            with_mod(id, |m| {
+                if m.started == Some(true) {
+                    m.shader_params
+                } else {
+                    None
+                }
             })
             .flatten()
-            .flatten();
-            if let Some(asked) = asked {
-                params = merge_params(params, asked);
-            }
-        }
-        params
+        })
     }
 }
 
@@ -58,6 +72,33 @@ mod tests {
         assert_eq!(merged[0], [2.0; 4]);
         assert_eq!(merged[3], [4.0, 5.0, 6.0, 7.0]);
         assert_eq!(merged[7], [2.0; 4]);
+    }
+
+    #[test]
+    fn the_last_loaded_running_mod_sets_the_shader_slots() {
+        let ids = vec!["one:first".to_owned(), "two:last".to_owned()];
+        let mut first = [[1.0; 4]; 8];
+        first[0] = [2.0, 2.0, 2.0, 2.0];
+        let mut last = [[3.0; 4]; 8];
+        last[0] = [f32::NAN, 3.0, 3.0, 3.0];
+
+        let merged = merge_loaded_params(ids.clone(), [[0.0; 4]; 8], |id| {
+            Some(if id == "one:first" { first } else { last })
+        });
+        assert_eq!(merged[0], [2.0, 2.0, 2.0, 2.0]);
+        assert_eq!(merged[1], [3.0; 4]);
+        assert_eq!(merged[7], [3.0; 4]);
+
+        let merged = merge_loaded_params(ids.clone(), [[0.0; 4]; 8], |id| {
+            if id == "one:first" { Some(first) } else { None }
+        });
+        assert_eq!(merged[0], [2.0, 2.0, 2.0, 2.0]);
+        assert_eq!(merged[1], [1.0; 4]);
+
+        assert_eq!(
+            merge_loaded_params(ids, [[7.0; 4]; 8], |_| None),
+            [[7.0; 4]; 8]
+        );
     }
 
     #[test]
