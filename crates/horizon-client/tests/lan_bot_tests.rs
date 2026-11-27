@@ -368,6 +368,75 @@ fn a_1_21_11_guest_reads_another_guest_in_its_player_list() {
     );
 }
 
+/// A native 1.21.11 (774) guest is told when another guest leaves: the
+/// `PlayerInfoRemove` naming the leaver's uuid, the list half of the leave
+/// announcement, reaches the guest that stayed. The hub-level test in
+/// `lan::arrivals` reads the 26.3 id; this pins the 774 wire id and that the
+/// removed uuid is the leaver's, so a guest's list does not keep a ghost player.
+#[test]
+fn a_1_21_11_guest_is_told_another_guest_left() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let first = thread::spawn(move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Stayer1211", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        bot.c
+            .reader
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let want = offline_uuid("Leaver1211");
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let mut saw_join = false;
+        while Instant::now() < deadline {
+            let Ok((id, payload)) = bot.recv() else {
+                continue;
+            };
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".to_string());
+            }
+            if let Ok(C::PlayerInfoUpdate(update)) = C::decode(id, &payload)
+                && update.entries.iter().any(|e| e.uuid == want)
+            {
+                saw_join = true;
+            }
+            if let Ok(C::PlayerInfoRemove(remove)) = C::decode(id, &payload)
+                && remove.uuids.contains(&want)
+            {
+                assert!(saw_join, "the leaver was removed before it was listed");
+                return Ok(());
+            }
+        }
+        Err("the stayer was never told the other guest left".to_string())
+    });
+    let second = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(600));
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Leaver1211", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        // Stay listed for a moment, then leave while the first guest watches.
+        thread::sleep(Duration::from_secs(2));
+        drop(bot);
+        Ok::<(), String>(())
+    });
+    let start = Instant::now();
+    while !first.is_finished() {
+        s.tick(&[]);
+        thread::sleep(Duration::from_millis(10));
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out");
+    }
+    first.join().unwrap().unwrap();
+    second.join().unwrap().unwrap();
+}
+
 /// The 774 guest also sees another player as an entity, not only from the
 /// list: once it streams and keeps sending its position, the host's tracker
 /// adds the second guest to it. The 26.3 client covered this; the 774 play wire
