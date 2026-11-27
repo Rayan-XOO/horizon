@@ -105,6 +105,54 @@ fn a_server_mods_list_order_reaches_viewers_and_later_entries() {
     assert_eq!(hub.player_info(1, "Bob", 0, 0).list_order, Some(-3));
 }
 
+#[test]
+fn a_server_mods_tab_name_wins_over_the_nickname_and_can_be_cleared() {
+    use horizon_protocol::packets::play::Clientbound as C;
+    use horizon_protocol::text::literal;
+    use horizon_world::nbt::Tag;
+
+    fn tab_updates(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> Vec<Option<Tag>> {
+        let mut names = Vec::new();
+        while let Ok(crate::lan::Out::Packet(body)) = rx.try_recv() {
+            let mut reader = horizon_protocol::buf::Reader::new(&body);
+            let id = reader.varint().unwrap();
+            let C::PlayerInfoUpdate(update) = C::decode(id, reader.rest()).unwrap() else {
+                panic!("expected a player info update");
+            };
+            assert_eq!(update.actions, 0x20);
+            assert_eq!(update.entries.len(), 1);
+            names.push(update.entries[0].display_name.clone().unwrap());
+        }
+        names
+    }
+
+    let (mut hub, rx) = hub_with_a_guest();
+    hub.set_nickname(1, Some("Nick".into()));
+    assert_eq!(tab_updates(&rx), vec![Some(literal("Nick"))]);
+    assert_eq!(
+        hub.player_info(1, "Bob", 0, 0).display_name,
+        Some(Some(literal("Nick")))
+    );
+    let chat_before = hub.player_display_name(1, "Bob");
+
+    let list_name = literal("[Admin] Bob");
+    hub.set_list_name(1, Some(list_name.clone()));
+    assert_eq!(tab_updates(&rx), vec![Some(list_name.clone())]);
+    assert_eq!(
+        hub.player_info(1, "Bob", 0, 0).display_name,
+        Some(Some(list_name))
+    );
+    assert_eq!(hub.nicknames.get(&1).map(String::as_str), Some("Nick"));
+    assert_eq!(hub.player_display_name(1, "Bob"), chat_before);
+
+    hub.set_list_name(1, None);
+    assert_eq!(tab_updates(&rx), vec![Some(literal("Nick"))]);
+    assert_eq!(
+        hub.player_info(1, "Bob", 0, 0).display_name,
+        Some(Some(literal("Nick")))
+    );
+}
+
 // Added after the old connected/Game pair: sender lifecycle controls only.
 #[test]
 fn self_pose_wire_lifecycle_preserves_existing_publishers() {
