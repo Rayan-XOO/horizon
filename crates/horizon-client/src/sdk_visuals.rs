@@ -14,6 +14,7 @@ thread_local! {
         const { RefCell::new(BTreeMap::new()) };
     static ITEMS_SHOWN: RefCell<[bool; 2]> = const { RefCell::new([true; 2]) };
     static ARMS_SHOWN: RefCell<[bool; 2]> = const { RefCell::new([true; 2]) };
+    static ENTITIES_SHOWN: RefCell<BTreeMap<u32, bool>> = const { RefCell::new(BTreeMap::new()) };
     static HAND_LAYERS: RefCell<[Vec<HandLayerSpec>; 2]> =
         const { RefCell::new([Vec::new(), Vec::new()]) };
 }
@@ -212,6 +213,21 @@ pub fn arm_visible(hand: usize) -> bool {
     ARMS_SHOWN.with(|shown| shown.borrow()[hand])
 }
 
+/// One frame's render-only visibility for an entity. A running mod that hides
+/// the model wins; a show from another mod does not undo it.
+pub fn set_entity_visible(entity_id: u32, visible: bool) {
+    ENTITIES_SHOWN.with(|shown| {
+        let mut shown = shown.borrow_mut();
+        let entry = shown.entry(entity_id).or_insert(true);
+        *entry &= visible;
+    });
+}
+
+/// Whether an entity's model is drawn this frame. No ask means vanilla's draw.
+pub fn entity_visible(entity_id: u32) -> bool {
+    ENTITIES_SHOWN.with(|shown| shown.borrow().get(&entity_id).copied().unwrap_or(true))
+}
+
 /// Publish one started mod's hand choices for the frame.
 pub fn set_hands(item: [bool; 2], arm: [bool; 2]) {
     for hand in 0..2 {
@@ -253,6 +269,7 @@ pub fn clear() {
     PART_POSES.with(|p| p.borrow_mut().clear());
     ITEMS_SHOWN.with(|shown| *shown.borrow_mut() = [true; 2]);
     ARMS_SHOWN.with(|shown| *shown.borrow_mut() = [true; 2]);
+    ENTITIES_SHOWN.with(|shown| shown.borrow_mut().clear());
 }
 
 #[cfg(test)]

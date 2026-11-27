@@ -175,3 +175,15 @@ pub fn item_tint(hand: Hand, color: Option<u32>) {
 pub fn arm_visible(hand: Hand, visible: bool) {
     __host::with(|s| s.out.push(__host::Output::ArmVisible(hand, visible)));
 }
+
+/// Show or hide one entity's drawn model for this frame. Other mods can hide
+/// the same entity; a hide wins until the next frame, so a `true` from another
+/// mod does not undo it. Call every frame from `Mod::frame`; a frame without a
+/// call shows the entity again. Hitboxes, name tags, ticking and server state
+/// do not change.
+pub fn entity_visible(entity_id: u32, visible: bool) {
+    __host::with(|s| {
+        s.out
+            .push(__host::Output::EntityVisible { entity_id, visible })
+    });
+}

@@ -57,6 +57,8 @@ mod legacy;
 
 /// Local view and camera controls (SDK 0.4).
 pub mod camera;
+#[path = "clipboard.rs"]
+pub mod clipboard;
 /// Player inventory, equipment and open menus (SDK 0.4).
 pub mod inventory;
 #[path = "net.rs"]
@@ -526,29 +528,6 @@ pub mod hud {
     /// `hide_layer` takes it away. Empty with no world behind the player.
     pub fn hud_layers() -> Vec<VanillaLayer> {
         super::wire::lookup(super::wire::HUD_LAYERS_READ, &()).unwrap_or_default()
-    }
-}
-
-/// The system clipboard (`KeyboardHandler.getClipboard`/`setClipboard`), as
-/// a player's copy and paste reach it. Host-side only reads need no input:
-/// `set` is queued and applied after the call, `get` answers what the last
-/// tick copied (empty when nothing).
-pub mod clipboard {
-    /// The system clipboard's text, the same read Ctrl+V pastes with
-    /// (`KeyboardHandler.getClipboard`, `ClipboardManager.getContents`): text
-    /// the player copied in the game or in any other application. Empty when
-    /// it holds no text or the system clipboard is out of reach.
-    pub fn get() -> String {
-        super::__host::with(|s| s.snapshot.clipboard.clone())
-    }
-    /// Copies `text` to the system clipboard, as Ctrl+C does (empty text is
-    /// not copied). Applied after the call; the next call's `get` sees it.
-    pub fn set(text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        let text = text.to_owned();
-        super::__host::with(|s| s.out.push(super::__host::Output::Clipboard { text }));
     }
 }
 
@@ -2144,6 +2123,11 @@ pub mod __host {
             full_bright: bool,
         },
         ItemTint(super::render::Hand, Option<u32>),
+        /// `render.entity_visible`: whether one entity's model is drawn this frame.
+        EntityVisible {
+            entity_id: u32,
+            visible: bool,
+        },
     }
 
     #[derive(Default)]
@@ -3064,6 +3048,27 @@ mod tests {
                 __host::Output::EntityOutline {
                     entity_id: 43,
                     color: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn entity_visibility_is_an_appended_output() {
+        __host::with(|s| s.out.clear());
+        render::entity_visible(45, false);
+        render::entity_visible(46, true);
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::EntityVisible {
+                    entity_id: 45,
+                    visible: false
+                },
+                __host::Output::EntityVisible {
+                    entity_id: 46,
+                    visible: true
                 },
             ]
         );
