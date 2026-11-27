@@ -443,6 +443,23 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     server_player_left: |_, _| {},
 };
 
+const ENTITY_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::entity_visible(41, false);
+        render::entity_visible(42, true);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2920,6 +2937,23 @@ fn a_v1_frame_publishes_entity_tints_and_a_restore() {
     assert!(reply.out.contains(&__host::Output::EntityTint {
         entity_id: 42,
         color: None
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_entity_visibility_and_a_restore() {
+    let reply = call_with(
+        &ENTITY_VISIBLE_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::EntityVisible {
+        entity_id: 41,
+        visible: false,
+    }));
+    assert!(reply.out.contains(&__host::Output::EntityVisible {
+        entity_id: 42,
+        visible: true,
     }));
 }
 
@@ -5440,6 +5474,34 @@ fn a_server_mod_sets_a_players_name_in_chat_lines() {
         reply.out,
         vec![
             __host::Output::ServerDisplayName(0x1234, Some("Count Bob".into())),
+            __host::Output::ServerDisplayName(0x1234, None),
+        ]
+    );
+}
+
+#[test]
+fn a_server_mod_keeps_nickname_and_display_name_as_separate_outputs() {
+    const NAMES: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::set_nickname(0x1234, Some("Sir Bob")));
+            assert!(net::set_display_name(0x1234, Some("Count Bob")));
+            assert!(net::set_nickname(0x1234, None));
+            assert!(net::set_display_name(0x1234, None));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &NAMES,
+        &request(Call::Tick(3), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerNickname(0x1234, Some("Sir Bob".into())),
+            __host::Output::ServerDisplayName(0x1234, Some("Count Bob".into())),
+            __host::Output::ServerNickname(0x1234, None),
             __host::Output::ServerDisplayName(0x1234, None),
         ]
     );
