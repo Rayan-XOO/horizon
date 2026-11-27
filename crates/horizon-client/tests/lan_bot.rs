@@ -1404,6 +1404,74 @@ fn changed_biomes_reach_the_players_that_see_the_column() {
     );
 }
 
+/// `ServerPlayer.openMenu` for the workstation menus stage 9.4 still has open:
+/// each `MenuType` the station code names must exist in the 1.21.11 `minecraft:menu`
+/// registry and `Hub::open_window` sends the client an `OpenScreen` carrying that
+/// registry id. A name the registry does not know (a typo such as the right
+/// `minecraft:enchantment` vs a wrong one) makes `open_window` return None and the
+/// station would silently never open, so each one is checked through the 774 wire.
+#[test]
+fn the_914_station_menus_open_with_their_registry_ids() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let stations = [
+        "minecraft:loom",
+        "minecraft:stonecutter",
+        "minecraft:grindstone",
+        "minecraft:anvil",
+        "minecraft:smithing",
+        "minecraft:enchantment",
+        "minecraft:beacon",
+        "minecraft:cartography_table",
+        "minecraft:merchant",
+        "minecraft:crafting",
+    ];
+    let mut s = server(&resources);
+    let port = s.hub.lan.port;
+    let bot = run(&mut s, move || connect(port, "Smith", true));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    let mut bot = Some(bot);
+    for menu in stations {
+        let id = s
+            .hub
+            .registry_id("minecraft:menu", menu)
+            .unwrap_or_else(|| panic!("{menu} is not in the 1.21.11 menu registry"));
+        assert_eq!(
+            s.hub.registry_name("minecraft:menu", id),
+            Some(menu),
+            "{menu}'s id reads back as itself"
+        );
+        let window = s
+            .hub
+            .open_window(
+                conn,
+                menu,
+                horizon_protocol::text::translatable("container.test", &[]),
+            )
+            .unwrap_or_else(|| panic!("open_window refused {menu} (id {id})"));
+        let expect = (window, id, menu);
+        let b = bot.take().unwrap();
+        bot = Some(run(&mut s, move || {
+            let mut bot = b;
+            loop {
+                if let C::OpenScreen(p) = bot.recv_play()?
+                    && p.container == expect.0
+                {
+                    assert_eq!(p.menu, expect.1, "the wire carries {menu}'s registry id");
+                    return Ok(bot);
+                }
+            }
+        }));
+    }
+}
+
 #[test]
 fn a_click_past_the_menu_is_ignored() {
     use horizon_client::{containers::BlockEntity, items::ItemStack, lan::menu::Slots};

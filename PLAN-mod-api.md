@@ -603,6 +603,7 @@
 - 27.11.2026: закрыта дыра в тестах списка игроков нативного 774-гостя: раньше PlayerInfoUpdate проверялся только через 26.3-клиент (connect), а 774-провод (fall-through в native.rs) не покрывался. Новый lan_bot-тест `a_1_21_11_guest_reads_its_own_player_list_entry` читает свою строку списка по 774-проводу; горизонт-протокол 534/0, lan_bot 29/29.
 - 27.11.2026: слитый чат-тест гостя из lane-qa ронял гейт релиза: `let _bot = run(...)` в `a_1_21_11_guest_chat_reaches_the_host_and_comes_back` даёт unit-value, `cargo clippy -p horizon-client-lib --test lan_bot -- -D warnings` падал. Биндинг убран, clippy чистый, тест зелёный.
 - 27.11.2026: добавлен hub-тест смены измерения (портал гостя): Respawn называет новое измерение, keep=KEEP_ALL_DATA, старые чанки гостя сброшены. Раньше смена измерения гостя 1.21.11 в hub не покрывалась; тест зелёный, clippy чистый.
+- 27.11.2026: lan_bot-тест: все меню станций 9.4 (loom, stonecutter, grindstone, anvil, smithing, enchantment, beacon, cartography_table, merchant, crafting) есть в реестре minecraft:menu 1.21.11 и open_window шлёт гостю OpenScreen с их id по 774-проводу. Раньше путь открытия станций на 774 не покрывался; lan_bot 30/30, clippy чистый.
 
 ### Прогресс mods (релиз)
 
