@@ -5332,6 +5332,34 @@ fn a_server_mod_sets_a_players_name_in_chat_lines() {
 }
 
 #[test]
+fn a_server_mod_keeps_nickname_and_display_name_as_separate_outputs() {
+    const NAMES: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::set_nickname(0x1234, Some("Sir Bob")));
+            assert!(net::set_display_name(0x1234, Some("Count Bob")));
+            assert!(net::set_nickname(0x1234, None));
+            assert!(net::set_display_name(0x1234, None));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &NAMES,
+        &request(Call::Tick(3), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerNickname(0x1234, Some("Sir Bob".into())),
+            __host::Output::ServerDisplayName(0x1234, Some("Count Bob".into())),
+            __host::Output::ServerNickname(0x1234, None),
+            __host::Output::ServerDisplayName(0x1234, None),
+        ]
+    );
+}
+
+#[test]
 fn a_window_cannot_set_a_players_display_name() {
     const NAME: __host::Exports = __host::Exports {
         tick: |_| {
