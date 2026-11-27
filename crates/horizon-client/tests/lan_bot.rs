@@ -2400,6 +2400,54 @@ fn a_1_21_11_guest_chat_reaches_the_host_and_comes_back() {
     assert!(s.hub.guests[0].left_reason.is_empty());
 }
 
+/// A native 1.21.11 (774) guest sees its own entry in the player list (the Tab
+/// list): the host sends the join's `PlayerInfoUpdate`, and the guest reads its
+/// name back through the 774 wrencode/decode. The other player-list test uses a
+/// 26.3 client (`connect`), so the native `PlayerInfoUpdate` that falls through
+/// the 774 translation with its layout assumed alike was never exercised on the
+/// wire; a mistranslated action byte or entry would leave the guest nameless.
+#[test]
+fn a_1_21_11_guest_reads_its_own_player_list_entry() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let name = run(&mut s, move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Listed", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            let (id, payload) = bot.recv().map_err(|e| format!("packet: {e}"))?;
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".into());
+            }
+            if let Ok(C::PlayerInfoUpdate(update)) = C::decode(id, &payload)
+                && let Some(entry) = update
+                    .entries
+                    .iter()
+                    .find(|e| e.uuid == offline_uuid("Listed"))
+            {
+                // The name survives the 774 wire; a wrong action byte would
+                // have shifted the entry and read past it.
+                return Ok(entry.name.clone());
+            }
+        }
+        Err("the guest was never told its own player-list entry".into())
+    });
+    assert_eq!(
+        name.as_deref(),
+        Some("Listed"),
+        "the guest read its own entry"
+    );
+}
+
 /// A client of each older release the adapter knows (26.1 down to 1.20.5) gets past configuration and is sent chunks without being
 /// disconnected, on a server that accepts older clients.
 #[test]
