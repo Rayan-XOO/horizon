@@ -1,8 +1,8 @@
 # План расширения Android mod ABI / SDK
 
-Задание из `/home/rayan/terminals/task-mod-api.md`. Парность 7.2, 8.2, 9.x и TNT приостановлена: сначала этот план.
+С 27.11.2026 главная задача - выпуск Android 1.21.11. Стоячий бриф: `/home/dante/terminals/task-release-1.21.11.md`. Парность 7.2, 8.2, 9.x и TNT снова в работе. P0 мод API по коду закрыт; новые сетевые и ABI хуки не начинать, если они не нужны релизу. Прогресс релиза - в разделе «Release 1.21.11» ниже; старые разделы зон не стирать.
 
-The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the start of every run. One line per finished slice in your own lane section only.
+Старый бриф мод API (справочно): `/home/dante/terminals/task-mod-api.md`. One line per finished slice in your own lane section only.
 
 ## Карта зон
 
@@ -561,3 +561,45 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - ABI 4 / wire v1 mods still load.
 - `docs/android-mods.md` and rustdocs describe the new version.
 - The qa MIT demo mod builds as `.hnmod`, moves the arm and item through the new hooks, and its host tests pass.
+
+## Release 1.21.11
+
+Стоячий бриф: `/home/dante/terminals/task-release-1.21.11.md` (27.11.2026, Asia/Almaty). Линии работают без остановки на выпуск. Строку «ВСЁ ГОТОВО» не писать, пока владелец не скажет, что релиз опубликован.
+
+### Чеклист (done-when)
+
+- [ ] Релизный APK собирается (`PROFILE=release ./packaging/android/build_apk.sh`, подпись если HORIZON_KEYSTORE уже задан). Зона: codex.
+- [ ] Версия Android-выпуска поднята (сейчас versionName 0.4.9, versionCode 40). Зона: codex.
+- [ ] Русский changelog для 4PDA готов (без длинного тире, без упоминания ИИ). Зона: codex. Не публиковать.
+- [ ] Документация релиза обновлена. Зона: codex.
+- [ ] Клиент запускается (хостовая или offscreen проверка; на телефоны не ставить). Зона: qa.
+- [ ] Вход в одиночный мир 1.21.11 проходит. Зона: qa, баги движка - main.
+- [ ] Вход на сервер 1.21.11 (протокол 774) стабилен. Зона: net.
+- [ ] Примерные моды грузятся на 1.21.11 после обновления снимка `.sdk/horizon`. Зона: mods.
+- [ ] Старые моды ABI 4 / wire v1 по-прежнему грузятся. Зона: qa и mods.
+- [ ] Хвосты паритета 7.2 закрыты или явно не блокируют релиз. Зона: main.
+- [ ] 8.2 (генерация мира и сохранения 1.21.11) закрыт или явно не блокирует релиз. Зона: main.
+- [ ] Хвосты 9.x в зоне main закрыты или явно не блокируют релиз. Зона: main.
+- [ ] TNT и производительность (этап 7 п.9) замерены на release и не блокируют выпуск. Зона: main.
+- [ ] Регрессия 26.3 и хостовые тесты / `mod_api_smoke` зелёные. Зона: qa.
+- [ ] Хуки руки и предмета от первого лица проверены хотя бы на хосте / offscreen (живое окно - когда будет машина с дисплеем). Зона: qa.
+
+### Прогресс main (релиз)
+
+- 27.11.2026: зона переназначена на выпуск Android 1.21.11 (паритет 7.2, 8.2, 9.x, TNT и баги движка).
+
+### Прогресс lane-codex (релиз)
+
+- 27.11.2026: зона переназначена на конвейер релизной сборки (APK, версия, changelog 4PDA, документация).
+
+### Прогресс lane-qa (релиз)
+
+- 27.11.2026: зона переназначена на полный прогон тестов, регрессию, `mod_api_smoke` и зелёный master.
+
+### Прогресс lane-net (релиз)
+
+- 27.11.2026: зона переназначена на стабильный вход в мультиплеер и на серверы 1.21.11; новые хуки не начинать.
+
+### Прогресс mods (релиз)
+
+- 27.11.2026: зона переназначена на обновление снимка `.sdk/horizon` и проверку, что примерные моды грузятся на 1.21.11. В GitHub не пушить.
