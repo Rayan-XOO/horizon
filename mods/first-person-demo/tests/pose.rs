@@ -1,6 +1,6 @@
 use first_person_demo::{
     Action, BonePose, current_pose, held_layer_pose, inspect_blend, item_layer_pose, offhand_pose,
-    pose_for, sleeve_pose,
+    pose_for, shader_params, sleeve_pose,
 };
 use horizon_mod_sdk::{
     __host,
@@ -640,4 +640,33 @@ fn view_overrides_follow_the_action_and_restore_vanilla_progress() {
         __host::Output::SwingProgress(Hand::Main, Some(_))
             | __host::Output::EquipProgress(Hand::Main, Some(_))
     )));
+}
+
+#[test]
+fn a_frame_publishes_shader_slots_without_touching_other_slots() {
+    call(Call::Init {
+        id: "demo".into(),
+        name: "Demo".into(),
+        data_dir: "/tmp/unused".into(),
+    });
+    call(Call::Command {
+        name: "fp".into(),
+        args: "swing".into(),
+    });
+    let frame = call(Call::Frame(0.18));
+    let expected = shader_params(Action::Swing, 0.18, pose_for(Action::Swing, 0.18));
+    let got = frame
+        .out
+        .iter()
+        .find_map(|out| match out {
+            __host::Output::ShaderPackParams(params) => Some(*params),
+            _ => None,
+        })
+        .expect("shader pack params");
+    assert_eq!(got[0], expected[0]);
+    assert_eq!(got[0][0], Action::Swing as u8 as f32);
+    assert!((got[0][1] - 0.5).abs() < 1e-6);
+    for slot in &got[1..] {
+        assert!(slot.iter().all(|v| v.is_nan()), "{slot:?}");
+    }
 }
