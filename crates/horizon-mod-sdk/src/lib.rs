@@ -243,7 +243,6 @@ pub mod chat {
             s.out.push(super::__host::Output::Chat { name, text })
         });
     }
-
     /// What [`super::Mod::player_chat`] does with the line the player is
     /// sending to the server (SDK 0.4).
     #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]

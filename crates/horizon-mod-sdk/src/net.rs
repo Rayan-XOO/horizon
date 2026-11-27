@@ -385,6 +385,7 @@ pub(crate) fn server_text_fits(text: &str) -> bool {
 pub enum ServerAction {
     Tell,
     Kick,
+    ActionBar,
 }
 
 /// Sends one system line to a connected player, the server half's side of
@@ -462,6 +463,26 @@ pub fn send_title(
             stay,
             fade_out,
         });
+        true
+    })
+}
+
+/// Shows one line over a connected player's hotbar, the server half's side of
+/// Bukkit's `Player.sendActionBar(String)`. Plain text replaces the line the
+/// client shows now; an empty line clears it. False in a player's window and for text longer
+/// than 32767 UTF-16 units; a character outside the BMP counts twice. Nothing
+/// is queued then. A player who left before the tick gets nothing. It reuses
+/// the host's server action output, so wire v1 and ABI 4 are unaffected.
+pub fn send_action_bar(player: u128, text: &str) -> bool {
+    if !server_mode() || !server_text_fits(text) {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerAction(
+            player,
+            ServerAction::ActionBar,
+            text.to_owned(),
+        ));
         true
     })
 }
