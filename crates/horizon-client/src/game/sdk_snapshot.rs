@@ -453,6 +453,18 @@ impl Game<'_> {
             .map(player_client_row)
     }
 
+    /// `net::server_player_state`: one connected player's live body state
+    /// (health, food, saturation, experience, movement flags). None in a
+    /// client window and for a player who is not placed yet.
+    pub(in crate::game) fn sdk_server_player_state(
+        &self,
+        player: u128,
+    ) -> Option<horizon_mod_sdk::net::PlayerState> {
+        let host = self.lan.as_ref()?;
+        let g = host.hub.guests.iter().find(|g| g.placed && g.uuid == player)?;
+        Some(player_state_row(g))
+    }
+
     /// `net::entities`: the entities the server has added to this client level
     /// and still tracks, by id, with the type and position the server last
     /// sent. Empty on the single-player world (no remote) and with no server
@@ -793,6 +805,36 @@ fn server_player_rows(
             }
         })
         .collect()
+}
+
+/// One connected player's live body state, kept apart from `Game` so the
+/// fields a mod sees are checked without a running hub and share the
+/// blocking rule the native hook already applies.
+fn player_state_row(g: &horizon_client::lan::guest::Guest) -> horizon_mod_sdk::net::PlayerState {
+    let using_item = g.living_flags & 1 != 0;
+    let using_slot = if g.living_flags & 2 != 0 {
+        OFFHAND_SLOT
+    } else {
+        g.selected
+    };
+    let blocking = using_item
+        && g.inventory
+            .get(using_slot)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|s| &*s.item == "minecraft:shield");
+    horizon_mod_sdk::net::PlayerState {
+        health: g.health,
+        food: g.food,
+        saturation: g.saturation,
+        xp_level: g.xp_level,
+        xp_progress: g.xp_progress,
+        sprinting: g.sprinting,
+        sneaking: g.sneaking,
+        gliding: g.fall_flying,
+        on_ground: g.on_ground,
+        using_item,
+        blocking,
+    }
 }
 
 /// The client facts a server half reads, kept apart from `Game` so the fields

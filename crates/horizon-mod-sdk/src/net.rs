@@ -311,6 +311,52 @@ pub fn server_list_order(player: u128) -> Option<i32> {
     wire::lookup(SERVER_LIST_ORDER_READ, &player).unwrap_or_default()
 }
 
+/// The live body state of one player connected to a server, as the server
+/// holds it: `net::server_players` gives the row a tab list shows, this gives
+/// what a health, hunger or experience HUD reads for another player
+/// (`Player.getHealth`, `Player.getFoodLevel`, `Player.getLevel`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PlayerState {
+    /// Health points in half-hearts, 20.0 at full from the default attribute,
+    /// 0.0 once dead. The server's authoritative `health`.
+    pub health: f32,
+    /// The food level, 0 to 20 (`FoodData.getFoodLevel`).
+    pub food: i32,
+    /// The saturation level, in points (`FoodData.getSaturationLevel`).
+    pub saturation: f32,
+    /// The experience level (`Player.getLevel`, 0 by default).
+    pub xp_level: i32,
+    /// The progress to the next level, 0.0 to 1.0 (`getProgressToNextLevel`).
+    pub xp_progress: f32,
+    /// Sprinting (`Player.isSprinting`).
+    pub sprinting: bool,
+    /// Holding sneak (`Player.isShiftKeyDown`).
+    pub sneaking: bool,
+    /// Gliding with an elytra (`isFallFlying`).
+    pub gliding: bool,
+    /// Standing on the ground, as the last accepted move said.
+    pub on_ground: bool,
+    /// Using an item (`LivingEntity.isUsingItem`), for example eating or
+    /// drinking.
+    pub using_item: bool,
+    /// Blocking with a shield (using one).
+    pub blocking: bool,
+}
+
+/// The host lookup that answers [`server_player_state`].
+pub const SERVER_PLAYER_STATE_READ: u32 = 55;
+
+/// The live body state of one connected player on the server this mod's
+/// server half runs on: health, food and saturation, experience, sprinting,
+/// sneaking, gliding, standing on the ground, using an item and blocking.
+/// None when that player is offline or not placed yet, the call comes from a
+/// player's window, or the host does not answer this lookup. The fields match
+/// the server's own copy, so a HUD need not guess them from the drawn world.
+/// Read in any callback of a server half.
+pub fn server_player_state(player: u128) -> Option<PlayerState> {
+    wire::lookup(SERVER_PLAYER_STATE_READ, &player).unwrap_or_default()
+}
+
 /// The host lookup that answers [`player_skin`].
 pub const PLAYER_SKIN_READ: u32 = 47;
 
