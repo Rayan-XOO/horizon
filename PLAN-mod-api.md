@@ -291,6 +291,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 27.11.2026: слит новый lane-net cb04897 без конфликтов. Хук `net::set_display_name` и уже слитый `net::set_nickname` остались разными выходами; добавлен тест wire v1, который проверяет их порядок и сброс в одном таке серверной половины.
   Проверено: SDK 52 lib + 2 latency + 5 sdk_load + 134 wire_v1, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, `cargo check -p horizon-client --lib --no-default-features` с заголовками из sysroot, rustfmt, file-size и public tree.
 
+- 27.11.2026: ограничения `render::entity_visible` и `render::entity_layer` вынесены в `sdk_frame_visuals`; хостовой тест проверяет 256 сущностей на мод с заменой уже добавленной после лимита и 16 слоёв сущности.
+  Обработка ответа мода стала короче, поведение не изменилось.
+  Проверено: 3 теста `frame_visuals`, SDK 52 lib + 2 latency + 5 sdk_load + 134 wire_v1, ABI 4, демо 9, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, rustfmt, file-size и public tree.
+
 ## Прогресс lane-net (net)
 
 - 26.11.2026 net: `chat::tell` больше не рапортует об успехе до входа в игру: как и `net::send`, он проверяет `serverbound_ready()` и возвращает false, пока хост всё равно выбросил бы строку (вход или переконфигурация). Старый хост без выборки по-прежнему считает соединение готовым, ABI 4 / wire v1 не тронуты. Тесты wire v1: строка не ставится в очередь на ожидающем соединении и ставится на старом хосте; docs ru+en обновлены.

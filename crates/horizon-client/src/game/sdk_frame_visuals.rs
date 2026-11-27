@@ -1,5 +1,24 @@
 use super::*;
 
+/// Remember one entity's visibility for this frame. At the cap a new entity
+/// cannot be added, but one already recorded can still be shown again.
+pub(super) fn remember_visible(
+    map: &mut std::collections::BTreeMap<u32, bool>,
+    entity_id: u32,
+    visible: bool,
+) {
+    if map.len() < ENTITY_VISIBLE_PER_MOD || map.contains_key(&entity_id) {
+        map.insert(entity_id, visible);
+    }
+}
+
+/// Remember one extra entity model layer, up to a mod's per-frame cap.
+pub(super) fn remember_layer<T>(layers: &mut Vec<T>, layer: T) {
+    if layers.len() < LAYERS_PER_MOD {
+        layers.push(layer);
+    }
+}
+
 /// A pose or an overlay is for one frame: a mod that stops asking gets vanilla's back.
 pub(super) fn reset() {
     for id in ids() {
@@ -85,6 +104,41 @@ pub(super) fn publish() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn entity_visibility_caps_new_ids_but_lets_recorded_ids_change() {
+        let mut visible = BTreeMap::new();
+        for id in 0u32..256 {
+            remember_visible(&mut visible, id, false);
+        }
+        assert_eq!(visible.len(), 256);
+
+        remember_visible(&mut visible, 256, true);
+        assert!(!visible.contains_key(&256));
+
+        remember_visible(&mut visible, 7, true);
+        assert_eq!(visible.len(), 256);
+        assert!(visible[&7]);
+        assert!(!visible[&8]);
+    }
+
+    #[test]
+    fn entity_layers_stop_at_sixteen_per_mod() {
+        let mut layers = Vec::new();
+        for id in 0u32..16 {
+            remember_layer(&mut layers, (id, "model"));
+        }
+        assert_eq!(layers.len(), 16);
+
+        remember_layer(&mut layers, (16, "extra"));
+        assert_eq!(layers.len(), 16);
+        assert!(
+            layers
+                .iter()
+                .all(|(id, model)| *id < 16 && *model == "model")
+        );
+    }
 
     #[test]
     fn a_hide_from_one_mod_is_not_undone_by_another_mods_show() {
