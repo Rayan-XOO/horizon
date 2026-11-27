@@ -491,6 +491,7 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - 27.11.2026 net: серверная половина получила `net::server_display_name(player)` (`SERVER_DISPLAY_NAME_READ = 50`): имя чата, заданное `net::set_display_name`, обычным текстом. Хост читает `Hub::display_names` через общую ветку `sdk_server_name`, в окне игрока и на старом хосте `None`; ABI 4 / wire v1 не тронуты. Тесты SDK на чтение и старый хост, хостовой тест на имя подключённого игрока, docs ru+en.
   Проверено: 2 wire-теста и 1 тест hub зелёные, clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, `check_public_tree`.
+- 27.11.2026 net: исправлена маршрутизация `net::server_display_name` в хосте. Ответ `Hub::display_names` был готов, но ветка разбора в `sdk_mods.rs` принимала только `SERVER_LIST_NAME_READ` и `SERVER_NICKNAME_READ`, поэтому в игре чтение всегда давало `None`. Все три lookup-а теперь идут через общий помощник, тест помощника проверяет, что имя чата не теряется. ABI 4 и wire v1 не тронуты; 46 тестов `game::sdk_mods` зелёных.
 
 ## Обновление снимка SDK для horizon-mods-port
 Снимок для портов: ABI 5, SDK 0.4.0, wire v2. Выбирать один проверенный коммит `master` со всеми хуками P0.
