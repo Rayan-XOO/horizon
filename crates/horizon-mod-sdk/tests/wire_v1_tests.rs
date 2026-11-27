@@ -5869,12 +5869,41 @@ fn a_server_mod_kicks_one_player() {
 }
 
 #[test]
+fn a_server_mod_shows_one_player_a_title() {
+    const TITLE: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::send_title(0x1234, "Ready", "Go", 5, 70, 20));
+            assert!(!net::send_title(0x1234, "x", &"x".repeat(32768), 0, 0, 0));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &TITLE,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![__host::Output::ServerTitle {
+            player: 0x1234,
+            title: "Ready".into(),
+            subtitle: "Go".into(),
+            fade_in: 5,
+            stay: 70,
+            fade_out: 20,
+        }]
+    );
+}
+
+#[test]
 fn a_window_cannot_tell_or_kick_a_player() {
     const DENIED: __host::Exports = __host::Exports {
         tick: |_| {
             assert!(!net::server_mode());
             assert!(!net::tell_player(0x1234, "Ready"));
             assert!(!net::kick_player(0x1234, "Bye"));
+            assert!(!net::send_title(0x1234, "Ready", "Go", 5, 70, 20));
         },
         ..SERVER_PLUGIN_EXPORTS
     };

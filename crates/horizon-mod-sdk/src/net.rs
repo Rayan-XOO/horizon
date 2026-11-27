@@ -432,6 +432,40 @@ pub fn kick_player(player: u128, reason: &str) -> bool {
     })
 }
 
+/// Shows a title and a subtitle on one connected player's screen, the server
+/// half's side of Bukkit's `Player.sendTitle(player, title, subtitle, fadeIn,
+/// stay, fadeOut)` and vanilla's `title` command: the three clientbound title
+/// packets, with the timings in ticks and the two lines as plain text. An
+/// empty line shows nothing there. A negative timing leaves that part of the
+/// timing the client already has, as vanilla's `Titles.setTimes` does. False
+/// in a player's window and when either line is longer than 32767 UTF-16
+/// units; nothing is queued then. A player who left before the tick gets
+/// nothing. This reuses a new host output appended at the end, so wire v1 and
+/// ABI 4 are unaffected.
+pub fn send_title(
+    player: u128,
+    title: &str,
+    subtitle: &str,
+    fade_in: i32,
+    stay: i32,
+    fade_out: i32,
+) -> bool {
+    if !server_mode() || !server_text_fits(title) || !server_text_fits(subtitle) {
+        return false;
+    }
+    crate::__host::with(|s| {
+        s.out.push(crate::__host::Output::ServerTitle {
+            player,
+            title: title.to_owned(),
+            subtitle: subtitle.to_owned(),
+            fade_in,
+            stay,
+            fade_out,
+        });
+        true
+    })
+}
+
 /// The host lookup that answers [`player_channels`] from a server half.
 pub const PLAYER_CHANNELS_READ: u32 = 39;
 

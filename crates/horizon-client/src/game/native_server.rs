@@ -748,6 +748,40 @@ impl Game<'_> {
             log::debug!("[mod {id}] server action: no player {player:032x} is on");
         }
     }
+    /// An SDK server half's `send_title` output: the title, subtitle and
+    /// timings one connected player sees, never from a player window.
+    pub(super) fn sdk_send_title(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerTitle {
+            player,
+            title,
+            subtitle,
+            fade_in,
+            stay,
+            fade_out,
+        } = output
+        else {
+            return;
+        };
+        let packets = vec![
+            C::SetTitlesAnimation(play::TitlesAnimation {
+                fade_in,
+                stay,
+                fade_out,
+            }),
+            C::SetTitleText(play::Text {
+                text: component_nbt(&Text::literal(title).component()),
+            }),
+            C::SetSubtitleText(play::Text {
+                text: component_nbt(&Text::literal(subtitle).component()),
+            }),
+        ];
+        if !self.native_send_all(player, packets) {
+            log::debug!("[mod {id}] send_title: no player {player:032x} is on");
+        }
+    }
     /// Shows `name` (styled text) for that player in chat in place of their
     /// nickname or name, as Bukkit's `Player.setDisplayName`: their chat
     /// messages, `/me`, `/msg` both ways, and the lines that they joined or

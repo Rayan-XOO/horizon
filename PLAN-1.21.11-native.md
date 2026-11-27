@@ -1237,6 +1237,8 @@ esources loaded in 2.2s; 29671
 
 ## Прогресс net
 
+- Прогон 121 (27.11, mod ABI/SDK: титр одному игроку). Слияния master/lane-qa/lane-codex уже предки, конфликтов нет.
+  В серверной половине не было вызова `net::send_title`, хотя нативные хуки и клиентские пакеты титров есть. Теперь мод шлёт одному игроку три пакета (тайминг, заголовок, подзаголовок) через новый `Output::ServerTitle` в конце перечисления; пустая строка очищает свою строку, отрицательный тайминг держит прежний, неверная длина и окно игрока дают false. ABI 4 и wire v1 не тронуты. Тесты SDK и wire v1 на доставку и отказы, docs ru+en; проверено 57 lib, 148 wire, 8 sdk_load, clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, smoke `.hnmod`.
 - Прогон 120 (25.11, mod ABI/SDK: серверная половина читает чат игроков). Слияния master/lane-qa/lane-codex — уже предки, конфликтов нет.
   Серверная половина SDK не слышала обычный чат: нативные хуки `native_player_chat*` есть, а моду только plugin-пакеты. Теперь `HostEvent::PlayerChat` после broadcast кладёт строку в журнал хоста (до 64, с UUID, именем, правом и текстом), а `net::server_chat()` читает его новым lookup 41; отменённые строки и команды не попадают, новая игра очищает журнал.
   Новый lookup добавлен в конец, ABI 4 и wire v1 не тронуты: старый хост отдаёт пустой список. Тесты: SDK 41/41, включая `server_chat_lines_reach_the_mod_through_the_host_lookup`; `sdk_mods::tests::the_server_chat_journal_keeps_broadcast_lines_in_order` 1/1; документация `android-mods.md` обновлена.
