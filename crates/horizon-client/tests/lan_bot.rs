@@ -3100,3 +3100,110 @@ fn a_1_21_11_guest_shift_clicks_a_chest_slot_the_host_applies() {
         corrected.1
     );
 }
+
+/// A 774 guest opening a brewing stand on the host sees its bottles, ingredient
+/// and fuel through the wire's own menu: `ContainerSetContent` names the five
+/// brewing slots before the player's inventory, in the content ids the guest
+/// reads (`BrewingStandMenu` slots 0-2 bottles, 3 ingredient, 4 fuel).
+#[test]
+fn a_1_21_11_guest_reads_a_brewing_stands_bottles_and_fuel() {
+    use horizon_client::{
+        chunk::block_entity::BrewingStand, containers::BlockEntity, items::ItemStack,
+    };
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Brewer", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    // The stand's block entity holds the same five slots the menu opens over.
+    let water = Some(ItemStack::new("minecraft:potion", 1));
+    let wart = Some(ItemStack::new("minecraft:nether_wart", 3));
+    let powder = Some(ItemStack::new("minecraft:blaze_powder", 2));
+    let stand = BrewingStand {
+        items: [water.clone(), None, None, wart.clone(), powder.clone()],
+        ..BrewingStand::default()
+    };
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Brewing(Box::new(stand)));
+    let items = vec![water.clone(), None, None, wart.clone(), powder.clone()];
+    s.hub.open_container(
+        conn,
+        "minecraft:brewing_stand",
+        horizon_protocol::text::translatable("container.brewing", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        items,
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let seen = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                return Ok(p.items[..5]
+                    .iter()
+                    .map(|s| s.as_ref().map(|s| (s.item, s.count)))
+                    .collect::<Vec<_>>());
+            }
+        }
+    });
+    // The guest's packet carries wire ids; name each one with the host's own
+    // item registry so the check does not read the stacks the host sent back.
+    let named: Vec<Option<(&str, i32)>> = seen
+        .iter()
+        .map(|slot| {
+            slot.map(|(item, count)| {
+                (
+                    s.hub.registry_name("minecraft:item", item).unwrap_or("?"),
+                    count,
+                )
+            })
+        })
+        .collect();
+    // Slots 0-2 bottles (2 empty), 3 ingredient, 4 fuel: the content ids the
+    // guest reads, before its own inventory.
+    assert_eq!(
+        named[3],
+        Some(("minecraft:nether_wart", 3)),
+        "slot 3 is the stand's ingredient: {seen:?}"
+    );
+    assert_eq!(
+        named[4],
+        Some(("minecraft:blaze_powder", 2)),
+        "slot 4 is the stand's fuel: {seen:?}"
+    );
+    assert_eq!(
+        named[0].map(|(n, _)| n),
+        Some("minecraft:potion"),
+        "slot 0 is the first bottle: {seen:?}"
+    );
+    assert_eq!(named[1], None, "slot 1 holds no bottle: {seen:?}");
+    assert_eq!(named[2], None, "slot 2 holds no bottle: {seen:?}");
+}
