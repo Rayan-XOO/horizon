@@ -2263,6 +2263,8 @@ pub mod wire {
     pub const HAND_FRAME_READ: u32 = 33;
     #[doc(hidden)]
     pub const TAB_ROWS_READ: u32 = 34;
+    #[doc(hidden)]
+    pub const CLIPBOARD_READ: u32 = 46;
 
     // Postcard encodes the original record as five positional fields. A sixth
     // field would be read as the start of the next record by older libraries.

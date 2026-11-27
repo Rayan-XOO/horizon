@@ -587,6 +587,10 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             wire::TAB_ROWS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_tab_rows()).unwrap_or_default();
             }
+            wire::CLIPBOARD_READ => {
+                let text = live.borrow_mut().clipboard.get();
+                return postcard::to_allocvec(&text).unwrap_or_default();
+            }
             wire::STAT_READ => {
                 let (kind, key): (String, String) = match postcard::from_bytes(query) {
                     Ok(pair) => pair,

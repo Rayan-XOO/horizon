@@ -2320,6 +2320,7 @@ extern "C" fn atlas(
         }
         net::SERVER_MODE_READ => postcard::to_allocvec(&true).unwrap(),
         net::SERVERBOUND_READY_READ => postcard::to_allocvec(&true).unwrap(),
+        wire::CLIPBOARD_READ => Vec::new(),
         _ => vec![0],
     };
     reply(reply_ctx, out.as_ptr(), out.len());
@@ -6558,6 +6559,46 @@ fn a_mod_reads_the_clipboard_from_the_snapshot() {
     assert!(empty.out.contains(&__host::Output::Chat {
         name: String::new(),
         text: "[]".into(),
+    }));
+}
+
+extern "C" fn live_clipboard_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == wire::CLIPBOARD_READ {
+        let out = postcard::to_allocvec(&"copied outside the game").unwrap();
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+#[test]
+fn a_frame_reads_the_live_clipboard_instead_of_the_snapshot() {
+    let reply = call_with_atlas(
+        &CLIPBOARD_READ_EXPORTS,
+        &request(
+            Call::Frame(0.3),
+            Input {
+                snapshot: Some(__host::Snapshot {
+                    clipboard: "last tick".into(),
+                    ..__host::Snapshot::default()
+                }),
+                ..Input::default()
+            },
+        ),
+        wire::VERSION,
+        live_clipboard_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::Chat {
+        name: String::new(),
+        text: "[copied outside the game]".into(),
     }));
 }
 
