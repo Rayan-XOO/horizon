@@ -2886,6 +2886,9 @@ const HELD_ITEM_LAYER_EXPORTS: __host::Exports = __host::Exports {
     tick: |_| {},
     frame: |_| {
         render::held_item_layer(render::Hand::Main, "mymod:view", Some(0x80FF_0080), true);
+        render::held_item_layer(render::Hand::Main, "no_namespace", None, false);
+        render::held_item_layer(render::Hand::Main, "mymod:", None, false);
+        render::held_item_layer(render::Hand::Main, "my mod:view", None, false);
         render::held_item_layer(render::Hand::Off, &"x".repeat(129), None, false);
         render::held_item_layer(render::Hand::Off, "mymod:cover", None, false);
     },
@@ -2908,6 +2911,21 @@ fn a_frame_publishes_held_item_layers_for_both_hands() {
         &request(Call::Frame(0.25), Input::default()),
         wire::VERSION,
     );
+    let layers: Vec<_> = reply
+        .out
+        .iter()
+        .filter_map(|out| match out {
+            __host::Output::HeldItemLayer { hand, item, .. } => Some((*hand, item.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        layers,
+        vec![
+            (render::Hand::Main, "mymod:view"),
+            (render::Hand::Off, "mymod:cover")
+        ]
+    );
     assert!(reply.out.contains(&__host::Output::HeldItemLayer {
         hand: render::Hand::Main,
         item: "mymod:view".to_owned(),
@@ -2920,10 +2938,6 @@ fn a_frame_publishes_held_item_layers_for_both_hands() {
         color: None,
         full_bright: false,
     }));
-    assert!(!reply.out.iter().any(|o| matches!(
-        o,
-        __host::Output::HeldItemLayer { item, .. } if item.len() > 128
-    )));
 }
 
 #[test]
