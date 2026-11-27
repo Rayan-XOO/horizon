@@ -3207,3 +3207,94 @@ fn a_1_21_11_guest_reads_a_brewing_stands_bottles_and_fuel() {
     assert_eq!(named[1], None, "slot 1 holds no bottle: {seen:?}");
     assert_eq!(named[2], None, "slot 2 holds no bottle: {seen:?}");
 }
+
+/// A native 1.21.11 (774) guest opening a dispenser sees its nine slots as a
+/// `generic_3x3` screen, the way `lan_open_container` picks it for a 9-slot
+/// block container. The brewing stand test shows the wire carries a five-slot
+/// menu's contents; this pins the dispenser/dropper case, which is one of the
+/// 9.4 containers that was not yet covered by a 774 guest.
+#[test]
+fn a_1_21_11_guest_reads_a_dispensers_nine_slots() {
+    use horizon_client::{containers::BlockEntity, items::ItemStack};
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Dispenser", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    // A dispenser keeps nine slots like a 3x3 chest: one arrow in slot 4.
+    let mut slots: Vec<Option<ItemStack>> = vec![None; 9];
+    slots[4] = Some(ItemStack::new("minecraft:arrow", 12));
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Chest(slots.clone()));
+    s.hub.open_container(
+        conn,
+        "minecraft:generic_3x3",
+        horizon_protocol::text::translatable("container.dispenser", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        slots.clone(),
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let seen = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                return Ok(p.items[..9]
+                    .iter()
+                    .map(|s| s.as_ref().map(|s| (s.item, s.count)))
+                    .collect::<Vec<_>>());
+            }
+        }
+    });
+    let named: Vec<Option<(&str, i32)>> = seen
+        .iter()
+        .map(|slot| {
+            slot.map(|(item, count)| {
+                (
+                    s.hub.registry_name("minecraft:item", item).unwrap_or("?"),
+                    count,
+                )
+            })
+        })
+        .collect();
+    // Slot 4 is the arrow; every other slot is empty: a wrong slot layout or
+    // a menu id the guest could not open would leave the counts elsewhere.
+    assert_eq!(
+        named[4],
+        Some(("minecraft:arrow", 12)),
+        "slot 4 is the dispenser's arrow: {seen:?}"
+    );
+    for (i, slot) in named.iter().enumerate() {
+        if i != 4 {
+            assert_eq!(*slot, None, "slot {i} is empty: {seen:?}");
+        }
+    }
+}
