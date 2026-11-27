@@ -284,6 +284,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
   Поведение `sdk_camera_override` не изменилось: тот же обход модов с конца и те же проверки `started` и `native_on`.
   Проверено: 26 хостовых тестов `game::sdk_*`, SDK 48 lib + 2 latency + 5 sdk_load + 126 wire_v1, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, rustfmt, file-size и public tree.
 
+- 27.11.2026: слиты master, lane-net и lane-codex, HEAD перешёл на 5aa16a1 без конфликтов. Новые хуки порядка строк таб-листа, скрытия сущностей и смены ника не сломали совместимость.
+  Добавлен хостовой тест wire v1 на `render::entity_visible`: мод скрывает сущность 41 и возвращает видимость 42, оба `Output::EntityVisible` доходят в игру.
+  Проверено: SDK 51 lib + 2 latency + 5 sdk_load + 131 wire_v1, ABI 4 layout/load, демо 9, smoke ABI 4 / wire v1 с упаковкой `.hnmod`, `cargo check -p horizon-client --lib --no-default-features` с заголовками из sysroot, rustfmt, file-size и public tree. Старые ABI 4 / wire v1 моды грузятся.
+
 ## Прогресс lane-net (net)
 
 - 26.11.2026 net: `chat::tell` больше не рапортует об успехе до входа в игру: как и `net::send`, он проверяет `serverbound_ready()` и возвращает false, пока хост всё равно выбросил бы строку (вход или переконфигурация). Старый хост без выборки по-прежнему считает соединение готовым, ABI 4 / wire v1 не тронуты. Тесты wire v1: строка не ставится в очередь на ожидающем соединении и ставится на старом хосте; docs ru+en обновлены.

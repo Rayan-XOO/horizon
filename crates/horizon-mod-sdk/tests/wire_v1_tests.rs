@@ -405,6 +405,23 @@ const TINT_EXPORTS: __host::Exports = __host::Exports {
     incoming_chat: |_| {},
 };
 
+const ENTITY_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::entity_visible(41, false);
+        render::entity_visible(42, true);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+};
+
 const LAYER_VISIBLE_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
@@ -2782,6 +2799,23 @@ fn a_v1_frame_publishes_entity_tints_and_a_restore() {
     assert!(reply.out.contains(&__host::Output::EntityTint {
         entity_id: 42,
         color: None
+    }));
+}
+
+#[test]
+fn a_v1_frame_publishes_entity_visibility_and_a_restore() {
+    let reply = call_with(
+        &ENTITY_VISIBLE_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::EntityVisible {
+        entity_id: 41,
+        visible: false,
+    }));
+    assert!(reply.out.contains(&__host::Output::EntityVisible {
+        entity_id: 42,
+        visible: true,
     }));
 }
 
