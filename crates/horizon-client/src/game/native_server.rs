@@ -686,6 +686,19 @@ impl Game<'_> {
         }
         host.hub.set_list_order(player, order);
     }
+    /// An SDK server half's `set_nickname` output: name one connected player
+    /// in chat and the tab list, never from a player window.
+    pub(super) fn sdk_set_nickname(&mut self, id: &str, output: host::Output) {
+        if self.native_window() {
+            return;
+        }
+        let host::Output::ServerNickname(player, nickname) = output else {
+            return;
+        };
+        if !self.native_set_nickname(player, nickname.as_deref()) {
+            log::debug!("[mod {id}] set_nickname: no player {player:032x} is on");
+        }
+    }
     /// Shows `name` (styled text) for that player in chat in place of their
     /// nickname or name, as Bukkit's `Player.setDisplayName`: their chat
     /// messages, `/me`, `/msg` both ways, and the lines that they joined or

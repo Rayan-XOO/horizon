@@ -131,8 +131,7 @@ pub mod game {
         },
     }
 
-    /// Reads the local player's bed transition during a mod callback.
-    /// Returns `None` without a local player or when the host lacks this lookup.
+    /// Reads the local player's bed transition during a mod callback; `None` without a local player or lookup.
     pub fn sleep_state() -> Option<SleepState> {
         super::wire::lookup(super::wire::SLEEP_STATE_READ, &()).flatten()
     }
@@ -214,8 +213,7 @@ pub mod game {
     pub fn debug_screen() -> bool {
         super::__host::with(|s| s.snapshot.debug_screen)
     }
-    /// The player's round trip to the server, milliseconds, from the
-    /// server's own keep-alive sampling (vanilla's `PlayerInfo` ping): the
+    /// The player's round trip to the server, milliseconds, from the server's own keep-alive sampling (vanilla's `PlayerInfo` ping): the
     /// same number the F3 screen's ping line shows and the tab list draws.
     /// None until the server has sampled it (its first sample is a while
     /// after joining) and with no server behind the player.
@@ -2143,6 +2141,8 @@ pub mod __host {
         ItemTint(super::render::Hand, Option<u32>),
         /// `net.set_list_order`: one player's position in the tab list.
         ServerListOrder(u128, i32),
+        /// `net.set_nickname`: one player's name in chat and the tab list.
+        ServerNickname(u128, Option<String>),
     }
 
     #[derive(Default)]
@@ -3497,6 +3497,22 @@ mod tests {
             vec![
                 __host::Output::ServerListOrder(0x1234, -3),
                 __host::Output::ServerListOrder(0x1234, 7),
+            ]
+        );
+    }
+
+    /// A server half renames one player in chat and clears the name again.
+    #[test]
+    fn set_nickname_queues_the_chat_name() {
+        state(|s| s.snapshot.server = Server::Dedicated);
+        assert!(net::set_nickname(0x1234, Some("Sir Bob")));
+        assert!(net::set_nickname(0x1234, None));
+        let out = state(|s| std::mem::take(&mut s.out));
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ServerNickname(0x1234, Some("Sir Bob".into())),
+                __host::Output::ServerNickname(0x1234, None),
             ]
         );
     }

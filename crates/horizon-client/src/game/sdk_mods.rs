@@ -368,9 +368,7 @@ fn gui_centre(game: &Game<'_>) -> [f32; 2] {
     [b.width / 2.0, b.height / 2.0]
 }
 
-/// What `clipboard::get` reports: the live system clipboard a Ctrl+V paste
-/// reads (`KeyboardHandler.getClipboard`), not only the text the game itself
-/// last copied.
+/// What `clipboard::get` reports: the live system clipboard a Ctrl+V paste reads (`KeyboardHandler.getClipboard`), not only the text the game itself last copied.
 fn clipboard_text(clipboard: &mut dyn horizon_client::clipboard::Clipboard) -> String {
     clipboard.get()
 }
@@ -842,6 +840,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                 game.sdk_set_list_header_footer(id, other);
             }
             other @ host::Output::ServerListOrder(..) => game.sdk_set_list_order(id, other),
+            other @ host::Output::ServerNickname(..) => game.sdk_set_nickname(id, other),
             host::Output::Clipboard { text } => {
                 use horizon_client::clipboard::Clipboard;
                 game.clipboard.set(&text);
