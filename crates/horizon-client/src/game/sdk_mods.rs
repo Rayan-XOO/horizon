@@ -650,6 +650,11 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             net::SEND_STATE_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_send_state()).unwrap_or_default();
             }
+            net::PLAYER_SKIN_READ => {
+                let player: u128 = postcard::from_bytes(query).unwrap_or_default();
+                return postcard::to_allocvec(&live.borrow().sdk_player_skin(player))
+                    .unwrap_or_default();
+            }
             _ => {}
         }
         let names: Vec<String> = postcard::from_bytes(query).unwrap_or_default();
@@ -1717,18 +1722,6 @@ fn server_player_event(game: &mut Game<'_>, event: Call) {
     }
 }
 
-fn uuid(u: u128) -> String {
-    let h = format!("{u:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
-}
-
 /// Keeps a chat message the server just broadcast for the SDK's
 /// `net::server_chat()` lookup. Only messages that reached the players are
 /// kept; the oldest line falls out once the journal is full.
@@ -1790,7 +1783,7 @@ pub(super) fn level_tick(game: &mut Game<'_>, dimension: &str) {
         if permission < CONSOLE_LEVEL {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
-                log::warn!("[mod {id}] world work from {} left out: not a level {CONSOLE_LEVEL} operator (turn cheats on)", uuid(player))
+                log::warn!("[mod {id}] world work from {} left out: not a level {CONSOLE_LEVEL} operator (turn cheats on)", chat::uuid(player))
             });
             continue;
         }
@@ -1804,7 +1797,7 @@ pub(super) fn level_tick(game: &mut Game<'_>, dimension: &str) {
                     break;
                 };
                 if serve(game, &id, player, dimension, request).is_none() {
-                    log::warn!("[mod {id}] a bad request from {}", uuid(player));
+                    log::warn!("[mod {id}] a bad request from {}", chat::uuid(player));
                 }
             }
         }
@@ -1859,7 +1852,7 @@ fn serve(
     let mut r = Reader(request);
     match r.u8()? {
         0 => {
-            let who = uuid(player);
+            let who = chat::uuid(player);
             for line in r.strs()? {
                 let line = format!(
                     "execute as {who} at @s run {}",
@@ -2528,7 +2521,7 @@ impl Game<'_> {
             sender: if sender == 0 {
                 String::new()
             } else {
-                uuid(sender)
+                chat::uuid(sender)
             },
             chat_type: chat_type_name,
         };

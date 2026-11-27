@@ -12,6 +12,19 @@ pub(super) fn clipboard_set(clipboard: &mut dyn Clipboard, text: &str) {
     clipboard.set(text);
 }
 
+/// The dashed UUID form the game logs for a mod's world work and answers.
+pub(super) fn uuid(u: u128) -> String {
+    let h = format!("{u:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
+
 /// One mod's answer to the incoming line: `Send` leaves the shown text alone,
 /// `Replace` trims and shows the mod's plain words instead, and `Cancel` or an
 /// empty replacement hides the line. False means the line must not be shown.

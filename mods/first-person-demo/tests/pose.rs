@@ -1,5 +1,5 @@
 use first_person_demo::{
-    Action, current_pose, item_layer_pose, offhand_pose, pose_for, sleeve_pose,
+    Action, current_pose, inspect_blend, item_layer_pose, offhand_pose, pose_for, sleeve_pose,
 };
 use horizon_mod_sdk::{
     __host,
@@ -543,5 +543,67 @@ fn a_frame_with_an_interpolated_offhand_poses_the_off_view_model() {
             hand: Hand::Off,
             ..
         } | __host::Output::ItemPartPose(Hand::Off, _, _)
+    )));
+}
+
+#[test]
+fn view_overrides_follow_the_action_and_restore_vanilla_progress() {
+    call(Call::Init {
+        id: "demo".into(),
+        name: "Demo".into(),
+        data_dir: "/tmp/unused".into(),
+    });
+    call(Call::Command {
+        name: "fp".into(),
+        args: "inspect".into(),
+    });
+    let inspect = call(Call::Frame(0.5));
+    assert!(inspect.out.contains(&__host::Output::EquipProgress(
+        Hand::Main,
+        Some(inspect_blend(0.25) * 0.9)
+    )));
+    assert!(
+        !inspect
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::EquipProgress(Hand::Off, _)))
+    );
+
+    call(Call::Command {
+        name: "fp".into(),
+        args: "swing".into(),
+    });
+    let swing = call(Call::Frame(0.18));
+    assert!(
+        swing
+            .out
+            .contains(&__host::Output::EquipProgress(Hand::Main, None))
+    );
+    assert!(
+        swing
+            .out
+            .contains(&__host::Output::SwingProgress(Hand::Main, Some(0.5)))
+    );
+    assert!(
+        !swing
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::SwingProgress(Hand::Off, _)))
+    );
+
+    let restored = call(Call::Frame(0.7));
+    assert!(
+        restored
+            .out
+            .contains(&__host::Output::SwingProgress(Hand::Main, None))
+    );
+    let mut idle = call(Call::Frame(0.7));
+    for _ in 0..4 {
+        idle = call(Call::Frame(0.7));
+    }
+    assert!(!idle.out.iter().any(|out| matches!(
+        out,
+        __host::Output::SwingProgress(Hand::Main, Some(_))
+            | __host::Output::EquipProgress(Hand::Main, Some(_))
     )));
 }

@@ -204,6 +204,16 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
     assert!(pose(&swing, true)[5] > 5.0);
     assert!(sleeve_pose(&swing, "right_sleeve")[3] < -20.0);
     assert!(item_layer_pose(&swing, Hand::Main, 0)[3] < -5.0);
+    assert!(swing.out.iter().any(|out| matches!(
+        out,
+        __host::Output::SwingProgress(Hand::Main, Some(p)) if *p > 0.0 && *p <= 1.0
+    )));
+    assert!(
+        !swing
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::SwingProgress(Hand::Off, _)))
+    );
 
     send(Call::Tick(2), key());
     let inspect = send(Call::Frame(0.1), Input::default());
@@ -219,10 +229,25 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
             .out
             .contains(&__host::Output::ItemGlint(Hand::Main, Some(true)))
     );
+    assert!(inspect.out.iter().any(|out| matches!(
+        out,
+        __host::Output::EquipProgress(Hand::Main, Some(p)) if *p > 0.0 && *p <= 1.0
+    )));
+    assert!(
+        !inspect
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::EquipProgress(Hand::Off, _)))
+    );
 
     let mut idle = send(Call::Frame(0.25), Input::default());
-    for _ in 0..4 {
+    let mut restored = false;
+    for _ in 0..5 {
         idle = send(Call::Frame(0.25), Input::default());
+        restored |= idle
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::EquipProgress(Hand::Main, None)));
     }
     let (_, lines) = idle.panel.as_ref().expect("the mod draws a HUD panel");
     assert_eq!(lines[0].text.split(' ').next(), Some("idle"));
@@ -234,6 +259,12 @@ fn a_key_event_switches_the_view_model_and_each_frame_republishes_its_pose() {
         !idle
             .out
             .contains(&__host::Output::ItemGlint(Hand::Main, Some(true)))
+    );
+    assert!(restored, "the demo restores vanilla equip height on idle");
+    assert!(
+        inspect
+            .out
+            .contains(&__host::Output::SwingProgress(Hand::Main, None))
     );
     assert_ne!(
         sleeve_pose(&swing, "right_sleeve"),
