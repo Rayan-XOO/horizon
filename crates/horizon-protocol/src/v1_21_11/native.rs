@@ -3226,4 +3226,145 @@ mod interact_tests {
             vec![nids::play::serverbound::INTERACT as u8, 12, 0, 1, 1]
         );
     }
+
+    /// The host's scoreboard and team updates reach a 774 client under 774's
+    /// own ids (`v1_21_11_ids`, not the pinned release's), and their payloads
+    /// decode to the same values. The host sends these through
+    /// `lan/scoreboard.rs`; a guest that sees a `/scoreboard` sidebar or a team
+    /// relies on the id renumbering and the shared layouts lining up, so this
+    /// pins all five packet shapes over the 774 wire at once. The ids differ
+    /// from the pinned release (`SET_SCORE` 112 vs 108, `SET_OBJECTIVE` 108 vs
+    /// 104), so a pass-through without renumbering would land on the wrong
+    /// client handler.
+    #[test]
+    fn served_scoreboard_packets_use_774_ids_with_the_same_contents() {
+        use crate::packets::play::{
+            NumberFormat, ResetScore, SetDisplayObjective, SetObjective, SetPlayerTeam, SetScore,
+            TeamParameters,
+        };
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        // One request per packet: the pinned id and layout the host writes, the
+        // 774 id the client reads, and the decoded value it must equal.
+        let _pinned = crate::adapter::ids::pinned();
+
+        let mut w = Writer::new();
+        w.varint(ids::play::clientbound::SET_OBJECTIVE);
+        SetObjective::write(
+            &SetObjective {
+                name: "audit".into(),
+                method: 0,
+                display: Some((
+                    horizon_world::nbt::Tag::String("Audit".into()),
+                    0,
+                    Some(NumberFormat::Blank),
+                )),
+            },
+            &mut w,
+        );
+        let served = server.serving_clientbound(&w.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::SET_OBJECTIVE,
+            "objective goes out as 774's SET_OBJECTIVE"
+        );
+        let objective = SetObjective::read(&mut Reader::new(r.rest())).unwrap();
+        assert_eq!(objective.name, "audit");
+        assert_eq!(objective.method, 0);
+        assert_eq!(objective.display.as_ref().map(|d| d.1), Some(0));
+
+        let mut w = Writer::new();
+        w.varint(ids::play::clientbound::SET_DISPLAY_OBJECTIVE);
+        SetDisplayObjective::write(
+            &SetDisplayObjective {
+                slot: 1,
+                objective: "audit".into(),
+            },
+            &mut w,
+        );
+        let served = server.serving_clientbound(&w.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::SET_DISPLAY_OBJECTIVE
+        );
+        let display = SetDisplayObjective::read(&mut Reader::new(r.rest())).unwrap();
+        assert_eq!((display.slot, display.objective.as_str()), (1, "audit"));
+
+        let mut w = Writer::new();
+        w.varint(ids::play::clientbound::SET_SCORE);
+        SetScore::write(
+            &SetScore {
+                owner: "Alpha".into(),
+                objective: "audit".into(),
+                score: 7,
+                display: None,
+                number_format: None,
+            },
+            &mut w,
+        );
+        let served = server.serving_clientbound(&w.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(r.varint().unwrap(), nids::play::clientbound::SET_SCORE);
+        let score = SetScore::read(&mut Reader::new(r.rest())).unwrap();
+        assert_eq!(
+            (score.owner.as_str(), score.objective.as_str(), score.score),
+            ("Alpha", "audit", 7)
+        );
+
+        let mut w = Writer::new();
+        w.varint(ids::play::clientbound::RESET_SCORE);
+        ResetScore::write(
+            &ResetScore {
+                owner: "Alpha".into(),
+                objective: Some("audit".into()),
+            },
+            &mut w,
+        );
+        let served = server.serving_clientbound(&w.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(r.varint().unwrap(), nids::play::clientbound::RESET_SCORE);
+        let reset = ResetScore::read(&mut Reader::new(r.rest())).unwrap();
+        assert_eq!(reset.owner, "Alpha");
+        assert_eq!(reset.objective.as_deref(), Some("audit"));
+
+        // A team add carries its parameters in the pinned layout; the served
+        // body must read back as the same team in 774.
+        let mut w = Writer::new();
+        w.varint(ids::play::clientbound::SET_PLAYER_TEAM);
+        SetPlayerTeam::write(
+            &SetPlayerTeam {
+                name: "red".into(),
+                method: 0,
+                parameters: Some(TeamParameters {
+                    display_name: horizon_world::nbt::Tag::String("Red".into()),
+                    prefix: horizon_world::nbt::Tag::String("[".into()),
+                    suffix: horizon_world::nbt::Tag::String("]".into()),
+                    name_tag_visibility: 0,
+                    collision_rule: 0,
+                    color: Some(12),
+                    options: 1,
+                }),
+                players: vec!["Alpha".into()],
+            },
+            &mut w,
+        );
+        let served = server.serving_clientbound(&w.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::SET_PLAYER_TEAM
+        );
+        // 774 reorders the team parameters; `team()` is the pinned-layout
+        // reader for a served body, then the shared codec decodes it.
+        let back = team(r.rest()).unwrap();
+        let team = SetPlayerTeam::read(&mut Reader::new(&back)).unwrap();
+        assert_eq!(team.name, "red");
+        assert_eq!(team.method, 0);
+        assert_eq!(team.players, ["Alpha"]);
+        let params = team.parameters.expect("the team keeps its parameters");
+        assert_eq!(params.color, Some(12));
+        assert_eq!(params.options, 1);
+    }
 }
