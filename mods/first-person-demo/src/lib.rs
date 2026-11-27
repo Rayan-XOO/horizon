@@ -305,6 +305,12 @@ impl Mod for FirstPersonDemo {
             render::item_tint(render::Hand::Main, Some(0xFF_E0_F0_FF));
             render::use_animation(render::Hand::Main, Some(render::UseAnimation::Spyglass));
             render::held_item_model(render::Hand::Main, Some("minecraft:spyglass"));
+            render::held_item_layer(
+                render::Hand::Main,
+                "minecraft:emerald",
+                Some(0x40_FF_FF_FF),
+                true,
+            );
         }
         if let Some(frame) = input::hand_frame() {
             let off = offhand_pose(&frame);
