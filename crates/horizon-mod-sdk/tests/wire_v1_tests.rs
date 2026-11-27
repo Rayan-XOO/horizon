@@ -2987,6 +2987,55 @@ fn a_frame_publishes_held_item_layers_for_both_hands() {
     }));
 }
 
+const HELD_ITEM_LAYER_POSE_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::held_item_layer(render::Hand::Main, "mymod:view", None, false);
+        render::held_item_layer(render::Hand::Main, "mymod:cover", None, false);
+        render::held_item_layer(render::Hand::Off, "mymod:off", None, false);
+        render::held_item_layer_pose(render::Hand::Main, 1, [0.5, 0.0, 0.0, 0.0, 90.0, 0.0, 2.0]);
+        render::held_item_layer_pose(render::Hand::Off, 0, [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+        render::held_item_layer_pose(render::Hand::Main, 40, [1.0; 7]);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
+#[test]
+fn a_frame_publishes_poses_for_extra_held_item_layers() {
+    let reply = call_with(
+        &HELD_ITEM_LAYER_POSE_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::HeldItemLayerPose(
+        render::Hand::Main,
+        1,
+        [0.5, 0.0, 0.0, 0.0, 90.0, 0.0, 2.0],
+    )));
+    assert!(reply.out.contains(&__host::Output::HeldItemLayerPose(
+        render::Hand::Off,
+        0,
+        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    )));
+    assert!(
+        !reply
+            .out
+            .iter()
+            .any(|out| matches!(out, __host::Output::HeldItemLayerPose(_, 40, _)))
+    );
+}
+
 #[test]
 fn a_frame_publishes_each_hands_swing_progress() {
     let reply = call_with(
