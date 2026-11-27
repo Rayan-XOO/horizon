@@ -150,6 +150,7 @@ pub(super) struct SdkMod {
     /// Vanilla HUD layers hidden or shown this frame, by `gui_layer` id.
     hidden_layers: BTreeMap<String, bool>,
     entity_layers: Vec<SdkEntityLayer>,
+    entity_glows: Vec<SdkEntityGlow>,
     /// First-person arm part poses asked for this frame, [main, off].
     arm_part_poses: [BTreeMap<String, [f32; 9]>; 2],
     /// Held item layer poses asked for this frame, [main, off].
@@ -177,7 +178,7 @@ pub(super) struct SdkMod {
     overlays: overlays::Overlays,
 }
 
-use frame_visuals::{SdkEntityLayer, SdkLightMarker, SdkNameTag, SdkParticle};
+use frame_visuals::{SdkEntityGlow, SdkEntityLayer, SdkLightMarker, SdkNameTag, SdkParticle};
 
 #[derive(Default)]
 struct Client {
@@ -266,6 +267,7 @@ pub(super) fn open(
             entity_visible: BTreeMap::new(),
             hidden_layers: BTreeMap::new(),
             entity_layers: Vec::new(),
+            entity_glows: Vec::new(),
             arm_part_poses: [BTreeMap::new(), BTreeMap::new()],
             item_part_poses: [BTreeMap::new(), BTreeMap::new()],
             item_glint: [None, None],
@@ -289,7 +291,7 @@ fn ids() -> Vec<String> {
     MODS.with(|m| m.borrow().iter().map(|m| m.id.clone()).collect())
 }
 
-fn with_mod<T>(id: &str, f: impl FnOnce(&mut SdkMod) -> T) -> Option<T> {
+pub(super) fn with_mod<T>(id: &str, f: impl FnOnce(&mut SdkMod) -> T) -> Option<T> {
     MODS.with(|m| m.borrow_mut().iter_mut().find(|m| m.id == id).map(f))
 }
 
@@ -641,6 +643,11 @@ fn call(game: &mut Game<'_>, id: &str, call: Call) -> Option<Reply> {
             }
             net::SERVER_PLAYERS_READ => {
                 return postcard::to_allocvec(&live.borrow().sdk_server_players())
+                    .unwrap_or_default();
+            }
+            kind if Game::is_server_name_read(kind) => {
+                let player: u128 = postcard::from_bytes(query).unwrap_or_default();
+                return postcard::to_allocvec(&live.borrow().sdk_server_name(kind, player))
                     .unwrap_or_default();
             }
             net::PLAYER_CHANNELS_READ => {
@@ -1008,6 +1015,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
                     )
                 });
             }
+            other @ host::Output::EntityGlow { .. } => frame_visuals::remember_glow(id, other),
             host::Output::ArmPartPose { hand, part, pose } => {
                 let i = hand_index(hand);
                 with_mod(id, |m| {
@@ -3393,7 +3401,10 @@ mod tests {
                 .find(|(name, _)| *name == id)
                 .and_then(|(_, value)| *value)
         };
-        assert_eq!(super::hand_visual::last_running_mod(ids.clone(), read), Some(0.75));
+        assert_eq!(
+            super::hand_visual::last_running_mod(ids.clone(), read),
+            Some(0.75)
+        );
 
         let choices = [("one:first", Some(0.25)), ("two:last", None)];
         let read = |id: &str| {
@@ -3402,7 +3413,10 @@ mod tests {
                 .find(|(name, _)| *name == id)
                 .and_then(|(_, value)| *value)
         };
-        assert_eq!(super::hand_visual::last_running_mod(ids.clone(), read), Some(0.25));
+        assert_eq!(
+            super::hand_visual::last_running_mod(ids.clone(), read),
+            Some(0.25)
+        );
 
         let choices = [("one:first", None::<f64>), ("two:last", None)];
         let read = |id: &str| {
@@ -3477,7 +3491,10 @@ mod tests {
                 .find(|(name, _)| *name == id)
                 .and_then(|(_, value)| *value)
         };
-        assert_eq!(super::hand_visual::last_running_mod(ids, read), Some(Engine::Block));
+        assert_eq!(
+            super::hand_visual::last_running_mod(ids, read),
+            Some(Engine::Block)
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ thread_local! {
     static SCALES: RefCell<BTreeMap<u32, f32>> = const { RefCell::new(BTreeMap::new()) };
     static TINTS: RefCell<BTreeMap<u32, u32>> = const { RefCell::new(BTreeMap::new()) };
     static LAYERS: RefCell<BTreeMap<u32, Vec<LayerSpec>>> = const { RefCell::new(BTreeMap::new()) };
+    static GLOWS: RefCell<BTreeMap<u32, Vec<GlowSpec>>> = const { RefCell::new(BTreeMap::new()) };
     static PART_POSES: RefCell<BTreeMap<u32, BTreeMap<String, [f32; 9]>>> =
         const { RefCell::new(BTreeMap::new()) };
     static ITEMS_SHOWN: RefCell<[bool; 2]> = const { RefCell::new([true; 2]) };
@@ -78,6 +79,34 @@ pub fn set_layer(
 /// The extra model layers asked for `entity_id`, in the order the mods published them.
 pub fn layers(entity_id: u32) -> Vec<LayerSpec> {
     LAYERS.with(|l| l.borrow().get(&entity_id).cloned().unwrap_or_default())
+}
+
+/// One unlit texture layer over an entity's own model, asked for this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlowSpec {
+    pub texture: Cow<'static, str>,
+    pub color: u32,
+}
+
+/// Append one unlit texture layer for an entity's own model this frame.
+/// The sprite is drawn with full-bright light and `color` (`None` is white).
+pub fn set_glow(entity_id: u32, texture: &str, color: Option<u32>) {
+    GLOWS.with(|g| {
+        let mut glows = g.borrow_mut();
+        let list = glows.entry(entity_id).or_default();
+        if list.len() >= LAYERS_PER_ENTITY {
+            return;
+        }
+        list.push(GlowSpec {
+            texture: Cow::Owned(texture.to_owned()),
+            color: color.map(tint_color).unwrap_or(0xFFFF_FFFF),
+        });
+    });
+}
+
+/// The unlit layers asked for `entity_id`, in the order the mods published them.
+pub fn glows(entity_id: u32) -> Vec<GlowSpec> {
+    GLOWS.with(|g| g.borrow().get(&entity_id).cloned().unwrap_or_default())
 }
 
 /// The model part an extra first-person layer draws over.
@@ -301,6 +330,7 @@ pub fn clear() {
     SCALES.with(|s| s.borrow_mut().clear());
     TINTS.with(|t| t.borrow_mut().clear());
     LAYERS.with(|l| l.borrow_mut().clear());
+    GLOWS.with(|g| g.borrow_mut().clear());
     HAND_LAYERS.with(|layers| {
         layers.borrow_mut()[0].clear();
         layers.borrow_mut()[1].clear();
@@ -313,6 +343,27 @@ pub fn clear() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn entity_glows_are_bounded_and_clear_each_frame() {
+        super::clear();
+        for _ in 0..64 {
+            super::set_glow(11, "entity/cape", Some(0x40FF_0080));
+        }
+        super::set_glow(11, "entity/spark", None);
+        let got = super::glows(11);
+        assert_eq!(got.len(), 64);
+        assert_eq!(
+            got[0],
+            super::GlowSpec {
+                texture: std::borrow::Cow::Borrowed("entity/cape"),
+                color: 0x4080_00FF,
+            }
+        );
+        assert!(got.iter().all(|glow| glow.texture != "entity/spark"));
+        super::clear();
+        assert!(super::glows(11).is_empty());
+    }
+
     #[test]
     fn part_poses_compose_across_mods_and_clear_each_frame() {
         super::clear();

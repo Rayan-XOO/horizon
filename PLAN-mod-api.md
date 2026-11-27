@@ -92,6 +92,10 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 27.11.2026: исправлен приоритет однокадровых переопределений руки и предмета. Ранее `ids().into_iter().rev()` вместе с `last_*` выбирал первый загруженный мод; glint, use-анимация, взмах, высота экипировки, модель удерживаемого предмета и tint теперь берутся от последнего запущенного мода через общий `last_running_mod`. Слоты шейдер-пака складываются в порядке загрузки, поэтому последний запущенный мод задаёт слот, а `f32::NAN` сохраняет прежнее значение. ABI 4 и wire v1 не тронуты, документация уже описывает выбранный порядок.
 - Добавлен тест помощника, переписаны тесты позы и модели предмета, добавлен тест слотов шейдер-пака. Проверены `cargo test --offline -p horizon-client --lib --no-default-features -j 4 game::sdk_mods::` (45 passed), SDK (56 lib), smoke ABI 4 / wire v1 с `.hnmod`, `cargo check -p horizon-client --lib --no-default-features`, rustfmt затронутых файлов и `check_file_size.py`. Окна не запускались: дисплея нет.
 
+- 27.11.2026: SDK 0.4 получил `render::entity_glow(id, texture, color)`: полносветящийся слой спрайта поверх собственной модели сущности, прозрачные пиксели сохраняют цвет модели. Имя проверяется, предел 16 слоёв на мод и 64 на сущность за кадр, состояние очищается каждый кадр. Вариант `Output::EntityGlow` добавлен в конец, ABI 4 и wire v1 не тронуты.
+- Хост хранит слои свечения в `sdk_frame_visuals`, публикует их через `sdk_visuals::set_glow`, рендер добавляет слой к модели сущности, включая игрока. RU/EN документация обновлена.
+- Проверено: тест wire v1, тесты хоста и рендера, `cargo check -p horizon-client --lib --no-default-features`, rustfmt затронутых файлов и `check_file_size.py`. Окна не запускались: дисплея нет.
+
 ## Прогресс lane-codex (codex)
 
 - 25.11.2026: ABI 5 и SDK 0.4 (wire v2) публикуют снимок движений, поз, второй руки, силы атаки и удерживаемого ввода. Время после отдыха берётся из статистики сервера.
@@ -495,6 +499,8 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 
 - 27.11.2026 net: серверная половина получила `net::server_display_name(player)` (`SERVER_DISPLAY_NAME_READ = 50`): имя чата, заданное `net::set_display_name`, обычным текстом. Хост читает `Hub::display_names` через общую ветку `sdk_server_name`, в окне игрока и на старом хосте `None`; ABI 4 / wire v1 не тронуты. Тесты SDK на чтение и старый хост, хостовой тест на имя подключённого игрока, docs ru+en.
   Проверено: 2 wire-теста и 1 тест hub зелёные, clippy SDK, `cargo check -p horizon-client --lib --no-default-features`, `check_public_tree`.
+- 27.11.2026 net: исправлена маршрутизация `net::server_display_name` в хосте. Ответ `Hub::display_names` был готов, но ветка разбора в `sdk_mods.rs` принимала только `SERVER_LIST_NAME_READ` и `SERVER_NICKNAME_READ`, поэтому в игре чтение всегда давало `None`. Все три lookup-а теперь идут через общий помощник, тест помощника проверяет, что имя чата не теряется. ABI 4 и wire v1 не тронуты; 46 тестов `game::sdk_mods` зелёных.
+- 27.11.2026 net: помощник маршрутизации перенесён в `sdk_snapshot.rs`, чтобы `sdk_mods.rs` не рос сверх лимита; ветка разбора осталась одной строкой. Тест помощника, file-size и те же 46 тестов зелёные.
 
 ## Обновление снимка SDK для horizon-mods-port
 Снимок для портов: ABI 5, SDK 0.4.0, wire v2. Выбирать один проверенный коммит `master` со всеми хуками P0.

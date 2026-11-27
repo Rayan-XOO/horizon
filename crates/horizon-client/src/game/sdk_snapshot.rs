@@ -408,6 +408,14 @@ impl Game<'_> {
         self.lan.as_ref()?.hub.sdk_display_name(player)
     }
 
+    /// The three server-half name lookups share one host answer. The display
+    /// name must be routed here too or the SDK read always sees `None`.
+    pub(super) fn is_server_name_read(lookup: u32) -> bool {
+        lookup == horizon_mod_sdk::net::SERVER_LIST_NAME_READ
+            || lookup == horizon_mod_sdk::net::SERVER_NICKNAME_READ
+            || lookup == horizon_mod_sdk::net::SERVER_DISPLAY_NAME_READ
+    }
+
     /// The server-side tab name, nickname or chat name a server mod set for
     /// one connected player, as plain text, chosen by the SDK lookup that
     /// asked for it.
@@ -981,5 +989,20 @@ mod server_links_tests {
             ]
         );
         assert!(super::server_link_rows(&[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod server_name_lookup_tests {
+    use horizon_mod_sdk::net;
+
+    #[test]
+    fn the_host_routes_all_three_server_name_lookups() {
+        assert!(super::Game::is_server_name_read(net::SERVER_LIST_NAME_READ));
+        assert!(super::Game::is_server_name_read(net::SERVER_NICKNAME_READ));
+        assert!(super::Game::is_server_name_read(
+            net::SERVER_DISPLAY_NAME_READ
+        ));
+        assert!(!super::Game::is_server_name_read(net::PLAYER_SKIN_READ));
     }
 }
