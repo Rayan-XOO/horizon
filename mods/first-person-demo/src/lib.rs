@@ -61,6 +61,17 @@ fn ease(v: f32) -> f32 {
     v * v * (3.0 - 2.0 * v)
 }
 
+pub fn inspect_blend(t: f32) -> f32 {
+    let phase = (t.max(0.0) / Action::Inspect.duration()).min(1.0);
+    if phase < 0.25 {
+        ease(phase / 0.25)
+    } else if phase < 0.75 {
+        1.0
+    } else {
+        ease((1.0 - phase) / 0.25)
+    }
+}
+
 pub fn pose_for(action: Action, t: f32) -> ViewPose {
     let t = t.max(0.0);
     match action {
@@ -100,14 +111,7 @@ pub fn pose_for(action: Action, t: f32) -> ViewPose {
             }
         }
         Action::Inspect => {
-            let phase = (t / Action::Inspect.duration()).min(1.0);
-            let w = if phase < 0.25 {
-                ease(phase / 0.25)
-            } else if phase < 0.75 {
-                1.0
-            } else {
-                ease((1.0 - phase) / 0.25)
-            };
+            let w = inspect_blend(t);
             ViewPose {
                 arm: BonePose {
                     rotation: [-10.0 - 30.0 * w, 28.0 * w, 8.0 * w],
@@ -226,6 +230,8 @@ struct FirstPersonDemo {
     action_time: f32,
     held: String,
     swing_progress: Option<f32>,
+    swing_override: bool,
+    equip_override: bool,
 }
 
 impl FirstPersonDemo {
@@ -249,6 +255,20 @@ impl FirstPersonDemo {
         data.extend_from_slice(&player.to_be_bytes());
         net::send_to_player(player, &format!("fp_demo:{kind}"), &data);
     }
+
+    fn publish_overrides(&mut self) {
+        let swing = (self.action == Action::Swing)
+            .then(|| (self.action_time / Action::Swing.duration()).clamp(0.0, 1.0));
+        if swing.is_some() || self.swing_override {
+            render::swing_progress(render::Hand::Main, swing);
+            self.swing_override = swing.is_some();
+        }
+        let equip = (self.action == Action::Inspect).then(|| inspect_blend(self.action_time) * 0.9);
+        if equip.is_some() || self.equip_override {
+            render::equip_progress(render::Hand::Main, equip);
+            self.equip_override = equip.is_some();
+        }
+    }
 }
 
 impl Mod for FirstPersonDemo {
@@ -261,6 +281,8 @@ impl Mod for FirstPersonDemo {
                 action_time: 0.0,
                 held: String::new(),
                 swing_progress: None,
+                swing_override: false,
+                equip_override: false,
             },
             Registration::new().command("fp").on_tick().on_frame(),
         ))
@@ -292,6 +314,7 @@ impl Mod for FirstPersonDemo {
             self.set_action(Action::Idle);
         }
         let pose = pose_for(self.action, self.action_time);
+        self.publish_overrides();
         POSE.with(|p| *p.borrow_mut() = Some(pose));
         render::hand_pose(render::Hand::Main, pose_array(pose.arm));
         render::arm_pose(render::Hand::Main, pose_array(pose.empty_arm));
