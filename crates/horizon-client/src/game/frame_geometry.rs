@@ -382,7 +382,8 @@ impl Game<'_> {
                     .models
                     .swap_animation_scale(&horizon_client::item_render::stack_view(stack))
             });
-            let attack = attacks[i];
+            let mut attack = attacks[i];
+            self.sdk_swing_progress(hand, &mut attack);
             let inverse_height =
                 horizon_client::first_person::equip_displacement(heights[i], scale);
             let mut canceled = false;

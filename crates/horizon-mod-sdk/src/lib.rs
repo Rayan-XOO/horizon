@@ -2107,6 +2107,8 @@ pub mod __host {
             color: Option<u32>,
             full_bright: bool,
         },
+        /// `render.swing_progress`: one first-person swing progress override this frame.
+        SwingProgress(super::render::Hand, Option<f32>),
     }
     #[derive(Default)]
     pub struct State {

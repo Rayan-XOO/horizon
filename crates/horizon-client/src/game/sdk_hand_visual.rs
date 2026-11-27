@@ -39,6 +39,10 @@ pub(super) fn last_override(asks: impl IntoIterator<Item = Option<Arc<str>>>) ->
     asks.into_iter().flatten().last()
 }
 
+pub(super) fn last_swing_progress(asks: impl IntoIterator<Item = Option<f32>>) -> Option<f32> {
+    asks.into_iter().flatten().last()
+}
+
 /// The stack to resolve for a first-person view-model override. Only the item id
 /// changes: count, damage, components and the stack in the inventory stay put.
 pub(in crate::game) fn with_item(stack: &ItemStack, item: Arc<str>) -> ItemStack {
@@ -91,6 +95,29 @@ impl Game<'_> {
         }
     }
 
+    pub(in crate::game) fn sdk_swing_progress(
+        &self,
+        hand: horizon_client::first_person::Hand,
+        progress: &mut f32,
+    ) {
+        if !self.native_window() {
+            return;
+        }
+        let i = match hand {
+            horizon_client::first_person::Hand::Main => 0,
+            horizon_client::first_person::Hand::Off => 1,
+        };
+        if let Some(asked) = last_swing_progress(ids().into_iter().rev().map(|id| {
+            with_mod(&id, |m| {
+                (m.started == Some(true)).then_some(m.swing_progress[i])
+            })
+            .flatten()
+            .flatten()
+        })) {
+            *progress = asked;
+        }
+    }
+
     /// The held stack drawn with a mod's first-person model override, if any.
     /// The last running mod that chose a model wins; `None` keeps the real stack.
     pub(in crate::game) fn sdk_held_item_view(
@@ -119,6 +146,13 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_running_mods_swing_progress_wins() {
+        assert_eq!(last_swing_progress([None, None]), None);
+        assert_eq!(last_swing_progress([Some(0.25), None]), Some(0.25));
+        assert_eq!(last_swing_progress([Some(0.25), Some(0.75)]), Some(0.75));
+    }
 
     #[test]
     fn the_last_running_mods_item_model_wins() {

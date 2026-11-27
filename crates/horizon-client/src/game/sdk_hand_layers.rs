@@ -148,6 +148,10 @@ pub(super) fn apply(id: &str, out: &__host::Output) -> bool {
                 remember_item_layer(&mut m.item_layers, *hand, item, *color, *full_bright);
             });
         }
+        __host::Output::SwingProgress(hand, progress) => {
+            let i = hand_index(*hand);
+            with_mod(id, |m| m.swing_progress[i] = *progress);
+        }
         _ => return false,
     }
     true
