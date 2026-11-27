@@ -5827,6 +5827,30 @@ fn a_server_mod_hides_and_shows_one_players_row_for_one_viewer() {
 }
 
 #[test]
+fn a_server_mod_hides_an_entity_from_one_viewer() {
+    const LIST: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::hide_entity_from(0x1234, 42, true));
+            assert!(net::hide_entity_from(0x1234, 42, false));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &LIST,
+        &request(Call::Tick(1), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![
+            __host::Output::ServerHideEntity(0x1234, 42, true),
+            __host::Output::ServerHideEntity(0x1234, 42, false),
+        ]
+    );
+}
+
+#[test]
 fn a_window_cannot_set_a_players_tab_order() {
     const LIST: __host::Exports = __host::Exports {
         tick: |_| {
@@ -5834,6 +5858,7 @@ fn a_window_cannot_set_a_players_tab_order() {
             assert!(!net::set_list_order(0x1234, 7));
             assert!(!net::set_list_latency(0x1234, Some(250)));
             assert!(!net::set_tab_player_visible(0x1234, 0x5678, false));
+            assert!(!net::hide_entity_from(0x1234, 42, true));
         },
         ..SERVER_PLUGIN_EXPORTS
     };
