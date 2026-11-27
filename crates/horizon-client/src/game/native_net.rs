@@ -288,11 +288,8 @@ impl Game<'_> {
     /// (256 characters) and its character filter. An error with no player in a
     /// world, or while another screen is open. API 458.
     pub(super) fn native_open_chat(&mut self, text: &str) -> Result<(), String> {
-        if self.player.is_none() {
-            return Err("no player in a world".into());
-        }
-        if self.screen != super::Screen::Playing {
-            return Err("another screen is open".into());
+        if let Some(error) = chat_open_error(self.player.is_some(), self.screen) {
+            return Err(error.into());
         }
         self.open_chat(text, false);
         Ok(())
@@ -335,13 +332,41 @@ impl Game<'_> {
     }
 }
 
+fn chat_open_error(player: bool, screen: super::Screen) -> Option<&'static str> {
+    if !player {
+        Some("no player in a world")
+    } else if screen != super::Screen::Playing {
+        Some("another screen is open")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Audio, Game, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
+        Audio, Game, Options, Progress, Screen, Settings, execution_role::ExecutionRole,
+        load_resources,
     };
-    use super::{CustomPayload, S, quiet};
+    use super::{CustomPayload, S, chat_open_error, quiet};
     use horizon_protocol::{connection::Pipe, packets::configuration::Ping};
+
+    #[test]
+    fn a_mods_open_chat_keeps_the_player_window_rule() {
+        assert_eq!(chat_open_error(true, Screen::Playing), None);
+        assert_eq!(
+            chat_open_error(false, Screen::Playing),
+            Some("no player in a world")
+        );
+        assert_eq!(
+            chat_open_error(true, Screen::Chat),
+            Some("another screen is open")
+        );
+        assert_eq!(
+            chat_open_error(true, Screen::Paused),
+            Some("another screen is open")
+        );
+    }
 
     /// A mod's packet goes out only from a joined player, and a custom
     /// payload only within vanilla's size limit.
