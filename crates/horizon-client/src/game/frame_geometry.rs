@@ -237,6 +237,43 @@ impl Game<'_> {
         }
     }
 
+    /// Draw the SDK's extra first-person item models with the same pose as
+    /// the held item. A full-bright layer uses the unlit item pipeline.
+    fn submit_sdk_held_item_layers(
+        &self,
+        hand: Hand,
+        source: &horizon_client::items::ItemStack,
+        owner: &horizon_assets::item_model::OwnerState,
+        context: horizon_assets::item_model::DisplayContext,
+        seed: i32,
+        cit_hand: horizon_client::cit::Hand,
+        pose: glam::Mat4,
+        light: u32,
+        out: &mut Vec<Vertex>,
+    ) {
+        for layer in self.sdk_held_item_layers(hand) {
+            let view = super::sdk_mods::hand_visual::with_item(source, layer.item);
+            let state = self.resolve_item_in_hand(&view, context, Some(owner), seed, cit_hand);
+            let light = if layer.full_bright {
+                horizon_client::mobs::render::FULL_BRIGHT
+            } else {
+                light
+            };
+            let start = out.len();
+            if layer.full_bright {
+                self.submit_item_unlit(&state, pose, light, out);
+            } else {
+                self.submit_item_world(&state, pose, light, out);
+            }
+            if let Some(color) = layer.color {
+                let tint = horizon_client::sdk_visuals::tint_color(color);
+                for vertex in &mut out[start..] {
+                    vertex.color = tint_hand_layer(vertex.color, tint);
+                }
+            }
+        }
+    }
+
     /// FirstPersonHandsAndItemsRenderer: the right arm or the held items of
     /// both hands in view space, converted to camera-relative world space,
     /// and where the arm and each item start, with the `currentRenderedItemId`
@@ -536,29 +573,30 @@ impl Game<'_> {
                 }
                 layer.foil = held_item_foil(layer.foil, glint);
             }
+            let item_light = block_entity_render::vertex_light(self.world.light(
+                eye[0].floor() as i32,
+                eye[1].floor() as i32,
+                eye[2].floor() as i32,
+            ));
             if !horizon_client::sdk_visuals::item_visible(i) {
+                self.submit_sdk_held_item_layers(
+                    hand, drawn, &owner, context, seed, cit_hand, m, item_light, &mut out,
+                );
                 self.sdk_hand_layers(hand, i, to_arm, packed, &mut out);
                 continue;
             }
             runs.push((out.len() as u32, item_id));
-            let light = self.world.light(
-                eye[0].floor() as i32,
-                eye[1].floor() as i32,
-                eye[2].floor() as i32,
-            );
             let item_start = out.len();
-            self.submit_item_world(
-                &state,
-                m,
-                block_entity_render::vertex_light(light),
-                &mut out,
-            );
+            self.submit_item_world(&state, m, item_light, &mut out);
             if let Some(tint) = self.sdk_item_tint(hand) {
                 let tint = horizon_client::sdk_visuals::tint_color(tint);
                 for vertex in &mut out[item_start..] {
                     vertex.color = tint_hand_layer(vertex.color, tint);
                 }
             }
+            self.submit_sdk_held_item_layers(
+                hand, drawn, &owner, context, seed, cit_hand, m, item_light, &mut out,
+            );
             self.sdk_hand_layers(hand, i, to_arm, packed, &mut out);
         }
         // The hand has its own submit storage, which never uses improved

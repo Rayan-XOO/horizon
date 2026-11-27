@@ -41,7 +41,7 @@ pub(super) fn last_override(asks: impl IntoIterator<Item = Option<Arc<str>>>) ->
 
 /// The stack to resolve for a first-person view-model override. Only the item id
 /// changes: count, damage, components and the stack in the inventory stay put.
-pub(super) fn with_item(stack: &ItemStack, item: Arc<str>) -> ItemStack {
+pub(in crate::game) fn with_item(stack: &ItemStack, item: Arc<str>) -> ItemStack {
     let mut view = stack.clone();
     view.item = item;
     view

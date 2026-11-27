@@ -2881,6 +2881,51 @@ fn a_frame_publishes_each_hands_tint_choice() {
     );
 }
 
+const HELD_ITEM_LAYER_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new().on_frame()),
+    tick: |_| {},
+    frame: |_| {
+        render::held_item_layer(render::Hand::Main, "mymod:view", Some(0x80FF_0080), true);
+        render::held_item_layer(render::Hand::Off, &"x".repeat(129), None, false);
+        render::held_item_layer(render::Hand::Off, "mymod:cover", None, false);
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
+#[test]
+fn a_frame_publishes_held_item_layers_for_both_hands() {
+    let reply = call_with(
+        &HELD_ITEM_LAYER_EXPORTS,
+        &request(Call::Frame(0.25), Input::default()),
+        wire::VERSION,
+    );
+    assert!(reply.out.contains(&__host::Output::HeldItemLayer {
+        hand: render::Hand::Main,
+        item: "mymod:view".to_owned(),
+        color: Some(0x80FF_0080),
+        full_bright: true,
+    }));
+    assert!(reply.out.contains(&__host::Output::HeldItemLayer {
+        hand: render::Hand::Off,
+        item: "mymod:cover".to_owned(),
+        color: None,
+        full_bright: false,
+    }));
+    assert!(!reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::HeldItemLayer { item, .. } if item.len() > 128
+    )));
+}
+
 #[test]
 fn a_frame_publishes_a_use_animation_and_a_vanilla_restore() {
     let reply = call_with(
