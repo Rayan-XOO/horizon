@@ -5934,6 +5934,32 @@ fn a_server_mod_shows_one_player_a_title() {
 }
 
 #[test]
+fn a_server_mod_shows_one_player_an_action_bar() {
+    const ACTION_BAR: __host::Exports = __host::Exports {
+        tick: |_| {
+            assert!(net::send_action_bar(0x1234, "Hold Shift"));
+            assert!(!net::send_action_bar(0x1234, &"x".repeat(32768)));
+            assert!(!net::send_action_bar(0x1234, &"\u{1F600}".repeat(16384)));
+        },
+        ..SERVER_PLUGIN_EXPORTS
+    };
+    let reply = call_with(
+        &ACTION_BAR,
+        &request(Call::Tick(2), Input::default()),
+        wire::VERSION,
+    );
+    assert!(!reply.panicked);
+    assert_eq!(
+        reply.out,
+        vec![__host::Output::ServerAction(
+            0x1234,
+            net::ServerAction::ActionBar,
+            "Hold Shift".into(),
+        )]
+    );
+}
+
+#[test]
 fn a_server_mod_broadcasts_a_line_to_every_player() {
     const BROADCAST: __host::Exports = __host::Exports {
         tick: |_| {
@@ -5962,6 +5988,7 @@ fn a_window_cannot_tell_or_kick_a_player() {
             assert!(!net::tell_player(0x1234, "Ready"));
             assert!(!net::kick_player(0x1234, "Bye"));
             assert!(!net::send_title(0x1234, "Ready", "Go", 5, 70, 20));
+            assert!(!net::send_action_bar(0x1234, "Hold Shift"));
             assert!(!chat::broadcast("Ready"));
         },
         ..SERVER_PLUGIN_EXPORTS

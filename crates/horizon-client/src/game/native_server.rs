@@ -743,6 +743,7 @@ impl Game<'_> {
         let sent = match action {
             net::ServerAction::Tell => self.native_tell(player, Text::literal(&text)),
             net::ServerAction::Kick => self.native_kick(player, &Text::literal(&text)),
+            net::ServerAction::ActionBar => self.native_action_bar(player, Text::literal(&text)),
         };
         if !sent {
             log::debug!("[mod {id}] server action: no player {player:032x} is on");
