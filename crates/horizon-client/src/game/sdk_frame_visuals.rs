@@ -84,6 +84,8 @@ pub(super) fn reset() {
             m.equip_progress = [None, None];
             m.item_layers[0].clear();
             m.item_layers[1].clear();
+            m.held_item_layer_poses[0].clear();
+            m.held_item_layer_poses[1].clear();
             m.entity_part_poses.clear();
         });
     }
