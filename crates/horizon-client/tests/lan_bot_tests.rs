@@ -1458,6 +1458,101 @@ fn a_1_21_11_guest_reads_a_furnaces_input_fuel_and_result() {
     );
 }
 
+/// A native 1.21.11 (774) guest opening a lit furnace is told its progress,
+/// not only its stacks: the four `AbstractFurnaceBlockEntity.dataAccess`
+/// slots (lit time left, lit total, cooking timer, cooking total) come as
+/// `ContainerSetData` in that order, the way the furnace screen draws its
+/// flame and arrow. `ContainerSetData` was not read by any 774 guest test
+/// before this one; a changed order or a dropped slot would leave the guest's
+/// flame and arrow wrong while the stacks looked right.
+#[test]
+fn a_1_21_11_guest_reads_a_furnaces_progress_data_slots() {
+    use horizon_client::{
+        containers::{BlockEntity, Furnace, FurnaceKind},
+        items::ItemStack,
+    };
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Chef", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    // Distinct values at each data slot catch a swapped or dropped index.
+    let furnace = Furnace {
+        kind: FurnaceKind::Furnace,
+        items: [
+            Some(ItemStack::new("minecraft:iron_ore", 4)),
+            Some(ItemStack::new("minecraft:coal", 7)),
+            None,
+        ],
+        lit_remaining: 981,
+        lit_total: 1600,
+        cooking_timer: 57,
+        cooking_total: 200,
+        speed: 1.0,
+        recipes_used: Default::default(),
+    };
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Furnace(furnace));
+    s.hub.open_container(
+        conn,
+        "minecraft:furnace",
+        horizon_protocol::text::translatable("container.furnace", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        vec![
+            Some(ItemStack::new("minecraft:iron_ore", 4)),
+            Some(ItemStack::new("minecraft:coal", 7)),
+            None,
+        ],
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let data = run(&mut s, move || {
+        let mut slots: Vec<Option<i16>> = vec![None; 4];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && slots.iter().any(Option::is_none) {
+            let (id, payload) = bot.recv().map_err(|e| format!("data: {e}"))?;
+            if let Ok(C::ContainerSetData(p)) = C::decode(id, &payload)
+                && p.container == window
+                && let Some(slot) = slots.get_mut(p.id as usize)
+            {
+                *slot = Some(p.value);
+            }
+        }
+        Ok(slots)
+    });
+    assert_eq!(
+        data,
+        [Some(981), Some(1600), Some(57), Some(200)],
+        "the furnace's lit/total/cook/total-cook slots, in order"
+    );
+}
+
 /// A native 1.21.11 (774) guest opening a shulker box sees its 27 slots under
 /// `minecraft:shulker_box`, not a plain `generic_9x3` chest. `block_menu_type`
 /// maps the block to the shulker's own menu, so the wire carries the distinct
