@@ -3700,6 +3700,200 @@ mod tests {
         assert_eq!(remote_text(&subtitle.text).plain(), "Go");
     }
 
+    /// A server game with one placed guest, and what that guest is sent.
+    fn game_with_a_boss_bar_guest() -> (
+        crate::game::Game<'static>,
+        std::sync::mpsc::Receiver<crate::lan::Out>,
+    ) {
+        use crate::game::lan::LanSettings;
+        use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+        use horizon_protocol::packets::configuration::ClientInformation;
+        use std::sync::{Arc, atomic::AtomicI32, mpsc};
+
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.lan_host(
+            LanSettings {
+                port: 0,
+                guest_commands: false,
+                force_game_mode: false,
+            },
+            NetConfig {
+                listen: false,
+                announce: false,
+                ..NetConfig::loopback(0, String::new(), 2)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: false,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 20,
+                integrated: true,
+                levels: Default::default(),
+            },
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 1,
+                uuid: 7,
+                name: "Bob".into(),
+                properties: Vec::new(),
+                info: ClientInformation::new(2),
+                brand: String::new(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:1".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            1,
+            [0.5, 80.0, 0.5],
+            2,
+        );
+        guest.placed = true;
+        game.lan.as_mut().unwrap().hub.guests.push(guest);
+        (game, rx)
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_server_mods_boss_bar_reaches_its_viewer_and_is_removed() {
+        use horizon_client::text::Text;
+        use horizon_mod_sdk::{__host as host, net, wire::Reply};
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+        use std::sync::mpsc::Receiver;
+
+        fn boss_event(rx: &Receiver<crate::lan::Out>) -> play::BossEvent {
+            let crate::lan::Out::Packet(body) = rx.try_recv().expect("a boss bar packet") else {
+                panic!("expected a packet");
+            };
+            let mut reader = horizon_protocol::buf::Reader::new(&body);
+            let id = reader.varint().unwrap();
+            let C::BossEvent(event) = C::decode(id, reader.rest()).unwrap() else {
+                panic!("expected a boss event");
+            };
+            event
+        }
+
+        let (mut game, rx) = game_with_a_boss_bar_guest();
+        let player = 7;
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerBossBar(
+                    player,
+                    0x55,
+                    Some(net::BossBarSettings {
+                        title: "Warden".into(),
+                        progress: 2.0,
+                        color: "green".into(),
+                        overlay: "notched_10".into(),
+                        darken: true,
+                        music: false,
+                        fog: true,
+                    }),
+                )],
+                ..Default::default()
+            },
+        );
+        let event = boss_event(&rx);
+        assert_eq!(event.id, 0x55);
+        let play::BossAction::Add {
+            name,
+            progress,
+            color,
+            overlay,
+            darken,
+            music,
+            fog,
+            ..
+        } = event.action
+        else {
+            panic!("expected an added bar");
+        };
+        assert_eq!(
+            name,
+            horizon_client::lan::data::component_nbt(&Text::literal("Warden").component())
+        );
+        assert_eq!(progress, 1.0);
+        assert_eq!(color, 3);
+        assert_eq!(overlay, 2);
+        assert!(darken && fog && !music);
+        assert!(rx.try_recv().is_err());
+
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerBossBar(player, 0x55, None)],
+                ..Default::default()
+            },
+        );
+        assert_eq!(boss_event(&rx).action, play::BossAction::Remove);
+        assert!(rx.try_recv().is_err());
+
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerBossBar(
+                    0x9999,
+                    0x55,
+                    Some(net::BossBarSettings {
+                        title: "Unknown".into(),
+                        progress: 0.5,
+                        color: "red".into(),
+                        overlay: "progress".into(),
+                        darken: false,
+                        music: false,
+                        fog: false,
+                    }),
+                )],
+                ..Default::default()
+            },
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_player_window_ignores_a_server_mods_boss_bar() {
+        use crate::game::execution_role::ExecutionRole;
+        use horizon_mod_sdk::{__host as host, net, wire::Reply};
+
+        let (mut game, rx) = game_with_a_boss_bar_guest();
+        game.options.execution_role = ExecutionRole::Client;
+        super::show_output(
+            &mut game,
+            "demo",
+            &Reply {
+                out: vec![host::Output::ServerBossBar(
+                    7,
+                    0x55,
+                    Some(net::BossBarSettings {
+                        title: "Warden".into(),
+                        progress: 0.5,
+                        color: "green".into(),
+                        overlay: "progress".into(),
+                        darken: false,
+                        music: false,
+                        fog: false,
+                    }),
+                )],
+                ..Default::default()
+            },
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
     #[test]
     #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
     fn the_sdk_lookup_reads_all_three_names_of_a_player() {

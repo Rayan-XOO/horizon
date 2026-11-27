@@ -390,6 +390,9 @@ The standing brief is `/home/rayan/terminals/task-mod-api.md`. Read it at the st
 - 27.11.2026: слиты master, lane-net и lane-codex. Конфликт в `sdk_mods.rs` решён сохранением общего помощника трёх lookup имён и хостовой проверки из master. Хук `render::entity_glow` получил тест SDK: пустое и слишком длинное имя не публикуются, цвет `None` и `0x80FF_8040` доходят в Output и переживают roundtrip. ABI 4 и wire v1 не тронуты.
   Проверено: `cargo check` SDK/ABI и клиента без default-features, 63 теста SDK lib, 164 wire v1, 47 хостовых тестов `game::sdk_mods`, 16 тестов демо, smoke ABI 4 / wire v1 с `.hnmod`, file-size и `git diff --check`.
 
+- 27.11.2026: хостовые тесты серверного хука `net::set_boss_bar`: пакет добавления и удаления доходит только зрителю, имя, прогресс после обрезания 2.0 до 1.0, цвет `green` и оверлей `notched_10` превращаются в ordinal, окно игрока пакет не шлёт. ABI 4 и wire v1 не тронуты.
+  Проверено: 2 новых теста, 15 остальных ignored-тестов `game::sdk_mods`, SDK 64 lib, ABI 4, демо 9, smoke ABI 4 / wire v1 с `.hnmod`, `cargo check -p horizon-client --lib --no-default-features`, rustfmt, file-size и `git diff --check`. Старый ignored-тест `hud_layers_follow_the_same_switches_the_hud_draws_with` красный и до этой правки: начальное состояние уже показывает чат.
+
 ## Прогресс lane-net (net)
 
 - 26.11.2026 net: `chat::tell` больше не рапортует об успехе до входа в игру: как и `net::send`, он проверяет `serverbound_ready()` и возвращает false, пока хост всё равно выбросил бы строку (вход или переконфигурация). Старый хост без выборки по-прежнему считает соединение готовым, ABI 4 / wire v1 не тронуты. Тесты wire v1: строка не ставится в очередь на ожидающем соединении и ставится на старом хосте; docs ru+en обновлены.
