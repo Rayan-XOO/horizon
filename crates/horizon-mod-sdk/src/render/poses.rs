@@ -75,6 +75,27 @@ pub fn swing_progress(hand: Hand, progress: Option<f32>) {
     });
 }
 
+/// Replace one hand's equip height for this frame, from 0 (lowered) to 1 (raised).
+/// `None` restores vanilla's height, and non-finite values are ignored. The
+/// held item, its extra layers and the arm's swap displacement follow the
+/// chosen height; the inventory and the server state do not change. The last
+/// mod that chose a value wins; call every frame from `Mod::frame`.
+pub fn equip_progress(hand: Hand, progress: Option<f32>) {
+    let Some(progress) = progress else {
+        __host::with(|s| s.out.push(__host::Output::EquipProgress(hand, None)));
+        return;
+    };
+    if !progress.is_finite() {
+        return;
+    }
+    __host::with(|s| {
+        s.out.push(__host::Output::EquipProgress(
+            hand,
+            Some(progress.clamp(0.0, 1.0)),
+        ))
+    });
+}
+
 /// Move the empty arm or the arms under a held map on top of that hand's pose, for this frame.
 /// The held item keeps the hand's pose; call every frame from `Mod::frame`.
 pub fn arm_pose(hand: Hand, pose: Pose) {

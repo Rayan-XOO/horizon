@@ -159,6 +159,8 @@ pub(super) struct SdkMod {
     held_item_model: [Option<Arc<str>>; 2],
     /// Swing progress overrides asked for this frame, [main, off].
     swing_progress: [Option<f32>; 2],
+    /// Equip height overrides asked for this frame, [main, off].
+    equip_progress: [Option<f32>; 2],
     /// Extra held item model layers asked for this frame, [main, off].
     item_layers: [Vec<hand_layers::ItemLayer>; 2],
     /// Entity model part poses asked for this frame, by entity id and part name.
@@ -264,6 +266,7 @@ pub(super) fn open(
             use_animation: [None, None],
             held_item_model: [None, None],
             swing_progress: [None, None],
+            equip_progress: [None, None],
             item_layers: [Vec::new(), Vec::new()],
             entity_part_poses: BTreeMap::new(),
             pending: Input::default(),
@@ -1156,7 +1159,8 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             | host::Output::UseAnimation(..)
             | host::Output::HeldItemModel(..)
             | host::Output::HeldItemLayer { .. }
-            | host::Output::SwingProgress(..) => {
+            | host::Output::SwingProgress(..)
+            | host::Output::EquipProgress(..) => {
                 unreachable!("a first-person output reached the game's match")
             }
         }
