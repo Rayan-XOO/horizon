@@ -873,6 +873,7 @@ const NET_EXPORTS: __host::Exports = __host::Exports {
     init: || Ok(Registration::new().on_frame()),
     tick: |_| {},
     frame: |_| {
+        assert!(net::available());
         assert!(chat::tell(None, "hi"));
         assert!(net::send("cells:state", &[1]));
         assert!(!net::send("bad channel", &[1]));
@@ -2356,6 +2357,26 @@ extern "C" fn not_joined_atlas(
     }
 }
 
+extern "C" fn joined_send_state_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SEND_STATE_READ {
+        let out = postcard::to_allocvec(&net::SendState {
+            server: Server::Integrated,
+            mod_net: true,
+        })
+        .unwrap();
+        reply(reply_ctx, out.as_ptr(), out.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
 extern "C" fn old_host_atlas(
     ctx: *mut c_void,
     kind: u32,
@@ -3647,6 +3668,37 @@ fn a_frame_publishes_network_and_clipboard_requests() {
     }));
     assert!(reply.out.contains(&__host::Output::Clipboard {
         text: "copy".into(),
+    }));
+}
+
+#[test]
+fn a_frame_sends_with_the_live_state_after_the_snapshot_lags() {
+    __host::with(|s| {
+        s.snapshot.server = Server::None;
+        s.snapshot.mod_net = false;
+    });
+    let reply = call_with_atlas(
+        &NET_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        joined_send_state_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.contains(&__host::Output::Tell {
+        target: None,
+        text: "hi".into(),
+    }));
+    assert!(reply.out.contains(&__host::Output::ModNet {
+        channel: "cells:state".into(),
+        data: vec![1],
+    }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "my:channel".into(),
+        data: vec![2],
+    }));
+    assert!(reply.out.contains(&__host::Output::RawNet {
+        channel: "minecraft:register".into(),
+        data: b"cells:ready\0".to_vec(),
     }));
 }
 

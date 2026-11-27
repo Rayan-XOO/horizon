@@ -57,6 +57,8 @@ mod legacy;
 
 /// Local view and camera controls (SDK 0.4).
 pub mod camera;
+#[path = "chat_impl.rs"]
+mod chat_impl;
 #[path = "clipboard.rs"]
 pub mod clipboard;
 /// Player inventory, equipment and open menus (SDK 0.4).
@@ -258,45 +260,14 @@ pub enum Server {
 }
 
 pub mod chat {
+    pub use crate::chat_impl::tell;
+
     pub fn show(text: &str) {
         let text = text.to_owned();
         super::__host::with(|s| {
             let name = s.name.clone();
             s.out.push(super::__host::Output::Chat { name, text })
         });
-    }
-    /// A message to the server's players, aimed at the whole line's
-    /// display (`/tellraw` and `/msg <target>`; Bukkit's broadcastMessage
-    /// and PMs), as the local player has the right to send them: a line
-    /// starting with `/` runs as a command, any other is said as the player
-    /// says it (the server's mods and filter hear it). `target`: a player's
-    /// name sends the same words to that player only. False when the empty
-    /// text, an empty target, no server behind the player, or a connection
-    /// still joining or reconfiguring: use `chat.client` for lines only they
-    /// see. True when accepted.
-    pub fn tell(target: Option<&str>, text: &str) -> bool {
-        let text = text.trim();
-        if text.is_empty() {
-            return false;
-        }
-        if let Some(target) = target
-            && target.is_empty()
-        {
-            return false;
-        }
-        if !crate::net::serverbound_ready() {
-            return false;
-        }
-        let target = target.map(str::to_owned);
-        let text = text.to_owned();
-        super::__host::with(|s| {
-            if s.snapshot.server != super::Server::None {
-                s.out.push(super::__host::Output::Tell { target, text });
-                true
-            } else {
-                false
-            }
-        })
     }
     /// A line in the window's own chat, worded `[<name>] <text>` (the
     /// client-side add of a HUD or a note), never sent to anyone.
@@ -741,43 +712,6 @@ pub mod net {
             && namespace.bytes().all(|b| ok(b, false))
             && path.bytes().all(|b| ok(b, true))
             && data.len() <= (1 << 20)
-    }
-
-    /// Whether the server takes Horizon mod messages, so `net::send` works.
-    pub fn available() -> bool {
-        super::__host::with(|s| s.snapshot.mod_net)
-    }
-    /// Sends `data` on `mod_id:name` (at most 30 000 bytes) to the server's mods
-    /// via `horizon:mod_net`; false for a bad channel, size, server or play state.
-    pub fn send(channel: &str, data: &[u8]) -> bool {
-        let (channel, data) = (channel.to_owned(), data.to_vec());
-        if !valid_mod_net_message(&channel, &data) || !crate::net::serverbound_ready() {
-            return false;
-        }
-        super::__host::with(|s| {
-            if !s.snapshot.mod_net || s.snapshot.server == super::Server::None {
-                return false;
-            }
-            s.out.push(super::__host::Output::ModNet { channel, data });
-            true
-        })
-    }
-    /// Sends `data` on `channel` (`namespace:path`, at most 32 767 bytes) as a
-    /// plain serverbound plugin channel packet, refused for a bad channel, an
-    /// oversized payload, no server or a connection still joining/reconfiguring.
-    /// The 1 MiB cap belongs to clientbound answers.
-    pub fn send_raw(channel: &str, data: &[u8]) -> bool {
-        let (channel, data) = (channel.to_owned(), data.to_vec());
-        super::__host::with(|s| {
-            if s.snapshot.server == super::Server::None
-                || !crate::net::serverbound_ready()
-                || !valid_serverbound_payload(&channel, &data)
-            {
-                return false;
-            }
-            s.out.push(super::__host::Output::RawNet { channel, data });
-            true
-        })
     }
 
     /// Announces `channels` to the server as a `minecraft:register` plugin

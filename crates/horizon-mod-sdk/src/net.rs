@@ -517,6 +517,82 @@ pub fn serverbound_ready() -> bool {
     wire::lookup(SERVERBOUND_READY_READ, &()).unwrap_or(true)
 }
 
+/// The host lookup that answers [`send_state`].
+pub const SEND_STATE_READ: u32 = 45;
+
+/// Where this half runs and whether the server takes Horizon mod messages,
+/// read live rather than from the last tick's snapshot. A mod calling a
+/// send from `Mod::frame` right after joining must not see the title
+/// screen's old state.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendState {
+    /// Which server is behind this player, as `net::available` sees it.
+    pub server: crate::Server,
+    /// Whether `net::send` can reach a server mod.
+    pub mod_net: bool,
+}
+
+/// The live send state of this half: `None` on a host without this lookup,
+/// where the tick snapshot remains the answer as before. Read in any
+/// callback.
+pub fn send_state() -> Option<SendState> {
+    wire::lookup(SEND_STATE_READ, &())
+}
+
+/// Whether the server takes Horizon mod messages, so [`send`] works. The
+/// live state is used on a host that knows the lookup; older hosts keep
+/// reporting what the last tick's snapshot said.
+pub fn available() -> bool {
+    send_state().map_or_else(
+        || __host::with(|s| s.snapshot.mod_net),
+        |state| state.mod_net,
+    )
+}
+
+/// Sends `data` on `mod_id:name` (at most 30 000 bytes) to the server's mods
+/// via `horizon:mod_net`; false for a bad channel, size, server or play state.
+pub fn send(channel: &str, data: &[u8]) -> bool {
+    let (channel, data) = (channel.to_owned(), data.to_vec());
+    if !valid_mod_net_message(&channel, &data) || !crate::net::serverbound_ready() {
+        return false;
+    }
+    let state = send_state().unwrap_or_else(|| {
+        __host::with(|s| SendState {
+            server: s.snapshot.server,
+            mod_net: s.snapshot.mod_net,
+        })
+    });
+    if !state.mod_net || state.server == crate::Server::None {
+        return false;
+    }
+    __host::with(|s| {
+        s.out.push(crate::__host::Output::ModNet { channel, data });
+        true
+    })
+}
+
+/// Sends `data` on `channel` (`namespace:path`, at most 32 767 bytes) as a
+/// plain serverbound plugin channel packet, refused for a bad channel, an
+/// oversized payload, no server or a connection still joining/reconfiguring.
+/// The 1 MiB cap belongs to clientbound answers.
+pub fn send_raw(channel: &str, data: &[u8]) -> bool {
+    let (channel, data) = (channel.to_owned(), data.to_vec());
+    let has_server = send_state().map_or_else(
+        || __host::with(|s| s.snapshot.server != crate::Server::None),
+        |state| state.server != crate::Server::None,
+    );
+    __host::with(|s| {
+        if !has_server
+            || !crate::net::serverbound_ready()
+            || !valid_serverbound_payload(&channel, &data)
+        {
+            return false;
+        }
+        s.out.push(crate::__host::Output::RawNet { channel, data });
+        true
+    })
+}
+
 /// Whether this mod's half runs on the game's server side rather than in
 /// a player's window, the same test the host uses when it sends a
 /// `ServerPlugin` answer to a player. Server-only calls such as
