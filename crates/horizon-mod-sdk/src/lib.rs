@@ -2090,6 +2090,8 @@ pub mod __host {
         EquipProgress(super::render::Hand, Option<f32>),
         /// `render.held_item_layer_pose`: pose for one extra held item layer this frame.
         HeldItemLayerPose(super::render::Hand, u32, super::render::Pose),
+        /// `render.shader_pack_params`: this frame's eight shader pack `frame.mods` vectors.
+        ShaderPackParams([[f32; 4]; 8]),
     }
     #[derive(Default)]
     pub struct State {

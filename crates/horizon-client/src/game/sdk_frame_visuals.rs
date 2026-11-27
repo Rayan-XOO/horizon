@@ -60,6 +60,7 @@ pub(super) fn reset() {
             m.arm_visible = [true, true];
             m.hand_layers[0].clear();
             m.hand_layers[1].clear();
+            m.shader_params = None;
             m.outlines.clear();
             m.highlights.clear();
             m.light_markers.clear();
