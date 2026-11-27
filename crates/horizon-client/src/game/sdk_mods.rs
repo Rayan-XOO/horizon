@@ -856,6 +856,7 @@ fn show_output(game: &mut Game<'_>, id: &str, reply: &Reply) {
             other @ host::Output::ServerAction(..) => game.sdk_server_action(id, other),
             other @ host::Output::ServerTitle { .. } => game.sdk_send_title(id, other),
             other @ host::Output::ServerBroadcast(..) => game.sdk_broadcast(other),
+            other @ host::Output::ServerChatAs(..) => game.sdk_chat_as(id, other),
             host::Output::Clipboard { text } => chat::clipboard_set(&mut game.clipboard, &text),
             host::Output::OpenChat { text } => game.sdk_open_chat(&text),
             host::Output::Camera(change) => game.sdk_camera_change(id, change),
