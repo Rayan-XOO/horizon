@@ -43,6 +43,17 @@ pub(super) fn last_swing_progress(asks: impl IntoIterator<Item = Option<f32>>) -
     asks.into_iter().flatten().last()
 }
 
+fn held_item_view(
+    stack: &ItemStack,
+    asks: impl IntoIterator<Item = (bool, Option<Arc<str>>)>,
+) -> Option<ItemStack> {
+    let id = last_override(
+        asks.into_iter()
+            .flat_map(|(running, id)| running.then_some(id)),
+    )?;
+    Some(with_item(stack, id))
+}
+
 /// The stack to resolve for a first-person view-model override. Only the item id
 /// changes: count, damage, components and the stack in the inventory stay put.
 pub(in crate::game) fn with_item(stack: &ItemStack, item: Arc<str>) -> ItemStack {
@@ -132,14 +143,15 @@ impl Game<'_> {
             horizon_client::first_person::Hand::Main => 0,
             horizon_client::first_person::Hand::Off => 1,
         };
-        let id = last_override(ids().into_iter().rev().map(|id| {
-            with_mod(&id, |m| {
-                (m.started == Some(true)).then(|| m.held_item_model[i].clone())
-            })
-            .flatten()
-            .flatten()
-        }))?;
-        Some(with_item(stack, id))
+        held_item_view(
+            stack,
+            ids().into_iter().rev().map(|id| {
+                with_mod(&id, |m| {
+                    (m.started == Some(true), m.held_item_model[i].clone())
+                })
+                .unwrap_or((false, None))
+            }),
+        )
     }
 }
 
@@ -180,6 +192,36 @@ mod tests {
         assert_eq!(view.count, 3);
         assert_eq!(view.damage, 17);
         assert_eq!(view.extra, None);
+        assert_eq!(&*stack.item, "minecraft:sword");
+    }
+
+    #[test]
+    fn a_stopped_mod_cannot_override_the_view_model() {
+        let stack = ItemStack {
+            item: Arc::from("minecraft:sword"),
+            count: 2,
+            damage: 5,
+            extra: None,
+        };
+        assert!(
+            held_item_view(
+                &stack,
+                [(false, Some(Arc::from("old:model"))), (true, None)]
+            )
+            .is_none()
+        );
+
+        let view = held_item_view(
+            &stack,
+            [
+                (true, Some(Arc::from("one:model"))),
+                (false, Some(Arc::from("two:stopped"))),
+            ],
+        )
+        .unwrap();
+        assert_eq!(&*view.item, "one:model");
+        assert_eq!(view.count, 2);
+        assert_eq!(view.damage, 5);
         assert_eq!(&*stack.item, "minecraft:sword");
     }
 }
