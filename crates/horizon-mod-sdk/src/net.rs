@@ -289,6 +289,17 @@ pub fn server_display_name(player: u128) -> Option<String> {
     wire::lookup(SERVER_DISPLAY_NAME_READ, &player).unwrap_or_default()
 }
 
+/// The host lookup that answers [`server_list_latency`].
+pub const SERVER_LIST_LATENCY_READ: u32 = 53;
+
+/// The ping a server half set for one connected player's tab row with
+/// [`set_list_latency`], in milliseconds. None when that player is offline,
+/// no override was set, the call comes from a player's window, or the host
+/// does not answer this lookup. Read in any callback.
+pub fn server_list_latency(player: u128) -> Option<i32> {
+    wire::lookup(SERVER_LIST_LATENCY_READ, &player).unwrap_or_default()
+}
+
 /// The host lookup that answers [`player_skin`].
 pub const PLAYER_SKIN_READ: u32 = 47;
 

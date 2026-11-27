@@ -2106,6 +2106,8 @@ pub mod __host {
         },
         /// `net.set_boss_bar`: one boss bar shown to or removed from a player.
         ServerBossBar(u128, u128, Option<super::net::BossBarSettings>),
+        /// `render.particle_visible`: one namespaced particle id hidden or shown this frame.
+        ParticleVisible(String, bool),
     }
     #[derive(Default)]
     pub struct State {
@@ -3391,6 +3393,34 @@ mod tests {
                     texture: "entity/spark".to_owned(),
                     color: Some(0x80FF_8040),
                 },
+            ]
+        );
+        for want in &out {
+            let bytes = postcard::to_allocvec(want).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<__host::Output>(&bytes).unwrap(),
+                *want
+            );
+        }
+    }
+
+    #[test]
+    fn particle_visibility_is_validated_and_appended() {
+        __host::with(|s| s.out.clear());
+        assert!(!render::particle_visible("spark", false));
+        assert!(!render::particle_visible("mymod:", false));
+        assert!(!render::particle_visible(
+            &format!("mymod:{}", "x".repeat(__host::PARTICLE_NAME_MAX)),
+            false
+        ));
+        assert!(render::particle_visible("minecraft:rain", false));
+        assert!(render::particle_visible("minecraft:rain", true));
+        let out = __host::with(|s| s.out.clone());
+        assert_eq!(
+            out,
+            vec![
+                __host::Output::ParticleVisible("minecraft:rain".into(), false),
+                __host::Output::ParticleVisible("minecraft:rain".into(), true),
             ]
         );
         for want in &out {

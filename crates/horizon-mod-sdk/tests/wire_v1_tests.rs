@@ -893,6 +893,8 @@ const ENTITY_EXPORTS: __host::Exports = __host::Exports {
             [4.0, 5.0, 6.0]
         ));
         assert!(!render::particle("spark", [0.0; 3], [0.0; 3]));
+        assert!(render::particle_visible("minecraft:rain", false));
+        assert!(!render::particle_visible("spark", false));
     },
     command: |_, _| Ok(None),
     chat: |_| {},
@@ -1936,6 +1938,25 @@ extern "C" fn server_display_name_atlas(
         let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
         let name = (uuid == 0x1234).then(|| "Count Bob".to_owned());
         let bytes = postcard::to_allocvec(&name).unwrap();
+        reply(reply_ctx, bytes.as_ptr(), bytes.len());
+    } else {
+        atlas(ctx, kind, req, len, reply, reply_ctx);
+    }
+}
+
+extern "C" fn server_list_latency_atlas(
+    ctx: *mut c_void,
+    kind: u32,
+    req: *const u8,
+    len: usize,
+    reply: wire::ReplyFn,
+    reply_ctx: *mut c_void,
+) {
+    if kind == net::SERVER_LIST_LATENCY_READ {
+        let bytes = unsafe { std::slice::from_raw_parts(req, len) };
+        let uuid: u128 = postcard::from_bytes(bytes).expect("the host asks about one player");
+        let latency = (uuid == 0x1234).then_some(250);
+        let bytes = postcard::to_allocvec(&latency).unwrap();
         reply(reply_ctx, bytes.as_ptr(), bytes.len());
     } else {
         atlas(ctx, kind, req, len, reply, reply_ctx);
@@ -4777,6 +4798,56 @@ fn an_old_host_has_no_chat_display_name_to_report() {
     )));
 }
 
+const SERVER_LIST_LATENCY_EXPORTS: __host::Exports = __host::Exports {
+    init: || Ok(Registration::new()),
+    tick: |_| {},
+    frame: |_| {
+        let shown = net::server_list_latency(0x1234).unwrap_or(-1);
+        let missing = net::server_list_latency(0xabcd).unwrap_or(-1);
+        chat::show(&format!("{shown}|{missing}"));
+    },
+    command: |_, _| Ok(None),
+    chat: |_| {},
+    player_chat: |_| {},
+    plugin_message: |_, _| {},
+    chat_info: |_| {},
+    disconnect: |_| {},
+    server_plugin_message: |_, _, _| {},
+    incoming_chat: |_| {},
+    server_player_joined: |_, _| {},
+    server_player_left: |_, _| {},
+};
+
+#[test]
+fn a_server_mod_reads_one_players_shown_tab_ping() {
+    let reply = call_with_atlas(
+        &SERVER_LIST_LATENCY_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        server_list_latency_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "250|-1"
+    )));
+}
+
+#[test]
+fn an_old_host_has_no_shown_tab_ping_to_report() {
+    let reply = call_with_atlas(
+        &SERVER_LIST_LATENCY_EXPORTS,
+        &request(Call::Frame(0.1), Input::default()),
+        wire::VERSION,
+        old_host_atlas,
+    );
+    assert!(!reply.panicked);
+    assert!(reply.out.iter().any(|o| matches!(
+        o,
+        __host::Output::Chat { text, .. } if text == "-1|-1"
+    )));
+}
+
 #[test]
 fn a_server_mod_reads_one_players_registered_channels() {
     let reply = call_with_atlas(
@@ -5180,6 +5251,10 @@ fn a_v1_frame_publishes_name_tags_and_particles() {
         at: [1.0, 2.0, 3.0],
         velocity: [4.0, 5.0, 6.0],
     }));
+    assert!(reply.out.contains(&__host::Output::ParticleVisible(
+        "minecraft:rain".into(),
+        false
+    )));
 }
 
 #[test]
