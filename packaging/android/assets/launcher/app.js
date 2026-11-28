@@ -777,7 +777,8 @@ function renderProfile() {
 $('saveNick').onclick = async () => {
   const n = $('nick').value.trim();
   if (!/^[A-Za-z0-9_]{3,16}$/.test(n)) return toast(t('Ник: 3–16 символов, только латиница, цифры и _', 'Name: 3–16 characters, letters, digits and _ only'));
-  await nativeCall('setProfile', { name: n });
+  const r = await nativeCall('setProfile', { name: n });
+  if (r && r.error) return toast(t('Не удалось сохранить имя', 'Could not save the name'));
   toast(t('Имя сохранено', 'Name saved'));
 };
 $('nick').addEventListener('keydown', e => { if (e.key === 'Enter') $('saveNick').click(); });
