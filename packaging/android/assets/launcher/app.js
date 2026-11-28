@@ -1314,7 +1314,10 @@ $('touchExport').onclick = () => exportJson(Object.assign({ format: 'horizon-lay
 $('layoutExportAll').onclick = () => exportJson({ format: 'horizon-layout-library-v2', profiles: profiles.map(packProfile) }, 'horizon-layouts');
 $('layoutImport').onclick = async () => {
   const r = await nativeCall('pick', { kind: 'layout' });
-  if (!r || !r.text) return;
+  if (!r || !r.text) {
+    if (r && r.error && r.error !== 'cancelled') toast(t('Не удалось прочитать файл раскладки', 'Could not read the layout file'));
+    return;
+  }
   try {
     const raw = JSON.parse(r.text);
     let entries;
