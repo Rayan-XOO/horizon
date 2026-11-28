@@ -3173,6 +3173,7 @@ mod tests {
         );
         let shown = |g: &crate::game::Game<'_>| g.sdk_hud_layers();
 
+        game.settings.chat_visibility = 2;
         assert!(!shown(&game).contains(&VanillaLayer::Chat));
 
         game.settings.chat_visibility = 0;
