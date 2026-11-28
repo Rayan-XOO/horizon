@@ -96,16 +96,23 @@ pub enum Preset {
     Balanced,
     Quality,
     Ultra,
+    /// Phones (Android): a lower render resolution upscaled to the screen, Dynamic Resolution
+    /// holding the target frame rate, GPU Culling's Auto and the look kept (see `preset::table`).
+    MobileBalanced,
+    /// Phones short on GPU: the above with the lowest settings.
+    MobilePerformance,
     #[default]
     Custom,
 }
 impl Preset {
-    pub const ALL: [Preset; 6] = [
+    pub const ALL: [Preset; 8] = [
         Preset::FullPerformance,
         Preset::Performance,
         Preset::Balanced,
         Preset::Quality,
         Preset::Ultra,
+        Preset::MobileBalanced,
+        Preset::MobilePerformance,
         Preset::Custom,
     ];
     pub fn name(self) -> &'static str {
@@ -115,6 +122,8 @@ impl Preset {
             Preset::Balanced => "balanced",
             Preset::Quality => "quality",
             Preset::Ultra => "ultra",
+            Preset::MobileBalanced => "mobile_balanced",
+            Preset::MobilePerformance => "mobile_performance",
             Preset::Custom => "custom",
         }
     }
@@ -125,8 +134,14 @@ impl Preset {
             Preset::Balanced => "Balanced",
             Preset::Quality => "Quality",
             Preset::Ultra => "Ultra",
+            Preset::MobileBalanced => "Mobile Balanced",
+            Preset::MobilePerformance => "Mobile Performance",
             Preset::Custom => "Custom",
         }
+    }
+    /// Whether this preset is one of the phone presets.
+    pub fn is_mobile(self) -> bool {
+        matches!(self, Preset::MobileBalanced | Preset::MobilePerformance)
     }
     fn parse(s: &str) -> Self {
         Self::ALL
