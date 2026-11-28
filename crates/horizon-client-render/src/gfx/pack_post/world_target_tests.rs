@@ -397,6 +397,7 @@ fn frame(hud: &HudBatch) -> Frame<'_> {
         underwater: false,
         cave_culling: false,
         title: true,
+        gui_open: false,
         sky_blocked: false,
         skybox: false,
         end_sky: false,

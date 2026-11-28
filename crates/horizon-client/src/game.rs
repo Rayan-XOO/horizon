@@ -9757,6 +9757,7 @@ impl Game<'_> {
                 self.water_plane(camera)
             },
             title,
+            gui_open: !title && self.screen.gui_open(),
             sky_blocked: horizon_client::fog::sky_pass_skipped(
                 horizon_client::fog::fog_type(
                     &self.world,
