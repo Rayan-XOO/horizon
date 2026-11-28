@@ -391,6 +391,9 @@ pub(super) struct CustomButton {
     size: f32,
     label: String,
     bind: String,
+    /// The launcher's texture for it (`slotPrev`, `hotbar`, `custom`...), drawn instead of the label.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    sprite: String,
 }
 
 impl CustomButton {
@@ -825,6 +828,39 @@ fn square(batch: &mut HudBatch, atlas: &HudAtlas, c: [f32; 2], r: f32, down: boo
     tile(batch, atlas, c[0] - r, c[1] - r, r * 2.0, r * 2.0, fade(fill, a), fade(hi, a), fade(lo, a), edge);
 }
 
+/// The launcher's texture of a control, if the atlas has it (`horizon/touch/<name>`).
+fn tex(atlas: &HudAtlas, name: &str) -> Option<String> {
+    let key = format!("horizon/touch/{name}");
+    atlas.sprites.contains_key(&key).then_some(key)
+}
+
+/// A control texture filling the square of radius `r` at `c`; held buttons are drawn darker.
+fn textured(batch: &mut HudBatch, atlas: &HudAtlas, key: &str, c: [f32; 2], r: f32, down: bool, a: f32) {
+    let r = r.round();
+    let color = if down { 0xFFB4_B4B4 } else { 0xFFFF_FFFF };
+    batch.sprite_scaled(atlas, key, (c[0] - r).round(), (c[1] - r).round(), r * 2.0, r * 2.0, fade(color, a));
+}
+
+/// The launcher texture name of a control.
+fn control_tex(id: Id) -> Option<&'static str> {
+    Some(match id {
+        Id::Jump => "jump",
+        Id::Sneak => "sneak",
+        Id::Sprint => "sprint",
+        Id::Attack => "attack",
+        Id::Use => "use",
+        Id::Pause => "pause",
+        Id::Chat | Id::Keyboard => "chat",
+        Id::Inventory => "inventory",
+        Id::F1 => "F1",
+        Id::F2 => "F2",
+        Id::F3 => "F3",
+        Id::F5 => "F5",
+        Id::Edit => "gear",
+        _ => return None,
+    })
+}
+
 /// The dark pixel colour of icons on the grey tiles.
 const INK: u32 = 0xF0_1E_1E_1E;
 
@@ -990,7 +1026,7 @@ impl Game<'_> {
         matches!(self.screen, Screen::Chat | Screen::CommandBlock)
             || self.sign_edit.is_some()
             || self.book.is_some()
-            || (self.screen == Screen::Creative && self.creative_screen.tab().search)
+            || (self.screen == Screen::Creative && self.creative_screen.tab().search && !self.creative_screen.osk_closed)
             || self.recipe_search_focused()
             || self.station_typing()
             || self.pad_typing()
@@ -1062,12 +1098,19 @@ impl Game<'_> {
         for (i, b) in t.buttons.iter().enumerate() {
             let (c, r) = gui.custom(b);
             let down = t.fingers.values().any(|f| matches!(f, Finger::Custom(j) if *j == i));
-            square(batch, atlas, c, r, down, t.layout.opacity);
+            let key = if b.sprite.is_empty() { None } else { tex(atlas, &b.sprite) };
+            match &key {
+                Some(key) => textured(batch, atlas, key, c, r, down, t.layout.opacity),
+                None => square(batch, atlas, c, r, down, t.layout.opacity),
+            }
             if t.editing && t.selected_button == Some(i) {
                 outline(batch, atlas, c, r + 1.0, 1.0, 0xFFFF_FF55);
             }
-            let tw = HudBatch::text_width(atlas, &b.label);
-            batch.text(atlas, &b.label, (c[0] - tw / 2.0).round(), (c[1] - 3.5).round(), fade(0xFFFF_FFFF, t.layout.opacity), true);
+            // A texture of its own says what it is; a blank (custom) one carries its label.
+            if key.is_none() || b.sprite == "custom" || b.sprite == "blank" {
+                let tw = HudBatch::text_width(atlas, &b.label);
+                batch.text(atlas, &b.label, (c[0] - tw / 2.0).round(), (c[1] - 3.5).round(), fade(0xFFFF_FFFF, t.layout.opacity), true);
+            }
         }
         let layout = &t.layout;
         let editing = t.editing;
@@ -1096,6 +1139,18 @@ impl Game<'_> {
                     }
                     let at = [c[0] + f32::from(cx) * cell, c[1] - f32::from(cy) * cell];
                     let down = if (cx, cy) == (0, 0) { t.sneaking } else { held == Some([cx, cy]) };
+                    let cell_tex = match (cx, cy) {
+                        (0, 0) => tex(atlas, "sneak"),
+                        (0, 1) => tex(atlas, "up"),
+                        (1, 0) => tex(atlas, "right"),
+                        (0, -1) => tex(atlas, "down"),
+                        (-1, 0) => tex(atlas, "left"),
+                        _ => None,
+                    };
+                    if let Some(key) = cell_tex {
+                        textured(batch, atlas, &key, at, r, down, a);
+                        continue;
+                    }
                     square(batch, atlas, at, r, down, a);
                     let ink = fade(INK, a);
                     match (cx, cy) {
@@ -1108,6 +1163,13 @@ impl Game<'_> {
                         _ => pixels(batch, atlas, "arrow_up_left", 1, at, r * 1.2, ink),
                     }
                 }
+            } else if id == Id::Stick && squared && tex(atlas, "joystick").is_some() && tex(atlas, "knob").is_some() {
+                // The launcher's joystick: its base and a knob riding on it.
+                textured(batch, atlas, "horizon/touch/joystick", c, r, false, a);
+                let k = t.knob;
+                let knob = [(c[0] + k[0] * r * 0.45).round(), (c[1] - k[1] * r * 0.45).round()];
+                let held = t.fingers.values().any(|f| matches!(f, Finger::Stick));
+                textured(batch, atlas, "horizon/touch/knob", knob, (r * 0.5).round(), held, a);
             } else if id == Id::Stick && squared {
                 // A square base with a square knob.
                 square(batch, atlas, c, r, false, a * 0.8);
@@ -1135,6 +1197,13 @@ impl Game<'_> {
                     Id::AimToggle => layout.aim == Aim::Crosshair,
                     _ => false,
                 };
+                if let Some(key) = control_tex(id).and_then(|n| tex(atlas, n)) {
+                    textured(batch, atlas, &key, c, r, down, a);
+                    if editing && t.selected == Some(id) {
+                        outline(batch, atlas, c, r + 2.0, 1.5, rgba(255, 220, 60, 255));
+                    }
+                    continue;
+                }
                 square(batch, atlas, c, r, down, a);
                 let ink = fade(INK, a);
                 match square_icon(id) {
@@ -1804,7 +1873,7 @@ impl Game<'_> {
                 Some((label, bind)) if !bind.trim().is_empty() => {
                     let (label, bind) = (label.trim(), bind.trim());
                     let label = if label.is_empty() { bind.trim_start_matches('/') } else { label };
-                    let b = CustomButton { x: 0.5, y: 0.45, size: 11.0, label: label.chars().take(8).collect(), bind: bind.to_owned() };
+                    let b = CustomButton { x: 0.5, y: 0.45, size: 11.0, label: label.chars().take(8).collect(), bind: bind.to_owned(), sprite: String::new() };
                     if !b.valid() {
                         format!("Unknown key: {bind}")
                     } else {
@@ -1862,7 +1931,7 @@ impl Game<'_> {
         }
         self.touch_capture_cancel();
         let label = key_label(name);
-        self.touch.buttons.push(CustomButton { x: 0.5, y: 0.45, size: 11.0, label: label.clone(), bind: name.to_owned() });
+        self.touch.buttons.push(CustomButton { x: 0.5, y: 0.45, size: 11.0, label: label.clone(), bind: name.to_owned(), sprite: String::new() });
         save_buttons(&self.touch.buttons);
         self.touch.editing = true;
         self.touch.selected = None;

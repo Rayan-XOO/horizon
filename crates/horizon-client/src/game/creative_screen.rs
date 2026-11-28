@@ -179,7 +179,13 @@ impl Game<'_> {
         let mut hovered: Option<(ItemStack, bool)> = None;
         // Use the same padded slot bounds as clicks and the other menus, so
         // highlights and tooltips remain visible between adjacent items.
-        let hovered_slot = self.slot_at(batch, self.cursor.0, self.cursor.1);
+        // Touch: the search X is a button of its own, never a slot to highlight under it.
+        let over_x = cfg!(target_os = "android") && tab.search && {
+            let (x, y, w, h) = CREATIVE_SEARCH_X;
+            let (mx, my) = self.cursor;
+            mx >= ox + x - 2.0 && my >= oy + y - 2.0 && mx < ox + x + w + 2.0 && my < oy + y + h + 2.0
+        };
+        let hovered_slot = if over_x { None } else { self.slot_at(batch, self.cursor.0, self.cursor.1) };
         if tab.inventory {
             self.draw_player_preview(
                 batch,
@@ -246,6 +252,12 @@ impl Game<'_> {
                 ox + Creative::SCROLL_X,
                 oy + Creative::SCROLL_Y + self.creative_screen.scroller_offset(),
             );
+            // Touch: an X right of the box clears the search and closes the keyboard,
+            // drawn over everything of the grid (no slot hover covers it).
+            if cfg!(target_os = "android") && tab.search {
+                let (x, y, w, h) = CREATIVE_SEARCH_X;
+                batch.sprite_scaled(&self.gui.atlas, "horizon/creative/search_clear", ox + x, oy + y, w, h, u32::MAX);
+            }
         }
         let effect_tip = self.draw_inventory_effects(batch, (ox, oy), Creative::WIDTH as i32);
         self.draw_creative_pages(batch, ox, oy);
@@ -454,6 +466,16 @@ impl Game<'_> {
         if !self.creative_screen.tab().search {
             return false;
         }
+        if cfg!(target_os = "android") {
+            let (x, y, w, h) = CREATIVE_SEARCH_X;
+            let (mx, my) = self.cursor;
+            if mx >= ox + x && my >= oy + y && mx < ox + x + w && my < oy + y + h {
+                self.creative_screen.search.set_value("");
+                self.creative_screen.scroll = 0.0;
+                self.creative_screen.osk_closed = true;
+                return true;
+            }
+        }
         let (x, y, w, h) = (ox + 82.0, oy + 6.0, 80.0, 9.0);
         let (mx, my) = self.cursor;
         if mx < x || my < y || mx >= x + w || my >= y + h {
@@ -465,6 +487,10 @@ impl Game<'_> {
         search.y = y;
         search.width = w;
         search.click(&self.gui.atlas, mx, shift, false);
+        self.creative_screen.osk_closed = false;
         true
     }
 }
+
+/// The touch X beside the creative search box: x, y, width, height from the screen's corner.
+const CREATIVE_SEARCH_X: (f32, f32, f32, f32) = (163.0, 4.0, 11.0, 11.0);

@@ -1440,6 +1440,45 @@ impl HudAtlas {
             let (width, height, rgba) =
                 decode_bytes(include_bytes!("jei_recipes/config_button.png"))?;
             images.push(("horizon/recipes/settings".to_owned(), width, height, rgba));
+            // The touch X beside the creative search box (the owner's texture).
+            let (width, height, rgba) = decode_bytes(include_bytes!("touch_icons/search_clear.png"))?;
+            images.push(("horizon/creative/search_clear".to_owned(), width, height, rgba));
+            // The touch controls' textures, the same ones the launcher's layout editor shows.
+            for (name, png) in [
+                ("F1", &include_bytes!("touch_icons/controls/F1.png")[..]),
+                ("F2", &include_bytes!("touch_icons/controls/F2.png")[..]),
+                ("F3", &include_bytes!("touch_icons/controls/F3.png")[..]),
+                ("F5", &include_bytes!("touch_icons/controls/F5.png")[..]),
+                ("attack", &include_bytes!("touch_icons/controls/attack.png")[..]),
+                ("back", &include_bytes!("touch_icons/controls/back.png")[..]),
+                ("blank", &include_bytes!("touch_icons/controls/blank.png")[..]),
+                ("chat", &include_bytes!("touch_icons/controls/chat.png")[..]),
+                ("custom", &include_bytes!("touch_icons/controls/custom.png")[..]),
+                ("down", &include_bytes!("touch_icons/controls/down.png")[..]),
+                ("dpad", &include_bytes!("touch_icons/controls/dpad.png")[..]),
+                ("gear", &include_bytes!("touch_icons/controls/gear.png")[..]),
+                ("hotbar", &include_bytes!("touch_icons/controls/hotbar.png")[..]),
+                ("inventory", &include_bytes!("touch_icons/controls/inventory.png")[..]),
+                ("joystick-combined", &include_bytes!("touch_icons/controls/joystick-combined.png")[..]),
+                ("joystick", &include_bytes!("touch_icons/controls/joystick.png")[..]),
+                ("jump", &include_bytes!("touch_icons/controls/jump.png")[..]),
+                ("knob", &include_bytes!("touch_icons/controls/knob.png")[..]),
+                ("left", &include_bytes!("touch_icons/controls/left.png")[..]),
+                ("menu", &include_bytes!("touch_icons/controls/menu.png")[..]),
+                ("mine", &include_bytes!("touch_icons/controls/mine.png")[..]),
+                ("pause", &include_bytes!("touch_icons/controls/pause.png")[..]),
+                ("place", &include_bytes!("touch_icons/controls/place.png")[..]),
+                ("right", &include_bytes!("touch_icons/controls/right.png")[..]),
+                ("slotNext", &include_bytes!("touch_icons/controls/slotNext.png")[..]),
+                ("slotPrev", &include_bytes!("touch_icons/controls/slotPrev.png")[..]),
+                ("sneak", &include_bytes!("touch_icons/controls/sneak.png")[..]),
+                ("sprint", &include_bytes!("touch_icons/controls/sprint.png")[..]),
+                ("up", &include_bytes!("touch_icons/controls/up.png")[..]),
+                ("use", &include_bytes!("touch_icons/controls/use.png")[..]),
+            ] {
+                let (width, height, rgba) = decode_bytes(png)?;
+                images.push((format!("horizon/touch/{name}"), width, height, rgba));
+            }
         }
         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
         let (width, placements, glyph_region) =

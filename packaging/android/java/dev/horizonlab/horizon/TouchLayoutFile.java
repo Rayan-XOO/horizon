@@ -158,6 +158,7 @@ final class TouchLayoutFile {
         b.put("size", clamp(11.0 * size, 5.0, 40.0));
         b.put("label", label.isEmpty() ? "?" : label.substring(0, Math.min(8, label.length())));
         b.put("bind", bind);
+        b.put("sprite", action.isEmpty() ? "custom" : action);
         return b;
     }
 

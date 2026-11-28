@@ -82,6 +82,8 @@ pub struct Creative {
     pub scrolling: bool,
     /// CreativeModeInventoryScreen's search box: an unbordered `EditBox` of 50.
     pub search: EditBox,
+    /// The touch X closed the soft keyboard over the search box; a tap on the box opens it again.
+    pub osk_closed: bool,
     /// The search tab's stacks, in its display order.
     search_items: Vec<ItemStack>,
     search_index: Vec<SearchEntry>,
@@ -476,6 +478,7 @@ impl Creative {
                 search.text_color = u32::MAX;
                 search
             },
+            osk_closed: false,
             search_items: Vec::new(),
             search_index: Vec::new(),
             enchantments: Arc::default(),
@@ -643,6 +646,7 @@ impl Creative {
     pub fn select(&mut self, tab: usize) {
         if tab != self.selected {
             self.search.set_value("");
+            self.osk_closed = false;
         }
         self.selected = tab;
         if let Some(t) = self.tabs.get(tab)
@@ -711,6 +715,7 @@ impl Creative {
     /// takes the oldTab != tab branch, so it empties and refocuses the box.
     pub fn reopen(&mut self) {
         self.search.set_value("");
+        self.osk_closed = false;
         self.release();
         self.scroll = 0.0;
         self.search.focused = self.tab().search;
