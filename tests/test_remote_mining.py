@@ -252,6 +252,77 @@ fn main() {
             result = subprocess.run([str(path / "probe")], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_predicted_place_sound_is_not_captured(self):
+        source = (ROOT / "crates/horizon-client/src/game/remote.rs").read_text()
+        start = source.index("        // A block we just placed:")
+        end = source.index("    /// `Entity.isVehicle` on a client", start)
+        branch = source[start:end].rsplit("    }", 1)[0].rstrip()
+        fixture = r'''
+#![allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+struct Heard { event: String, at: Option<[f64; 3]>, volume: f32, pitch: f32 }
+#[derive(Clone)]
+struct Sounds { place: String, volume: f32, pitch: f32 }
+struct Facts { sounds: Sounds }
+impl Facts {
+    fn get(&self, _: u32) -> &Facts { self }
+    fn is_air(&self, state: u32) -> bool { state == 0 }
+}
+struct Resources { facts: Facts }
+impl Resources { fn facts(&self) -> &Facts { &self.facts } }
+#[derive(Default)]
+struct Remote { placing: Option<([i32; 3], u64)> }
+struct Audio { played: Vec<Heard>, captured: Vec<Heard> }
+impl Audio {
+    fn heard(event: &str, at: Option<[f64; 3]>, volume: f32, pitch: f32) -> Heard {
+        Heard { event: event.to_owned(), at, volume, pitch }
+    }
+    // Audio::play: the host captures this for its guests.
+    fn play(&mut self, event: &str, at: Option<[f64; 3]>, volume: f32, pitch: f32) {
+        let heard = Self::heard(event, at, volume, pitch);
+        self.played.push(heard.clone());
+        self.captured.push(heard);
+    }
+    // Audio::play_local: ClientLevel.playLocalSound, heard only here.
+    fn play_local(&mut self, event: &str, at: Option<[f64; 3]>, volume: f32, pitch: f32) {
+        self.played.push(Self::heard(event, at, volume, pitch));
+    }
+}
+struct Game { remote: Option<Remote>, res: Resources, audio: Audio }
+impl Game {
+    fn placed(&mut self, pos: [i32; 3], state: u32) {
+BRANCH
+    }
+}
+fn main() {
+    let mut game = Game {
+        remote: Some(Remote { placing: Some(([1, 2, 3], 7)) }),
+        res: Resources { facts: Facts { sounds: Sounds {
+            place: "minecraft:block.stone.place".into(), volume: 1.0, pitch: 1.0,
+        } } },
+        audio: Audio { played: Vec::new(), captured: Vec::new() },
+    };
+    game.placed([1, 2, 3], 5);
+    assert_eq!(game.audio.played, vec![Heard {
+        event: "minecraft:block.stone.place".into(),
+        at: Some([1.5, 2.5, 3.5]), volume: 1.0, pitch: 0.8,
+    }]);
+    assert!(
+        game.audio.captured.is_empty(),
+        "the server already plays the place sound for the other players"
+    );
+    assert_eq!(game.remote.as_ref().and_then(|r| r.placing), None);
+}
+'''.replace("BRANCH", branch)
+        with tempfile.TemporaryDirectory(prefix="place-sound-") as directory:
+            path = Path(directory)
+            (path / "main.rs").write_text(fixture)
+            compiled = subprocess.run(["rustc", "--edition=2024", str(path / "main.rs"), "-o", str(path / "probe")],
+                                      capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            result = subprocess.run([str(path / "probe")], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

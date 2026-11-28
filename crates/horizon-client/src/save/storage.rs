@@ -39,6 +39,13 @@ pub fn saved_data_path_for(
     world: &Path,
     name: &str,
 ) -> PathBuf {
+    let name = if profile == horizon_core::profile::GameProfile::V1_21_11
+        && name == "chunk_tickets"
+    {
+        "chunks"
+    } else {
+        name
+    };
     let data = world.join("data");
     let data = if profile == horizon_core::profile::GameProfile::V1_21_11 {
         data
@@ -131,4 +138,27 @@ pub(super) fn write_dat_as(path: &Path, tag: Tag, durable: bool) -> Result<()> {
         sync_folder(path)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_core::profile::GameProfile::{Pinned, V1_21_11};
+
+    #[test]
+    fn ticket_storage_uses_the_1_21_11_saved_data_id() {
+        let world = Path::new("/world");
+        assert_eq!(
+            saved_data_path_for(V1_21_11, world, "chunk_tickets"),
+            world.join("data/chunks.dat")
+        );
+        assert_eq!(
+            saved_data_path_for(Pinned, world, "chunk_tickets"),
+            world.join("data/minecraft/chunk_tickets.dat")
+        );
+        assert_eq!(
+            saved_data_path_for(V1_21_11, world, "stopwatches"),
+            world.join("data/stopwatches.dat")
+        );
+    }
 }

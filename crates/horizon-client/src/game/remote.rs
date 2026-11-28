@@ -2804,7 +2804,7 @@ impl Game<'_> {
                 f64::from(pos[2]) + 0.5,
             ];
             self.audio
-                .play(&s.place, Some(at), (s.volume + 1.0) / 2.0, s.pitch * 0.8);
+                .play_local(&s.place, Some(at), (s.volume + 1.0) / 2.0, s.pitch * 0.8);
             if let Some(r) = self.remote.as_mut() {
                 r.placing = None;
             }
