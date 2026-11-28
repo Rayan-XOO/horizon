@@ -12,6 +12,29 @@ pub(super) fn hit_sound_tick(tick_number: u32) -> bool {
     tick_number != 0 && tick_number.is_multiple_of(4)
 }
 
+pub(super) fn client_hit_sound_tick(
+    profile: horizon_core::profile::GameProfile,
+    tick_number: u32,
+) -> bool {
+    if profile == horizon_core::profile::GameProfile::V1_21_11 {
+        tick_number > 0 && (tick_number - 1).is_multiple_of(4)
+    } else {
+        hit_sound_tick(tick_number)
+    }
+}
+
+pub(super) fn selected_hit_sound_tick(tick_number: u32) -> bool {
+    client_hit_sound_tick(horizon_core::profile::GameProfile::selected(), tick_number)
+}
+
+pub(super) fn client_start_breaking_effects(profile: horizon_core::profile::GameProfile) -> bool {
+    profile == horizon_core::profile::GameProfile::Pinned
+}
+
+pub(super) fn selected_start_breaking_effects() -> bool {
+    client_start_breaking_effects(horizon_core::profile::GameProfile::selected())
+}
+
 /// `ServerPlayerGameMode.tick`'s dig level events. 26.3 broadcasts 2019 (a
 /// crumb on the face) and 2020 (the same crumb plus the hit sound) from the
 /// server; 1.21.11 dropped both and leaves the hit and crumb to the mining

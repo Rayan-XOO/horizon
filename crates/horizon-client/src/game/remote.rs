@@ -7855,9 +7855,11 @@ impl Game<'_> {
                 r.destroying_item = held;
                 r.is_destroying = true;
             }
-            // startDestroyBlock plays the first hit and crack itself; the
-            // server's level events 2019 and 2020 do the rest.
-            self.breaking_block_effects(hit.pos, hit.face, true);
+            // The pinned client plays the first hit and crack itself; 1.21.11
+            // moves both to the first held tick, with no start effects.
+            if crate::game::block_breaking::selected_start_breaking_effects() {
+                self.breaking_block_effects(hit.pos, hit.face, true);
+            }
             self.mining = Some(Mining {
                 pos: hit.pos,
                 progress: 0.0,
@@ -7907,13 +7909,10 @@ impl Game<'_> {
             if let Some(r) = self.remote.as_mut() {
                 r.destroying = Some((pos, face, done));
             }
-            // Minecraft.continueAttack: continueDestroyBlock plays the hit
-            // sound on every fourth ongoing tick of the break (the start's own
-            // sound is separate), then ClientLevel.addBreakingBlockEffect
-            // leaves a crumb on the face each tick. A single player's server
-            // sends the digger no 2019/2020 of its own (its level events are
-            // not published), so the window predicts both here.
-            if crate::game::block_breaking::hit_sound_tick(ticks) {
+            // Minecraft.continueAttack leaves a crumb on the face each held
+            // tick. The hit sound is every fourth tick from the pinned server's
+            // 2020 event, but 1.21.11 plays it before destroyTicks advances.
+            if crate::game::block_breaking::selected_hit_sound_tick(ticks) {
                 let sounds = self.res.facts().get(state).sounds.clone();
                 // ClientLevel.playLocalSound: only the digger hears the prediction, and a
                 // lan host's own window is the client of its server thread. The server's
