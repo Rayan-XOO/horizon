@@ -49,6 +49,9 @@ public class CrashActivity extends Activity {
 
     private CrashInfo info;
     private float scale = 1f;
+    /** After the first insets pass, scale is final enough; do not reset it in build(). */
+    private boolean fitted;
+    private boolean relayoutPosted;
 
     private int s(int d) {
         return Math.round(d * scale);
@@ -93,9 +96,14 @@ public class CrashActivity extends Activity {
         int screenW = getResources().getDisplayMetrics().widthPixels;
         int screenH = getResources().getDisplayMetrics().heightPixels;
         final int[] inset = {0, 0, 0, 0};
-        int guess = Math.max(Ui.dp(this, 12), 8);
-        scale = Math.min((screenW - 2f * guess) / MW, (screenH - 2f * guess) / MH);
-        if (scale <= 0) scale = 1f;
+        // Guess only on the first layout. build() used to recompute this every
+        // time insets posted a rebuild, which reset scale, triggered another
+        // rebuild, and ate every tap (the view tree never stayed still).
+        if (!fitted) {
+            int guess = Math.max(Ui.dp(this, 12), 8);
+            scale = Math.min((screenW - 2f * guess) / MW, (screenH - 2f * guess) / MH);
+            if (scale <= 0) scale = 1f;
+        }
 
         final CrashWindow window = new CrashWindow(this);
         window.setOrientation(LinearLayout.VERTICAL);
@@ -220,10 +228,15 @@ public class CrashActivity extends Activity {
                 int availW = getResources().getDisplayMetrics().widthPixels - l - r - 2 * m;
                 int availH = getResources().getDisplayMetrics().heightPixels - t - b - 2 * m;
                 float next = Math.min(availW / (float) MW, availH / (float) MH);
-                if (next > 0 && Math.abs(next - scale) > 0.01f) {
+                if (next > 0 && Math.abs(next - scale) > 0.01f && !relayoutPosted) {
                     scale = next;
+                    fitted = true;
+                    relayoutPosted = true;
                     v.post(new Runnable() {
-                        public void run() { rebuild(root); }
+                        public void run() {
+                            relayoutPosted = false;
+                            build();
+                        }
                     });
                 }
                 v.setPadding(l + m, t + m, r + m, b + m);
@@ -231,11 +244,6 @@ public class CrashActivity extends Activity {
             }
         });
         root.requestApplyInsets();
-    }
-
-    private void rebuild(ViewGroup root) {
-        root.removeAllViews();
-        build();
     }
 
     private TextView pix(String s, int designPx, int color, boolean bold) {
