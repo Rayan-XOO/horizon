@@ -6987,7 +6987,7 @@ impl Renderer {
     pub fn frame_generation_share(&self) -> Option<f32> {
         self.frame_gen.made_share
     }
-    /// Frame generation on or off (FSR 3.1's frame interpolation).
+    /// Frame generation on or off (lightweight rotation-only timewarp).
     pub fn set_frame_generation(&mut self, on: bool) {
         if !on {
             self.frame_gen.stop();
@@ -9462,13 +9462,8 @@ impl Renderer {
         if fg {
             self.frame_gen
                 .halfway_hand(frame.hand, hand_view, &mut self.entity_batch.combined);
-            self.frame_gen.track_entities(
-                &self.device,
-                &self.entity_atlas,
-                frame.entities,
-                frame.entity_motion,
-                frame.camera,
-            );
+            // Lightweight timewarp reprojects by camera rotation only; object-motion
+            // vectors (the FSR 3.1 path) are not used.
         }
         let all_entities = &self.entity_batch.combined;
         let hand_quads = (frame.hand.len() / 4) as u32;

@@ -416,28 +416,30 @@ impl FarDetail {
 pub enum FrameGeneration {
     #[default]
     Off,
-    /// AMD FidelityFX Super Resolution 3.1's frame interpolation, ported to WGSL.
-    Fsr31,
+    /// Lightweight async timewarp: reproject the previous frame by camera rotation only.
+    Timewarp,
 }
 impl FrameGeneration {
-    pub const ALL: [FrameGeneration; 2] = [FrameGeneration::Off, FrameGeneration::Fsr31];
+    pub const ALL: [FrameGeneration; 2] = [FrameGeneration::Off, FrameGeneration::Timewarp];
     pub fn name(self) -> &'static str {
         match self {
             FrameGeneration::Off => "off",
-            FrameGeneration::Fsr31 => "fsr3.1",
+            FrameGeneration::Timewarp => "timewarp",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             FrameGeneration::Off => "Off",
-            FrameGeneration::Fsr31 => "FSR 3.1",
+            FrameGeneration::Timewarp => "Timewarp",
         }
     }
     fn parse(s: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|f| f.name() == s)
-            .unwrap_or_default()
+        // Old `fsr3.1` files (FidelityFX optical-flow port) map to timewarp: that
+        // path lowered FPS on phones and is no longer offered.
+        match s {
+            "timewarp" | "on" | "fsr3.1" => Self::Timewarp,
+            _ => Self::Off,
+        }
     }
 }
 
@@ -1614,7 +1616,7 @@ mod tests {
             upscaling: Upscaling::Balanced,
             upscaling_sharpness: 40,
             screenshot_quality: 4,
-            frame_generation: FrameGeneration::Fsr31,
+            frame_generation: FrameGeneration::Timewarp,
             hdr: HdrMode::On,
             hdr_paper_white: 240,
             hdr_peak: 1400,

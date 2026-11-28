@@ -1,8 +1,10 @@
-//! Frame generation (a Horizon setting, off by default): FSR 3.1's frame interpolation
-//! makes a frame halfway between each two real ones. The world, without the hand and
-//! HUD, is kept at the screen's size each frame; optical flow and the interpolation run
-//! on it, the hand and HUD are drawn over the made frame as over the real one, and a
-//! present thread shows the made frame, then the real one half a real frame later.
+//! Frame generation (a Horizon setting, off by default). The launcher offers a
+//! lightweight async timewarp: real frames at half rate, a made frame that
+//! reprojects the previous world colour by camera rotation only (one fullscreen
+//! pass, no optical flow or motion vectors), and the hand and HUD drawn over it
+//! unwarped. A present thread shows the made frame, then the real one half a
+//! real frame later. The older FSR 3.1 optical-flow port remains in this module
+//! but is not enabled from settings (it lowered FPS on phones).
 //!
 //! The renderer draws into frames of its own while this is on; the present thread
 //! copies each to the swapchain, which it alone acquires and presents.
@@ -10,6 +12,7 @@
 mod interpolation;
 mod motion;
 mod optical_flow;
+mod timewarp;
 
 use glam::{DMat4, DVec3, Mat4};
 use std::{
@@ -55,6 +58,9 @@ pub struct FrameGen {
     interval: Duration,
     /// The last frame's unjittered `view_proj` and camera.
     previous: Option<(DMat4, DVec3)>,
+    /// The previous frame's unjittered `view_proj`, for rotation-only timewarp.
+    /// (`previous` already holds this frame after `camera_motion`.)
+    prior: Option<DMat4>,
     /// The last frame's hand vertices and the bob and view they were drawn with.
     hand: Vec<crate::mesher::Vertex>,
     hand_view: Mat4,
@@ -74,14 +80,16 @@ pub struct FrameGen {
 /// What runs on the GPU for one screen size.
 struct Gpu {
     size: [u32; 2],
-    flow: optical_flow::OpticalFlow,
-    interpolation: interpolation::Interpolation,
-    /// This frame's world at the screen's size, and bindings that copy it or the
-    /// interpolation's output (`Post::finish_with`).
+    timewarp: timewarp::Timewarp,
+    /// This frame's world at the screen's size, and bindings that copy it
+    /// (`Post::finish_with`).
+    world_tex: wgpu::Texture,
     world: wgpu::TextureView,
     world_group: wgpu::BindGroup,
-    output_group: wgpu::BindGroup,
-    /// The next interpolation has no previous frame.
+    /// Last real world's colour, sampled by the timewarp pass.
+    previous: wgpu::Texture,
+    previous_view: wgpu::TextureView,
+    /// The next timewarp has no previous frame.
     reset: bool,
 }
 
@@ -110,6 +118,7 @@ impl FrameGen {
             last: None,
             interval: Duration::from_millis(16),
             previous: None,
+            prior: None,
             hand: Vec::new(),
             hand_view: Mat4::IDENTITY,
             offscreen_generated: None,
@@ -129,6 +138,7 @@ impl FrameGen {
         (self.real, self.made) = (0, 0);
         self.last = None;
         self.previous = None;
+        self.prior = None;
         self.hand.clear();
         if let Some(motion) = &mut self.motion {
             motion.reset();
@@ -194,6 +204,7 @@ impl FrameGen {
     pub fn camera_motion(&mut self, view_proj: Mat4, camera: DVec3) -> Option<Mat4> {
         let current = view_proj.as_dmat4();
         let previous = self.previous.replace((current, camera));
+        self.prior = previous.map(|(p, _)| p);
         previous.map(|(p, pc)| super::world_post::reprojection(p, pc, current, camera).as_mat4())
     }
 
@@ -250,33 +261,38 @@ impl FrameGen {
     ) -> wgpu::TextureView {
         let size = [config.width, config.height];
         if self.gpu.as_ref().is_none_or(|g| g.size != size) {
-            let world = device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Frame generation world"),
-                    size: wgpu::Extent3d {
-                        width: size[0],
-                        height: size[1],
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: config.format.remove_srgb_suffix(),
-                    // COPY_SRC: the interpolation keeps it as the previous frame.
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default());
-            let interpolation = interpolation::Interpolation::new(device, size);
+            let format = config.format.remove_srgb_suffix();
+            let desc = wgpu::TextureDescriptor {
+                label: Some("Frame generation world"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            };
+            let world_tex = device.create_texture(&desc);
+            let world = world_tex.create_view(&Default::default());
+            let mut prev_desc = desc.clone();
+            prev_desc.label = Some("Frame generation previous");
+            let previous = device.create_texture(&prev_desc);
+            let previous_view = previous.create_view(&Default::default());
             self.gpu = Some(Gpu {
                 size,
-                flow: optical_flow::OpticalFlow::new(device, size),
+                timewarp: timewarp::Timewarp::new(device, format),
                 world_group: post.bind(device, &world),
-                output_group: post.bind(device, interpolation.output()),
-                interpolation,
+                world_tex,
                 world,
+                previous,
+                previous_view,
                 reset: true,
             });
         }
@@ -299,53 +315,42 @@ impl FrameGen {
     ) -> bool {
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
         post.finish_with(encoder, screen, &gpu.world_group, None);
-        let reset = gpu.reset || camera.reproject.is_none();
-        let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
-        let object_motion = self
-            .motion
-            .as_mut()
-            .expect("track_entities() ran this frame")
-            .draw(
+        let reset = gpu.reset || camera.reproject.is_none() || self.prior.is_none();
+        let made = if reset {
+            post.finish_with(encoder, generated, &gpu.world_group, None);
+            false
+        } else {
+            let aspect = gpu.size[0] as f32 / gpu.size[1].max(1) as f32;
+            let previous_vp = self.prior.expect("checked above").as_mat4();
+            let warp = timewarp::rotation_only_warp(
+                previous_vp,
+                camera.view_proj,
+                camera.fov_y,
+                aspect,
+                camera.near,
+                camera.far,
+            );
+            gpu.timewarp.dispatch(
                 device,
                 queue,
                 encoder,
-                &camera.depth,
-                camera.render_size,
-                camera.jittered,
-                camera.view_proj,
-                reproject * camera.view_proj,
+                &gpu.previous_view,
+                generated,
+                warp,
             );
-        gpu.flow.dispatch(device, queue, encoder, &gpu.world, reset);
-        gpu.interpolation.dispatch(
-            device,
-            queue,
-            encoder,
-            &interpolation::Inputs {
-                color: &gpu.world,
-                depth: &camera.depth,
-                render_size: camera.render_size,
-                jitter: camera.jitter,
-                reproject,
-                object_motion: &object_motion,
-                near: camera.near,
-                far: camera.far,
-                fov_y: camera.fov_y,
-                reset,
-                flow_vectors: gpu.flow.vectors(),
-                scene_change: gpu.flow.scene_change(),
+            true
+        };
+        encoder.copy_texture_to_texture(
+            gpu.world_tex.as_image_copy(),
+            gpu.previous.as_image_copy(),
+            wgpu::Extent3d {
+                width: gpu.size[0],
+                height: gpu.size[1],
+                depth_or_array_layers: 1,
             },
         );
         gpu.reset = false;
-        if debug() == Some("motion") {
-            post.finish_with(encoder, generated, &post.bind(device, &object_motion), None);
-            return true;
-        }
-        if reset {
-            post.finish_with(encoder, generated, &gpu.world_group, None);
-        } else {
-            post.finish_with(encoder, generated, &gpu.output_group, None);
-        }
-        !reset
+        made
     }
 
     /// Hand this frame's pair to the present thread, after the frame's submission: the

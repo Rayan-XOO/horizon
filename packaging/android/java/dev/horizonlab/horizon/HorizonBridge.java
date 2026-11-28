@@ -177,7 +177,7 @@ public final class HorizonBridge {
         s.put("preset", graphics.getOrDefault("preset", "balanced"));
         s.put("lodDistance", intOf(graphics.get("lodDistance"), 0));
         s.put("targetFps", intOf(graphics.get("targetFps"), 0));
-        s.put("frameGeneration", "fsr3.1".equals(graphics.get("frameGeneration")) ? "fsr3.1" : "off");
+        s.put("frameGeneration", isTimewarp(graphics.get("frameGeneration")) ? "timewarp" : "off");
         s.put("dynamicResolution", "true".equals(graphics.get("dynamicResolution")));
         s.put("folder", Storage.inShared(a) ? "shared" : "private");
         s.put("hideNav", !"show".equals(HorizonActivity.screenFile(a, "navbar.txt", "hide")));
@@ -680,7 +680,7 @@ public final class HorizonBridge {
                     setKey(graphics, "lodDistance", clamp(value, 0, 4096));
                     break;
                 case "frameGeneration":
-                    setKey(graphics, "frameGeneration", "fsr3.1".equals(value) ? "fsr3.1" : "off");
+                    setKey(graphics, "frameGeneration", isTimewarp(value) ? "timewarp" : "off");
                     break;
                 case "dynamicResolution":
                     setKey(graphics, "dynamicResolution", "true".equals(value) ? "true" : "false");
@@ -1467,6 +1467,10 @@ public final class HorizonBridge {
     }
 
     /** Sets `key:value` in a key file, keeping its other lines and adding it when missing. */
+    private static boolean isTimewarp(String value) {
+        return "timewarp".equals(value) || "fsr3.1".equals(value) || "on".equals(value);
+    }
+
     private static void setKey(File file, String key, String value) throws Exception {
         List<String> lines = new ArrayList<>();
         boolean found = false;

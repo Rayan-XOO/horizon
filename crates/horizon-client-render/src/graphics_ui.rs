@@ -400,11 +400,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             None,
                             "F2 screenshots at this many times the game's resolution. Higher takes longer.",
                         ),
-                        h(
-                            H::FrameGeneration,
-                            Medium,
-                            "Shows a made-up frame between each two real ones: smoother, a little more lag.",
-                        ),
+                        // Frame generation is launcher-only (lightweight timewarp).
                     ],
                 ),
             ],

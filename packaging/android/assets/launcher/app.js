@@ -1377,7 +1377,7 @@ function renderSettings() {
     $('preset').value = p;
     if ($('preset').value !== p) $('preset').value = 'custom';
   }
-  if ($('frameGeneration')) $('frameGeneration').value = settingS.frameGeneration === 'fsr3.1' ? 'fsr3.1' : 'off';
+  if ($('frameGeneration')) $('frameGeneration').value = (settingS.frameGeneration === 'timewarp' || settingS.frameGeneration === 'fsr3.1') ? 'timewarp' : 'off';
   if ($('dynamicResolution')) $('dynamicResolution').checked = settingS.dynamicResolution === true || settingS.dynamicResolution === 'true';
   if ($('targetFps')) $('targetFps').value = String(settingS.targetFps > 0 ? settingS.targetFps : 60);
   if ($('lodDistance')) {
