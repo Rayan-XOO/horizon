@@ -486,7 +486,8 @@ impl Game<'_> {
                 t.position.z,
             ];
             let bounds = t.bounds();
-            let (id, owner, guest, power) = (t.id, t.owner, t.guest, t.power);
+            let (id, owner, guest, power, used_portal) =
+                (t.id, t.owner, t.guest, t.power, t.used_portal);
             let silent = self.entity_silent(id);
             let (owner, guest) = match owner {
                 Some(_) => (owner, guest),
@@ -525,7 +526,8 @@ impl Game<'_> {
                     false,
                     super::explosion::ExplosionSource::default()
                         .with_silence(silent)
-                        .with_entity(id, "minecraft:tnt"),
+                        .with_entity(id, "minecraft:tnt")
+                        .with_portal_proof(used_portal),
                 )
             });
             self.combat.blast_owner = None;
@@ -1497,6 +1499,32 @@ mod tests {
         )
         .unwrap();
         assert_ne!(game.world.block(8, 64, 8), portal);
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn portal_used_tnt_does_not_break_nether_portal() {
+        let mut game = server_game().expect("set HORIZON_TEST_RESOURCES");
+        let portal = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:nether_portal")
+            .unwrap();
+        for used_portal in [false, true] {
+            game.world.set(8, 64, 8, portal).unwrap();
+            game.add_primed_tnt(BlockPos::new(8, 64, 8), 0.0, 1, None, None);
+            game.tnts[0].no_gravity = true;
+            game.tnts[0].velocity = Vec3::ZERO;
+            game.tnts[0].used_portal = used_portal;
+            game.tick_one_tnt(0, &[]).unwrap();
+            assert!(game.tnts.is_empty());
+            assert_eq!(
+                game.world.block(8, 64, 8) == portal,
+                used_portal,
+                "used_portal={used_portal}"
+            );
+        }
     }
 
     #[test]
