@@ -230,6 +230,20 @@ fn block_of(p: Vec3) -> [i32; 3] {
     [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32]
 }
 
+fn raids_path_for(
+    profile: horizon_core::profile::GameProfile,
+    root: &std::path::Path,
+    dim: Dim,
+) -> std::path::PathBuf {
+    let name = if profile == horizon_core::profile::GameProfile::V1_21_11 && dim == Dim::End {
+        "raids_end"
+    } else {
+        "raids"
+    };
+    let dir = horizon_client::save::dimension_dir_for(profile, root, dim.id());
+    horizon_client::save::saved_data_path_for(profile, &dir, name)
+}
+
 impl Game<'_> {
     /// `Heightmap.Types.WORLD_SURFACE`: the first free block above the
     /// highest non-air one.
@@ -270,11 +284,15 @@ impl Game<'_> {
     fn player_block(&self) -> Option<[i32; 3]> {
         self.player.as_ref().map(|p| block_of(p.position))
     }
-    /// `dimensions/<dimension>/data/minecraft/raids.dat`: each dimension
-    /// keeps its own raids.
+    /// Each dimension keeps its own raids: `data/minecraft/raids.dat` under
+    /// `dimensions/<dimension>` in 26.3, `data/raids.dat` in the dimension's
+    /// 1.21.11 folder (`raids_end.dat` in the End).
     fn raids_path(&self, dim: Dim) -> std::path::PathBuf {
-        horizon_client::save::dimension_dir(&self.world_root, dim.id())
-            .join("data/minecraft/raids.dat")
+        raids_path_for(
+            horizon_core::profile::GameProfile::selected(),
+            &self.world_root,
+            dim,
+        )
     }
     /// The raids of the player's dimension (the previous one saved first).
     fn load_raids(&mut self) {
@@ -309,7 +327,9 @@ impl Game<'_> {
             ("data", self.raiding.raids.to_nbt()),
             (
                 "DataVersion",
-                horizon_world::nbt::Tag::Int(horizon_world::DATA_VERSION),
+                horizon_world::nbt::Tag::Int(
+                    horizon_core::profile::GameProfile::selected().data_version(),
+                ),
             ),
         ]);
         if horizon_client::save::write_dat(&self.raids_path(dim), tag).is_ok() {
@@ -1671,6 +1691,41 @@ mod entity_ticking_tests {
         assert!(
             !level.is_position_entity_ticking([-40, 64, 8]),
             "not loaded"
+        );
+    }
+}
+
+#[cfg(test)]
+mod saved_file_tests {
+    use super::*;
+    use horizon_core::profile::GameProfile;
+
+    #[test]
+    fn each_release_reads_its_own_raids_file() {
+        let root = std::path::Path::new("world");
+        let native = GameProfile::V1_21_11;
+        assert_eq!(
+            raids_path_for(native, root, Dim::Overworld),
+            std::path::PathBuf::from("world/data/raids.dat")
+        );
+        assert_eq!(
+            raids_path_for(native, root, Dim::Nether),
+            std::path::PathBuf::from("world/DIM-1/data/raids.dat")
+        );
+        assert_eq!(
+            raids_path_for(native, root, Dim::End),
+            std::path::PathBuf::from("world/DIM1/data/raids_end.dat")
+        );
+        let pinned = GameProfile::Pinned;
+        assert_eq!(
+            raids_path_for(pinned, root, Dim::Overworld),
+            std::path::PathBuf::from(
+                "world/dimensions/minecraft/overworld/data/minecraft/raids.dat"
+            )
+        );
+        assert_eq!(
+            raids_path_for(pinned, root, Dim::End),
+            std::path::PathBuf::from("world/dimensions/minecraft/the_end/data/minecraft/raids.dat")
         );
     }
 }

@@ -7364,7 +7364,7 @@ impl Game<'_> {
     }
 
     /// `ServerLevel.destroyBlockProgress`: breaker `breaker`'s crack on `pos`
-    /// (0..=9, anything else takes it away), for every player within 64 blocks.
+    /// (0..=9, anything else takes it away), for every player within 32 blocks.
     pub(super) fn server_destroy_block_progress(
         &mut self,
         breaker: i32,
@@ -7375,7 +7375,7 @@ impl Game<'_> {
         if let Some(host) = self.lan.as_ref() {
             host.hub.broadcast_near(
                 [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])],
-                64.0,
+                32.0,
                 &horizon_protocol::packets::play::Clientbound::BlockDestruction(
                     horizon_protocol::packets::play::BlockDestruction {
                         id: breaker,
