@@ -286,6 +286,10 @@ fn one_twenty_one_eleven_tables_decode_in_registry_order() {
     // and a cobweb coral or mushroom, which pass for plants by shape, not at all.
     assert_eq!(state("minecraft:short_grass").max_offset(), Some((0.25, 0.2)));
     assert_eq!(state("minecraft:dandelion").max_offset(), Some((0.25, 0.0)));
+    assert_eq!(
+        state("minecraft:pointed_dripstone").max_offset(),
+        Some((0.125, 0.0))
+    );
     assert_eq!(state("minecraft:small_dripleaf").max_offset(), Some((0.25, 0.1)));
     assert_eq!(state("minecraft:tall_seagrass").max_offset(), Some((0.25, 0.0)));
     assert_eq!(state("minecraft:cobweb").max_offset(), None);
