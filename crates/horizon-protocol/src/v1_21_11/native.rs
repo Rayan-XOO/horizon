@@ -2300,6 +2300,103 @@ mod tests {
         );
     }
 
+    /// A 774 guest's station packets (anvil rename, menu button, trade pick,
+    /// recipe placement, held-slot pick, crafter slot toggle) reach the host
+    /// with the pinned id and byte-for-byte the same fields. These carry only
+    /// scalars and a string, so their layout is the same in both releases and
+    /// the reader renumbers the id and passes the body through; a wrong id
+    /// mapping or a mistaken layout rewrite would corrupt the host's read
+    /// while the guest saw nothing. No test drove them through the 774 server
+    /// reader before.
+    #[test]
+    fn a_774_guests_station_packets_keep_their_fields_on_the_way_to_the_host() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        let read_back = |wire: i32, payload: &[u8]| {
+            let served = server
+                .serving_serverbound(&body(wire, payload))
+                .unwrap()
+                .unwrap();
+            let mut r = Reader::new(&served);
+            let id = r.varint().unwrap();
+            (id, play::Serverbound::decode(id, r.rest()).unwrap())
+        };
+
+        let mut rename = Writer::new();
+        rename.string("Blade");
+        let (id, packet) = read_back(nids::play::serverbound::RENAME_ITEM, &rename.data);
+        assert_eq!(id, ids::play::serverbound::RENAME_ITEM);
+        assert_eq!(
+            packet,
+            play::Serverbound::RenameItem(play::RenameItem {
+                name: "Blade".into()
+            })
+        );
+
+        let mut button = Writer::new();
+        button.varint(3);
+        button.varint(200);
+        let (id, packet) = read_back(nids::play::serverbound::CONTAINER_BUTTON_CLICK, &button.data);
+        assert_eq!(id, ids::play::serverbound::CONTAINER_BUTTON_CLICK);
+        assert_eq!(
+            packet,
+            play::Serverbound::ContainerButtonClick(play::ContainerButtonClick {
+                container: 3,
+                button: 200,
+            })
+        );
+
+        let mut trade = Writer::new();
+        trade.varint(7);
+        let (id, packet) = read_back(nids::play::serverbound::SELECT_TRADE, &trade.data);
+        assert_eq!(id, ids::play::serverbound::SELECT_TRADE);
+        assert_eq!(
+            packet,
+            play::Serverbound::SelectTrade(play::SelectTrade { item: 7 })
+        );
+
+        let mut place = Writer::new();
+        place.varint(6);
+        place.varint(42);
+        place.bool(true);
+        let (id, packet) = read_back(nids::play::serverbound::PLACE_RECIPE, &place.data);
+        assert_eq!(id, ids::play::serverbound::PLACE_RECIPE);
+        assert_eq!(
+            packet,
+            play::Serverbound::PlaceRecipe(crate::packets::recipes::PlaceRecipe {
+                container: 6,
+                recipe: 42,
+                use_max: true,
+            })
+        );
+
+        let mut carried = Writer::new();
+        carried.i16(8);
+        let (id, packet) = read_back(nids::play::serverbound::SET_CARRIED_ITEM, &carried.data);
+        assert_eq!(id, ids::play::serverbound::SET_CARRIED_ITEM);
+        assert_eq!(
+            packet,
+            play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 8 })
+        );
+
+        let mut toggle = Writer::new();
+        toggle.varint(4);
+        toggle.varint(2);
+        toggle.bool(false);
+        let (id, packet) =
+            read_back(nids::play::serverbound::CONTAINER_SLOT_STATE_CHANGED, &toggle.data);
+        assert_eq!(id, ids::play::serverbound::CONTAINER_SLOT_STATE_CHANGED);
+        assert_eq!(
+            packet,
+            play::Serverbound::ContainerSlotStateChanged(play::ContainerSlotStateChanged {
+                slot: 4,
+                container: 2,
+                enabled: false,
+            })
+        );
+    }
+
     #[test]
     fn a_served_silent_explosion_keeps_its_particles() {
         let _pinned = crate::adapter::ids::pinned();
