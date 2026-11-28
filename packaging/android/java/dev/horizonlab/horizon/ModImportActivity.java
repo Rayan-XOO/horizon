@@ -114,7 +114,7 @@ public class ModImportActivity extends Activity {
             toast(Ui.t("Не удалось установить: плохое имя файла: ", "Could not install: bad file name: ") + name);
             return;
         }
-        File home = SetupActivity.home(this);
+        File home = new File(SetupActivity.home(this));
         File staging = new File(home, name + ".part");
         try (InputStream in = getContentResolver().openInputStream(uri);
              OutputStream o = new FileOutputStream(staging)) {
