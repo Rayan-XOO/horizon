@@ -638,9 +638,10 @@ class UnitShapeOutlineTests(unittest.TestCase):
                 {"facing": "north", "part": "head", "occupied": "false"},
             ),
             [
-                [0.0, 3 / 16, 0.0, 1.0, 9 / 16, 1.0],
-                [0.0, 0.0, 0.0, 3 / 16, 3 / 16, 3 / 16],
-                [13 / 16, 0.0, 0.0, 1.0, 3 / 16, 3 / 16],
+                [0.0, 0.0, 0.0, 3 / 16, 9 / 16, 3 / 16],
+                [13 / 16, 0.0, 0.0, 1.0, 9 / 16, 3 / 16],
+                [0.0, 3 / 16, 3 / 16, 1.0, 9 / 16, 1.0],
+                [3 / 16, 3 / 16, 0.0, 13 / 16, 9 / 16, 3 / 16],
             ],
         )
         self.assertEqual(
@@ -649,9 +650,10 @@ class UnitShapeOutlineTests(unittest.TestCase):
                 {"facing": "north", "part": "foot", "occupied": "true"},
             ),
             [
-                [0.0, 3 / 16, 0.0, 1.0, 9 / 16, 1.0],
-                [13 / 16, 0.0, 13 / 16, 1.0, 3 / 16, 1.0],
-                [0.0, 0.0, 13 / 16, 3 / 16, 3 / 16, 1.0],
+                [0.0, 0.0, 13 / 16, 3 / 16, 9 / 16, 1.0],
+                [13 / 16, 0.0, 13 / 16, 1.0, 9 / 16, 1.0],
+                [0.0, 3 / 16, 0.0, 1.0, 9 / 16, 13 / 16],
+                [3 / 16, 3 / 16, 13 / 16, 13 / 16, 9 / 16, 1.0],
             ],
         )
 
@@ -1017,12 +1019,12 @@ class UnitShapeOutlineTests(unittest.TestCase):
         # `WallHangingSignBlock.SHAPES`: plank `column(16, 4, 14, 16)` union
         # chains `column(14, 2, 0, 10)`, then `rotateHorizontalAxis`.
         north = [
-            [0.0, 14 / 16, 6 / 16, 1.0, 1.0, 10 / 16],
             [1 / 16, 0.0, 7 / 16, 15 / 16, 10 / 16, 9 / 16],
+            [0.0, 14 / 16, 6 / 16, 1.0, 1.0, 10 / 16],
         ]
         east = [
-            [6 / 16, 14 / 16, 0.0, 10 / 16, 1.0, 1.0],
             [7 / 16, 0.0, 1 / 16, 9 / 16, 10 / 16, 15 / 16],
+            [6 / 16, 14 / 16, 0.0, 10 / 16, 1.0, 1.0],
         ]
         self.assertEqual(
             tables.outline_for_state(
@@ -1576,6 +1578,116 @@ class WallPickShapeTests(unittest.TestCase):
         )
 
 
+class UnionOutlineTests(unittest.TestCase):
+    def test_a_wall_post_splits_its_low_side_around_the_post(self):
+        properties = {
+            "north": "none",
+            "east": "none",
+            "south": "none",
+            "up": "true",
+            "west": "low",
+        }
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:wall",
+                properties,
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+                "minecraft:cobblestone_wall",
+            ),
+            [
+                [0.0, 0.0, 5 / 16, 12 / 16, 14 / 16, 11 / 16],
+                [4 / 16, 0.0, 4 / 16, 12 / 16, 1.0, 5 / 16],
+                [4 / 16, 0.0, 11 / 16, 12 / 16, 1.0, 12 / 16],
+                [4 / 16, 14 / 16, 5 / 16, 12 / 16, 1.0, 11 / 16],
+            ],
+        )
+
+    def test_overlapping_model_elements_merge_into_vanilla_boxes(self):
+        properties = {
+            "facing": "north",
+            "half": "top",
+            "shape": "straight",
+            "waterlogged": "true",
+        }
+        raw = [
+            [0.0, 0.5, 0.0, 1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0, 0.5, 0.5],
+        ]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:oak_stairs",
+                properties,
+                False,
+                raw,
+                "minecraft:oak_stairs",
+            ),
+            [
+                [0.0, 0.0, 0.0, 1.0, 1.0, 0.5],
+                [0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+            ],
+        )
+
+    def test_a_shelf_pick_shape_ignores_chains_and_power(self):
+        expected = [
+            [0.0, 0.0, 11 / 16, 1.0, 4 / 16, 1.0],
+            [0.0, 4 / 16, 13 / 16, 1.0, 1.0, 1.0],
+            [0.0, 12 / 16, 11 / 16, 1.0, 1.0, 13 / 16],
+        ]
+        for powered, chain in (("true", "unconnected"), ("false", "left")):
+            with self.subTest(powered=powered, chain=chain):
+                self.assertEqual(
+                    tables.outline_for_state(
+                        "minecraft:shelf",
+                        {
+                            "facing": "north",
+                            "powered": powered,
+                            "side_chain": chain,
+                            "waterlogged": "false",
+                        },
+                        False,
+                        [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+                        "minecraft:oak_shelf",
+                    ),
+                    expected,
+                )
+
+    def test_a_bed_pick_shape_turns_with_its_connected_direction(self):
+        head_north = [
+            [0.0, 0.0, 0.0, 3 / 16, 9 / 16, 3 / 16],
+            [13 / 16, 0.0, 0.0, 1.0, 9 / 16, 3 / 16],
+            [0.0, 3 / 16, 3 / 16, 1.0, 9 / 16, 1.0],
+            [3 / 16, 3 / 16, 0.0, 13 / 16, 9 / 16, 3 / 16],
+        ]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:bed",
+                {"facing": "north", "part": "head", "occupied": "false"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 0.5625, 1.0]],
+                "minecraft:white_bed",
+            ),
+            head_north,
+        )
+        foot_east = [
+            [0.0, 0.0, 0.0, 3 / 16, 9 / 16, 3 / 16],
+            [0.0, 0.0, 13 / 16, 3 / 16, 9 / 16, 1.0],
+            [0.0, 3 / 16, 3 / 16, 1.0, 9 / 16, 13 / 16],
+            [3 / 16, 3 / 16, 0.0, 1.0, 9 / 16, 3 / 16],
+            [3 / 16, 3 / 16, 13 / 16, 1.0, 9 / 16, 1.0],
+        ]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:bed",
+                {"facing": "east", "part": "foot", "occupied": "false"},
+                False,
+                [[0.0, 0.0, 0.0, 1.0, 0.5625, 1.0]],
+                "minecraft:white_bed",
+            ),
+            foot_east,
+        )
+
+
 class MultifacePickShapeTests(unittest.TestCase):
     def test_a_multiface_outline_uses_one_sixteenth_face_per_direction(self):
         sides = {
@@ -1650,7 +1762,7 @@ class BarsPickShapeTests(unittest.TestCase):
                 [[7 / 16, 0.0, 7 / 16, 9 / 16, 1.0, 9 / 16]],
                 "minecraft:iron_bars",
             ),
-            expected,
+            [[7 / 16, 0.0, 7 / 16, 1.0, 1.0, 9 / 16]],
         )
 
 
@@ -1702,7 +1814,7 @@ class RedstoneWirePickShapeTests(unittest.TestCase):
                 [[0.5 / 16, 0.0, 1 / 160, 1.0, 1.4, 1 / 160]],
                 "minecraft:redstone_wire",
             ),
-            center + east_run,
+            [[3 / 16, 0.0, 3 / 16, 1.0, 1 / 16, 13 / 16]],
         )
 
 
@@ -1781,7 +1893,17 @@ class LecternPickShapeTests(unittest.TestCase):
                 [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
                 "minecraft:lectern",
             ),
-            boxes,
+            [
+                [0.0, 0.0, 0.0, 1.0, 2 / 16, 1.0],
+                [4 / 16, 2 / 16, 4 / 16, 12 / 16, 14 / 16, 12 / 16],
+                [0.0, 10 / 16, 1 / 16, 4 / 16, 14 / 16, 16 / 48],
+                [4 / 16, 10 / 16, 1 / 16, 1.0, 14 / 16, 4 / 16],
+                [12 / 16, 10 / 16, 4 / 16, 1.0, 14 / 16, 16 / 48],
+                [0.0, 12 / 16, 16 / 48, 4 / 16, 1.0, 29 / 48],
+                [12 / 16, 12 / 16, 16 / 48, 1.0, 1.0, 29 / 48],
+                [0.0, 14 / 16, 29 / 48, 1.0, 18 / 16, 14 / 16],
+                [4 / 16, 14 / 16, 16 / 48, 12 / 16, 1.0, 29 / 48],
+            ],
         )
 
 
@@ -1958,7 +2080,7 @@ class FencePickShapeTests(unittest.TestCase):
                 [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
                 "minecraft:oak_fence",
             ),
-            post + [[0.5, 0.0, 6 / 16, 1.0, 1.0, 10 / 16]],
+            [[6 / 16, 0.0, 6 / 16, 1.0, 1.0, 10 / 16]],
         )
 
 
@@ -2030,7 +2152,15 @@ class ScaffoldingPickShapeTests(unittest.TestCase):
                 [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
                 "minecraft:scaffolding",
             ),
-            tables.scaffolding_pick_shape({"bottom": "false"}),
+            [
+                [0.0, 0.0, 0.0, 2 / 16, 1.0, 2 / 16],
+                [0.0, 0.0, 14 / 16, 2 / 16, 1.0, 1.0],
+                [14 / 16, 0.0, 0.0, 1.0, 1.0, 2 / 16],
+                [14 / 16, 0.0, 14 / 16, 1.0, 1.0, 1.0],
+                [0.0, 14 / 16, 2 / 16, 1.0, 1.0, 14 / 16],
+                [2 / 16, 14 / 16, 0.0, 14 / 16, 1.0, 2 / 16],
+                [2 / 16, 14 / 16, 14 / 16, 14 / 16, 1.0, 1.0],
+            ],
         )
 
 
@@ -2071,7 +2201,7 @@ class PipePickShapeTests(unittest.TestCase):
                 [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]],
                 "minecraft:chorus_plant",
             ),
-            core + [[3 / 16, 0.0, 3 / 16, 13 / 16, 8 / 16, 13 / 16]],
+            [[3 / 16, 0.0, 3 / 16, 13 / 16, 13 / 16, 13 / 16]],
         )
 
 
@@ -2219,7 +2349,13 @@ class PistonPickShapeTests(unittest.TestCase):
                 [[0.0, 0.0, 0.0, 1.0, 0.25, 1.0]],
                 "minecraft:piston_head",
             ),
-            up,
+            [
+                [6 / 16, 0.0, 6 / 16, 10 / 16, 1.0, 10 / 16],
+                [0.0, 12 / 16, 0.0, 6 / 16, 1.0, 1.0],
+                [6 / 16, 12 / 16, 0.0, 1.0, 1.0, 6 / 16],
+                [6 / 16, 12 / 16, 10 / 16, 1.0, 1.0, 1.0],
+                [10 / 16, 12 / 16, 6 / 16, 1.0, 1.0, 10 / 16],
+            ],
         )
 
 
@@ -2373,11 +2509,11 @@ class GrindstonePickShapeTests(unittest.TestCase):
             [0.25, 0.125, 0.25, 0.75, 0.875, 1.0],
         ]
         expected = [
-            [0.75, 0.375, 0.5625, 0.875, 0.625, 1.0],
-            [0.125, 0.375, 0.5625, 0.25, 0.625, 1.0],
-            [0.75, 0.3125, 0.1875, 0.875, 0.6875, 0.5625],
-            [0.125, 0.3125, 0.1875, 0.25, 0.6875, 0.5625],
             [0.25, 0.125, 0.0, 0.75, 0.875, 0.75],
+            [0.125, 0.3125, 0.1875, 0.25, 0.6875, 0.5625],
+            [0.75, 0.3125, 0.1875, 0.875, 0.6875, 0.5625],
+            [0.125, 0.375, 0.5625, 0.25, 0.625, 1.0],
+            [0.75, 0.375, 0.5625, 0.875, 0.625, 1.0],
         ]
         self.assertEqual(
             tables.outline_for_state(
@@ -2397,7 +2533,13 @@ class GrindstonePickShapeTests(unittest.TestCase):
                 model,
                 "minecraft:grindstone",
             ),
-            model,
+            [
+                [0.25, 0.125, 0.25, 0.75, 0.875, 1.0],
+                [0.125, 0.3125, 0.4375, 0.25, 0.6875, 0.8125],
+                [0.75, 0.3125, 0.4375, 0.875, 0.6875, 0.8125],
+                [0.125, 0.375, 0.0, 0.25, 0.625, 0.4375],
+                [0.75, 0.375, 0.0, 0.875, 0.625, 0.4375],
+            ],
         )
         east = [[0.0, 0.1, 0.2, 0.3, 0.9, 0.6]]
         self.assertEqual(
@@ -2474,6 +2616,137 @@ class FrogspawnPickShapeTests(unittest.TestCase):
             ),
             expected,
         )
+
+
+class ClassShapeOutlineTests(unittest.TestCase):
+    """Shapes whose Java class overrides the drawn model in 1.21.11."""
+
+    def test_a_wall_torch_bracket_is_five_pixels_wide(self):
+        expected = [[11 / 32, 3 / 16, 11 / 16, 21 / 32, 13 / 16, 1.0]]
+        for kind in ("minecraft:wall_torch", "minecraft:redstone_wall_torch"):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    tables.outline_for_state(
+                        kind, {"facing": "north"}, False, [], kind
+                    ),
+                    expected,
+                )
+
+    def test_a_bamboo_stalk_shape_follows_its_leaves(self):
+        model = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:bamboo_stalk",
+                {"leaves": "small"},
+                False,
+                model,
+                "minecraft:bamboo",
+            ),
+            [[5 / 16, 0.0, 5 / 16, 11 / 16, 1.0, 11 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:bamboo_stalk",
+                {"leaves": "large"},
+                False,
+                model,
+                "minecraft:bamboo",
+            ),
+            [[3 / 16, 0.0, 3 / 16, 13 / 16, 1.0, 13 / 16]],
+        )
+
+    def test_a_pitcher_crop_grows_into_the_upper_half(self):
+        model = [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:pitcher_crop",
+                {"age": "0", "half": "upper"},
+                False,
+                model,
+                "minecraft:pitcher_crop",
+            ),
+            [],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:pitcher_crop",
+                {"age": "4", "half": "lower"},
+                False,
+                model,
+                "minecraft:pitcher_crop",
+            ),
+            [[3 / 16, -1 / 16, 3 / 16, 13 / 16, 1.0, 13 / 16]],
+        )
+        self.assertEqual(
+            tables.outline_for_state(
+                "minecraft:pitcher_crop",
+                {"age": "4", "half": "upper"},
+                False,
+                model,
+                "minecraft:pitcher_crop",
+            ),
+            [[3 / 16, 0.0, 3 / 16, 13 / 16, 15 / 16, 13 / 16]],
+        )
+
+    def test_small_plant_shapes_come_from_their_classes(self):
+        model = [[0.0, 0.0, 0.0, 1.0, 1 / 160, 1.0]]
+        cases = [
+            (
+                "minecraft:seagrass",
+                {},
+                [[1 / 8, 0.0, 1 / 8, 7 / 8, 3 / 4, 7 / 8]],
+            ),
+            (
+                "minecraft:tall_seagrass",
+                {"half": "upper"},
+                [[1 / 8, 0.0, 1 / 8, 7 / 8, 1.0, 7 / 8]],
+            ),
+            (
+                "minecraft:waterlily",
+                {},
+                [[1 / 16, 0.0, 1 / 16, 15 / 16, 1.5 / 16, 15 / 16]],
+            ),
+            (
+                "minecraft:spore_blossom",
+                {},
+                [[1 / 8, 13 / 16, 1 / 8, 7 / 8, 1.0, 7 / 8]],
+            ),
+            (
+                "minecraft:mangrove_roots",
+                {},
+                [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+            ),
+            (
+                "minecraft:sea_pickle",
+                {"pickles": "1"},
+                [[3 / 8, 0.0, 3 / 8, 5 / 8, 3 / 8, 5 / 8]],
+            ),
+            (
+                "minecraft:sea_pickle",
+                {"pickles": "4"},
+                [[1 / 8, 0.0, 1 / 8, 7 / 8, 7 / 16, 7 / 8]],
+            ),
+        ]
+        for kind, properties, expected in cases:
+            with self.subTest(kind=kind, properties=properties):
+                self.assertEqual(
+                    tables.outline_for_state(kind, properties, False, model, kind),
+                    expected,
+                )
+
+    def test_an_azalea_has_a_stem_under_its_full_top(self):
+        expected = [
+            [3 / 8, 0.0, 3 / 8, 5 / 8, 1.0, 5 / 8],
+            [0.0, 0.5, 0.0, 3 / 8, 1.0, 1.0],
+            [3 / 8, 0.5, 0.0, 1.0, 1.0, 3 / 8],
+            [3 / 8, 0.5, 5 / 8, 1.0, 1.0, 1.0],
+            [5 / 8, 0.5, 3 / 8, 1.0, 1.0, 5 / 8],
+        ]
+        for kind in ("minecraft:azalea", "minecraft:flowering_azalea"):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    tables.outline_for_state(kind, {}, False, [], kind), expected
+                )
 
 
 if __name__ == "__main__":
