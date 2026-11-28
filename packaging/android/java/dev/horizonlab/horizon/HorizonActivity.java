@@ -48,6 +48,9 @@ public class HorizonActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // The game is its own process (":game"): the launcher survives a crash and shows it.
+        CrashInfo.install(getApplicationContext());
+        CrashInfo.begin(getApplicationContext());
         applyCutout(this);
         sink = new TextSink(this);
         sink.setFocusable(false);
@@ -202,9 +205,12 @@ public class HorizonActivity extends NativeActivity {
      */
     public void quit() {
         quitting = true;
+        // A crash report (crash-last.txt) stays for the launcher; a clean exit leaves nothing.
+        CrashInfo.clean(getApplicationContext());
+        // Only this activity ends: the launcher is underneath in the task and comes back.
         runOnUiThread(new Runnable() {
             public void run() {
-                finishAndRemoveTask();
+                finish();
             }
         });
         new Thread(new Runnable() {
@@ -228,6 +234,7 @@ public class HorizonActivity extends NativeActivity {
             // The player closed it: not a failed start, however short (android_main.rs).
             new java.io.File(getFilesDir(), "launch.pending").delete();
             new java.io.File(getFilesDir(), "vulkan-driver.pending").delete();
+            CrashInfo.clean(getApplicationContext());
             System.exit(0);
         }
     }

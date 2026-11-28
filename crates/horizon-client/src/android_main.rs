@@ -3,6 +3,7 @@
 //! same game; this file only replaces `main` with `android_main`.
 #![cfg(target_os = "android")]
 #![allow(dead_code)]
+mod android_crash;
 mod android_msa;
 mod android_setup;
 use horizon_client::game;
@@ -70,6 +71,9 @@ fn android_main(app: AndroidApp) {
     log::info!("Horizon {} (Android) home {}", crash::version(), home.display());
     crash::install(home.clone(), "client");
     if let Some(internal) = app.internal_data_path() {
+        android_crash::install(&internal);
+    }
+    if let Some(internal) = app.internal_data_path() {
         apply_vulkan_driver(&internal);
         apply_safe_mode(&internal, &home);
         android_msa::prepare(&internal, &home);
@@ -89,13 +93,24 @@ fn android_main(app: AndroidApp) {
     let _ = game::ANDROID_APP.set(app.clone());
     // A panic here is already in the crash report (crash::install). Catch it so the activity is
     // still finished below: a NativeActivity whose loop died shows a dead window otherwise.
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(game::run_with)) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // crash-test.txt in the game folder: a test crash for the launcher's crash window.
+        if home.join("crash-test.txt").is_file() {
+            // A test crash is not a failed start: it must not turn safe start on.
+            clear_launch_marks(&app);
+        }
+        android_crash::crash_test(&home)?;
+        game::run_with()
+    })) {
         Ok(Err(error)) => {
             log::error!("Horizon: {error}");
             crash::report_error(&home, "client", &*error);
         }
         Ok(Ok(())) => clear_launch_marks(&app),
-        Err(_) => log::error!("Horizon: the game thread panicked"),
+        Err(_) => {
+            log::error!("Horizon: the game thread panicked");
+            android_crash::after_panic();
+        }
     }
     logging::flush();
     // Quit Game only leaves the native loop. Finish the activity or the next
