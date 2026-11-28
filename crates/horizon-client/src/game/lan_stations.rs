@@ -1908,4 +1908,185 @@ mod enchant_click_tests {
         assert_eq!(gs.menu.slot(0), None, "the payment was spent");
         assert_eq!(gs.menu.data[1], speed + 1, "the encoded power is synced");
     }
+
+    /// A guest scales a saved map with paper in a cartography table through the
+    /// real station path (`lan_open_station`, `lan_station_op`'s cartography
+    /// branch, `guest_menu_op`'s level maps): the shift-clicked result is a
+    /// copy under a new map id that the level registered, and the paper is
+    /// used up. No other 774 station test takes a result that needs the
+    /// level's saved maps: the anvil, cutter, grindstone, smithing and loom
+    /// tests run without `LevelMaps`, so a cartography take whose scaled copy
+    /// is unregistered or whose input is not spent would stay green.
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_guest_scales_a_saved_map_in_a_cartography_table() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.set_allow_commands(true);
+        assert!(game.run_command("fill 4 99 2 8 99 6 minecraft:stone"));
+        assert!(game.run_command("setblock 6 100 4 minecraft:cartography_table"));
+        // The level holds map 7, unlocked at scale 1, so the table has a state
+        // to read and a copy to make.
+        let source = 7;
+        game.maps.data.insert(
+            source,
+            super::super::maps::MapData::fresh(0.0, 0.0, 1, "minecraft:overworld"),
+        );
+        game.peek_map_id();
+        game.lan_host(
+            crate::game::lan::LanSettings {
+                port: 0,
+                guest_commands: true,
+                force_game_mode: false,
+            },
+            NetConfig {
+                announce: false,
+                ..NetConfig::loopback(0, "cartography-copy-test".into(), 2)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: true,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 2,
+                integrated: false,
+                levels: Default::default(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 2,
+                uuid: 22009,
+                name: "Mapper".into(),
+                properties: Vec::new(),
+                info: ClientInformation::new(2),
+                brand: "test".into(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            2,
+            [4.5, 100.0, 4.5],
+            2,
+        );
+        guest.dimension = "minecraft:overworld".into();
+        guest.placed = true;
+        guest.loaded = true;
+        guest.on_ground = true;
+        guest.yaw = 90.0;
+        guest.permission = 2;
+        let mut host = game.lan.take().unwrap();
+        host.hub.guests.push(guest);
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::UseItemOn(UseItemOn {
+                hand: 0,
+                pos: [6, 100, 4],
+                face: 5,
+                cursor: [0.0, 0.5, 0.5],
+                inside: false,
+                world_border: false,
+                sequence: 1,
+            }),
+        );
+        let window = host
+            .play
+            .get(&2)
+            .and_then(|p| p.station.as_ref())
+            .map(|s| s.window)
+            .expect("the cartography table's station opened");
+        let mut map = ItemStack::new("minecraft:filled_map", 1);
+        map.data_mut().map_id = Some(source);
+        // The guest carries the source map and the paper; the real clicks move
+        // them into the table's inputs, which is where the scaled copy is made
+        // with the level maps `guest_menu_op` reads.
+        host.hub.guests[0].inventory[0] = Some(map);
+        host.hub.guests[0].inventory[1] = Some(ItemStack::new("minecraft:paper", 1));
+        // Menu slots 3.. are the player inventory in the order 9..36 then the
+        // hotbar 0..9: hotbar slots 0 and 1 are menu slots 30 and 31. Quick
+        // move the map into slot 0 and the paper into slot 1.
+        for inv in [30, 31] {
+            game.lan_guest_packet(
+                &mut host,
+                2,
+                Serverbound::ContainerClick(ContainerClick {
+                    container: window,
+                    state: 0,
+                    slot: inv,
+                    button: 0,
+                    input: 1,
+                    changed: Vec::new(),
+                    carried: None,
+                }),
+            );
+        }
+        let gs = host.play.get(&2).unwrap().station.as_ref().unwrap();
+        assert_eq!(&*gs.menu.slot(0).unwrap().item, "minecraft:filled_map");
+        assert_eq!(&*gs.menu.slot(1).unwrap().item, "minecraft:paper");
+        assert_eq!(
+            gs.menu.slot(2).map(|s| s.count),
+            Some(1),
+            "a scaled map sits in the result"
+        );
+        // Shift-click the result in slot 2 into the guest's inventory.
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::ContainerClick(ContainerClick {
+                container: window,
+                state: 0,
+                slot: 2,
+                button: 0,
+                input: 1,
+                changed: Vec::new(),
+                carried: None,
+            }),
+        );
+        game.lan = Some(host);
+        let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+        assert!(
+            guest.carried.is_none(),
+            "the scaled map is not on the cursor"
+        );
+        let scaled: Vec<_> = guest
+            .inventory
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|s| &*s.item == "minecraft:filled_map")
+            .collect();
+        assert_eq!(scaled.len(), 1, "the scaled map is in the inventory");
+        assert_eq!(scaled[0].count, 1, "scaling gives one map");
+        let scaled_id = scaled[0]
+            .data()
+            .and_then(|d| d.map_id)
+            .expect("the scaled map points at a map id");
+        assert_ne!(scaled_id, source, "scaling makes a new map id");
+        assert!(
+            game.map(scaled_id).is_some(),
+            "the level registered the scaled copy the make made"
+        );
+        assert_eq!(game.map(scaled_id).map(|m| m.scale), Some(2), "scaled up");
+        let gs = game
+            .lan
+            .as_ref()
+            .unwrap()
+            .play
+            .get(&2)
+            .unwrap()
+            .station
+            .as_ref()
+            .unwrap();
+        assert_eq!(gs.menu.slot(0), None, "the source map was used up");
+        assert_eq!(gs.menu.slot(1), None, "the paper was used up");
+    }
 }
