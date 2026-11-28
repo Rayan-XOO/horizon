@@ -13,9 +13,17 @@ use horizon_client::{
     scoreboard_cmd::format_list,
     text::Text,
 };
+use horizon_core::profile::GameProfile;
 use horizon_protocol::packets::play::{self, BossAction, Clientbound as C};
-use horizon_world::{identifier::Identifier, java_hash_map::JavaHashMap, nbt::Tag};
-use std::collections::{HashMap, HashSet};
+use horizon_world::{
+    identifier::Identifier,
+    java_hash_map::JavaHashMap,
+    nbt::{Compound, JavaString, Tag},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 #[derive(Default)]
 pub(super) struct BossState {
@@ -87,20 +95,53 @@ fn num(n: impl std::fmt::Display) -> Text {
     Text::literal(n.to_string())
 }
 
-impl Game<'_> {
-    fn bossbar_path(&self) -> std::path::PathBuf {
-        self.world_root
-            .join("data/minecraft/custom_boss_events.dat")
+fn custom_boss_events(profile: GameProfile, root: &Path) -> Option<Tag> {
+    if profile == GameProfile::V1_21_11 {
+        let level = save::read_dat(&root.join("level.dat"))?;
+        return level.get("Data")?.get("CustomBossEvents").cloned();
     }
+    let file = save::read_dat(&save::saved_data_path_for(
+        profile,
+        root,
+        "custom_boss_events",
+    ))?;
+    file.get("data").cloned()
+}
+fn load_bossbars(profile: GameProfile, root: &Path) -> Option<BossBars> {
+    Some(BossBars::unpack(&custom_boss_events(profile, root)?))
+}
+fn save_bossbars(profile: GameProfile, root: &Path, bars: &BossBars) -> Result<(), String> {
+    if profile == GameProfile::V1_21_11 {
+        let path = root.join("level.dat");
+        let mut root_map = match save::read_dat(&path) {
+            Some(Tag::Compound(map)) => map,
+            _ => Compound::new(),
+        };
+        let mut data = match root_map.remove(&JavaString::from("Data")) {
+            Some(Tag::Compound(data)) => data,
+            _ => Compound::new(),
+        };
+        data.insert(JavaString::from("CustomBossEvents"), bars.pack());
+        root_map.insert(JavaString::from("Data"), Tag::Compound(data));
+        return save::write_dat(&path, Tag::Compound(root_map)).map_err(|e| e.to_string());
+    }
+    save::write_dat(
+        &save::saved_data_path_for(profile, root, "custom_boss_events"),
+        Tag::compound([
+            ("data", bars.pack()),
+            ("DataVersion", Tag::Int(profile.data_version())),
+        ]),
+    )
+    .map_err(|e| e.to_string())
+}
+impl Game<'_> {
     pub(super) fn load_bossbars(&mut self) {
         if self.bosses.loaded || self.remote.is_some() {
             return;
         }
         self.bosses.loaded = true;
-        if let Some(root) = save::read_dat(&self.bossbar_path())
-            && let Some(data) = root.get("data")
-        {
-            self.bosses.bars = BossBars::unpack(data);
+        if let Some(bars) = load_bossbars(GameProfile::selected(), &self.world_root) {
+            self.bosses.bars = bars;
         }
         self.bosses.rebuild_listing();
         self.ui.registries.bossbars = self.bosses.bars.ids();
@@ -109,16 +150,13 @@ impl Game<'_> {
         if !self.bosses.loaded || self.remote.is_some() {
             return;
         }
-        if self.bosses.bars.bars.is_empty() && !self.bossbar_path().exists() {
+        let profile = GameProfile::selected();
+        if self.bosses.bars.bars.is_empty()
+            && custom_boss_events(profile, &self.world_root).is_none()
+        {
             return;
         }
-        if let Err(e) = save::write_dat(
-            &self.bossbar_path(),
-            Tag::compound([
-                ("data", self.bosses.bars.pack()),
-                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-            ]),
-        ) {
+        if let Err(e) = save_bossbars(profile, &self.world_root, &self.bosses.bars) {
             log::warn!("boss bars were not written: {e}");
         }
     }
@@ -801,5 +839,33 @@ mod listing_tests {
         state.bars.add("audit:second", sb::literal("Second"));
         state.rebuild_listing();
         assert_eq!(ids(&state), ["audit:second", "audit:test"]);
+    }
+
+    #[test]
+    fn custom_boss_events_live_in_level_dat_only_on_1_21_11() {
+        let root = std::env::temp_dir().join(format!("horizon-bossbars-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut bars = BossBars::default();
+        bars.add("audit:test", sb::literal("Title"));
+        bars.get_mut("audit:test").unwrap().value = 37;
+        assert!(save_bossbars(GameProfile::V1_21_11, &root, &bars).is_ok());
+        let level = save::read_dat(&root.join("level.dat")).unwrap();
+        let events = level.get("Data").unwrap().get("CustomBossEvents").unwrap();
+        assert!(events.get("audit:test").is_some());
+        assert_eq!(
+            load_bossbars(GameProfile::V1_21_11, &root),
+            Some(bars.clone())
+        );
+        assert!(!root.join("data/minecraft/custom_boss_events.dat").exists());
+
+        let pinned = GameProfile::Pinned;
+        assert!(save_bossbars(pinned, &root, &bars).is_ok());
+        let file = save::saved_data_path_for(pinned, &root, "custom_boss_events");
+        assert_eq!(
+            save::read_dat(&file).unwrap().get("DataVersion"),
+            Some(&Tag::Int(pinned.data_version()))
+        );
+        assert_eq!(load_bossbars(pinned, &root), Some(bars));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

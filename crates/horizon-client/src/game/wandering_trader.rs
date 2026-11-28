@@ -4,10 +4,11 @@
 use super::{Dim, Game, creatures::Creatures};
 use horizon_client::{
     mobs::{Species, leash::Holder, spawning, trader},
-    save::{read_dat, write_dat},
+    save::{read_dat, saved_data_path_for, write_dat},
 };
-use horizon_core::{geometry::Vec3, random::RandomSource};
-use horizon_world::nbt::Tag;
+use horizon_core::{geometry::Vec3, profile::GameProfile, random::RandomSource};
+use horizon_world::nbt::{Compound, JavaString, Tag};
+use std::path::Path;
 
 const TICK_DELAY: i32 = 1200;
 const SPAWN_DELAY: i32 = 24000;
@@ -34,6 +35,72 @@ impl Default for Spawner {
         }
     }
 }
+fn level_trader_data(root: &Path) -> (i32, i32) {
+    let data = read_dat(&root.join("level.dat")).and_then(|t| t.get("Data").cloned());
+    let get = |k: &str| match data.as_ref().and_then(|d| d.get(k)) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    let delay = get("WanderingTraderSpawnDelay");
+    let chance = get("WanderingTraderSpawnChance");
+    if delay == 0 && chance == 0 {
+        (SPAWN_DELAY, MIN_CHANCE)
+    } else {
+        (delay, chance)
+    }
+}
+fn save_level_trader(root: &Path, t: &Spawner) -> bool {
+    let path = root.join("level.dat");
+    let mut root_map = match read_dat(&path) {
+        Some(Tag::Compound(map)) => map,
+        _ => Compound::new(),
+    };
+    let mut data = match root_map.remove(&JavaString::from("Data")) {
+        Some(Tag::Compound(data)) => data,
+        _ => Compound::new(),
+    };
+    data.insert(
+        JavaString::from("WanderingTraderSpawnDelay"),
+        Tag::Int(t.spawn_delay),
+    );
+    data.insert(
+        JavaString::from("WanderingTraderSpawnChance"),
+        Tag::Int(t.chance),
+    );
+    root_map.insert(JavaString::from("Data"), Tag::Compound(data));
+    write_dat(&path, Tag::Compound(root_map)).is_ok()
+}
+fn load_trader(profile: GameProfile, root: &Path) -> (i32, i32) {
+    if profile == GameProfile::V1_21_11 {
+        return level_trader_data(root);
+    }
+    let tag = read_dat(&saved_data_path_for(profile, root, "wandering_trader"));
+    let data = tag.as_ref().and_then(|t| t.get("data"));
+    let get = |k: &str, d: i32| match data.and_then(|d| d.get(k)) {
+        Some(Tag::Int(v)) => *v,
+        _ => d,
+    };
+    (
+        get("spawn_delay", SPAWN_DELAY),
+        get("spawn_chance", MIN_CHANCE),
+    )
+}
+fn save_trader(profile: GameProfile, root: &Path, t: &Spawner) -> bool {
+    if profile == GameProfile::V1_21_11 {
+        return save_level_trader(root, t);
+    }
+    let tag = Tag::compound([
+        (
+            "data",
+            Tag::compound([
+                ("spawn_delay", Tag::Int(t.spawn_delay)),
+                ("spawn_chance", Tag::Int(t.chance)),
+            ]),
+        ),
+        ("DataVersion", Tag::Int(profile.data_version())),
+    ]);
+    write_dat(&saved_data_path_for(profile, root, "wandering_trader"), tag).is_ok()
+}
 impl Creatures {
     /// A fresh spawner for a newly opened world.
     pub(super) fn reset_trader(&mut self) {
@@ -41,43 +108,25 @@ impl Creatures {
     }
 }
 impl Game<'_> {
-    fn trader_path(&self) -> std::path::PathBuf {
-        self.world_root
-            .join("data")
-            .join("minecraft")
-            .join("wandering_trader.dat")
-    }
     fn load_trader_data(&mut self) {
         if self.creatures.trader.loaded {
             return;
         }
-        let tag = read_dat(&self.trader_path());
-        let data = tag.as_ref().and_then(|t| t.get("data"));
-        let get = |k: &str, d: i32| match data.and_then(|d| d.get(k)) {
-            Some(Tag::Int(v)) => *v,
-            _ => d,
-        };
+        let (delay, chance) = load_trader(GameProfile::selected(), &self.world_root);
         let t = &mut self.creatures.trader;
-        t.spawn_delay = get("spawn_delay", SPAWN_DELAY);
-        t.chance = get("spawn_chance", MIN_CHANCE);
+        t.spawn_delay = delay;
+        t.chance = chance;
         t.loaded = true;
     }
     pub(super) fn save_wandering_trader(&mut self) {
         if !self.creatures.trader.loaded || !self.creatures.trader.dirty {
             return;
         }
-        let t = &self.creatures.trader;
-        let tag = Tag::compound([
-            (
-                "data",
-                Tag::compound([
-                    ("spawn_delay", Tag::Int(t.spawn_delay)),
-                    ("spawn_chance", Tag::Int(t.chance)),
-                ]),
-            ),
-            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-        ]);
-        if write_dat(&self.trader_path(), tag).is_ok() {
+        if save_trader(
+            GameProfile::selected(),
+            &self.world_root,
+            &self.creatures.trader,
+        ) {
             self.creatures.trader.dirty = false;
         }
     }
@@ -245,5 +294,45 @@ impl Game<'_> {
             }
         }
         best.map(|b| b.0)
+    }
+}
+
+#[cfg(test)]
+mod saved_data_tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_lives_in_level_dat_only_on_1_21_11() {
+        let root = std::env::temp_dir().join(format!("horizon-trader-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(
+            load_trader(GameProfile::V1_21_11, &root),
+            (SPAWN_DELAY, MIN_CHANCE)
+        );
+        let t = Spawner {
+            spawn_delay: 12345,
+            chance: 42,
+            ..Spawner::default()
+        };
+        assert!(save_trader(GameProfile::V1_21_11, &root, &t));
+        let level = read_dat(&root.join("level.dat")).unwrap();
+        let data = level.get("Data").unwrap();
+        assert_eq!(
+            data.get("WanderingTraderSpawnDelay"),
+            Some(&Tag::Int(12345))
+        );
+        assert_eq!(data.get("WanderingTraderSpawnChance"), Some(&Tag::Int(42)));
+        assert!(!root.join("data/minecraft/wandering_trader.dat").exists());
+        assert_eq!(load_trader(GameProfile::V1_21_11, &root), (12345, 42));
+
+        let pinned = GameProfile::Pinned;
+        assert!(save_trader(pinned, &root, &t));
+        let file = saved_data_path_for(pinned, &root, "wandering_trader");
+        assert_eq!(
+            read_dat(&file).unwrap().get("DataVersion"),
+            Some(&Tag::Int(pinned.data_version()))
+        );
+        assert_eq!(load_trader(pinned, &root), (12345, 42));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

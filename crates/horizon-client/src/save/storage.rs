@@ -10,7 +10,14 @@ pub(super) fn legacy_profile() -> bool {
 
 /// `dimensions/<namespace>/<path>` inside a world folder.
 pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
-    if legacy_profile() {
+    dimension_dir_for(horizon_core::profile::GameProfile::selected(), world, dimension)
+}
+pub fn dimension_dir_for(
+    profile: horizon_core::profile::GameProfile,
+    world: &Path,
+    dimension: &str,
+) -> PathBuf {
+    if profile == horizon_core::profile::GameProfile::V1_21_11 {
         match dimension {
             "minecraft:overworld" => return world.to_owned(),
             "minecraft:the_nether" => return world.join("DIM-1"),
@@ -25,8 +32,15 @@ pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
 }
 /// `SavedDataStorage`: namespaced in 26.3, directly under `data/` in 1.21.11.
 pub fn saved_data_path(world: &Path, name: &str) -> PathBuf {
+    saved_data_path_for(horizon_core::profile::GameProfile::selected(), world, name)
+}
+pub fn saved_data_path_for(
+    profile: horizon_core::profile::GameProfile,
+    world: &Path,
+    name: &str,
+) -> PathBuf {
     let data = world.join("data");
-    let data = if legacy_profile() {
+    let data = if profile == horizon_core::profile::GameProfile::V1_21_11 {
         data
     } else {
         data.join("minecraft")

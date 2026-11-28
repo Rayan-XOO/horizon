@@ -2303,13 +2303,13 @@ mod tests {
     }
 
     /// A 774 guest's station packets (anvil rename, menu button, trade pick,
-    /// recipe placement, held-slot pick, crafter slot toggle) reach the host
-    /// with the pinned id and byte-for-byte the same fields. These carry only
-    /// scalars and a string, so their layout is the same in both releases and
-    /// the reader renumbers the id and passes the body through; a wrong id
-    /// mapping or a mistaken layout rewrite would corrupt the host's read
-    /// while the guest saw nothing. No test drove them through the 774 server
-    /// reader before.
+    /// beacon powers, recipe placement, held-slot pick, crafter slot toggle)
+    /// reach the host with the pinned id and byte-for-byte the same fields.
+    /// These carry only scalars and a string, so their layout is the same in
+    /// both releases and the reader renumbers the id and passes the body
+    /// through; a wrong id mapping or a mistaken layout rewrite would corrupt
+    /// the host's read while the guest saw nothing. No test drove them through
+    /// the 774 server reader before.
     #[test]
     fn a_774_guests_station_packets_keep_their_fields_on_the_way_to_the_host() {
         let server = std::sync::Arc::new(Native774::new()).server_session();
@@ -2356,6 +2356,20 @@ mod tests {
         assert_eq!(
             packet,
             play::Serverbound::SelectTrade(play::SelectTrade { item: 7 })
+        );
+
+        let mut beacon = Writer::new();
+        beacon.bool(true);
+        beacon.varint(7);
+        beacon.bool(false);
+        let (id, packet) = read_back(nids::play::serverbound::SET_BEACON, &beacon.data);
+        assert_eq!(id, ids::play::serverbound::SET_BEACON);
+        assert_eq!(
+            packet,
+            play::Serverbound::SetBeacon(play::SetBeacon {
+                primary: Some(7),
+                secondary: None,
+            })
         );
 
         let mut place = Writer::new();

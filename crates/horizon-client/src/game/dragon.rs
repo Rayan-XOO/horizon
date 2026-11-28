@@ -26,10 +26,12 @@ use horizon_client_core::nbt_value;
 use horizon_core::position::BlockPos;
 use horizon_core::{
     geometry::{Aabb, Vec3, trig},
+    profile::GameProfile,
     random::{LegacyRandom, RandomSource},
 };
 use horizon_protocol::entity_data::Value;
-use horizon_world::nbt::Tag;
+use horizon_world::nbt::{Compound, JavaString, Tag};
+use std::path::Path as FsPath;
 
 /// `HealOrHarmMobEffect.applyInstantaneousEffect` at an `AreaEffectCloud`'s
 /// 0.5 scale: `(int) (scale * (6 << amplifier) + 0.5)`.
@@ -103,7 +105,6 @@ fn fireball_cloud_origin(feet: [f64; 3], targets: &[(Aabb, Vec3)]) -> [f64; 3] {
 /// (`SPECIAL + 16 + crystal`), so projectiles can target them.
 pub(super) const SPECIAL: u32 = u32::MAX - 4096;
 pub(super) const CRYSTAL_IDS: u32 = SPECIAL + 16;
-const FIGHT_FILE: &str = "data/minecraft/ender_dragon_fight.dat";
 const MAX_HEALTH: f32 = 200.0;
 /// `Mob.getAmbientSoundInterval`.
 const AMBIENT_INTERVAL: i32 = 80;
@@ -952,17 +953,179 @@ fn wrap64(d: f64) -> f64 {
     }
     r
 }
-impl Game<'_> {
-    fn fight_path(&self) -> std::path::PathBuf {
-        horizon_client::save::dimension_dir(&self.world_root, "minecraft:the_end").join(FIGHT_FILE)
+fn engine_fight_tag(f: &Fight) -> Tag {
+    let b = |v: bool| Tag::Byte(i8::from(v));
+    let mut data: Vec<(&str, Tag)> = vec![
+        ("needs_state_scanning", b(f.needs_scan)),
+        ("dragon_killed", b(f.killed)),
+        ("previously_killed", b(f.previously_killed)),
+        ("respawn_time", Tag::Int(f.respawn.map_or(0, |r| r.1))),
+        ("gateways", Tag::IntArray(f.gateways.clone())),
+        ("horizon_crystals_placed", b(f.crystals_placed)),
+    ];
+    if let Some(p) = f.exit_portal {
+        data.push(("exit_portal_location", Tag::IntArray(p.to_vec())));
     }
+    if let Some(u) = f.dragon_uuid {
+        data.push(("dragon_uuid", Tag::IntArray(u.to_vec())));
+    }
+    if let Some((stage, _)) = f.respawn {
+        data.push(("respawn_stage", Tag::String(stage.name().into())));
+        data.push((
+            "horizon_respawn_crystals",
+            Tag::IntArray(
+                f.respawn_crystals
+                    .iter()
+                    .flat_map(|p| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32])
+                    .collect(),
+            ),
+        ));
+    }
+    Tag::compound(data)
+}
+fn vanilla_fight_tag(engine: &Tag) -> Tag {
+    let flag = |k: &str| matches!(engine.get(k), Some(Tag::Byte(v)) if *v != 0);
+    let mut data: Vec<(&str, Tag)> = vec![
+        (
+            "NeedsStateScanning",
+            Tag::Byte(i8::from(flag("needs_state_scanning"))),
+        ),
+        ("DragonKilled", Tag::Byte(i8::from(flag("dragon_killed")))),
+        (
+            "PreviouslyKilled",
+            Tag::Byte(i8::from(flag("previously_killed"))),
+        ),
+        (
+            "Gateways",
+            match engine.get("gateways") {
+                Some(Tag::IntArray(v)) => Tag::List(v.iter().map(|&i| Tag::Int(i)).collect()),
+                other => other.cloned().unwrap_or(Tag::List(Vec::new())),
+            },
+        ),
+        (
+            "HorizonCrystalsPlaced",
+            Tag::Byte(i8::from(flag("horizon_crystals_placed"))),
+        ),
+        (
+            "HorizonRespawnTime",
+            match engine.get("respawn_time") {
+                Some(Tag::Int(v)) => Tag::Int(*v),
+                _ => Tag::Int(0),
+            },
+        ),
+    ];
+    let respawning = engine.get("respawn_stage").is_some();
+    data.push(("IsRespawning", Tag::Byte(i8::from(respawning))));
+    for (from, to) in [
+        ("dragon_uuid", "Dragon"),
+        ("exit_portal_location", "ExitPortalLocation"),
+        ("respawn_stage", "HorizonRespawnStage"),
+        ("horizon_respawn_crystals", "HorizonRespawnCrystals"),
+    ] {
+        if let Some(tag) = engine.get(from) {
+            data.push((to, tag.clone()));
+        }
+    }
+    Tag::compound(data)
+}
+fn fight_data(profile: GameProfile, root: &FsPath) -> Option<Tag> {
+    if profile == GameProfile::V1_21_11 {
+        let level = horizon_client::save::read_dat(&root.join("level.dat"))?;
+        let vanilla = level.get("Data")?.get("DragonFight")?;
+        let flag = |k: &str, default: bool| match vanilla.get(k) {
+            Some(Tag::Byte(v)) => *v != 0,
+            _ => default,
+        };
+        let int = |k: &str| match vanilla.get(k) {
+            Some(Tag::Int(v)) => *v,
+            _ => 0,
+        };
+        let mut data: Vec<(&str, Tag)> = vec![
+            (
+                "needs_state_scanning",
+                Tag::Byte(i8::from(flag("NeedsStateScanning", true))),
+            ),
+            (
+                "dragon_killed",
+                Tag::Byte(i8::from(flag("DragonKilled", false))),
+            ),
+            (
+                "previously_killed",
+                Tag::Byte(i8::from(flag("PreviouslyKilled", false))),
+            ),
+            (
+                "horizon_crystals_placed",
+                Tag::Byte(i8::from(flag("HorizonCrystalsPlaced", false))),
+            ),
+            (
+                "gateways",
+                vanilla
+                    .get("Gateways")
+                    .cloned()
+                    .unwrap_or(Tag::List(Vec::new())),
+            ),
+            ("respawn_time", Tag::Int(int("HorizonRespawnTime"))),
+        ];
+        if flag("IsRespawning", false) {
+            data.push((
+                "respawn_stage",
+                match vanilla.get("HorizonRespawnStage") {
+                    Some(Tag::String(s)) => Tag::String(s.clone()),
+                    _ => Tag::String("start".into()),
+                },
+            ));
+        }
+        for (from, to) in [
+            ("Dragon", "dragon_uuid"),
+            ("ExitPortalLocation", "exit_portal_location"),
+            ("HorizonRespawnCrystals", "horizon_respawn_crystals"),
+        ] {
+            if let Some(tag) = vanilla.get(from) {
+                data.push((to, tag.clone()));
+            }
+        }
+        return Some(Tag::compound(data));
+    }
+    let dir = horizon_client::save::dimension_dir_for(profile, root, "minecraft:the_end");
+    let path = horizon_client::save::saved_data_path_for(profile, &dir, "ender_dragon_fight");
+    horizon_client::save::read_dat(&path).and_then(|t| t.get("data").cloned())
+}
+fn save_fight_data(profile: GameProfile, root: &FsPath, f: &Fight) -> bool {
+    let engine = engine_fight_tag(f);
+    if profile == GameProfile::V1_21_11 {
+        let path = root.join("level.dat");
+        let mut root_map = match horizon_client::save::read_dat(&path) {
+            Some(Tag::Compound(map)) => map,
+            _ => Compound::new(),
+        };
+        let mut data = match root_map.remove(&JavaString::from("Data")) {
+            Some(Tag::Compound(data)) => data,
+            _ => Compound::new(),
+        };
+        data.insert(JavaString::from("DragonFight"), vanilla_fight_tag(&engine));
+        root_map.insert(JavaString::from("Data"), Tag::Compound(data));
+        return horizon_client::save::write_dat(&path, Tag::Compound(root_map)).is_ok();
+    }
+    let dir = horizon_client::save::dimension_dir_for(profile, root, "minecraft:the_end");
+    let path = horizon_client::save::saved_data_path_for(profile, &dir, "ender_dragon_fight");
+    horizon_client::save::write_dat(
+        &path,
+        Tag::compound([
+            ("data", engine),
+            ("DataVersion", Tag::Int(profile.data_version())),
+        ]),
+    )
+    .is_ok()
+}
+
+impl Game<'_> {
     /// The saved fight, or `createDefault` with the gateways shuffled by the seed.
     fn load_fight(&mut self) {
         if self.fight.loaded {
             return;
         }
-        let tag = horizon_client::save::read_dat(&self.fight_path());
-        let data = tag.as_ref().and_then(|t| t.get("data"));
+        let tag = fight_data(GameProfile::selected(), &self.world_root);
+        let data = tag.as_ref();
         let flag = |k: &str, default: bool| match data.and_then(|d| d.get(k)) {
             Some(Tag::Byte(v)) => *v != 0,
             _ => default,
@@ -1057,39 +1220,7 @@ impl Game<'_> {
             return;
         }
 
-        let f = &self.fight;
-        let b = |v: bool| Tag::Byte(i8::from(v));
-        let mut data = vec![
-            ("needs_state_scanning", b(f.needs_scan)),
-            ("dragon_killed", b(f.killed)),
-            ("previously_killed", b(f.previously_killed)),
-            ("respawn_time", Tag::Int(f.respawn.map_or(0, |r| r.1))),
-            ("gateways", Tag::IntArray(f.gateways.clone())),
-            ("horizon_crystals_placed", b(f.crystals_placed)),
-        ];
-        if let Some(p) = f.exit_portal {
-            data.push(("exit_portal_location", Tag::IntArray(p.to_vec())));
-        }
-        if let Some(u) = f.dragon_uuid {
-            data.push(("dragon_uuid", Tag::IntArray(u.to_vec())));
-        }
-        if let Some((stage, _)) = f.respawn {
-            data.push(("respawn_stage", Tag::String(stage.name().into())));
-            data.push((
-                "horizon_respawn_crystals",
-                Tag::IntArray(
-                    f.respawn_crystals
-                        .iter()
-                        .flat_map(|p| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32])
-                        .collect(),
-                ),
-            ));
-        }
-        let tag = Tag::compound([
-            ("data", Tag::compound(data)),
-            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-        ]);
-        if horizon_client::save::write_dat(&self.fight_path(), tag).is_ok() {
+        if save_fight_data(GameProfile::selected(), &self.world_root, &self.fight) {
             self.fight.dirty = false;
         }
     }
@@ -5813,3 +5944,76 @@ mod dragon_fireball_spawn_tests {
 #[cfg(test)]
 #[path = "thorns_tests.rs"]
 mod thorns_tests;
+
+#[cfg(test)]
+mod saved_fight_tests {
+    use super::*;
+
+    fn sample() -> Fight {
+        let mut f = Fight::default();
+        f.loaded = true;
+        f.needs_scan = false;
+        f.killed = true;
+        f.previously_killed = true;
+        f.crystals_placed = true;
+        f.gateways = vec![3, 1, 2];
+        f.exit_portal = Some([0, 70, 0]);
+        f.dragon_uuid = Some([1, 2, 3, 4]);
+        f.respawn = Some((Respawn::Pillars, 55));
+        f.respawn_crystals = vec![Vec3::new(1.5, 70.0, 2.5)];
+        f
+    }
+
+    #[test]
+    fn the_fight_lives_in_level_dat_only_on_1_21_11() {
+        let root = std::env::temp_dir().join(format!("horizon-dragon-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let fight = sample();
+        assert!(save_fight_data(GameProfile::V1_21_11, &root, &fight));
+        let level = horizon_client::save::read_dat(&root.join("level.dat")).unwrap();
+        let vanilla = level.get("Data").unwrap().get("DragonFight").unwrap();
+        assert_eq!(vanilla.get("NeedsStateScanning"), Some(&Tag::Byte(0)));
+        assert_eq!(vanilla.get("DragonKilled"), Some(&Tag::Byte(1)));
+        assert_eq!(vanilla.get("IsRespawning"), Some(&Tag::Byte(1)));
+        assert_eq!(
+            vanilla.get("Gateways"),
+            Some(&Tag::List(vec![Tag::Int(3), Tag::Int(1), Tag::Int(2)]))
+        );
+        assert_eq!(
+            vanilla.get("HorizonRespawnStage"),
+            Some(&Tag::String("summoning_pillars".into()))
+        );
+        assert_eq!(
+            vanilla.get("ExitPortalLocation"),
+            Some(&Tag::IntArray(vec![0, 70, 0]))
+        );
+        assert!(
+            !root
+                .join("DIM1/data/minecraft/ender_dragon_fight.dat")
+                .exists()
+        );
+        let loaded = fight_data(GameProfile::V1_21_11, &root).unwrap();
+        assert_eq!(
+            loaded.get("respawn_stage"),
+            Some(&Tag::String("summoning_pillars".into()))
+        );
+        assert_eq!(
+            loaded.get("dragon_uuid"),
+            Some(&Tag::IntArray(vec![1, 2, 3, 4]))
+        );
+
+        let pinned = GameProfile::Pinned;
+        assert!(save_fight_data(pinned, &root, &fight));
+        let dir = horizon_client::save::dimension_dir_for(pinned, &root, "minecraft:the_end");
+        let path = horizon_client::save::saved_data_path_for(pinned, &dir, "ender_dragon_fight");
+        assert_eq!(
+            horizon_client::save::read_dat(&path)
+                .unwrap()
+                .get("DataVersion"),
+            Some(&Tag::Int(pinned.data_version()))
+        );
+        let loaded = fight_data(pinned, &root).unwrap();
+        assert_eq!(loaded.get("gateways"), Some(&Tag::IntArray(vec![3, 1, 2])));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
