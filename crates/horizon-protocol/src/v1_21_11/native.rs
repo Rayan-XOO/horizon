@@ -292,6 +292,8 @@ impl Native774 {
                 State::Play,
                 id @ (cb::CONTAINER_SET_CONTENT
                 | cb::CONTAINER_SET_SLOT
+                | cb::SET_CURSOR_ITEM
+                | cb::SET_PLAYER_INVENTORY
                 | cb::SET_EQUIPMENT
                 | cb::MERCHANT_OFFERS
                 | cb::RECIPE_BOOK_ADD
@@ -2300,6 +2302,103 @@ mod tests {
         );
     }
 
+    /// A 774 guest's station packets (anvil rename, menu button, trade pick,
+    /// recipe placement, held-slot pick, crafter slot toggle) reach the host
+    /// with the pinned id and byte-for-byte the same fields. These carry only
+    /// scalars and a string, so their layout is the same in both releases and
+    /// the reader renumbers the id and passes the body through; a wrong id
+    /// mapping or a mistaken layout rewrite would corrupt the host's read
+    /// while the guest saw nothing. No test drove them through the 774 server
+    /// reader before.
+    #[test]
+    fn a_774_guests_station_packets_keep_their_fields_on_the_way_to_the_host() {
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        let read_back = |wire: i32, payload: &[u8]| {
+            let served = server
+                .serving_serverbound(&body(wire, payload))
+                .unwrap()
+                .unwrap();
+            let mut r = Reader::new(&served);
+            let id = r.varint().unwrap();
+            (id, play::Serverbound::decode(id, r.rest()).unwrap())
+        };
+
+        let mut rename = Writer::new();
+        rename.string("Blade");
+        let (id, packet) = read_back(nids::play::serverbound::RENAME_ITEM, &rename.data);
+        assert_eq!(id, ids::play::serverbound::RENAME_ITEM);
+        assert_eq!(
+            packet,
+            play::Serverbound::RenameItem(play::RenameItem {
+                name: "Blade".into()
+            })
+        );
+
+        let mut button = Writer::new();
+        button.varint(3);
+        button.varint(200);
+        let (id, packet) = read_back(nids::play::serverbound::CONTAINER_BUTTON_CLICK, &button.data);
+        assert_eq!(id, ids::play::serverbound::CONTAINER_BUTTON_CLICK);
+        assert_eq!(
+            packet,
+            play::Serverbound::ContainerButtonClick(play::ContainerButtonClick {
+                container: 3,
+                button: 200,
+            })
+        );
+
+        let mut trade = Writer::new();
+        trade.varint(7);
+        let (id, packet) = read_back(nids::play::serverbound::SELECT_TRADE, &trade.data);
+        assert_eq!(id, ids::play::serverbound::SELECT_TRADE);
+        assert_eq!(
+            packet,
+            play::Serverbound::SelectTrade(play::SelectTrade { item: 7 })
+        );
+
+        let mut place = Writer::new();
+        place.varint(6);
+        place.varint(42);
+        place.bool(true);
+        let (id, packet) = read_back(nids::play::serverbound::PLACE_RECIPE, &place.data);
+        assert_eq!(id, ids::play::serverbound::PLACE_RECIPE);
+        assert_eq!(
+            packet,
+            play::Serverbound::PlaceRecipe(crate::packets::recipes::PlaceRecipe {
+                container: 6,
+                recipe: 42,
+                use_max: true,
+            })
+        );
+
+        let mut carried = Writer::new();
+        carried.i16(8);
+        let (id, packet) = read_back(nids::play::serverbound::SET_CARRIED_ITEM, &carried.data);
+        assert_eq!(id, ids::play::serverbound::SET_CARRIED_ITEM);
+        assert_eq!(
+            packet,
+            play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 8 })
+        );
+
+        let mut toggle = Writer::new();
+        toggle.varint(4);
+        toggle.varint(2);
+        toggle.bool(false);
+        let (id, packet) =
+            read_back(nids::play::serverbound::CONTAINER_SLOT_STATE_CHANGED, &toggle.data);
+        assert_eq!(id, ids::play::serverbound::CONTAINER_SLOT_STATE_CHANGED);
+        assert_eq!(
+            packet,
+            play::Serverbound::ContainerSlotStateChanged(play::ContainerSlotStateChanged {
+                slot: 4,
+                container: 2,
+                enabled: false,
+            })
+        );
+    }
+
     #[test]
     fn a_served_silent_explosion_keeps_its_particles() {
         let _pinned = crate::adapter::ids::pinned();
@@ -3465,5 +3564,63 @@ mod interact_tests {
         let cost_b = offer.cost_b.as_ref().expect("the second cost is kept");
         assert_eq!((cost_b.item, cost_b.count), (7, 3));
         assert_eq!((offer.uses, offer.max_uses), (12, 16));
+    }
+
+    /// A carried stack a host sends reaches a 1.21.11 client as 774's
+    /// `set_cursor_item` with its component patch in 774's component numbers.
+    /// Most 774 guests only ever got carried stacks through this packet when
+    /// they picked an item up in a container, so its item branch was never
+    /// driven: `SET_CURSOR_ITEM` fell to the pass-through arm, which left the
+    /// pinned component id (41) in a body the guest reads as 774's (45). The
+    /// served patch is compared against the same stack encoded natively, so a
+    /// missing remap shows up byte for byte.
+    #[test]
+    fn served_cursor_item_rewrites_its_component_to_774_numbers() {
+        use crate::adapter::ids::Way;
+        use crate::item::{Component, Stack};
+        use crate::packets::play::SetCursorItem;
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        // Component `stored_enchantments` is the pinned kind 45 and 1.21.11's id 41
+        // (`component::STORED_ENCHANTMENTS`, remapped by `DATA_COMPONENT_TYPE_DOWN`).
+        // An empty list carries no inner enchantment ids, so only the type id moves.
+        let stack = Stack {
+            added: vec![(
+                crate::item::component::STORED_ENCHANTMENTS,
+                Component::Enchantments(Vec::new()),
+            )],
+            ..Stack::new(26, 2)
+        };
+        let packet = SetCursorItem {
+            item: Some(stack.clone()),
+        };
+        // What the host writes: the pinned id, then the patch in pinned numbers.
+        let mut pinned = Writer::new();
+        {
+            let _pinned = crate::adapter::ids::pinned();
+            pinned.varint(ids::play::clientbound::SET_CURSOR_ITEM);
+            SetCursorItem::write(&packet, &mut pinned);
+        }
+        let served = server.serving_clientbound(&pinned.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::SET_CURSOR_ITEM,
+            "the carried stack goes out as 774's set_cursor_item"
+        );
+        // The same packet written in 1.21.11's numbers is the body the guest expects.
+        let expected = {
+            let _write = VERSION
+                .ids()
+                .map(|ids| crate::adapter::ids::renumbering(ids, Way::NativeWrite));
+            let mut w = Writer::new();
+            SetCursorItem::write(&packet, &mut w);
+            w.data
+        };
+        assert_eq!(
+            r.rest(),
+            &expected[..],
+            "the patch carries 774's component id, not the pinned one"
+        );
     }
 }
