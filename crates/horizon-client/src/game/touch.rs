@@ -27,7 +27,9 @@ use super::event_loop::EventLoopCtl;
 use super::Game;
 use horizon_client::{
     gamepad::Button,
+    held::Source,
     hud::{HudAtlas, HudBatch, rgba},
+    keybinds::{self, KeyBinds},
 };
 #[cfg(target_os = "android")]
 use horizon_client::osk;
@@ -399,7 +401,28 @@ impl CustomButton {
         }
         let name = self.bind.to_lowercase();
         let name = if name.starts_with("key.") { name } else { format!("key.keyboard.{name}") };
-        horizon_client::keybinds::key_code(&name)
+        keybinds::key_code(&name)
+    }
+    /// A gameplay mapping (`key.playerlist`) rather than a physical key.
+    fn mapping(&self) -> Option<String> {
+        if self.bind.starts_with('/') {
+            return None;
+        }
+        let name = self.bind.trim().to_lowercase();
+        if !name.starts_with("key.") || name.starts_with("key.keyboard.") || name.starts_with("key.mouse.") {
+            return None;
+        }
+        (KeyBinds::default_of(&name) != "key.keyboard.unknown").then_some(name)
+    }
+    fn mouse(&self) -> Option<MouseButton> {
+        if self.bind.starts_with('/') {
+            return None;
+        }
+        let name = self.bind.to_lowercase();
+        keybinds::mouse_button(&name)
+    }
+    fn valid(&self) -> bool {
+        self.bind.starts_with('/') || self.key().is_some() || self.mapping().is_some() || self.mouse().is_some()
     }
 }
 
@@ -1737,17 +1760,32 @@ impl Game<'_> {
         let Some(b) = self.touch.buttons.get(i).cloned() else {
             return;
         };
-        match b.key() {
-            Some(key) => {
+        let mapping = b.mapping();
+        if let Some(mapping) = mapping.as_deref() {
+            let key = keybinds::key_code(self.settings.keys.get(mapping))
+                .or_else(|| keybinds::key_code(KeyBinds::default_of(mapping)));
+            if let Some(key) = key {
                 if pressed {
                     self.physical_keys.insert(key);
                 } else {
                     self.physical_keys.remove(&key);
                 }
+                let _ = self.mapped_key(key, pressed, false, key, Source::Keyboard);
                 self.native_key_event(key, pressed, false);
             }
-            None if pressed => self.handle_chat_input(&b.bind),
-            None => {}
+        } else if let Some(button) = b.mouse() {
+            let _ = self.mouse_mapping(button, pressed, Source::Keyboard);
+            self.native_mouse_event(button, pressed);
+        } else if let Some(key) = b.key() {
+            if pressed {
+                self.physical_keys.insert(key);
+            } else {
+                self.physical_keys.remove(&key);
+            }
+            let _ = self.mapped_key_event(key, pressed, false);
+            self.native_key_event(key, pressed, false);
+        } else if pressed && b.bind.starts_with('/') {
+            self.handle_chat_input(&b.bind);
         }
     }
 
@@ -1767,7 +1805,7 @@ impl Game<'_> {
                     let (label, bind) = (label.trim(), bind.trim());
                     let label = if label.is_empty() { bind.trim_start_matches('/') } else { label };
                     let b = CustomButton { x: 0.5, y: 0.45, size: 11.0, label: label.chars().take(8).collect(), bind: bind.to_owned() };
-                    if !bind.starts_with('/') && b.key().is_none() {
+                    if !b.valid() {
                         format!("Unknown key: {bind}")
                     } else {
                         self.touch.buttons.push(b);

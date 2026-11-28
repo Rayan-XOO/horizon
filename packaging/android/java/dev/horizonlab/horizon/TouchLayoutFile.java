@@ -46,6 +46,7 @@ final class TouchLayoutFile {
 
         KEYS.put("back", "key.keyboard.escape");
         KEYS.put("menu", "key.keyboard.escape");
+        KEYS.put("playerlist", "key.playerlist");
         KEYS.put("hotbar", "key.keyboard.e");
         KEYS.put("slotPrev", "key.keyboard.page.up");
         KEYS.put("slotNext", "key.keyboard.page.down");
@@ -143,7 +144,7 @@ final class TouchLayoutFile {
         String label;
         if (action.equals("custom")) {
             label = item.optString("icon", "").trim();
-            bind = keyFor(label);
+            bind = keyFor(item.optString("bind", label));
         } else {
             bind = KEYS.get(action);
             label = item.optString("icon", "").trim();
@@ -160,13 +161,19 @@ final class TouchLayoutFile {
         return b;
     }
 
-    /** `F6` → `key.keyboard.f6`; a name the game knows only. */
+    /** `F6` → `key.keyboard.f6`, `key.playerlist` stays a mapping, `/give` is a command. */
     private static String keyFor(String label) {
         if (label.isEmpty()) return null;
-        String name = label.trim().toLowerCase(java.util.Locale.ROOT);
-        if (name.startsWith("/")) return label.trim();
-        if (!name.matches("[a-z0-9_.]+")) return null;
-        return "key.keyboard." + name;
+        String name = label.trim();
+        if (name.startsWith("/")) return name;
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("key.keyboard.") || lower.startsWith("key.mouse.")) return lower;
+        if (lower.startsWith("key.")) {
+            if (!lower.matches("key\\.[a-z0-9_.]+")) return null;
+            return lower;
+        }
+        if (!lower.matches("[a-z0-9_.]+")) return null;
+        return "key.keyboard." + lower;
     }
 
     private static double clamp(double v, double lo, double hi) {

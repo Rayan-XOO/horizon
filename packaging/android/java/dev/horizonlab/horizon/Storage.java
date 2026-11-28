@@ -129,8 +129,8 @@ final class Storage {
     private static final String[] USER_ENTRIES = {
             "saves", "resourcepacks", "shaderpacks", "mods", "horizon-mods", "horizon-mods.txt",
             "logs", "screenshots", "crash-reports", "options.txt", "horizon-graphics.txt",
-            "servers.dat", "touch_layout_v2.json", "touch_buttons.json", "horizon-player.txt",
-            "horizon-skin.png", "horizon-skin.txt"
+            "servers.dat", "touch_layout_v2.json", "touch_buttons.json", "horizon-controller.txt",
+            "horizon-player.txt", "horizon-skin.png", "horizon-skin.txt"
     };
 
     /** Moves only the folders and files a player opens by hand; game assets stay in the app folder. */

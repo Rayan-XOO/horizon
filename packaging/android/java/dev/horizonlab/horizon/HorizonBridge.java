@@ -33,6 +33,21 @@ import java.util.zip.ZipInputStream;
  */
 public final class HorizonBridge {
     static final String NAME = "Horizon";
+    private static final String PAD_FILE = "horizon-controller.txt";
+    private static final String[] PAD_ACTIONS = {
+        "key.jump", "key.drop", "key.swapOffhand", "key.inventory", "pad.hotbarPrevious",
+        "pad.hotbarNext", "key.use", "key.attack", "key.sprint", "key.sneak",
+        "key.togglePerspective", "key.pickItem", "key.chat", "pad.radial", "key.advancements",
+        "key.playerlist", "key.command", "key.screenshot", "key.toggleGui", "key.smoothCamera",
+        "key.emote", "key.fullscreen", "key.socialInteractions", "key.quickActions",
+        "key.saveToolbarActivator", "key.loadToolbarActivator", "key.hotbar.1", "key.hotbar.2",
+        "key.hotbar.3", "key.hotbar.4", "key.hotbar.5", "key.hotbar.6", "key.hotbar.7",
+        "key.hotbar.8", "key.hotbar.9"
+    };
+    private static final String[] PAD_BUTTONS = {
+        "none", "south", "east", "west", "north", "lb", "rb", "lt", "rt", "select",
+        "ls", "rs", "up", "down", "left", "right"
+    };
 
     private final LauncherActivity a;
     /** The page's id of the picker now open, and what it is for. */
@@ -300,6 +315,15 @@ public final class HorizonBridge {
                     break;
                 case "saveLayout":
                     saveLayout(payload.optString("name", ""), payload.optJSONObject("layout"));
+                    break;
+                case "getPadBinds":
+                    if (id != null) a.respond(id, padBinds());
+                    return;
+                case "setPadBind":
+                    setPadBind(payload.optString("action", ""), payload.optString("button", ""));
+                    break;
+                case "resetPadBinds":
+                    new File(home(), PAD_FILE).delete();
                     break;
                 case "toggleMod":
                     setMod(payload.optString("id", ""), payload.optBoolean("enabled", true));
@@ -1163,6 +1187,43 @@ public final class HorizonBridge {
         } catch (Exception e) {
             toast(Ui.t("Не удалось сохранить раскладку: ", "Could not save the layout: ") + e.getMessage());
         }
+    }
+
+    private String padBinds() {
+        JSONArray out = new JSONArray();
+        Map<String, String> saved = readKeyFile(new File(home(), PAD_FILE));
+        for (String action : PAD_ACTIONS) {
+            String button = saved.get("bind_" + action);
+            if (button == null || !isPadButton(button)) continue;
+            try {
+                JSONObject row = new JSONObject();
+                row.put("action", action);
+                row.put("button", button);
+                out.put(row);
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            return new JSONObject().put("binds", out).toString();
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private void setPadBind(String action, String button) throws Exception {
+        boolean known = false;
+        for (String a : PAD_ACTIONS) if (a.equals(action)) known = true;
+        if (!known) throw new Exception("action");
+        if (!isPadButton(button)) throw new Exception("button");
+        if (action.equals("pad.radial") && button.equals("east")) throw new Exception("button");
+        File file = new File(home(), PAD_FILE);
+        setKey(file, "bindLayout", "2");
+        setKey(file, "bind_" + action, button);
+    }
+
+    private static boolean isPadButton(String button) {
+        for (String b : PAD_BUTTONS) if (b.equals(button)) return true;
+        return false;
     }
 
     // ---- files -------------------------------------------------------------------------

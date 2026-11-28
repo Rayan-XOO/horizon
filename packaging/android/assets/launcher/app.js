@@ -44,13 +44,17 @@ const DICT = [
   ['Без ограничения', 'Unlimited'],
   ['Библиотека скинов', 'Skin library'],
   ['Быстрые', 'Fast'],
+  ['Быстрые действия', 'Quick actions'],
   ['Вернуть стандартный', 'Reset to default'],
   ['Вертикальная синхронизация', 'VSync'],
+  ['Взять предмет', 'Pick item'],
   ['Войти через Microsoft', 'Sign in with Microsoft'],
   ['Все', 'All'],
   ['Все новости ›', 'All news ›'],
   ['Все релизы на GitHub ↗', 'All releases on GitHub ↗'],
+  ['Выбросить предмет', 'Drop item'],
   ['Вход по коду устройства для лицензионных серверов.', 'Device-code sign-in for licensed servers.'],
+  ['Введи клавишу или команду', 'Enter a key or command'],
   ['Выбери действие. Можно добавить несколько кнопок одного типа.', 'Pick an action. You can add several buttons of one kind.'],
   ['Выбери игровое ядро', 'Choose the game core'],
   ['Выбери кнопку', 'Pick a button'],
@@ -58,16 +62,20 @@ const DICT = [
   ['Выбранная раскладка', 'Selected layout'],
   ['Выбрать', 'Choose'],
   ['Выкл', 'Off'],
+  ['Геймпад', 'Gamepad'],
   ['Графика', 'Graphics'],
   ['Дальность прорисовки', 'Render distance'],
   ['Движение', 'Movement'],
   ['Демонстрационный режим', 'Demo mode'],
+  ['Достижения', 'Advancements'],
   ['Джойстик', 'Joystick'],
   ['Добавить кнопку', 'Add button'],
   ['Добавить свою', 'Add custom'],
+  ['Действие', 'Action'],
   ['Другие версии потребуют отдельных ядер и ресурсов. Сейчас в прототипе доступна 26.3.', 'Other versions need their own cores and resources. Only 26.3 is available now.'],
   ['Дублировать', 'Duplicate'],
   ['Загрузить', 'Download'],
+  ['Загрузить панель', 'Load toolbar'],
   ['Закрыть', 'Close'],
   ['ИГРАТЬ', 'PLAY'],
   ['Играть', 'Play'],
@@ -78,11 +86,14 @@ const DICT = [
   ['Импорт папки', 'Import folder'],
   ['Имя игрока', 'Player name'],
   ['Качество', 'Quality'],
+  ['Команда', 'Command'],
   ['Интерфейс', 'Interface'],
   ['Использовать раскладку', 'Use this layout'],
   ['Как в Bedrock', 'Like Bedrock'],
   ['Классическая', 'Classic'],
+  ['Клавиша / команда', 'Key / command'],
   ['Кнопка может вращать камеру', 'The button can turn the camera'],
+  ['Кнопки геймпада', 'Gamepad buttons'],
   ['Копировать', 'Copy'],
   ['Крестовина', 'D-pad'],
   ['Локальный профиль', 'Local profile'],
@@ -95,7 +106,11 @@ const DICT = [
   ['Миры', 'Worlds'],
   ['Моды', 'Mods'],
   ['Мои раскладки', 'My layouts'],
+  ['Мультитач включён: несколько пальцев работают одновременно', 'Multitouch is on: several fingers work at once'],
   ['Название', 'Name'],
+  ['Нет', 'None'],
+  ['Плавная камера', 'Smooth camera'],
+  ['Полный экран', 'Fullscreen'],
   ['Нет миров', 'No worlds'],
   ['Новое имя', 'New name'],
   ['Настрой внешний вид кнопок перед запуском.', 'Adjust the buttons before you play.'],
@@ -105,6 +120,9 @@ const DICT = [
   ['Нативный Rust-клиент • неофициальный проект', 'A native Rust client • an unofficial project'],
   ['Неофициальный проект', 'Unofficial project'],
   ['Непрозрачность', 'Opacity'],
+  ['Не удалось прочитать файл раскладки', 'Could not read the layout file'],
+  ['Не удалось сохранить привязку геймпада', 'Could not save the gamepad bind'],
+  ['Не удалось сбросить привязки', 'Could not reset the binds'],
   ['Облака', 'Clouds'],
   ['Обновление 0.4.9', 'Update 0.4.9'],
   ['Общая непрозрачность', 'Overall opacity'],
@@ -127,6 +145,7 @@ const DICT = [
   ['Производительность', 'Performance'],
   ['Профиль', 'Profile'],
   ['Пустая', 'Empty'],
+  ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
   ['Раскладки сохраняются на устройстве. JSON предназначен для обмена в этом лаунчере; для игры нужен нативный адаптер.', 'Layouts are saved on the device. JSON is for sharing in this launcher; the game uses the selected one.'],
@@ -136,6 +155,9 @@ const DICT = [
   ['Русский', 'Russian'],
   ['Сбалансированный', 'Balanced'],
   ['Сбросить', 'Reset'],
+  ['Сбросить привязки', 'Reset binds'],
+  ['Свайп проходит сквозь кнопку', 'Swipe passes through buttons'],
+  ['Смена предмета', 'Swap offhand'],
   ['Свой', 'Custom'],
   ['Своя', 'Custom'],
   ['Своя клавиша / надпись', 'Custom key / label'],
@@ -145,12 +167,17 @@ const DICT = [
   ['Скрыть', 'Hide'],
   ['Создавай свои раскладки, делись ими и настраивай кнопки прямо на экране.', 'Create your own layouts, share them and place buttons right on the screen.'],
   ['Сохранить', 'Save'],
+  ['Сохранить панель', 'Save toolbar'],
   ['Сохраняй любимые скины и меняй их одним нажатием. PNG 64×64 или 64×32.', 'Keep your favourite skins and switch with one tap. PNG 64×64 or 64×32.'],
+  ['Социальные функции', 'Social interactions'],
   ['Список изменений', 'Changelog'],
+  ['Список игроков (Tab)', 'Player list (Tab)'],
   ['Стандарт', 'Standard'],
+  ['Слот', 'Slot'],
   ['Стив', 'Steve'],
   ['Тонкая', 'Slim'],
   ['Требуется проверка', 'Check needed'],
+  ['Эмодзи', 'Emote'],
   ['Удалить', 'Delete'],
   ['Удалить кнопку', 'Delete button'],
   ['Ультра', 'Ultra'],
@@ -181,6 +208,7 @@ const ATTR_DICT = [
   ['Поиск скинов', 'Search skins'],
   ['Предпросмотр персонажа', 'Character preview'],
   ['Например F6', 'For example F6'],
+  ['Например Tab или /give', 'For example Tab or /give'],
   ['Поиск скинов…', 'Search skins…']
 ];
 const EN = new Map(DICT.map(([ru, en]) => [en, ru]));
@@ -1091,6 +1119,7 @@ const CHANGES = [
   ['Моды и паки: установка .hnmod, .hmod, .hshader и zip с shaders/ или pack.mcmeta, включение и удаление, рабочая кнопка «Открыть папку».', 'Mods and packs: install .hnmod, .hmod, .hshader and a zip with shaders/ or pack.mcmeta, enable and delete, a working Open folder button.'],
   ['Профиль: ник 3–16 символов и вход Microsoft, как раньше.', 'Profile: a 3–16 character name and Microsoft sign-in, as before.'],
   ['Миры: импорт из ZIP или папки через системный пикер, экспорт в ZIP в `Download/Horizon`, переименование и удаление из лаунчера.', 'Worlds: import from a ZIP or a folder through the system picker, export to a ZIP in `Download/Horizon`, rename and delete from the launcher.'],
+  ['Управление: произвольные клавиши и команды на кнопках (включая Tab и список игроков), привязки геймпада, мультитач и глобальный свайп сквозь кнопки.', 'Controls: arbitrary keys and commands on buttons (including Tab and the player list), gamepad binds, multitouch and a global swipe-through setting.'],
   ['Папка игры: Android/data или Horizon в корне памяти, перенос одним нажатием.', 'Game folder: Android/data or Horizon in the storage root, moved with one tap.'],
   ['Два языка интерфейса: русский и английский, по умолчанию язык системы.', 'Two interface languages, Russian and English, the system language by default.'],
   ['Анимации макета сохранены: переходы вкладок, нажатия кнопок, диалоги и прогресс.', "The mock's animations are kept: tab transitions, button presses, dialogs and progress."]
@@ -1133,23 +1162,67 @@ const touchLabels = {
   slotPrev: ['Предыдущий слот', 'Previous slot'], slotNext: ['Следующий слот', 'Next slot'],
   hotbar: ['Быстрый выбор', 'Quick select'], back: ['Назад / Esc', 'Back / Esc'], menu: ['Меню', 'Menu'],
   F1: ['Скрыть HUD (F1)', 'Hide HUD (F1)'], F2: ['Скриншот (F2)', 'Screenshot (F2)'],
-  F3: ['Отладка (F3)', 'Debug (F3)'], custom: ['Своя клавиша', 'Custom key']
+  F3: ['Отладка (F3)', 'Debug (F3)'], playerlist: ['Список игроков (Tab)', 'Player list (Tab)'],
+  custom: ['Своя клавиша', 'Custom key']
 };
+const PAD_DEFAULTS = {
+  'key.jump': 'south', 'key.drop': 'down', 'key.swapOffhand': 'west', 'key.inventory': 'north',
+  'pad.hotbarPrevious': 'lb', 'pad.hotbarNext': 'rb', 'key.use': 'lt', 'key.attack': 'rt',
+  'key.sprint': 'ls', 'key.sneak': 'rs', 'key.togglePerspective': 'select',
+  'key.pickItem': 'left', 'key.chat': 'up', 'pad.radial': 'right'
+};
+const PAD_ACTIONS = Object.keys(PAD_DEFAULTS).concat([
+  'key.advancements', 'key.playerlist', 'key.command', 'key.screenshot', 'key.toggleGui',
+  'key.smoothCamera', 'key.emote', 'key.fullscreen', 'key.socialInteractions',
+  'key.quickActions', 'key.saveToolbarActivator', 'key.loadToolbarActivator'
+]).concat(Array.from({ length: 9 }, (_, i) => 'key.hotbar.' + (i + 1)));
+const PAD_BUTTONS = ['none', 'south', 'east', 'west', 'north', 'lb', 'rb', 'lt', 'rt',
+  'select', 'ls', 'rs', 'up', 'down', 'left', 'right'];
+const PAD_LABELS = {
+  'key.jump': () => t('Прыжок', 'Jump'), 'key.drop': () => t('Выбросить предмет', 'Drop item'),
+  'key.swapOffhand': () => t('Смена предмета', 'Swap offhand'),
+  'key.inventory': () => t('Инвентарь', 'Inventory'),
+  'pad.hotbarPrevious': () => t('Предыдущий слот', 'Previous slot'),
+  'pad.hotbarNext': () => t('Следующий слот', 'Next slot'),
+  'key.use': () => t('Взаимодействие', 'Use'), 'key.attack': () => t('Атака', 'Attack'),
+  'key.sprint': () => t('Спринт', 'Sprint'), 'key.sneak': () => t('Присед', 'Sneak'),
+  'key.togglePerspective': () => t('Камера (F5)', 'Camera (F5)'),
+  'key.pickItem': () => t('Взять предмет', 'Pick item'), 'key.chat': () => t('Чат', 'Chat'),
+  'pad.radial': () => t('Радиальное меню', 'Radial menu'),
+  'key.advancements': () => t('Достижения', 'Advancements'),
+  'key.playerlist': () => t('Список игроков (Tab)', 'Player list (Tab)'),
+  'key.command': () => t('Команда', 'Command'),
+  'key.screenshot': () => t('Скриншот (F2)', 'Screenshot (F2)'),
+  'key.toggleGui': () => t('Скрыть HUD (F1)', 'Hide HUD (F1)'),
+  'key.smoothCamera': () => t('Плавная камера', 'Smooth camera'),
+  'key.emote': () => t('Эмодзи', 'Emote'), 'key.fullscreen': () => t('Полный экран', 'Fullscreen'),
+  'key.socialInteractions': () => t('Социальные функции', 'Social interactions'),
+  'key.quickActions': () => t('Быстрые действия', 'Quick actions'),
+  'key.saveToolbarActivator': () => t('Сохранить панель', 'Save toolbar'),
+  'key.loadToolbarActivator': () => t('Загрузить панель', 'Load toolbar')
+};
+function padLabel(action) {
+  if (PAD_LABELS[action]) return PAD_LABELS[action]();
+  return t('Слот', 'Slot') + ' ' + action.slice(action.lastIndexOf('.') + 1);
+}
+function padButtonLabel(button) {
+  return button === 'none' ? t('Нет', 'None') : button.toUpperCase();
+}
 const clone = x => JSON.parse(JSON.stringify(x));
 const uid = () => (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const clamp = (n, min, max, def) => typeof n === 'number' && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
-function makeItem(action, x = 50, y = 50, scale = 1, icon = '') {
-  return { id: uid(), action, icon, x, y, scale, size: 100, alpha: 85, hidden: false, camera: ['attack', 'use'].includes(action) };
+function makeItem(action, x = 50, y = 50, scale = 1, icon = '', bind = '') {
+  return { id: uid(), action, icon, bind, x, y, scale, size: 100, alpha: 85, hidden: false, camera: ['attack', 'use'].includes(action) };
 }
 function freshTouch(template = 'modern') {
   const items = template === 'empty' ? [] : [
     ['F1', 5, 10, .65], ['F2', 12, 10, .65], ['F3', 19, 10, .65], ['F5', 26, 10, .65], ['gear', 34, 10, .65],
-    ['pause', 94, 10, .8], ['chat', 86, 10, .65], ['move', 15, 72, 1.9], ['sprint', 8, 41, .85],
+    ['pause', 94, 10, .8], ['chat', 86, 10, .65], ['playerlist', 42, 10, .65], ['move', 15, 72, 1.9], ['sprint', 8, 41, .85],
     ['jump', 90, 53, 1], ['sneak', 93, 79, .9], ['attack', 77, 57, 1], ['use', 78, 82, 1],
     ['inventory', 66, 70, .8], ['slotPrev', 32, 89, .65], ['slotNext', 68, 89, .65]
-  ].map(a => makeItem(...a));
+  ].map(a => makeItem(...a, a[0] === 'playerlist' ? 'TAB' : ''));
   if (template === 'pvp') for (const i of items) if (['attack', 'jump', 'sprint'].includes(i.action)) i.size = 145;
-  return { preset: template === 'classic' ? 'dpad' : 'joystick', aspect: 'wide', global: 100, items, template };
+  return { preset: template === 'classic' ? 'dpad' : 'joystick', aspect: 'wide', global: 100, noPassThrough: false, items, template };
 }
 function parseTouch(raw) {
   if (!raw || !Array.isArray(raw.items) || raw.items.length > 64) throw Error(t('Неверный список кнопок (до 64)', 'Bad button list (up to 64)'));
@@ -1157,6 +1230,7 @@ function parseTouch(raw) {
     preset: raw.preset === 'dpad' ? 'dpad' : 'joystick',
     aspect: ['wide', 'normal', 'tablet'].includes(raw.aspect) ? raw.aspect : 'wide',
     global: clamp(raw.global, 20, 100, 100),
+    noPassThrough: raw.noPassThrough === true,
     template: ['modern', 'classic', 'pvp', 'empty'].includes(raw.template) ? raw.template : 'modern',
     items: raw.items.map(i => {
       if (!i || typeof i !== 'object') throw Error(t('Некорректная кнопка', 'Bad button'));
@@ -1166,6 +1240,7 @@ function parseTouch(raw) {
       if (!action) throw Error(t('Неизвестное действие: ', 'Unknown action: ') + String(a).slice(0, 40));
       return Object.assign(makeItem(action), {
         icon: typeof i.icon === 'string' ? i.icon.slice(0, 8) : '',
+        bind: typeof i.bind === 'string' ? i.bind.slice(0, 80) : '',
         x: clamp(i.x, 0, 100, 50), y: clamp(i.y, 0, 100, 50), scale: clamp(i.scale, .5, 2, 1),
         size: clamp(i.size, 45, 200, 100), alpha: clamp(i.alpha, 15, 100, 85),
         hidden: i.hidden === true, camera: i.camera === true
@@ -1194,15 +1269,18 @@ let activeProfile = profiles.find(p => p.id === L.activeLayout) || profiles[0];
 let touch = activeProfile.layout;
 let selected = touch.items[0] ? touch.items[0].id : null;
 let preview = false;
+let padBinds = {};
+let padLoaded = false;
 const screen = $('touchScreen');
 function currentTouch() { return touch.items.find(x => x.id === selected) || null; }
 function itemLabel(i) {
-  if (i.action === 'custom') return i.icon || t('Своя клавиша', 'Custom key');
+  if (i.action === 'custom') return i.bind || i.icon || t('Своя клавиша', 'Custom key');
   const label = touchLabels[i.action];
   return label ? (lang === 'en' ? label[1] : label[0]) : i.action;
 }
 function spriteFor(action) {
   if (action === 'move') return touch.preset === 'dpad' ? 'dpad' : 'joystick-combined';
+  if (action === 'playerlist') return 'blank';
   return action === 'custom' ? 'custom' : action;
 }
 function persist() {
@@ -1255,10 +1333,13 @@ function updateInspector() {
   $('touchName').textContent = it ? itemLabel(it) : t('Кнопки не добавлены', 'No buttons added');
   $('touchCount').textContent = touch.items.length + ' / 64';
   options($('touchSelect'), touch.items.map((i, n) => [i.id, (n + 1) + '. ' + itemLabel(i) + (i.hidden ? t(' (скрыта)', ' (hidden)') : '')]), selected);
-  for (const id of ['touchSize', 'touchAlpha', 'touchHide', 'touchCamera', 'touchDuplicate', 'touchDelete', 'touchSelect']) {
+  for (const id of ['touchSize', 'touchAlpha', 'touchHide', 'touchCamera', 'touchDuplicate', 'touchDelete', 'touchSelect', 'touchBind']) {
     if ($(id)) $(id).disabled = !it || preview;
   }
   if ($('touchAdd')) $('touchAdd').disabled = preview;
+  if ($('touchBindWrap')) $('touchBindWrap').hidden = !(it && it.action === 'custom');
+  if ($('touchBind')) $('touchBind').value = it && it.action === 'custom' ? (it.bind || '') : '';
+  if ($('touchPassThrough')) $('touchPassThrough').checked = !touch.noPassThrough;
   $('touchSize').value = it ? it.size : 100;
   $('touchSizeValue').textContent = it ? it.size + '%' : '—';
   $('touchAlpha').value = it ? it.alpha : 85;
@@ -1309,7 +1390,7 @@ function renderTouch() {
     b.style.top = it.y + '%';
     const icon = document.createElement('span');
     icon.dataset.sprite = spriteFor(it.action);
-    if (it.action === 'custom') icon.textContent = it.icon;
+    if (it.action === 'custom') icon.textContent = it.icon || it.bind.slice(0, 8);
     b.append(icon);
     root.append(b);
     position(it, b);
@@ -1347,10 +1428,48 @@ function change(fn) { fn(); renderTouch(); persist(); applyLayout(); }
 function applyLayout() {
   fire('saveLayout', { name: activeProfile.name, layout: touch });
 }
+function renderPad() {
+  const root = $('padRows');
+  if (!root) return;
+  root.replaceChildren();
+  for (const action of PAD_ACTIONS) {
+    const row = document.createElement('label');
+    row.className = 'pad-row';
+    const name = document.createElement('span');
+    name.textContent = padLabel(action);
+    const select = document.createElement('select');
+    select.dataset.padAction = action;
+    for (const button of PAD_BUTTONS) {
+      const op = document.createElement('option');
+      op.value = button;
+      op.textContent = padButtonLabel(button);
+      select.append(op);
+    }
+    select.value = padBinds[action] || PAD_DEFAULTS[action] || 'none';
+    select.onchange = async () => {
+      const r = await nativeCall('setPadBind', { action, button: select.value });
+      if (r && r.error) toast(t('Не удалось сохранить привязку геймпада', 'Could not save the gamepad bind') + ': ' + r.error);
+      else padBinds[action] = select.value;
+    };
+    row.append(name, select);
+    root.append(row);
+  }
+}
+async function loadPad(force = false) {
+  if (!force && padLoaded) return;
+  padLoaded = true;
+  const r = await nativeCall('getPadBinds');
+  if (r && Array.isArray(r.binds)) {
+    padBinds = {};
+    for (const row of r.binds) if (PAD_ACTIONS.includes(row.action) && PAD_BUTTONS.includes(row.button)) padBinds[row.action] = row.button;
+  }
+  renderPad();
+}
 function renderControls() {
   if (!$('touchScreen')) return;
   syncProfiles();
   renderTouch();
+  loadPad();
 }
 $('touchProfile').onchange = e => selectProfile(e.target.value);
 $('layout').oninput = e => selectProfile(e.target.value);
@@ -1361,6 +1480,8 @@ $('touchSize').oninput = e => { if (currentTouch()) change(() => { currentTouch(
 $('touchAlpha').oninput = e => { if (currentTouch()) change(() => { currentTouch().alpha = +e.target.value; }); };
 $('touchGlobal').oninput = e => change(() => { touch.global = +e.target.value; });
 $('touchCamera').onchange = e => { if (currentTouch()) change(() => { currentTouch().camera = e.target.checked; }); };
+$('touchPassThrough').onchange = e => change(() => { touch.noPassThrough = !e.target.checked; });
+$('touchBind').onchange = e => { if (currentTouch()) change(() => { currentTouch().bind = e.target.value.trim().slice(0, 80); }); };
 $('touchHide').onclick = () => { if (currentTouch()) change(() => { currentTouch().hidden = !currentTouch().hidden; }); };
 $('touchPreview').onclick = () => { preview = !preview; renderTouch(); };
 $('touchReset').onclick = () => {
@@ -1402,16 +1523,21 @@ if (palette) {
     const pair = touchLabels[action];
     label.textContent = lang === 'en' ? pair[1] : pair[0];
     b.append(icon, label);
-    b.onclick = () => addItem(makeItem(action, 50, 50, action === 'move' ? 1.9 : 1));
+    b.onclick = () => addItem(makeItem(action, 50, 50, action === 'move' ? 1.9 : 1, action === 'playerlist' ? 'TAB' : ''));
     palette.append(b);
   }
 }
-$('touchAdd').onclick = () => { $('touchCustomLabel').value = ''; $('touchAddDialog').showModal(); };
+$('touchAdd').onclick = () => {
+  $('touchCustomLabel').value = '';
+  $('touchCustomBind').value = '';
+  $('touchAddDialog').showModal();
+};
 $('touchAddCancel').onclick = () => $('touchAddDialog').close();
 $('touchAddCustom').onclick = () => {
-  const v = $('touchCustomLabel').value.trim();
-  if (v) addItem(makeItem('custom', 50, 50, 1, v));
-  else toast(t('Введи название клавиши', 'Enter the key name'));
+  const bind = $('touchCustomBind').value.trim().slice(0, 80);
+  const label = $('touchCustomLabel').value.trim() || bind.replace(/^key\./, '').slice(0, 8) || '?';
+  if (bind) addItem(makeItem('custom', 50, 50, 1, label, bind));
+  else toast(t('Введи клавишу или команду', 'Enter a key or command'));
 };
 let nameMode = 'new';
 function nameDialog(mode) {
@@ -1491,6 +1617,11 @@ $('touchSave').onclick = () => {
     applyLayout();
     toast(t('Раскладка выбрана — игра применит её при запуске', 'Layout selected; the game applies it when it starts'));
   }
+};
+$('padReset').onclick = async () => {
+  const r = await nativeCall('resetPadBinds');
+  if (r && r.error) toast(t('Не удалось сбросить привязки', 'Could not reset the binds') + ': ' + r.error);
+  else { padBinds = {}; renderPad(); }
 };
 if (screen && window.ResizeObserver) new ResizeObserver(() => { if (screen.clientWidth) renderTouch(); }).observe(screen);
 document.documentElement.dataset.font = L.fontMode === 'system' ? 'system' : L.fontMode === 'custom' ? 'custom' : 'pixel';
