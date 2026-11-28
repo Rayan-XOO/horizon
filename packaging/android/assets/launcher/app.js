@@ -525,7 +525,15 @@ function stageName(s) {
     default: return t('Подготовка', 'Preparing');
   }
 }
+function noAccess(raw) {
+  const e = String(raw || '');
+  if (!/Permission denied|EACCES|EPERM|os error 13|Operation not permitted|Read-only file system|EROFS|SecurityException/i.test(e)) return '';
+  return t('Нет доступа к папке игры. Android не даёт писать в Android/data или в корень памяти. Откройте Настройки → Папка игры и выберите «Android/data» или выдайте Horizon доступ ко всем файлам. Пакет horizon-derived.zip можно положить в «Загрузки» и импортировать кнопкой «Импорт», ПК не нужен.',
+    'No access to the game folder. Android does not let Horizon write to Android/data or the storage root. Open Settings → Game folder and pick Android/data, or give Horizon all files access. Put horizon-derived.zip in Downloads and import it with the Import button; no PC needed.');
+}
+function errText(raw) { return noAccess(raw) || raw; }
 function friendlyError(raw) {
+  if (noAccess(raw)) return noAccess(raw);
   const e = (raw || '').replace(/https?:\/\/\S+/g, '');
   if (e.includes('No space') || e.includes('ENOSPC')) return t('Закончилось место на телефоне.', 'The phone ran out of space.');
   if (e.startsWith('No derived pack')) return t('Не найден пакет данных Horizon. Импортируйте horizon-derived.zip и нажмите «Загрузить».', 'The Horizon data pack was not found. Import horizon-derived.zip and tap Download.');
@@ -566,7 +574,7 @@ $('packBtn').onclick = async () => {
     toast(r.message || t('Архив на месте', 'The archive is in place'));
     refresh();
   } else if (r && r.error && r.error !== 'cancelled') {
-    dialog(t('Derived pack', 'Derived pack'), r.error);
+    dialog(t('Derived pack', 'Derived pack'), errText(r.error));
   }
 };
 function worldSize(n) {
@@ -623,26 +631,26 @@ async function importWorld(kind) {
     toast(r.message || t('Мир импортирован', 'World imported'));
     refresh();
   } else if (r && r.error && r.error !== 'cancelled') {
-    dialog(t('Импорт мира', 'World import'), r.error);
+    dialog(t('Импорт мира', 'World import'), errText(r.error));
   }
 }
 async function exportWorld(name) {
   const r = await nativeCall('exportWorld', { name });
-  if (r && r.error) dialog(t('Экспорт мира', 'World export'), r.error);
+  if (r && r.error) dialog(t('Экспорт мира', 'World export'), errText(r.error));
   else if (r && (r.ok || r.path)) toast(r.message || t('Мир экспортирован', 'World exported'));
 }
 async function renameWorld(name) {
   const to = await askText(t('Переименовать мир', 'Rename world'), t('Новое имя', 'New name'), name);
   if (!to || to === name) return;
   const r = await nativeCall('renameWorld', { name, to });
-  if (r && r.error) dialog(t('Не удалось переименовать', 'Could not rename'), r.error);
+  if (r && r.error) dialog(t('Не удалось переименовать', 'Could not rename'), errText(r.error));
   else { refresh(); toast(t('Мир переименован', 'World renamed')); }
 }
 async function deleteWorld(name) {
   const ok = await askConfirm(t('Удалить мир', 'Delete world'), t('Удалить «', 'Delete “') + name + '»?', t('Удалить', 'Delete'));
   if (!ok) return;
   const r = await nativeCall('deleteWorld', { name });
-  if (r && r.error) dialog(t('Не удалось удалить', 'Could not delete'), r.error);
+  if (r && r.error) dialog(t('Не удалось удалить', 'Could not delete'), errText(r.error));
   else { refresh(); toast(t('Мир удалён', 'World deleted')); }
 }
 if ($('worldImport')) $('worldImport').onclick = () => importWorld('world');
@@ -1100,7 +1108,7 @@ function renderMods() {
 $('modBtn').onclick = async () => {
   const r = await nativeCall('pick', { kind: 'pack' });
   if (r && r.ok) toast(r.message || t('Установлено', 'Installed'));
-  else if (r && r.error && r.error !== 'cancelled') dialog(t('Не удалось установить', 'Could not install'), r.error);
+  else if (r && r.error && r.error !== 'cancelled') dialog(t('Не удалось установить', 'Could not install'), errText(r.error));
 };
 
 /* ---- versions ---- */

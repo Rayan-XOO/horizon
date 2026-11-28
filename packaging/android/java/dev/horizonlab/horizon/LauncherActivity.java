@@ -193,6 +193,14 @@ public class LauncherActivity extends Activity {
     }
 
     /** Moves the game folder between Android/data and the shared Horizon folder (Storage.move). */
+    /** Android refused the folder: a missing permission, not a broken file. */
+    static boolean noAccess(String err) {
+        if (err == null) return false;
+        String e = err.toLowerCase(java.util.Locale.ROOT);
+        return e.contains("permission denied") || e.contains("eacces") || e.contains("eperm") || e.contains("operation not permitted")
+                || e.contains("read-only file system") || e.contains("can't create");
+    }
+
     void moveGameFolder(final boolean shared) {
         final android.app.ProgressDialog wait = new android.app.ProgressDialog(this);
         wait.setCancelable(false);
@@ -223,6 +231,7 @@ public class LauncherActivity extends Activity {
                         wait.dismiss();
                         android.widget.Toast.makeText(LauncherActivity.this, err == null
                                 ? Ui.t("Готово. Папка игры: ", "Done. The game folder: ") + Storage.home(LauncherActivity.this)
+                                : noAccess(err) ? Ui.t("Нет доступа к папке. Выдайте Horizon доступ ко всем файлам в настройках Android или оставьте папку Android/data. Файлы не потеряны.", "No access to the folder. Give Horizon all files access in Android settings or keep the Android/data folder. No files were lost.")
                                 : Ui.t("Перенос прерван (", "The move stopped (") + err + ")",
                                 android.widget.Toast.LENGTH_LONG).show();
                         bridge.pushState();
