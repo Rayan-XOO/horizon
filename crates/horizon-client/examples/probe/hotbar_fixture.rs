@@ -5,6 +5,7 @@
 //!
 //! usage: hotbar_fixture RESOURCES CASES OUTPUT
 use horizon_client::{hotbar, item_data::canon_stack, items::Items};
+use horizon_core::profile::GameProfile;
 use horizon_world::loot::PackOverlay;
 use horizon_world::nbt::{Tag, parse_snbt};
 use serde_json::Value;
@@ -20,12 +21,13 @@ pub fn main() -> horizon_client::Result<()> {
     )?;
     let known = |id: &str| items.get(id).is_some();
     let cases = fs::read_to_string(args.get(2).ok_or(usage)?)?;
+    let profile = GameProfile::selected();
     let mut out = String::new();
     for line in cases.lines() {
         let case: Value = serde_json::from_str(line)?;
         let rows = match case["snbt"].as_str() {
             Some(text) => match parse_snbt(text) {
-                Ok((tag @ Tag::Compound(_), _)) => hotbar::from_tag(tag, &known),
+                Ok((tag @ Tag::Compound(_), _)) => hotbar::from_tag(tag, &known, profile),
                 _ => return Err("case snbt".into()),
             },
             None => (0..hotbar::GROUPS)
