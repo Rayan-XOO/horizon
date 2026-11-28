@@ -914,7 +914,9 @@ function renderMods() {
     del.textContent = t('Удалить', 'Delete');
     del.onclick = async () => {
       if (!confirm(t('Удалить «', 'Delete “') + m.file + '»?')) return;
-      await nativeCall('removeFile', { folder: m.folder, file: m.file });
+      const r = await nativeCall('removeFile', { folder: m.folder, file: m.file });
+      if (r && r.error) return;
+      refresh();
       toast(t('Удалено', 'Deleted'));
     };
     row.append(check, name, del);

@@ -647,6 +647,7 @@ public final class HorizonBridge {
         File f = new File(new File(home(), folder), file);
         if (!f.isFile() || !f.delete()) {
             toast(Ui.t("Не удалось удалить файл.", "Could not delete the file."));
+            throw new RuntimeException("delete failed");
         }
     }
 
