@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise a native profile in a real window, with isolated player data.
+"""Exercise a native profile in a real window or, with --headless, without a display.
 
 Run against a release binary and that profile's prepared resources. The default
-mode checks integrated play, inventory, LAN status and saving. --tnt measures a
+mode checks integrated play, inventory, LAN status and saving. --headless checks
+the same fresh world join and its profile's save layout through the control socket,
+with no window, GPU or listening port. --tnt measures a
 4096-block chain explosion and records an hzperf capture. Artifacts stay in an
 untracked temporary directory. This is a smoke/performance check, not a claim of
 complete world-generation or visual parity with vanilla.
@@ -127,6 +129,19 @@ def smoke(control, run, profile, port):
     return {"inventory": inventory, "lan": lan, "status_version": version, "saved_records": saved}
 
 
+def headless_smoke(control, run, profile):
+    wait_loaded(control, lambda p: True, 90)
+    state = control("state", timeout=8)
+    status = control("status", timeout=8)
+    assert state["screen"] == "playing", state["screen"]
+    assert state["player"] is not None, "player never spawned"
+    assert status["server"]["loaded"] and status["server"]["decode_errors"] == 0, status["server"]
+    assert state["ticks"] > 0, state["ticks"]
+    control("save", timeout=30)
+    saved = check_save_layout(run / "game/saves/WindowCheck", profile)
+    return {"state": state, "status": status, "saved_records": saved}
+
+
 def tnt(control, run, side):
     control("command tp @s 4 130 -12 0 40", timeout=8)
     control("fly 4 130 -12 4 130 -12 0.1 40", timeout=10)
@@ -168,6 +183,7 @@ def main():
     parser.add_argument("--resources", required=True, type=Path)
     parser.add_argument("--profile", choices=("1.21.11", "26.3"), default="1.21.11")
     parser.add_argument("--port", type=int, default=25569)
+    parser.add_argument("--headless", action="store_true", help="no display, window, GPU or listening port")
     parser.add_argument("--source-world", type=Path)
     parser.add_argument("--expect-block", nargs=4, metavar=("X", "Y", "Z", "STATE"))
     parser.add_argument("--tnt", action="store_true")
@@ -203,7 +219,8 @@ def main():
         process = subprocess.Popen(
             [str(binary), "--resources", str(resources), "--game-dir", str(game), "--world", "WindowCheck",
              "--seed", "1", "--creative", "--no-pause", "--width", "960", "--height", "540",
-             "--control-socket", str(address), *(["--test-terrain"] if args.tnt else [])],
+             "--control-socket", str(address), *(["--headless"] if args.headless else []),
+             *(["--test-terrain"] if args.tnt else [])],
             cwd=game, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             creationflags=subprocess.NORMAL_PRIORITY_CLASS if os.name == "nt" else 0)
 
@@ -225,10 +242,14 @@ def main():
                 if time.monotonic() > end:
                     raise TimeoutError("client startup")
                 time.sleep(.1)
-            wait_loaded(control, lambda p: True, 90)
-            state = control("state", timeout=8)
-            assert state["screen"] == "playing", state
-            result = tnt(control, run, args.side) if args.tnt else smoke(control, run, args.profile, args.port)
+            if args.headless:
+                result = headless_smoke(control, run, args.profile)
+                state = result["state"]
+            else:
+                wait_loaded(control, lambda p: True, 90)
+                state = control("state", timeout=8)
+                assert state["screen"] == "playing", state
+                result = tnt(control, run, args.side) if args.tnt else smoke(control, run, args.profile, args.port)
             if args.expect_block:
                 x, y, z, expected = args.expect_block
                 observed = control(f"block {int(x)} {int(y)} {int(z)}", timeout=8)
@@ -238,8 +259,9 @@ def main():
             assert "skipped undecodable packet" not in messages, "native play decoding failed; inspect latest.log"
             result.update(profile=args.profile, state=state, binary=str(binary))
             (run / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+            mode = "headless" if args.headless else "tnt" if args.tnt else "smoke"
             print(json.dumps({"result": str(run / "result.json"), "profile": args.profile,
-                              "mode": "tnt" if args.tnt else "smoke"}), flush=True)
+                              "mode": mode}), flush=True)
         except Exception as error:
             failure = {"error": str(error), "profile": args.profile, "binary": str(binary)}
             if process.poll() is None and address.exists():
@@ -248,10 +270,11 @@ def main():
                         failure[query] = Control.__call__(control, query, timeout=5)
                     except (OSError, ValueError, RuntimeError) as query_error:
                         failure[query] = str(query_error)
-                try:
-                    screenshot(control, run, "failure")
-                except (OSError, ValueError, RuntimeError):
-                    pass
+                if not args.headless:
+                    try:
+                        screenshot(control, run, "failure")
+                    except (OSError, ValueError, RuntimeError):
+                        pass
             (run / "failure.json").write_text(json.dumps(failure, indent=2) + "\n", encoding="utf-8")
             raise
         finally:

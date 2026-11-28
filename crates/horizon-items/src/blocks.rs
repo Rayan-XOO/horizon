@@ -141,32 +141,12 @@ impl StateFacts {
     /// `getMaxVerticalOffset`, as (max horizontal, max vertical): vertical 0
     /// for XZ. None without an offset function.
     pub fn max_offset(&self) -> Option<(f32, f32)> {
-        self.random_offset.then(|| {
-            let horizontal = if self.has_class("SpeleothemBlock") {
-                0.125
-            } else {
-                0.25
-            };
-            let vertical = match self.offset_kind {
-                // The prepared tables name the function: `XZ` never moves
-                // vertically, `XYZ` uses `getMaxVerticalOffset` (0.2, or the
-                // block's own override below).
-                Some(OffsetKind::Xz) => 0.0,
-                Some(OffsetKind::Xyz) => {
-                    if self.name.strip_prefix("minecraft:") == Some("small_dripleaf") {
-                        0.1
-                    } else {
-                        0.2
-                    }
-                }
-                None => match self.name.strip_prefix("minecraft:").unwrap_or(&self.name) {
-                    "small_dripleaf" => 0.1,
-                    "short_grass" | "fern" | "short_dry_grass" | "tall_dry_grass" => 0.2,
-                    _ => 0.0,
-                },
-            };
-            (horizontal, vertical)
-        })
+        offset_extents(
+            &self.name,
+            &self.classes,
+            self.offset_kind,
+            self.random_offset,
+        )
     }
     /// `BlockState.getOffset(pos)`: the column's jitter, zero without an
     /// offset function.
@@ -175,6 +155,38 @@ impl StateFacts {
             .map_or([0.0; 3], |max| column_offset(max, x, z))
     }
 }
+fn offset_extents(
+    name: &str,
+    classes: &[Arc<str>],
+    kind: Option<OffsetKind>,
+    random_offset: bool,
+) -> Option<(f32, f32)> {
+    random_offset.then(|| {
+        let short = name.strip_prefix("minecraft:").unwrap_or(name);
+        let horizontal = match short {
+            "pointed_dripstone" => 0.125,
+            _ if classes.iter().any(|c| &**c == "SpeleothemBlock") => 0.125,
+            _ => 0.25,
+        };
+        let vertical = match kind {
+            Some(OffsetKind::Xz) => 0.0,
+            Some(OffsetKind::Xyz) => {
+                if short == "small_dripleaf" {
+                    0.1
+                } else {
+                    0.2
+                }
+            }
+            None => match short {
+                "small_dripleaf" => 0.1,
+                "short_grass" | "fern" | "short_dry_grass" | "tall_dry_grass" => 0.2,
+                _ => 0.0,
+            },
+        };
+        (horizontal, vertical)
+    })
+}
+
 /// The `OffsetType.XZ`/`XYZ` jitter of column (x, z) from `Mth.getSeed(x, 0, z)`,
 /// for a block with `max` = (max horizontal, max vertical) offset.
 pub fn column_offset((horizontal, vertical): (f32, f32), x: i32, z: i32) -> [f64; 3] {
