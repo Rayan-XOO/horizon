@@ -1805,6 +1805,84 @@ mod tests {
         }
     }
 
+    /// `HORIZON_PING_1211_CHILD`: the child runs `ping()` as a 1.21.11 process
+    /// against the fake server on this port and prints the protocol it saw.
+    const PING_1211_CHILD: &str = "HORIZON_PING_1211_CHILD";
+
+    /// The multiplayer list's status handshake announces the profile being
+    /// played: the pin states 777, the 1.21.11 profile must state 774 or a
+    /// vanilla 1.21.11 server shows the entry as incompatible. `ping()` reads
+    /// the profile at call time, so the check runs in a child process that
+    /// selects 1.21.11 (mirrors the motion-coefficients child test).
+    #[test]
+    fn a_1_21_11_ping_announces_774() {
+        use horizon_protocol::packets::status;
+
+        if let Some(port) = std::env::var(PING_1211_CHILD)
+            .ok()
+            .and_then(|p| p.parse::<u16>().ok())
+            && std::env::var("HORIZON_GAME_VERSION").as_deref() == Ok("1.21.11")
+        {
+            // Child: the listener below is already bound; join and ping it.
+            ping(&format!("127.0.0.1:{port}"), Duration::from_secs(5)).unwrap();
+            return;
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "net::tests::a_1_21_11_ping_announces_774",
+                "--nocapture",
+            ])
+            .env("HORIZON_GAME_VERSION", "1.21.11")
+            .env(PING_1211_CHILD, port.to_string())
+            .spawn()
+            .unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut server = Connection::from_stream(stream).unwrap();
+        let (id, body) = server.recv().unwrap();
+        let handshake::Serverbound::Intention(packet) =
+            handshake::Serverbound::decode(id, &body).unwrap()
+        else {
+            panic!("expected status handshake")
+        };
+        assert_eq!(packet.intent, handshake::STATUS);
+        assert_eq!(
+            packet.protocol, 774,
+            "a 1.21.11 ping must state protocol 774, not the pin"
+        );
+        // Answer the status exchange so the child's `ping()` returns cleanly.
+        let (id, body) = server.recv().unwrap();
+        assert!(matches!(
+            status::Serverbound::decode(id, &body).unwrap(),
+            status::Serverbound::StatusRequest(_)
+        ));
+        server
+            .send(
+                &status::Clientbound::StatusResponse(status::StatusResponse {
+                    json: serde_json::json!({ "version": { "protocol": 774 } }).to_string(),
+                })
+                .encode(),
+            )
+            .unwrap();
+        let (id, body) = server.recv().unwrap();
+        let status::Serverbound::PingRequest(ping) =
+            status::Serverbound::decode(id, &body).unwrap()
+        else {
+            panic!("expected status ping")
+        };
+        server
+            .send(&status::Clientbound::PongResponse(ping).encode())
+            .unwrap();
+        drop(server);
+        assert!(child.wait().unwrap().success(), "1.21.11 ping child failed");
+    }
+
     #[test]
     fn legacy_ping_request_is_the_1_6_ping_host_packet() {
         let bytes = legacy_ping_request("a.b", 25565);
