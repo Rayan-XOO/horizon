@@ -416,6 +416,14 @@ function renderPlay() {
 }
 let setupRunning = false;
 let setupError = '';
+const progressTrack = $('bar').parentElement;
+const syncMotion = () => {
+  const v = parseFloat($('bar').style.width) || 0;
+  progressTrack.classList.toggle('is-loading', setupRunning && v > 0 && v < 100);
+};
+const progressObserver = new MutationObserver(syncMotion);
+progressObserver.observe($('bar'), { attributes: true, attributeFilter: ['style'] });
+syncMotion();
 function onSetup(s) {
   setupRunning = s.state === 'run';
   setupError = s.state === 'error' ? friendlyError(s.error || '') : '';
@@ -440,6 +448,7 @@ function onSetup(s) {
   } else if (s.state === 'done') {
     renderPlay();
   }
+  syncMotion();
 }
 function stageName(s) {
   switch (s) {

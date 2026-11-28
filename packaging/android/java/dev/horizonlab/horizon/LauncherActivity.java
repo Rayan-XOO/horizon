@@ -48,6 +48,7 @@ public class LauncherActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        s.setUseWideViewPort(true);
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
         s.setSupportZoom(false);
