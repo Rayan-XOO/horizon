@@ -29,15 +29,26 @@
         android:requestLegacyExternalStorage="true"
         android:theme="@style/HorizonGame">
         <profileable android:shell="true" />
+        <!-- The launcher: the mock's screen in a WebView (LauncherActivity + HorizonBridge). -->
         <activity
-            android:name=".SetupActivity"
+            android:name=".LauncherActivity"
             android:exported="true"
-            android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|smallestScreenSize">
+            android:theme="@style/HorizonLauncher"
+            android:launchMode="singleTask"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|smallestScreenSize|fontScale|locale|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <!-- The first-run screen: kept for the setup service's notification and old links. -->
+        <activity
+            android:name=".SetupActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|smallestScreenSize">
         </activity>
         <activity
             android:name=".HorizonActivity"

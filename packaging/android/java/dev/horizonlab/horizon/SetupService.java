@@ -64,7 +64,7 @@ public class SetupService extends Service implements Runnable {
     }
 
     private Notification build(String text, int permille, boolean ongoing, boolean indeterminate) {
-        Intent open = new Intent(this, SetupActivity.class);
+        Intent open = new Intent(this, LauncherActivity.class);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = android.os.Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);

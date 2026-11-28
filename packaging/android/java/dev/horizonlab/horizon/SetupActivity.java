@@ -155,7 +155,7 @@ public class SetupActivity extends Activity
         Button turnip = Ui.button(this, Ui.t("Драйвер Vulkan (экспериментально)", "Vulkan driver (experimental)"), false);
         turnip.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                startActivity(new Intent(SetupActivity.this, ProfileActivity.class));
+                startActivity(new Intent(SetupActivity.this, LauncherActivity.class));
             }
         });
         card.addView(turnip, Ui.gap(this, 8));
@@ -227,7 +227,7 @@ public class SetupActivity extends Activity
 
     public void onClick(View v) {
         if (v == profile) {
-            startActivity(new Intent(this, ProfileActivity.class));
+            startActivity(new Intent(this, LauncherActivity.class));
         } else {
             confirm();
         }
@@ -391,9 +391,9 @@ public class SetupActivity extends Activity
         }
     }
 
-    /** The game files are ready: the launcher (nick, skin, account, settings, Play). */
+    /** The game files are ready: the launcher (the mock's screen). */
     private void launch() {
-        startActivity(new Intent(this, ProfileActivity.class));
+        startActivity(new Intent(this, LauncherActivity.class));
         finish();
     }
 

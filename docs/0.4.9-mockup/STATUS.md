@@ -1,7 +1,7 @@
 # STATUS 0.4.9 (отмечай [x] + короткая заметка, коммит на каждый пункт)
 
 - [x] 1. Разобраться в текущем Android лаунчере и игре: карта функций ниже (Java-файлы, что читает игра, чего нет)
-- [ ] 2. Перенести макет в assets APK (packaging/android/...), WebView-активити лаунчера, мост `Horizon` (Java @JavascriptInterface), сборка APK проходит
+- [x] 2. Перенести макет в assets APK (packaging/android/...), WebView-активити лаунчера, мост `Horizon` (Java @JavascriptInterface), сборка APK проходит: `PROFILE=release` собран `target/android/horizon.apk`, только `assets/launcher`
 - [ ] 3. Вкладка Играть: версия 26.3, ИГРАТЬ, загрузка ресурсов с прогрессом, проверка файлов, derived pack
 - [ ] 4. Моды: список/установка/удаление .hnmod
 - [ ] 5. Скины: PNG, руки, библиотека, поиск, экспорт PNG/ZIP, сброс
