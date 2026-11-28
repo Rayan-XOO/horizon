@@ -240,6 +240,21 @@ fn crack_packets_follow_start_clock_and_strict_observer_radius() {
             "unexpected crack for observer {index}"
         );
     }
+    // ServerLevel.destroyBlockProgress sends stages and clears only within
+    // 32 blocks, in both 26.3 and 1.21.11. A machine or a mob breaking a
+    // block used to reach observers twice as far away.
+    game.lan = Some(host);
+    game.server_destroy_block_progress(99, pos, 4);
+    host = game.lan.take().unwrap();
+    assert_eq!(cracks(&receivers[0]), [(99, pos, 4)]);
+    assert_eq!(
+        cracks(&receivers[1]),
+        [(99, pos, 4)],
+        "just inside 32 blocks"
+    );
+    assert!(cracks(&receivers[2]).is_empty(), "exactly 32 blocks away");
+    assert!(cracks(&receivers[3]).is_empty());
+    assert!(cracks(&receivers[4]).is_empty(), "another dimension");
     if let Some(path) = std::env::var_os("HORIZON_CRACK_TRACE") {
         let stages: Vec<_> = trace.iter().map(|(_, _, stage)| *stage).collect();
         std::fs::write(path, serde_json::to_vec(&stages).unwrap()).unwrap();
