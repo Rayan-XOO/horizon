@@ -2,6 +2,7 @@
 //! what each F3 line block and debug renderer is, whether it shows always,
 //! only in the overlay or never, the two built-in profiles, and
 //! `debug-profile.json` beside `options.txt`, which keeps them.
+use horizon_core::profile::GameProfile;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -265,16 +266,24 @@ impl DebugEntries {
         Some((profile, custom))
     }
     /// `DebugScreenEntryList.save`: the profile's name while it is unchanged,
-    /// else every status, with the data version the codec wraps it in.
+    /// else every status. 1.21.11's codec has no `DataVersion` wrapper.
     pub fn save(&self) {
         let Some(file) = &self.file else {
             return;
         };
+        let json = self.json_for(GameProfile::selected());
+        if let Err(e) = std::fs::write(file, serde_json::Value::Object(json).to_string()) {
+            log::error!("Failed to save debug profile file {}: {e}", file.display());
+        }
+    }
+    fn json_for(&self, profile: GameProfile) -> serde_json::Map<String, serde_json::Value> {
         let mut json = serde_json::Map::new();
-        json.insert(
-            "DataVersion".into(),
-            horizon_core::version::DATA_VERSION.into(),
-        );
+        if profile != GameProfile::V1_21_11 {
+            json.insert(
+                "DataVersion".into(),
+                horizon_core::version::DATA_VERSION.into(),
+            );
+        }
         match self.profile {
             Some(profile) => {
                 json.insert("profile".into(), profile.name().into());
@@ -288,9 +297,7 @@ impl DebugEntries {
                 json.insert("custom".into(), custom.into());
             }
         }
-        if let Err(e) = std::fs::write(file, serde_json::Value::Object(json).to_string()) {
-            log::error!("Failed to save debug profile file {}: {e}", file.display());
-        }
+        json
     }
     fn reset_to_profile(&mut self, profile: Profile) {
         self.profile = Some(profile);
@@ -361,10 +368,16 @@ const FIRST_VERSION: i64 = 4649;
 /// The `DataFixers` rules for `References.DEBUG_PROFILE`, each run when the
 /// file is older than its schema, on the `custom` map.
 fn upgrade(json: &mut serde_json::Value) {
+    let selected = GameProfile::selected();
+    let fallback = if selected == GameProfile::V1_21_11 {
+        i64::from(selected.data_version())
+    } else {
+        FIRST_VERSION
+    };
     let version = json
         .get("DataVersion")
         .and_then(serde_json::Value::as_i64)
-        .unwrap_or(FIRST_VERSION);
+        .unwrap_or(fallback);
     let Some(custom) = json.get_mut("custom").and_then(|c| c.as_object_mut()) else {
         return;
     };
@@ -460,6 +473,17 @@ mod tests {
         std::fs::write(dir.join("debug-profile.json"), "{\"profile\":\"nope\"}").unwrap();
         assert!(DebugEntries::load(&dir).is_using_profile(Profile::Default));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_1_21_11_file_has_no_data_version() {
+        let mut e = DebugEntries::default();
+        e.load_profile(Profile::Performance);
+        let legacy = e.json_for(GameProfile::V1_21_11);
+        assert!(!legacy.contains_key("DataVersion"));
+        assert_eq!(legacy["profile"], "performance");
+        let pinned = e.json_for(GameProfile::Pinned);
+        assert_eq!(pinned["DataVersion"], horizon_core::version::DATA_VERSION);
     }
 
     #[test]

@@ -366,8 +366,14 @@ pub fn update_player_to(tag: &mut Tag, to: i32) {
 /// `HotbarManager.load`: a creative toolbar file (`hotbar.nbt`, its DataVersion
 /// 1343 when missing) brought to the current version.
 pub fn update_hotbar(tag: &mut Tag) {
+    update_hotbar_to(tag, CURRENT);
+}
+
+/// The same fixers, to a caller-selected version (`SharedConstants.WORLD_VERSION`
+/// for the profile the file belongs to).
+pub fn update_hotbar_to(tag: &mut Tag, to: i32) {
     let version = dynamic::as_int(tag.get("DataVersion"), 1343);
-    update(Ty::Hotbar, tag, version, CURRENT);
+    update(Ty::Hotbar, tag, version, to);
 }
 
 /// The saved data type of a file below a `data` folder (`namespace/path.dat`).

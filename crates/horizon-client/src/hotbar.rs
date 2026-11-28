@@ -2,6 +2,7 @@
 //! `Hotbar`): nine saved rows of nine stacks, read through the `HOTBAR`
 //! data fixers when the file is from an older version.
 use crate::{items::ItemStack, save};
+use horizon_core::profile::GameProfile;
 use horizon_world::nbt::{JavaString, Tag};
 use std::path::Path;
 
@@ -55,7 +56,8 @@ fn stack(tag: &Tag, known: &dyn Fn(&str) -> bool) -> Option<ItemStack> {
 }
 
 /// `HotbarManager.load` on the file's tag.
-pub fn from_tag(mut tag: Tag, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
+pub fn from_tag(mut tag: Tag, known: &dyn Fn(&str) -> bool, profile: GameProfile) -> Vec<Hotbar> {
+    let current = profile.data_version();
     let version = match tag.get("DataVersion") {
         Some(Tag::Int(v)) => *v,
         _ => 1343,
@@ -66,7 +68,7 @@ pub fn from_tag(mut tag: Tag, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
     // and a row that is no list ends the reading. After that fixer nothing
     // reads the rows and bare ids are no stacks.
     const LAST_STACK_FIXER: i32 = 5016;
-    if version < horizon_world::DATA_VERSION
+    if version < current
         && let Tag::Compound(rows) = &mut tag
     {
         if version < LAST_STACK_FIXER {
@@ -105,7 +107,7 @@ pub fn from_tag(mut tag: Tag, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
             }
         }
     }
-    horizon_world::datafix::update_hotbar(&mut tag);
+    horizon_world::datafix::update_hotbar_to(&mut tag, current);
     (0..GROUPS)
         .map(|i| row(tag.get(&i.to_string()), known))
         .collect()
@@ -114,8 +116,9 @@ pub fn from_tag(mut tag: Tag, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
 /// `HotbarManager.load` of the `hotbar.nbt` at `path`: every row empty when
 /// the file is missing or unreadable.
 pub fn load(path: &Path, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
+    let profile = GameProfile::selected();
     match save::read_dat(path) {
-        Some(tag @ Tag::Compound(_)) => from_tag(tag, known),
+        Some(tag @ Tag::Compound(_)) => from_tag(tag, known, profile),
         _ => (0..GROUPS).map(|_| empty()).collect(),
     }
 }
@@ -123,9 +126,13 @@ pub fn load(path: &Path, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
 /// `HotbarManager.save`: the nine rows with the current data version, each
 /// stack as `ItemStack.OPTIONAL_CODEC` writes it (an empty one is `{}`).
 pub fn save(path: &Path, rows: &[Hotbar]) -> crate::Result<()> {
+    save_tag(GameProfile::selected(), rows, path)
+}
+
+fn save_tag(profile: GameProfile, rows: &[Hotbar], path: &Path) -> crate::Result<()> {
     let mut entries = vec![(
         JavaString::from("DataVersion"),
-        Tag::Int(horizon_world::DATA_VERSION),
+        Tag::Int(profile.data_version()),
     )];
     for (i, row) in rows.iter().enumerate() {
         let stacks = row.iter().map(|s| match s {
@@ -138,4 +145,28 @@ pub fn save(path: &Path, rows: &[Hotbar]) -> crate::Result<()> {
         ));
     }
     save::write_dat(path, Tag::compound(entries))
+}
+
+#[cfg(test)]
+mod saved_hotbar_tests {
+    use super::*;
+
+    #[test]
+    fn the_file_uses_the_data_version_of_each_profile() {
+        let root = std::env::temp_dir().join(format!("horizon-hotbar-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let rows = vec![(0..GROUPS).map(|_| None).collect::<Hotbar>()];
+        for profile in [GameProfile::V1_21_11, GameProfile::Pinned] {
+            let path = root.join(format!("{}.nbt", profile.data_version()));
+            save_tag(profile, &rows, &path).unwrap();
+            let tag = save::read_dat(&path).unwrap();
+            assert_eq!(
+                tag.get("DataVersion"),
+                Some(&Tag::Int(profile.data_version()))
+            );
+            let loaded = from_tag(tag, &|_| true, profile);
+            assert_eq!(loaded[0].len(), GROUPS);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
