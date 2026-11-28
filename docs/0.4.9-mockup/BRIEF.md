@@ -68,3 +68,6 @@ I. Графика в лаунчере: лимит FPS выше 60 (120/144/бе�
 
 ## РАЗДЕЛЕНИЕ РАБОТЫ (grok)
 Пункты 9, 10 и 24 из STATUS.md (процесс :game, маркеры запуска/выхода, crash report, окно краша, возврат в лаунчер, crash-test.txt, чистый перезапуск без чёрного экрана, автосейв перед крашем) делает grok в отдельной ветке release/0.4.9-crash и потом сам мержит в release/0.4.9. НЕ делай эти пункты и не правь связанные места (HorizonActivity.java quit/onDestroy, crates/horizon-client-render/src/crash.rs, манифест process=:game). Окно краша grok кладёт в assets/launcher/crash.html + мост методом Horizon.crashReport()/Horizon.clearCrash(): когда будешь делать WebView-лаунчер (пункт 2), оставь место для этого и после мержа подключи, не переписывай.
+
+## Дополнение 28.11 17:18
+J. Android сборка x86_64 (Chromebook, просили на 4PDA #154, критично): добавить ABI x86_64 в build_apk.sh (rust target x86_64-linux-android), APK с arm64-v8a + x86_64 или отдельный x86_64 APK. Проверить, что игра собирается и рендер (Vulkan/GLES) не завязан на arm. Низкий приоритет после лаунчера, но в 0.4.9 должно войти.
