@@ -846,6 +846,7 @@ function renderSettings() {
   syncLayoutSelect();
 }
 const SETTINGS = ['renderer', 'distance', 'fps', 'resolution', 'ao', 'clouds', 'particles', 'guiScale', 'vsync', 'preset', 'lodDistance'];
+const PRESET_KEYS = ['distance', 'resolution', 'clouds', 'particles', 'lodDistance'];
 for (const key of SETTINGS) {
   const el = $(key);
   if (!el) continue;
@@ -861,6 +862,11 @@ function writeSetting(key, el) {
   if (key === 'lodDistance') $('lodDistanceValue').textContent = Number(value) ? (value + t(' чанков', ' chunks')) : t('Выкл', 'Off');
   settingS[key] = value;
   fire('setSetting', { key, value });
+  if (key !== 'preset' && PRESET_KEYS.includes(key) && $('preset') && $('preset').value !== 'custom') {
+    $('preset').value = 'custom';
+    settingS.preset = 'custom';
+    fire('setSetting', { key: 'preset', value: 'custom' });
+  }
 }
 $('editControls').onclick = () => go('controls');
 $('openFolder').onclick = () => fire('openGameFolder', { rel: '' });

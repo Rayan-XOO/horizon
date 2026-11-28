@@ -461,6 +461,114 @@ public final class HorizonBridge {
 
     // ---- settings ----------------------------------------------------------------------
 
+    private void applyPreset(File options, File graphics, String name) throws Exception {
+        int distance = 12;
+        int simulation = 8;
+        String clouds = "fast";
+        int particles = 1;
+        boolean shadows = true;
+        int blend = 1;
+        int mipmaps = 2;
+        String entityDistance = "0.75";
+        boolean leaves = true;
+        int weather = 5;
+        int lod = 0;
+        int resolution = 100;
+        boolean opaqueIce = false;
+        boolean fxaa = false;
+        boolean dither = false;
+        switch (name == null ? "" : name) {
+            case "full_performance":
+                distance = 6;
+                simulation = 5;
+                clouds = "false";
+                particles = 2;
+                shadows = false;
+                blend = 0;
+                mipmaps = 0;
+                entityDistance = "0.5";
+                leaves = false;
+                weather = 3;
+                opaqueIce = true;
+                resolution = 75;
+                break;
+            case "performance":
+                distance = 8;
+                simulation = 6;
+                clouds = "false";
+                particles = 2;
+                shadows = false;
+                blend = 0;
+                mipmaps = 0;
+                entityDistance = "0.5";
+                leaves = false;
+                weather = 3;
+                break;
+            case "balanced":
+                break;
+            case "quality":
+                distance = 16;
+                simulation = 12;
+                clouds = "true";
+                particles = 0;
+                blend = 2;
+                mipmaps = 4;
+                entityDistance = "1.0";
+                weather = 10;
+                lod = 64;
+                fxaa = true;
+                break;
+            case "ultra":
+                distance = 24;
+                simulation = 12;
+                clouds = "true";
+                particles = 0;
+                blend = 3;
+                mipmaps = 4;
+                entityDistance = "1.5";
+                weather = 10;
+                lod = 128;
+                fxaa = true;
+                dither = true;
+                break;
+            case "custom":
+                setKey(graphics, "preset", "custom");
+                return;
+            default:
+                return;
+        }
+        setKey(graphics, "preset", name);
+        setKey(options, "renderDistance", String.valueOf(distance));
+        setKey(options, "simulationDistance", String.valueOf(simulation));
+        setKey(options, "renderClouds", clouds);
+        setKey(options, "particles", String.valueOf(particles));
+        setKey(options, "entityShadows", String.valueOf(shadows));
+        setKey(options, "biomeBlendRadius", String.valueOf(blend));
+        setKey(options, "mipmapLevels", String.valueOf(mipmaps));
+        setKey(options, "entityDistanceScaling", entityDistance);
+        setKey(options, "cutoutLeaves", String.valueOf(leaves));
+        setKey(options, "weatherRadius", String.valueOf(weather));
+        setKey(graphics, "lodDistance", String.valueOf(lod));
+        setKey(graphics, "caveCulling", "true");
+        setKey(graphics, "gpuCulling", "auto");
+        setKey(graphics, "entityCulling", "async");
+        setKey(graphics, "particleCulling", "async");
+        setKey(graphics, "opaqueIce", String.valueOf(opaqueIce));
+        setKey(graphics, "blockEntityCache", "true");
+        setKey(graphics, "chunkUpdates", "0");
+        setKey(graphics, "uploadBudgetKiB", "0");
+        setKey(graphics, "sky", "true");
+        setKey(graphics, "fog", "true");
+        setKey(graphics, "weather", "true");
+        setKey(graphics, "animatedTextures", "true");
+        setKey(graphics, "ditherCutoutMips", String.valueOf(dither));
+        setKey(graphics, "resolutionScale", String.valueOf(resolution));
+        setKey(graphics, "dynamicResolution", "false");
+        setKey(graphics, "fxaa", String.valueOf(fxaa));
+        setKey(graphics, "taa", "false");
+        setKey(graphics, "upscaling", "native");
+    }
+
     private void setSetting(String key, String value) {
         try {
             File options = new File(home(), "options.txt");
@@ -482,7 +590,7 @@ public final class HorizonBridge {
                     setKey(graphics, "resolutionScale", clamp(value, 50, 200));
                     break;
                 case "preset":
-                    setKey(graphics, "preset", value);
+                    applyPreset(options, graphics, value);
                     break;
                 case "ao":
                     setKey(options, "ao", value);
