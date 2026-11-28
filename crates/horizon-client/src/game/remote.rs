@@ -7777,6 +7777,9 @@ impl Game<'_> {
             return;
         }
         if self.creative {
+            if !self.border.contains(f64::from(hit.pos[0]), f64::from(hit.pos[2])) {
+                return;
+            }
             let seq = self.next_sequence();
             // DebugStickItem.canDestroyBlock never lets the client break the
             // block; the server only selects the property on this START.
@@ -7814,6 +7817,9 @@ impl Game<'_> {
             return;
         }
         if !same || start {
+            if !self.border.contains(f64::from(hit.pos[0]), f64::from(hit.pos[2])) {
+                return;
+            }
             // startDestroyBlock aborts only a break that is running; a target left by a stop that
             // ended one is just replaced by the START below.
             let aborted = self.remote.as_mut().and_then(|r| {
@@ -7960,7 +7966,7 @@ impl Game<'_> {
                 f64::from(pos[1]) + 0.5,
                 f64::from(pos[2]) + 0.5,
             ];
-            self.audio.play(
+            self.audio.play_local(
                 &s.break_sound,
                 Some(at),
                 (s.volume + 1.0) / 2.0,
