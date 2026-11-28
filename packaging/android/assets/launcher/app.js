@@ -7,7 +7,7 @@ const H = window.Horizon;
 const PAGE_ORDER = ['home', 'versions', 'mods', 'skins', 'news', 'profile', 'settings', 'controls'];
 
 /* ---- local launcher state (library of skins and layouts, language) ---- */
-const DEFAULTS = { lang: '', skins: [], activeSkin: 'steve', layouts: [], activeLayout: '', layout: '', fontMode: 'pixel' };
+const DEFAULTS = { lang: '', skins: [], activeSkin: 'steve', skinChosen: false, layouts: [], activeLayout: '', layout: '', fontMode: 'pixel' };
 let L;
 try { L = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('horizon-launcher') || '{}')); }
 catch (e) { L = Object.assign({}, DEFAULTS); }
@@ -528,11 +528,7 @@ function renderSkins() {
   if (N.skin && !(L.skins || []).some(s => s.src === N.skin)) {
     L.skins = L.skins || [];
     L.skins.push({ id: 'game', name: t('Скин игры', 'Game skin'), src: N.skin, arms: N.arms || 'classic', w: 64, h: 64 });
-    L.activeSkin = 'game';
-    saveLocal();
-  }
-  if (N.skin && L.activeSkin === 'steve') {
-    L.activeSkin = 'game';
+    if (!L.skinChosen) L.activeSkin = 'game';
     saveLocal();
   }
   skinView();
@@ -594,6 +590,7 @@ function renderLibrary() {
         L.skins = (L.skins || []).filter(s => s.id !== item.id);
         if (L.activeSkin === item.id) {
           L.activeSkin = 'steve';
+          L.skinChosen = true;
           await nativeCall('setSkin', { png: STEVE.src, arms: 'classic' });
         }
         saveLocal();
@@ -612,6 +609,7 @@ async function activateSkin(id) {
   const item = collection().find(x => x.id === id);
   if (!item) return;
   L.activeSkin = id;
+  L.skinChosen = true;
   saveLocal();
   skinView();
   renderLibrary();
