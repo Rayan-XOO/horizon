@@ -6,7 +6,7 @@
 - Скины: библиотека, поиск, PNG 64×64 и 64×32, модель рук, превью спереди и сзади, экспорт PNG и ZIP, сброс на Стива. / Skins: a library, search, 64×64 and 64×32 PNG, arm model, front and back preview, PNG and ZIP export, reset to Steve.
 - Моды и паки: установка `.hnmod`, `.hmod`, `.hshader` и ZIP с `shaders/` или `pack.mcmeta`, включение, удаление и рабочая кнопка «Открыть папку». / Mods and packs: install `.hnmod`, `.hmod`, `.hshader` and a ZIP with `shaders/` or `pack.mcmeta`, enable, delete and a working Open folder button.
 - Профиль: ник 3–16 символов и вход через Microsoft. / Profile: a 3–16 character name and Microsoft sign-in.
-- Миры: импорт из ZIP через системный пикер, экспорт в ZIP, переименование и удаление из лаунчера. / Worlds: import from a ZIP through the system picker, export to a ZIP, rename and delete from the launcher.
+- Миры: импорт из ZIP или папки через системный пикер, экспорт в ZIP в `Download/Horizon`, переименование и удаление из лаунчера. / Worlds: import from a ZIP or a folder through the system picker, export to a ZIP in `Download/Horizon`, rename and delete from the launcher.
 - Папка игры: `Android/data` или `Horizon` в корне памяти, перенос одним нажатием. / Game folder: `Android/data` or `Horizon` in the storage root, moved with one tap.
 - Два языка интерфейса: русский и английский, по умолчанию язык системы. / Two interface languages: Russian and English, the system language by default.
 - APK собирается с `PROFILE=release` без `HORIZON_DEFAULT_GAME_VERSION` и без ассетов Mojang. / The APK is built with `PROFILE=release`, without `HORIZON_DEFAULT_GAME_VERSION` and without Mojang assets.

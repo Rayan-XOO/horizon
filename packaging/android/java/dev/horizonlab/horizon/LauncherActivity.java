@@ -26,6 +26,7 @@ public class LauncherActivity extends Activity {
     static final int SIGN_IN = 9;
     static final int PICK_FILE = 11;
     static final int ALL_FILES = 12;
+    static final int PICK_FOLDER = 13;
 
     private WebView web;
     private ValueCallback<Uri[]> pending;
@@ -163,6 +164,16 @@ public class LauncherActivity extends Activity {
         }
         try {
             startActivityForResult(i, PICK_FILE);
+        } catch (Exception e) {
+            bridge.picked(null);
+        }
+    }
+
+    void pickFolder(String kind) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(i, PICK_FOLDER);
         } catch (Exception e) {
             bridge.picked(null);
         }
@@ -357,7 +368,7 @@ public class LauncherActivity extends Activity {
             if (Storage.granted(this)) moveGameFolder(true);
             return;
         }
-        if (request != PICK_FILE) return;
+        if (request != PICK_FILE && request != PICK_FOLDER) return;
         Uri[] out = null;
         if (result == RESULT_OK && data != null) {
             if (data.getClipData() != null) {
@@ -366,6 +377,12 @@ public class LauncherActivity extends Activity {
                 for (int i = 0; i < n; i++) out[i] = data.getClipData().getItemAt(i).getUri();
             } else if (data.getData() != null) {
                 out = new Uri[] {data.getData()};
+            }
+        }
+        if (request == PICK_FOLDER && out != null && out.length > 0) {
+            try {
+                getContentResolver().takePersistableUriPermission(out[0], Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
             }
         }
         if (pending != null) {

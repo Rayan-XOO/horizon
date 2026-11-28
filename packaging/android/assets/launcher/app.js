@@ -74,6 +74,8 @@ const DICT = [
   ['Игровые ресурсы', 'Game resources'],
   ['Изменения сохраняются автоматически', 'Changes are saved automatically'],
   ['Импорт', 'Import'],
+  ['Импорт ZIP', 'Import ZIP'],
+  ['Импорт папки', 'Import folder'],
   ['Имя игрока', 'Player name'],
   ['Качество', 'Quality'],
   ['Интерфейс', 'Interface'],
@@ -90,9 +92,12 @@ const DICT = [
   ['Меньше', 'Lower'],
   ['Минимум', 'Minimum'],
   ['Модель рук', 'Arm model'],
+  ['Миры', 'Worlds'],
   ['Моды', 'Mods'],
   ['Мои раскладки', 'My layouts'],
   ['Название', 'Name'],
+  ['Нет миров', 'No worlds'],
+  ['Новое имя', 'New name'],
   ['Настрой внешний вид кнопок перед запуском.', 'Adjust the buttons before you play.'],
   ['Настройки', 'Settings'],
   ['Нативные моды', 'Native mods'],
@@ -109,6 +114,7 @@ const DICT = [
   ['Отмена', 'Cancel'],
   ['Папка игры', 'Game folder'],
   ['Папка игры в корне памяти, нативные моды, сенсорное управление и загрузка ресурсов в приложении.', 'Game folder in the storage root, native mods, touch controls and in-app resource download.'],
+  ['Папка: saves', 'Folder: saves'],
   ['Переименовать', 'Rename'],
   ['Пиксельный Horizon', 'Horizon pixel'],
   ['Подключить свой шрифт (TTF / WOFF2)', 'Use your own font (TTF / WOFF2)'],
@@ -158,6 +164,7 @@ const DICT = [
   ['Шаблон', 'Template'],
   ['Шрифт', 'Font'],
   ['Экран', 'Screen'],
+  ['Экспорт', 'Export'],
   ['Язык', 'Language'],
   ['← Назад', '← Back'],
   ['↑ Импорт JSON', '↑ Import JSON'],
@@ -233,12 +240,40 @@ function toast(s) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { el.style.display = 'none'; }, 2600);
 }
-function dialog(title, text) {
+let dialogDone = null;
+function showDialog(title, text, ok, cancel, input, done) {
+  dialogDone = done || null;
   $('dialogTitle').textContent = title;
   $('dialogText').textContent = text;
+  $('dialogInputWrap').hidden = !input;
+  $('dialogInput').value = input || '';
+  $('dialogCancel').hidden = !cancel;
+  $('closeDialog').textContent = ok;
   $('dialog').showModal();
+  if (input) $('dialogInput').focus();
 }
-$('closeDialog').onclick = () => $('dialog').close();
+function dialog(title, text) {
+  showDialog(title, text, t('Понятно', 'Got it'), false, false, null);
+}
+function askText(title, text, value) {
+  return new Promise(resolve => showDialog(title, text, t('Сохранить', 'Save'), true, value, resolve));
+}
+function askConfirm(title, text, ok) {
+  return new Promise(resolve => showDialog(title, text, ok, true, false, resolve));
+}
+function finishDialog(value) {
+  const done = dialogDone;
+  dialogDone = null;
+  if (done) done(value);
+  if ($('dialog').open) $('dialog').close();
+}
+$('closeDialog').onclick = () => finishDialog($('dialogInputWrap').hidden ? true : $('dialogInput').value.trim());
+$('dialogCancel').onclick = () => finishDialog($('dialogInputWrap').hidden ? false : null);
+$('dialog').addEventListener('close', () => {
+  const done = dialogDone;
+  dialogDone = null;
+  if (done) done(null);
+});
 
 /* ---- the bridge ---- */
 let seq = 0;
@@ -379,6 +414,7 @@ function render() {
   const ver = document.querySelector('.sidefoot small');
   if (ver) ver.innerHTML = 'Horizon • ' + v + '<br>' + t('Неофициальный проект', 'Unofficial project');
   renderPlay();
+  renderWorlds();
   renderSettings();
   renderProfile();
   renderSkins();
@@ -505,6 +541,84 @@ $('packBtn').onclick = async () => {
     dialog(t('Derived pack', 'Derived pack'), r.error);
   }
 };
+function worldSize(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return v + t(' Б', ' B');
+  if (v < 1048576) return Math.round(v / 1024) + t(' КБ', ' KB');
+  if (v < 1073741824) return (v / 1048576).toFixed(v < 10485760 ? 1 : 0) + t(' МБ', ' MB');
+  return (v / 1073741824).toFixed(1) + t(' ГБ', ' GB');
+}
+function worldDate(ms) {
+  const d = new Date(Number(ms) || 0);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString();
+}
+function renderWorlds() {
+  const root = $('worldList');
+  if (!root) return;
+  root.replaceChildren();
+  const worlds = Array.isArray(N.worlds) ? N.worlds : [];
+  if (!worlds.length) {
+    root.textContent = t('Нет миров', 'No worlds');
+    return;
+  }
+  for (const w of worlds) {
+    const name = w.name || '';
+    const row = document.createElement('div');
+    row.className = 'line modrow';
+    const tile = document.createElement('span');
+    tile.className = 'tile';
+    tile.textContent = '▣';
+    const info = document.createElement('div');
+    info.className = 'grow';
+    const label = document.createElement('b');
+    label.textContent = name;
+    const meta = document.createElement('small');
+    meta.textContent = worldSize(w.size) + (w.modified ? ' · ' + worldDate(w.modified) : '');
+    info.append(label, meta);
+    const rename = document.createElement('button');
+    rename.textContent = t('Переименовать', 'Rename');
+    rename.onclick = () => renameWorld(name);
+    const exp = document.createElement('button');
+    exp.textContent = t('Экспорт', 'Export');
+    exp.onclick = () => exportWorld(name);
+    const del = document.createElement('button');
+    del.textContent = t('Удалить', 'Delete');
+    del.onclick = () => deleteWorld(name);
+    row.append(tile, info, rename, exp, del);
+    root.append(row);
+  }
+}
+async function importWorld(kind) {
+  const r = await nativeCall('pick', { kind });
+  if (r && r.ok) {
+    toast(r.message || t('Мир импортирован', 'World imported'));
+    refresh();
+  } else if (r && r.error && r.error !== 'cancelled') {
+    dialog(t('Импорт мира', 'World import'), r.error);
+  }
+}
+async function exportWorld(name) {
+  const r = await nativeCall('exportWorld', { name });
+  if (r && r.error) dialog(t('Экспорт мира', 'World export'), r.error);
+  else if (r && (r.ok || r.path)) toast(r.message || t('Мир экспортирован', 'World exported'));
+}
+async function renameWorld(name) {
+  const to = await askText(t('Переименовать мир', 'Rename world'), t('Новое имя', 'New name'), name);
+  if (!to || to === name) return;
+  const r = await nativeCall('renameWorld', { name, to });
+  if (r && r.error) dialog(t('Не удалось переименовать', 'Could not rename'), r.error);
+  else { refresh(); toast(t('Мир переименован', 'World renamed')); }
+}
+async function deleteWorld(name) {
+  const ok = await askConfirm(t('Удалить мир', 'Delete world'), t('Удалить «', 'Delete “') + name + '»?', t('Удалить', 'Delete'));
+  if (!ok) return;
+  const r = await nativeCall('deleteWorld', { name });
+  if (r && r.error) dialog(t('Не удалось удалить', 'Could not delete'), r.error);
+  else { refresh(); toast(t('Мир удалён', 'World deleted')); }
+}
+if ($('worldImport')) $('worldImport').onclick = () => importWorld('world');
+if ($('worldFolder')) $('worldFolder').onclick = () => importWorld('worldFolder');
 $('choose').onclick = () => { go('home'); toast(t('Выбрана версия 26.3', 'Version 26.3 is selected')); };
 const STEVE={id:'steve',name:'Стив',arms:'classic',src:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAFDUlEQVR42u2a20sUURzH97G0LKMotPuWbVpslj1olJXdjCgyisowsSjzgrB0gSKyC5UF1ZNQWEEQSBQ9dHsIe+zJ/+nXfM/sb/rN4ZwZ96LOrnPgyxzP/M7Z+X7OZc96JpEISfWrFhK0YcU8knlozeJKunE4HahEqSc2nF6zSEkCgGCyb+82enyqybtCZQWAzdfVVFgBJJNJn1BWFgC49/VpwGVlD0CaxQiA5HSYEwBM5sMAdKTqygcAG9+8coHKY/XXAZhUNgDYuBSPjJL/GkzVVhAEU5tqK5XZ7cnFtHWtq/TahdSw2l0HUisr1UKIWJQBAMehDuqiDdzndsP2EZECAG1ZXaWMwOCODdXqysLf++uXUGv9MhUHIByDOijjdiSAoH3ErANQD73C7TXXuGOsFj1d4YH4OTJAEy8y9Hd0mCaeZ5z8dfp88zw1bVyiYhCLOg1ZeAqC0ybaDttHRGME1DhDeVWV26u17lRAPr2+mj7dvULfHw2q65fhQRrLXKDfIxkau3ZMCTGIRR3URR5toU38HbaPiMwUcKfBAkoun09PzrbQ2KWD1JJaqswjdeweoR93rirzyCMBCmIQizqoizZkm2H7iOgAcHrMHbbV9KijkUYv7qOn55sdc4fo250e+vUg4329/Xk6QB/6DtOws+dHDGJRB3XRBve+XARt+4hIrAF4UAzbnrY0ve07QW8uHfB+0LzqanMM7qVb+3f69LJrD90/1axiEIs6qIs21BTIToewfcSsA+Bfb2x67OoR1aPPzu2i60fSNHRwCw221Suz0O3jO+jh6V1KyCMGse9721XdN5ePutdsewxS30cwuMjtC860T5JUKpXyKbSByUn7psi5l+juDlZYGh9324GcPKbkycaN3jUSAGxb46IAYPNZzW0AzgiQ5tVnzLUpUDCAbakMQXXrOtX1UMtHn+Q9/X5L4wgl7t37r85OSrx+TYl379SCia9KXjxRpiTjIZTBFOvrV1f8ty2eY/T7XJ81FQAwmA8ASH1ob68r5PnBsxA88/xAMh6SpqW4HRnLBrkOA9Xv5wPAZjAUgOkB+SHxgBgR0qSMh0zmZRsmwDJm1gFg2PMDIC8/nAHIMls8x8GgzOsG5WiaqREgYzDvpTwjLDy8NM15LpexDEA3LepjU8Z64my+8PtDCmUyRr+fFwA2J0eAFYA0AxgSgMmYBMZTwFQnO9RNAEaHOj2DXF5UADmvAToA2ftyxZYA5BqgmZZApDkdAK4mAKo8GzPlr8G8AehzMAyA/i1girUA0HtYB2CaIkUBEHQ/cBHSvwF0AKZFS5M0ZwMQtEaEAmhtbSUoDADH9ff3++QZ4o0I957e+zYAMt6wHkhzpjkuAcgpwNcpA7AZDLsvpwiuOkBvxygA6Bsvb0HlaeKIF2EbADZpGiGzBsA0gnwQHGOhW2snRpbpPexbAB2Z1oicAMQpTnGKU5ziFKc4xSlOcYpTnOIUpzgVmgo+XC324WfJAdDO/+ceADkCpuMFiFKbApEHkOv7BfzfXt+5gpT8V7rpfYJcDz+jAsB233r6yyBsJ0mlBCDofuBJkel4vOwBFPv8fyYAFPJ+wbSf/88UANNRVy4Awo6+Ig2gkCmgA5DHWjoA+X7AlM//owLANkX0w0359od++pvX8fdMAcj3/QJ9iJsAFPQCxHSnQt8vMJ3v2wCYpkhkAOR7vG7q4aCXoMoSgG8hFAuc/grMdAD4B/kHl9da7Ne9AAAAAElFTkSuQmCC',builtin:true,w:64,h:64};
 
@@ -976,7 +1090,7 @@ const CHANGES = [
   ['Скины: библиотека, поиск, PNG 64×64/64×32, модель рук, превью и вид сзади, экспорт PNG и ZIP, сброс на Стива.', 'Skins: a library, search, 64×64/64×32 PNG, arm model, preview and back view, PNG and ZIP export, reset to Steve.'],
   ['Моды и паки: установка .hnmod, .hmod, .hshader и zip с shaders/ или pack.mcmeta, включение и удаление, рабочая кнопка «Открыть папку».', 'Mods and packs: install .hnmod, .hmod, .hshader and a zip with shaders/ or pack.mcmeta, enable and delete, a working Open folder button.'],
   ['Профиль: ник 3–16 символов и вход Microsoft, как раньше.', 'Profile: a 3–16 character name and Microsoft sign-in, as before.'],
-  ['Миры: импорт из zip через системный пикер, экспорт в zip, переименование и удаление из лаунчера.', 'Worlds: import from a zip through the system picker, export to a zip, rename and delete from the launcher.'],
+  ['Миры: импорт из ZIP или папки через системный пикер, экспорт в ZIP в `Download/Horizon`, переименование и удаление из лаунчера.', 'Worlds: import from a ZIP or a folder through the system picker, export to a ZIP in `Download/Horizon`, rename and delete from the launcher.'],
   ['Папка игры: Android/data или Horizon в корне памяти, перенос одним нажатием.', 'Game folder: Android/data or Horizon in the storage root, moved with one tap.'],
   ['Два языка интерфейса: русский и английский, по умолчанию язык системы.', 'Two interface languages, Russian and English, the system language by default.'],
   ['Анимации макета сохранены: переходы вкладок, нажатия кнопок, диалоги и прогресс.', "The mock's animations are kept: tab transitions, button presses, dialogs and progress."]

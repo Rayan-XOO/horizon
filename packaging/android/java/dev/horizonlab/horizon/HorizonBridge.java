@@ -812,7 +812,8 @@ public final class HorizonBridge {
     private void pick(String kind, String id) {
         pickKind = kind;
         pickId = id;
-        a.pickFile(kind);
+        if ("worldFolder".equals(kind)) a.pickFolder(kind);
+        else a.pickFile(kind);
     }
 
     /** The picker came back: install what was chosen and answer the page. */
@@ -859,6 +860,10 @@ public final class HorizonBridge {
                 }
                 case "world": {
                     result = importWorld(uri);
+                    break;
+                }
+                case "worldFolder": {
+                    result = importWorldFolder(uri);
                     break;
                 }
                 default:
@@ -943,13 +948,7 @@ public final class HorizonBridge {
     private JSONObject importWorld(Uri uri) throws Exception {
         String name = displayName(uri);
         if (name.toLowerCase(Locale.ROOT).endsWith(".zip")) name = name.substring(0, name.length() - 4);
-        if (name.isEmpty()) name = "Imported world";
-        name = name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_");
-        File saves = new File(home(), "saves");
-        saves.mkdirs();
-        File target = new File(saves, name);
-        for (int i = 2; target.exists() && i < 100; i++) target = new File(saves, name + " (" + i + ")");
-        File tmp = new File(saves, ".import-" + System.nanoTime());
+        File tmp = new File(internal(), ".import-" + System.nanoTime());
         tmp.mkdirs();
         try (ZipInputStream zip = new ZipInputStream(new FileInputStream(copyToTemp(uri)))) {
             ZipEntry e;
@@ -969,8 +968,34 @@ public final class HorizonBridge {
                     }
                 }
             }
+        } catch (Exception e) {
+            deleteTree(tmp);
+            throw e;
         }
-        // A zip that wraps the world in one folder: use that folder, not the wrapper.
+        return finishWorldImport(tmp, name);
+    }
+
+    private JSONObject importWorldFolder(Uri uri) throws Exception {
+        String name = treeName(uri);
+        File tmp = new File(internal(), ".import-folder-" + System.nanoTime());
+        tmp.mkdirs();
+        try {
+            copyDocumentTree(uri, tmp, 4L << 30);
+        } catch (Exception e) {
+            deleteTree(tmp);
+            throw e;
+        }
+        return finishWorldImport(tmp, name);
+    }
+
+    private JSONObject finishWorldImport(File tmp, String label) throws Exception {
+        String name = label == null ? "" : label.trim();
+        if (name.isEmpty()) name = "Imported world";
+        name = name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_");
+        File saves = new File(home(), "saves");
+        saves.mkdirs();
+        File target = new File(saves, name);
+        for (int i = 2; target.exists() && i < 100; i++) target = new File(saves, name + " (" + i + ")");
         File content = tmp;
         File[] kids = tmp.listFiles();
         if (kids != null && !new File(tmp, "level.dat").isFile()) {
@@ -983,7 +1008,7 @@ public final class HorizonBridge {
         }
         if (!new File(content, "level.dat").isFile()) {
             deleteTree(tmp);
-            throw new Exception(Ui.t("в архиве нет мира (level.dat)", "the zip holds no world (level.dat)"));
+            throw new Exception(Ui.t("выбранный файл не содержит мир (level.dat)", "the selection holds no world (level.dat)"));
         }
         if (!content.renameTo(target)) {
             copyTree(content, target);
@@ -996,27 +1021,86 @@ public final class HorizonBridge {
         return o;
     }
 
+    private String treeName(Uri uri) {
+        try {
+            String id = android.provider.DocumentsContract.getTreeDocumentId(uri);
+            int colon = id.lastIndexOf(':');
+            return colon >= 0 ? id.substring(colon + 1) : id;
+        } catch (Exception e) {
+            return displayName(uri);
+        }
+    }
+
+    private void copyDocumentTree(Uri tree, File dst, long max) throws Exception {
+        String root = android.provider.DocumentsContract.getTreeDocumentId(tree);
+        copyDocumentChildren(tree, root, dst, max, new long[1]);
+    }
+
+    private void copyDocumentChildren(Uri tree, String id, File dst, long max, long[] total) throws Exception {
+        Uri children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
+        String[] columns = new String[] {
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        android.database.Cursor c = a.getContentResolver().query(children, columns, null, null, null);
+        if (c == null) throw new Exception(Ui.t("папка не открылась", "the folder did not open"));
+        try {
+            while (c.moveToNext()) {
+                String childId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                if (childId == null || name == null || !safeName(name)) continue;
+                Uri child = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, childId);
+                File out = new File(dst, name);
+                if (android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    out.mkdirs();
+                    copyDocumentChildren(tree, childId, out, max, total);
+                } else {
+                    copy(child, out, max - total[0]);
+                    total[0] += out.length();
+                }
+            }
+        } finally {
+            c.close();
+        }
+    }
+
     private File copyToTemp(Uri uri) throws Exception {
         File tmp = new File(internal(), "import-world.zip");
         copy(uri, tmp, 4L << 30);
         return tmp;
     }
 
+    private File world(String name) throws Exception {
+        if (name == null || !safeName(name) || name.contains("..")) {
+            throw new Exception(Ui.t("Некорректное имя мира", "Invalid world name"));
+        }
+        File world = new File(new File(home(), "saves"), name);
+        if (!world.isDirectory()) throw new Exception(Ui.t("Мир не найден", "World not found"));
+        return world;
+    }
+
     private void exportWorld(final String name, final String id) {
-        if (name.isEmpty() || name.contains("/") || name.contains("..")) return;
-        final File world = new File(new File(home(), "saves"), name);
-        if (!world.isDirectory()) return;
+        final File world;
+        try {
+            world = world(name);
+        } catch (Exception e) {
+            if (id != null) a.respond(id, errorJson(e.getMessage()));
+            return;
+        }
         new Thread(new Runnable() {
             public void run() {
                 JSONObject result = new JSONObject();
                 try {
                     File zip = new File(a.getCacheDir(), "world-" + System.nanoTime() + ".zip");
                     zipTree(world, zip);
-                    File dst = new File(a.getCacheDir(), safeName(name) ? name + ".zip" : "world.zip");
-                    if (dst.exists()) dst.delete();
-                    if (!zip.renameTo(dst)) throw new Exception("rename");
-                    result.put("path", dst.getAbsolutePath());
-                    result.put("name", dst.getName());
+                    String zipName = safeName(name) ? name + ".zip" : "world.zip";
+                    File saved = saveToDownloads(zipName, "application/zip", zip);
+                    result.put("ok", true);
+                    result.put("path", "Download/Horizon/" + saved.getName());
+                    result.put("name", saved.getName());
+                    result.put("message", Ui.t("Мир экспортирован: ", "World exported: ") + saved.getName());
                 } catch (Exception e) {
                     try {
                         result.put("error", e.getMessage() == null ? "failed" : e.getMessage());
@@ -1028,17 +1112,22 @@ public final class HorizonBridge {
         }, "horizon-world-zip").start();
     }
 
-    private void deleteWorld(String name) {
-        if (name.isEmpty() || name.contains("/") || name.contains("..")) return;
-        deleteTree(new File(new File(home(), "saves"), name));
+    private void deleteWorld(String name) throws Exception {
+        File world = world(name);
+        if (!deleteTree(world)) {
+            throw new Exception(Ui.t("Не удалось удалить мир.", "Could not delete the world."));
+        }
     }
 
-    private void renameWorld(String name, String to) {
-        if (name.isEmpty() || to.isEmpty() || name.contains("/") || to.contains("/")) return;
-        File from = new File(new File(home(), "saves"), name);
-        File dst = new File(new File(home(), "saves"), to.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_"));
-        if (!from.isDirectory() || dst.exists() || !from.renameTo(dst)) {
-            toast(Ui.t("Не удалось переименовать мир.", "Could not rename the world."));
+    private void renameWorld(String name, String to) throws Exception {
+        File from = world(name);
+        if (to == null || !safeName(to) || to.contains("..")) {
+            throw new Exception(Ui.t("Некорректное имя мира", "Invalid world name"));
+        }
+        File dst = new File(new File(home(), "saves"), to);
+        if (dst.exists()) throw new Exception(Ui.t("Мир с таким именем уже есть.", "A world with that name already exists."));
+        if (!from.renameTo(dst)) {
+            throw new Exception(Ui.t("Не удалось переименовать мир.", "Could not rename the world."));
         }
     }
 
@@ -1159,9 +1248,19 @@ public final class HorizonBridge {
         File dir0 = new File(a.getCacheDir(), "share");
         dir0.mkdirs();
         File f = new File(dir0, name);
-        try (OutputStream o = new FileOutputStream(f)) {
-            o.write(bytes);
-        }
+        writeFile(f, bytes);
+        return publishDownload(name, mime, f);
+    }
+
+    private File saveToDownloads(String name, String mime, File source) throws Exception {
+        File dir0 = new File(a.getCacheDir(), "share");
+        dir0.mkdirs();
+        File f = new File(dir0, name);
+        copyFile(source, f);
+        return publishDownload(name, mime, f);
+    }
+
+    private File publishDownload(String name, String mime, File f) throws Exception {
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             android.content.ContentValues v = new android.content.ContentValues();
             v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
@@ -1185,6 +1284,14 @@ public final class HorizonBridge {
             }
         }
         return f;
+    }
+
+    private static void copyFile(File from, File to) throws Exception {
+        try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(to)) {
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
     }
 
     private void zipTree(File from, File zip) throws Exception {
@@ -1213,12 +1320,13 @@ public final class HorizonBridge {
         }
     }
 
-    private static void deleteTree(File f) {
+    private static boolean deleteTree(File f) {
+        boolean ok = true;
         if (f.isDirectory()) {
             File[] kids = f.listFiles();
-            if (kids != null) for (File k : kids) deleteTree(k);
+            if (kids != null) for (File k : kids) ok = deleteTree(k) && ok;
         }
-        f.delete();
+        return ok && (!f.exists() || f.delete());
     }
 
     private static void copyTree(File from, File to) throws Exception {
