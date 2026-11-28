@@ -629,6 +629,7 @@
 - 28.11.2026: 9.4 стол зачарований по 774 (guest-путь, не hub): новый `game/lan_stations` тест открывает стол гостевым `UseItemOn`, жмёт `ContainerButtonClick` (774-id 16), и `lan_enchant` снимает с гостя лапис по цене зачарования и надевает чары на меч. Раньше путь `lan_station_button`->`lan_enchant` не покрывался; тест краснел при неверном слоте или цене. Зелёный, clippy по затронутому файлу чистый.
 
 - 28.11.2026: стабильность входа, probe-путь join: `configure()` в `v1_21_11.rs` (probe `join_offline`/`hold_play`) молча глотал `COOKIE_REQUEST` конфигурации, хотя login-петля на него отвечает. Сервер с cookie-запросом до FinishConfiguration подвешивал зонд до таймаута. Теперь отвечает `CookieResponse` с тем же ключом и пустым payload, как login-петля. Тест `configuration_cookie_answer_carries_the_requested_key_and_no_payload` пиннит пару кодовеков. horizon-protocol 539/539, clippy чистый.
+- 28.11.2026: стабильность входа, гость 774 уходит с открытым сундуком: новый lan_bot-тест `a_1_21_11_guest_leaving_with_a_chest_open_keeps_the_host_serving`. Первый гость открывает сундук, читает `ContainerSetContent`, роняет соединение с открытым меню; хост освобождает его и второй 774-гость открывает тот же сундук и читает стэки. Раньше rejoin-тест открывал без меню, а путь «уходящий гость держал окно» не покрывался. lan_bot 45/45, clippy чистый.
 
 ### Прогресс mods (релиз)
 

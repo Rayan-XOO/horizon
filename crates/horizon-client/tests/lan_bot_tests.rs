@@ -2007,3 +2007,145 @@ fn a_1_21_11_guest_reads_a_change_to_its_own_inventory_menu() {
         "the guest reads the diamonds the host put in its first hotbar slot"
     );
 }
+
+/// A native 1.21.11 (774) guest that drops while a chest is open leaves the
+/// host serving: the connection closes mid-menu, the host frees that guest's
+/// menu once it notices the leave, and a second 774 guest opens the same chest
+/// and reads its contents. The rejoin test above opens no menu, so the path
+/// where a leaving guest still held a window (`close_container_at` on the way
+/// out, the per-tick menu sync skipping a gone guest) was never exercised.
+#[test]
+fn a_1_21_11_guest_leaving_with_a_chest_open_keeps_the_host_serving() {
+    use horizon_client::{containers::BlockEntity, items::ItemStack};
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let key = (14, MIN_Y + 4, 14);
+    let slots = vec![
+        Some(ItemStack::new("minecraft:emerald", 7)),
+        None,
+        Some(ItemStack::new("minecraft:gold_ingot", 3)),
+    ];
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Chest(slots.clone()));
+    // The first guest joins, opens the chest and reads it, then leaves with the
+    // menu still open: the bot thread returns, closing its socket.
+    let first = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Opening", true)
+            .map_err(|e| format!("first join: {e}"))?
+            .map_err(|r| format!("first refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "first guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    s.hub.open_container(
+        conn,
+        "minecraft:generic_9x3",
+        horizon_protocol::text::translatable("container.chest", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        slots.clone(),
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let mut bot = first;
+    run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                // Returning drops the bot with the chest still open on the
+                // host: the socket closes and the leave is seen on the next tick.
+                return Ok(());
+            }
+        }
+    });
+    // The bot is gone; tick until the hub frees the guest that held the menu.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !s.hub.guests.is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the first guest never left with its chest open"
+        );
+        s.tick(&[]);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(s.hub.guests.len(), 0, "the leaving guest freed its slot");
+    // The host is still serving: a second 774 guest opens the same chest and
+    // reads its contents, unaffected by the first guest's mid-menu drop.
+    let second = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Second", true)
+            .map_err(|e| format!("second join: {e}"))?
+            .map_err(|r| format!("second refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "second guest did not join");
+        thread::yield_now();
+    }
+    let conn = s.hub.guests[0].conn;
+    s.hub.open_container(
+        conn,
+        "minecraft:generic_9x3",
+        horizon_protocol::text::translatable("container.chest", &[]),
+        key,
+        horizon_client::lan::menu::Slots::Block(key),
+        slots.clone(),
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let mut bot = second;
+    let got = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                return Ok(p.items[..3]
+                    .iter()
+                    .map(|s| s.as_ref().map(|s| (s.item, s.count)))
+                    .collect::<Vec<_>>());
+            }
+        }
+    });
+    let named: Vec<Option<(&str, i32)>> = got
+        .iter()
+        .map(|slot| {
+            slot.map(|(item, count)| {
+                (
+                    s.hub.registry_name("minecraft:item", item).unwrap_or("?"),
+                    count,
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        named[0],
+        Some(("minecraft:emerald", 7)),
+        "the second guest reads the chest after the first dropped in it: {got:?}"
+    );
+    assert_eq!(named[1], None, "slot 1 is empty: {got:?}");
+    assert_eq!(
+        named[2],
+        Some(("minecraft:gold_ingot", 3)),
+        "slot 2 keeps its stack: {got:?}"
+    );
+}
+
+
