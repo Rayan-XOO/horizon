@@ -856,6 +856,55 @@ mod tests {
         assert_eq!(read(&device, &queue, arena.buffer(page), next * 4), 9);
     }
 
+    /// A soak of the section arena, as streaming a world in and out churns it: thousands of
+    /// sections allocated and released again must leave the arena's bytes where its live set
+    /// needs them, not growing with the frames (BRIEF FG0: FPS dropping over time, GPU-bound
+    /// on geometry). The arena may keep pages, but never one per section ever seen.
+    #[test]
+    fn churning_sections_in_and_out_does_not_grow_the_arena() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut arena = Arena::new(&device, 24, GRAIN, false);
+        arena.page_limit = 1 << 16;
+        // A window of resident sections, like the render distance's: 27 columns x 24 sections.
+        const RESIDENT: usize = 512;
+        let per_section = 3000;
+        // Fill the window once.
+        let mut live: Vec<(u32, u64)> = (0..RESIDENT)
+            .map(|_| alloc(&mut arena, &device, &queue, per_section).unwrap())
+            .collect();
+        let filled = arena.bytes();
+        // Ten thousand more frames' worth of churn: release one section, stream another in.
+        for i in 0..10_000 {
+            let (page, start) = live[i % RESIDENT];
+            arena.release(page, start, per_section);
+            live[i % RESIDENT] = alloc(&mut arena, &device, &queue, per_section).unwrap();
+        }
+        // The live set is the same size, so the arena holds the same bytes: it reused the
+        // released ranges rather than keeping every section it ever held.
+        assert_eq!(
+            arena.bytes(),
+            filled,
+            "the arena grew over 10 000 frames of section churn"
+        );
+        // Dropping every section frees what the pages held: the live set is gone, so its
+        // vertices are free even if the pages stay.
+        let used = |a: &Arena| {
+            a.pages
+                .iter()
+                .flatten()
+                .map(Page::free_vertices)
+                .sum::<u64>()
+        };
+        arena.release_all(live.iter().map(|&(page, start)| (page, start, per_section)));
+        assert!(
+            used(&arena) >= RESIDENT as u64 * per_section,
+            "released sections' vertices did not come free"
+        );
+    }
+
     /// Released together, every range of a page leaves it one free range (a far teleport
     /// empties the arena at once), while a page keeping some ranges frees only the others.
     #[test]
