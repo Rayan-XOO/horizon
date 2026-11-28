@@ -3698,7 +3698,7 @@ impl Launcher {
             let open = report.clone();
             actions = actions
                 .child(
-                    button("crash-open", "Open report", Kind::Secondary, &t)
+                    button("crash-open", tr("Open report"), Kind::Secondary, &t)
                         .bg(t.plate)
                         .on_click(move |_, _, cx| crate::glass_toast::open(cx, &open)),
                 )
@@ -3706,9 +3706,9 @@ impl Launcher {
                     button(
                         "crash-copy",
                         if crash.copied {
-                            "Copied"
+                            tr("Copied")
                         } else {
-                            "Copy report"
+                            tr("Copy report")
                         },
                         Kind::Secondary,
                         &t,
@@ -3728,7 +3728,7 @@ impl Launcher {
                 );
         }
         actions = actions.child(
-            button("crash-logs", "Open logs folder", Kind::Secondary, &t)
+            button("crash-logs", tr("Open logs folder"), Kind::Secondary, &t)
                 .bg(t.plate)
                 .on_click(|_, _, cx| {
                     let dir = backend::logs_dir();
@@ -3739,13 +3739,13 @@ impl Launcher {
         let discord = self.links.discord.clone();
         if !discord.is_empty() {
             actions = actions.child(
-                button("crash-discord", "Report on Discord", Kind::Secondary, &t)
+                button("crash-discord", tr("Report on Discord"), Kind::Secondary, &t)
                     .bg(t.plate)
                     .on_click(move |_, _, cx| cx.open_url(&discord)),
             );
         }
         actions = actions.child(
-            button("crash-dismiss", "Dismiss", Kind::Ghost, &t).on_click(cx.listener(
+            button("crash-dismiss", tr("Dismiss"), Kind::Ghost, &t).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     this.crash = None;
                     cx.notify();
