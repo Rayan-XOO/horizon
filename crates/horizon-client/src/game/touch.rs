@@ -163,9 +163,10 @@ pub(super) enum Id {
     F3,
     F5,
     Edit,
+    More,
 }
 
-const IDS: [Id; 20] = [
+const IDS: [Id; 21] = [
     Id::Stick,
     Id::Dpad,
     Id::AimToggle,
@@ -186,6 +187,7 @@ const IDS: [Id; 20] = [
     Id::F3,
     Id::F5,
     Id::Edit,
+    Id::More,
 ];
 
 /// One control's place: centre as a fraction of the GUI, radius in GUI px.
@@ -200,6 +202,9 @@ struct Spec {
     /// layout's `pass_through`).
     #[serde(default)]
     look: Option<bool>,
+    /// Hidden until the player opens the «More» button.
+    #[serde(default)]
+    in_more: bool,
 }
 
 /// Which set of controls: the classic one with attack and use buttons, Bedrock
@@ -244,6 +249,12 @@ pub(super) struct TouchLayout {
     pass_through: bool,
     #[serde(default)]
     aim: Aim,
+    /// Empty-space look only on the right half of the screen (the left is for movement).
+    #[serde(default)]
+    look_right: bool,
+    /// Pushing the joystick all the way forward sprints (Bedrock-style).
+    #[serde(default)]
+    stick_sprint: bool,
 }
 
 impl Default for TouchLayout {
@@ -257,7 +268,7 @@ impl TouchLayout {
     /// cell), jump bottom right, pause and chat top centre, "..." by the hotbar.
     fn dpad() -> Self {
         let (w, h) = (560.0f32, 270.0f32);
-        let at = |x: f32, y: f32, size: f32| Spec { x: x / w, y: y / h, size, opacity: 1.0, visible: true, look: None };
+        let at = |x: f32, y: f32, size: f32| Spec { x: x / w, y: y / h, size, opacity: 1.0, visible: true, look: None, in_more: false };
         let off = |x: f32, y: f32, size: f32| Spec { visible: false, ..at(x, y, size) };
         let bar = (w / 2.0 - 91.0).floor() + 182.0;
         let controls = HashMap::from([
@@ -282,7 +293,7 @@ impl TouchLayout {
             (Id::F5, at(w - 14.0, 12.0, 9.0)),
             (Id::Edit, at(w - 36.0, 12.0, 8.0)),
         ]);
-        Self { opacity: 0.85, controls, preset: Preset::Dpad, pass_through: true, aim: Aim::Crosshair }
+        Self { opacity: 0.85, controls, preset: Preset::Dpad, pass_through: true, aim: Aim::Crosshair, look_right: false, stick_sprint: false }
     }
 
     /// Bedrock Edition's touch layout: no attack or use buttons (tap to use or hit,
@@ -290,7 +301,7 @@ impl TouchLayout {
     /// the camera switch top right; pushing the stick all the way forward sprints.
     fn bedrock() -> Self {
         let (w, h) = (560.0f32, 270.0f32);
-        let at = |x: f32, y: f32, size: f32| Spec { x: x / w, y: y / h, size, opacity: 1.0, visible: true, look: None };
+        let at = |x: f32, y: f32, size: f32| Spec { x: x / w, y: y / h, size, opacity: 1.0, visible: true, look: None, in_more: false };
         let off = |x: f32, y: f32, size: f32| Spec { visible: false, ..at(x, y, size) };
         let bar = (w / 2.0 - 91.0).floor() + 182.0;
         let mut layout = Self::dpad();
@@ -300,13 +311,13 @@ impl TouchLayout {
         controls.insert(Id::Sneak, at(w - 86.0, h - 24.0, 12.0));
         let _ = bar;
         let controls = layout.controls;
-        Self { opacity: 0.85, controls, preset: Preset::Bedrock, pass_through: true, aim: Aim::Crosshair }
+        Self { opacity: 0.85, controls, preset: Preset::Bedrock, pass_through: true, aim: Aim::Crosshair, look_right: false, stick_sprint: false }
     }
 
     /// Laid out on a 560 x 270 GUI (a 20:9 phone at GUI scale 4).
     fn standard() -> Self {
         let (w, h) = (560.0f32, 270.0f32);
-        let at = |x: f32, y: f32, size: f32| Spec { x: x / w, y: y / h, size, opacity: 1.0, visible: true, look: None };
+        let at = |x: f32, y: f32, size: f32| Spec { x: x / w, y: y / h, size, opacity: 1.0, visible: true, look: None, in_more: false };
         let bar = (w / 2.0 - 91.0).floor() + 182.0;
         let controls = HashMap::from([
             (Id::Stick, at(44.0, h - 48.0, 32.0)),
@@ -331,7 +342,7 @@ impl TouchLayout {
             (Id::F5, at(69.0, 12.0, 8.0)),
             (Id::Edit, at(90.0, 12.0, 8.0)),
         ]);
-        Self { opacity: 0.85, controls, preset: Preset::Standard, pass_through: true, aim: Aim::Crosshair }
+        Self { opacity: 0.85, controls, preset: Preset::Standard, pass_through: true, aim: Aim::Crosshair, look_right: false, stick_sprint: false }
     }
 
     fn of(preset: Preset) -> Self {
@@ -349,16 +360,133 @@ impl TouchLayout {
         {
             // A file from before presets has only controls: it is the player's own.
             let preset = if text.contains("\"preset\"") { saved.preset } else { Preset::Custom };
-            if preset != Preset::Custom {
+            // Prefer the file's places. The launcher writes `preset: custom` with its
+            // own coords; `of(preset)` is the old built-in rows and would wreck them.
+            if !saved.controls.is_empty() {
+                layout.controls = saved.controls;
+            } else if preset != Preset::Custom {
                 layout = Self::of(preset);
-            } else {
-                layout.controls.extend(saved.controls);
             }
             layout.preset = preset;
             layout.opacity = saved.opacity.clamp(0.1, 1.0);
             layout.pass_through = saved.pass_through;
+            layout.look_right = saved.look_right;
+            layout.stick_sprint = saved.stick_sprint;
+        }
+        if layout.ensure_chat() {
+            layout.save();
         }
         layout
+    }
+
+    /// Chat, More and Pause sit in one tight top-right row; unhide Chat on old files
+    /// and slide the previous 72/83/94 default row to 86/91/96.
+    fn ensure_chat(&mut self) -> bool {
+        const Y: f32 = 0.09;
+        const CHAT: f32 = 0.86;
+        const MORE: f32 = 0.91;
+        const PAUSE: f32 = 0.96;
+        const OLD_CHAT: f32 = 0.72;
+        const OLD_MORE: f32 = 0.83;
+        const OLD_PAUSE: f32 = 0.94;
+        let near = |a: f32, b: f32| (a - b).abs() <= 0.015;
+        let at = |s: Option<Spec>, x: f32, y: f32| {
+            matches!(s, Some(s) if s.visible && !s.in_more && near(s.x, x) && near(s.y, y))
+        };
+        let place = |spec: &mut Spec, x: f32, y: f32| {
+            let mut c = false;
+            if (spec.x - x).abs() > 0.001 {
+                spec.x = x;
+                c = true;
+            }
+            if (spec.y - y).abs() > 0.001 {
+                spec.y = y;
+                c = true;
+            }
+            if spec.in_more {
+                spec.in_more = false;
+                c = true;
+            }
+            if !spec.visible {
+                spec.visible = true;
+                c = true;
+            }
+            if spec.size < 6.0 {
+                spec.size = 15.6;
+                c = true;
+            }
+            c
+        };
+
+        let chat = self.controls.get(&Id::Chat).copied();
+        let more = self.controls.get(&Id::More).copied();
+        let pause = self.controls.get(&Id::Pause).copied();
+        let buried = !matches!(chat, Some(s) if s.visible && !s.in_more);
+        let move_more = at(more, OLD_MORE, Y);
+        let move_pause = at(pause, OLD_PAUSE, Y);
+        let old_row = (at(chat, OLD_CHAT, Y) || buried)
+            && (more.is_none() || move_more)
+            && (pause.is_none() || move_pause);
+
+        let mut changed = false;
+        if buried {
+            let mut placed = chat.unwrap_or(Spec {
+                x: CHAT,
+                y: Y,
+                size: 15.6,
+                opacity: 1.0,
+                visible: true,
+                look: None,
+                in_more: false,
+            });
+            placed.visible = true;
+            placed.in_more = false;
+            if placed.size < 6.0 {
+                placed.size = 15.6;
+            }
+            self.controls.insert(Id::Chat, placed);
+            changed = true;
+        }
+
+        if old_row {
+            if let Some(mut s) = self.controls.get(&Id::Chat).copied() {
+                if place(&mut s, CHAT, Y) {
+                    self.controls.insert(Id::Chat, s);
+                    changed = true;
+                }
+            }
+            if move_more {
+                if let Some(mut s) = more {
+                    if place(&mut s, MORE, Y) {
+                        self.controls.insert(Id::More, s);
+                        changed = true;
+                    }
+                }
+            }
+            if move_pause {
+                if let Some(mut s) = pause {
+                    if place(&mut s, PAUSE, Y) {
+                        self.controls.insert(Id::Pause, s);
+                        changed = true;
+                    }
+                }
+            }
+        } else if buried {
+            if let Some(m) = more.filter(|s| s.visible && !s.in_more) {
+                if let Some(mut s) = self.controls.get(&Id::Chat).copied() {
+                    if place(&mut s, (m.x - 0.05).max(0.0), m.y) {
+                        self.controls.insert(Id::Chat, s);
+                        changed = true;
+                    }
+                }
+            } else if let Some(mut s) = self.controls.get(&Id::Chat).copied() {
+                if place(&mut s, CHAT, Y) {
+                    self.controls.insert(Id::Chat, s);
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
     fn save(&self) {
         match serde_json::to_string_pretty(self) {
@@ -370,12 +498,71 @@ impl TouchLayout {
             Err(e) => log::warn!("Horizon: {LAYOUT_FILE}: {e}"),
         }
     }
+    /// The launcher's 2–4 finger defaults (`freshTouch` in the launcher): same
+    /// percentages and size formula as `TouchLayoutFile.spec`.
+    fn compact(template: &str) -> Self {
+        let dpad = template == "classic";
+        let pvp = template == "pvp";
+        let item = |x: f32, y: f32, size_pct: f32, scale: f32, base: f32, in_more: bool| Spec {
+            x: (x / 100.0).clamp(0.0, 1.0),
+            y: (y / 100.0).clamp(0.0, 1.0),
+            size: (13.0 * (size_pct * scale / 100.0) * base).clamp(6.0, 44.0),
+            opacity: 1.0,
+            visible: true,
+            look: None,
+            in_more,
+        };
+        let hidden = || Spec {
+            x: 0.5,
+            y: 0.5,
+            size: 10.0,
+            opacity: 1.0,
+            visible: false,
+            look: None,
+            in_more: false,
+        };
+        let mut controls: HashMap<Id, Spec> = IDS.into_iter().map(|id| (id, hidden())).collect();
+        let (mx, my, mscale) = if dpad { (18.0, 73.0, 1.7) } else { (17.0, 75.0, 1.85) };
+        let sneak_y = if dpad { 54.0 } else { 55.0 };
+        if dpad {
+            controls.insert(Id::Dpad, item(mx, my, 120.0, mscale, 1.0, false));
+            controls.insert(Id::Sprint, item(7.0, 50.0, 120.0, 1.0, 1.0, false));
+        } else {
+            controls.insert(Id::Stick, item(mx, my, 120.0, mscale, 1.6, false));
+        }
+        let atk = if pvp { 155.0 } else { 125.0 };
+        let jmp = if pvp { 160.0f32.max(155.0) } else { 160.0 };
+        controls.insert(Id::Sneak, item(31.0, sneak_y, 120.0, 1.0, 1.0, false));
+        controls.insert(Id::Inventory, item(66.0, 91.0, 120.0, 1.0, 1.0, false));
+        controls.insert(Id::Attack, item(72.0, 55.0, atk, 1.0, 1.0, false));
+        controls.insert(Id::Use, item(72.0, 78.0, 125.0, 1.0, 1.0, false));
+        controls.insert(Id::Jump, item(88.0, 70.0, jmp, 1.0, 1.0, false));
+        controls.insert(Id::Pause, item(96.0, 9.0, 120.0, 1.0, 1.0, false));
+        controls.insert(Id::More, item(91.0, 9.0, 120.0, 1.0, 1.0, false));
+        controls.insert(Id::F1, item(62.0, 22.0, 120.0, 1.0, 1.0, true));
+        controls.insert(Id::F2, item(73.0, 22.0, 120.0, 1.0, 1.0, true));
+        controls.insert(Id::F3, item(83.0, 22.0, 120.0, 1.0, 1.0, true));
+        controls.insert(Id::F5, item(94.0, 22.0, 120.0, 1.0, 1.0, true));
+        controls.insert(Id::Chat, item(86.0, 9.0, 120.0, 1.0, 1.0, false));
+        controls.insert(Id::Edit, item(83.0, 36.0, 120.0, 1.0, 1.0, true));
+        controls.insert(Id::Drop, item(94.0, 36.0, 120.0, 1.0, 1.0, true));
+        Self {
+            opacity: 1.0,
+            controls,
+            preset: Preset::Custom,
+            pass_through: false,
+            aim: Aim::Crosshair,
+            look_right: true,
+            stick_sprint: !dpad,
+        }
+    }
+
     /// Whether a finger on `id` also turns the view.
     fn looks(&self, id: Option<Id>) -> bool {
         id.and_then(|id| self.controls.get(&id)?.look).unwrap_or(self.pass_through)
     }
     fn spec(&self, id: Id) -> Spec {
-        self.controls.get(&id).copied().unwrap_or(Spec { x: 0.5, y: 0.5, size: 10.0, opacity: 1.0, visible: true, look: None })
+        self.controls.get(&id).copied().unwrap_or(Spec { x: 0.5, y: 0.5, size: 10.0, opacity: 1.0, visible: true, look: None, in_more: false })
     }
 }
 
@@ -394,6 +581,8 @@ pub(super) struct CustomButton {
     /// The launcher's texture for it (`slotPrev`, `hotbar`, `custom`...), drawn instead of the label.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     sprite: String,
+    #[serde(default)]
+    in_more: bool,
 }
 
 impl CustomButton {
@@ -436,6 +625,31 @@ fn load_buttons() -> Vec<CustomButton> {
         .unwrap_or_default()
 }
 
+/// TAB / player list, in the More menu — same place as `freshTouch`.
+fn compact_buttons() -> Vec<CustomButton> {
+    vec![CustomButton {
+        x: 0.73,
+        y: 0.36,
+        size: 13.2,
+        label: String::new(),
+        bind: "key.playerlist".into(),
+        sprite: "playerlist".into(),
+        in_more: true,
+    }]
+}
+
+fn compact_kind(layout: &TouchLayout) -> &'static str {
+    if layout.spec(Id::Dpad).visible && !layout.spec(Id::Stick).visible {
+        "classic"
+    } else if layout.spec(Id::Stick).visible && layout.spec(Id::Attack).size >= 19.0 {
+        "pvp"
+    } else if layout.spec(Id::Stick).visible {
+        "modern"
+    } else {
+        ""
+    }
+}
+
 fn save_buttons(buttons: &[CustomButton]) {
     match serde_json::to_string_pretty(buttons) {
         Ok(text) => {
@@ -447,7 +661,8 @@ fn save_buttons(buttons: &[CustomButton]) {
     }
 }
 
-/// The editor's panel buttons.
+/// Old in-game drag editor (no longer opened; edit/reset live in the launcher).
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum EditAction {
     SizeDown,
@@ -469,7 +684,7 @@ enum EditAction {
     RemoveButton,
 }
 
-/// The second row: the layout and how buttons share fingers with the camera.
+#[allow(dead_code)]
 const PRESET_ACTIONS: [(EditAction, &str); 5] = [
     (EditAction::Dpad, "D-pad"),
     (EditAction::Bedrock, "Joystick"),
@@ -478,12 +693,11 @@ const PRESET_ACTIONS: [(EditAction, &str); 5] = [
     (EditAction::PassThrough, "Look: on"),
 ];
 
-/// The third row: the player's own buttons.
-/// "+ Button" waits for a key (the soft keyboard's or a hardware one) and binds a new
-/// button to it; "+ Command" types `/button add` in the chat for a command button.
+#[allow(dead_code)]
 const BUTTON_ACTIONS: [(EditAction, &str); 3] =
     [(EditAction::AddButton, "+ Button"), (EditAction::AddCommand, "+ Command"), (EditAction::RemoveButton, "- Button")];
 
+#[allow(dead_code)]
 const EDIT_ACTIONS: [(EditAction, &str); 9] = [
     (EditAction::SizeDown, "Size-"),
     (EditAction::SizeUp, "Size+"),
@@ -496,11 +710,23 @@ const EDIT_ACTIONS: [(EditAction, &str); 9] = [
     (EditAction::Save, "Save"),
 ];
 
+/// In-game gear menu: pick a default layout or change opacity. No edit, no reset.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum QuickAction {
+    Joystick,
+    Dpad,
+    Pvp,
+    FadeDown,
+    FadeUp,
+    Close,
+}
+
 pub(super) struct Touches {
     /// The player's own buttons (`touch_buttons.json`).
     buttons: Vec<CustomButton>,
     /// The one of them picked in the editor.
     selected_button: Option<usize>,
+    more_open: bool,
     /// "+ Button" was pressed: the next key pressed becomes a new button.
     capture_key: bool,
     fingers: HashMap<u64, Finger>,
@@ -525,8 +751,10 @@ pub(super) struct Touches {
     layout: TouchLayout,
     /// The control the last finger went down on (for its own pass-through choice).
     pressing: Option<Id>,
-    /// The layout editor is open; the selected control.
+    /// The layout editor is open; the selected control. No longer entered in-game.
     editing: bool,
+    /// The gear's quick menu (layout pick + opacity) is open.
+    quick_menu: bool,
     selected: Option<Id>,
     /// The editor changed a control since it opened (saving makes it Custom).
     dirty: bool,
@@ -566,6 +794,7 @@ impl Default for Touches {
             layout: if cfg!(target_os = "android") { TouchLayout::load() } else { TouchLayout::default() },
             pressing: None,
             editing: false,
+            quick_menu: false,
             selected: None,
             dirty: false,
             press_at: [0.0; 2],
@@ -578,6 +807,7 @@ impl Default for Touches {
             pointer_captured: None,
             buttons: if cfg!(target_os = "android") { load_buttons() } else { Vec::new() },
             selected_button: None,
+            more_open: false,
             capture_key: false,
         }
     }
@@ -599,8 +829,9 @@ impl Gui {
         ([b.x * self.w, b.y * self.h], b.size)
     }
     /// The player's own button under `p`.
-    fn custom_hit(&self, buttons: &[CustomButton], p: [f32; 2]) -> Option<usize> {
+    fn custom_hit(&self, buttons: &[CustomButton], p: [f32; 2], more_open: bool, editing: bool) -> Option<usize> {
         buttons.iter().position(|b| {
+            if b.in_more && !more_open && !editing { return false; }
             let (c, r) = self.custom(b);
             (p[0] - c[0]).abs().max((p[1] - c[1]).abs()) <= r + 3.0
         })
@@ -616,23 +847,18 @@ impl Gui {
     fn close(&self) -> ([f32; 2], f32) {
         ([self.w - 34.0, 24.0], 10.0)
     }
-    /// The profile button (name, skin) on the title and pause screens, top left.
-    fn profile(&self) -> ([f32; 2], f32) {
-        ([12.0, 12.0], 9.0)
-    }
-    fn profile_hit(&self, p: [f32; 2]) -> bool {
-        let (c, r) = self.profile();
-        (p[0] - c[0]).hypot(p[1] - c[1]) <= r + 5.0
-    }
     fn close_hit(&self, p: [f32; 2]) -> bool {
         let (c, r) = self.close();
         // A finger-sized target around the drawn tile.
         (p[0] - c[0]).hypot(p[1] - c[1]) <= r + 10.0
     }
     /// The control under `p`; hidden ones only in the editor.
-    fn hit(&self, layout: &TouchLayout, p: [f32; 2], editing: bool) -> Option<Id> {
+    fn hit(&self, layout: &TouchLayout, p: [f32; 2], editing: bool, more_open: bool) -> Option<Id> {
         IDS.into_iter()
-            .filter(|&id| editing || layout.spec(id).visible)
+            .filter(|&id| {
+                let s = layout.spec(id);
+                (editing || s.visible) && (editing || more_open || !s.in_more)
+            })
             .filter_map(|id| {
                 let (c, r) = self.place(layout, id);
                 if id == Id::Dpad {
@@ -649,6 +875,7 @@ impl Gui {
             .map(|(id, _)| id)
     }
     /// The editor's panel: a row of buttons a third of the way down.
+    #[allow(dead_code)]
     fn panel(&self) -> impl Iterator<Item = (EditAction, &'static str, [f32; 4])> {
         let bw = 44.0f32;
         let gap = 3.0;
@@ -716,8 +943,37 @@ impl Gui {
         }
         None
     }
+    #[allow(dead_code)]
     fn panel_hit(&self, p: [f32; 2]) -> Option<EditAction> {
         self.panel()
+            .find(|(_, _, r)| p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3])
+            .map(|(a, _, _)| a)
+    }
+    /// Layout + opacity, high on the screen, clear of the thumb zones.
+    fn quick_panel(&self) -> impl Iterator<Item = (QuickAction, &'static str, [f32; 4])> {
+        let items = [
+            (QuickAction::Joystick, "Joystick"),
+            (QuickAction::Dpad, "D-pad"),
+            (QuickAction::Pvp, "PvP"),
+            (QuickAction::FadeDown, "Opacity-"),
+            (QuickAction::FadeUp, "Opacity+"),
+            (QuickAction::Close, "Close"),
+        ];
+        let bw = 72.0f32;
+        let bh = 16.0f32;
+        let gap = 4.0;
+        let cols = 3.0;
+        let total = cols * (bw + gap) - gap;
+        let x0 = ((self.w - total) / 2.0).floor();
+        let y0 = (self.h * 0.18).floor();
+        items.into_iter().enumerate().map(move |(i, (a, l))| {
+            let col = (i % 3) as f32;
+            let row = (i / 3) as f32;
+            (a, l, [x0 + col * (bw + gap), y0 + row * (bh + gap), bw, bh])
+        })
+    }
+    fn quick_panel_hit(&self, p: [f32; 2]) -> Option<QuickAction> {
+        self.quick_panel()
             .find(|(_, _, r)| p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3])
             .map(|(a, _, _)| a)
     }
@@ -830,8 +1086,14 @@ fn square(batch: &mut HudBatch, atlas: &HudAtlas, c: [f32; 2], r: f32, down: boo
 
 /// The launcher's texture of a control, if the atlas has it (`horizon/touch/<name>`).
 fn tex(atlas: &HudAtlas, name: &str) -> Option<String> {
-    let key = format!("horizon/touch/{name}");
-    atlas.sprites.contains_key(&key).then_some(key)
+    for n in [name, "blank", "custom"] {
+        if n.is_empty() { continue; }
+        let key = format!("horizon/touch/{n}");
+        if atlas.sprites.contains_key(&key) {
+            return Some(key);
+        }
+    }
+    None
 }
 
 /// A control texture filling the square of radius `r` at `c`; held buttons are drawn darker.
@@ -857,6 +1119,7 @@ fn control_tex(id: Id) -> Option<&'static str> {
         Id::F3 => "F3",
         Id::F5 => "F5",
         Id::Edit => "gear",
+        Id::More => "menu",
         _ => return None,
     })
 }
@@ -974,8 +1237,14 @@ fn icon(batch: &mut HudBatch, atlas: &HudAtlas, id: Id, c: [f32; 2], r: f32, col
                 line(batch, atlas, [x + co * s * 0.6, y + si * s * 0.6], [x + co * s * 1.05, y + si * s * 1.05], (s * 0.35).max(1.0), color);
             }
         }
+          Id::More => {
+            for i in -1..=1 {
+                batch.fill(atlas, x + i as f32 * s * 0.55 - s * 0.15, y - s * 0.15, s * 0.3, s * 0.3, color);
+            }
+        }
     }
 }
+
 
 impl Game<'_> {
     fn touch_gui(&self) -> Option<(Gui, f32)> {
@@ -994,14 +1263,8 @@ impl Game<'_> {
             && self.player.is_some()
             && self.title.is_none()
             && self.pad_in_menu()
+            && self.screen != super::Screen::Creative
             && !self.touch_text_focused()
-    }
-
-    /// On the title or pause screen: the profile button.
-    fn touch_profile_shown(&self) -> bool {
-        cfg!(target_os = "android")
-            && !self.touch_text_focused()
-            && (self.title.as_ref().is_some_and(|t| matches!(t.mode, horizon_client::title::Mode::Main)) || (self.player.is_some() && self.screen == super::Screen::Paused))
     }
 
     /// Whether the pointer (where a tap just went down) is inside a text field's box.
@@ -1036,6 +1299,10 @@ impl Game<'_> {
     pub(super) fn touch_back(&mut self) {
         if self.touch.capture_key {
             self.touch_capture_cancel();
+            return;
+        }
+        if self.touch.quick_menu {
+            self.touch.quick_menu = false;
             return;
         }
         if self.touch.editing {
@@ -1083,19 +1350,14 @@ impl Game<'_> {
                 batch.fill(atlas, cx + d - 1.0, cy - d - 1.0, 2.0, 2.0, rgba(32, 32, 32, 255));
             }
         }
-        if self.touch_profile_shown() {
-            let (c, r) = gui.profile();
-            disc(batch, atlas, c, r, rgba(0, 0, 0, 150));
-            outline(batch, atlas, c, r, 1.0, rgba(255, 255, 255, 160));
-            // A head and shoulders.
-            batch.fill(atlas, c[0] - 2.5, c[1] - 5.0, 5.0, 5.0, 0xFFFF_FFFF);
-            batch.fill(atlas, c[0] - 4.5, c[1] + 1.0, 9.0, 4.0, 0xFFFF_FFFF);
-        }
         if !self.touch_controls_shown() {
             return;
         }
         let t = &self.touch;
         for (i, b) in t.buttons.iter().enumerate() {
+            if b.in_more && !t.more_open && !t.editing {
+                continue;
+            }
             let (c, r) = gui.custom(b);
             let down = t.fingers.values().any(|f| matches!(f, Finger::Custom(j) if *j == i));
             let key = if b.sprite.is_empty() { None } else { tex(atlas, &b.sprite) };
@@ -1113,13 +1375,16 @@ impl Game<'_> {
             }
         }
         let layout = &t.layout;
-        let editing = t.editing;
-        if editing {
+        let editing = false; // in-game drag editor is gone; hidden controls stay hidden
+        if t.quick_menu {
             batch.fill(atlas, 0.0, 0.0, gui.w, gui.h, rgba(0, 0, 0, 90));
         }
         for id in IDS {
             let spec = layout.spec(id);
             if !spec.visible && !editing {
+                continue;
+            }
+            if spec.in_more && !t.more_open && !editing {
                 continue;
             }
             let mut a = layout.opacity * spec.opacity;
@@ -1234,48 +1499,21 @@ impl Game<'_> {
                 outline(batch, atlas, c, r + 2.0, 1.5, rgba(255, 220, 60, 255));
             }
         }
-        if editing {
-            let title = match t.selected {
-                _ if t.capture_key => {
-                    "Press the key for the new button (on the keyboard or a hardware one); tap elsewhere to cancel"
-                        .to_owned()
-                }
-                Some(id) => {
-                    let s = layout.spec(id);
-                    format!(
-                        "{id:?}: size {:.0}, alpha {:.0}%{} | all {:.0}%",
-                        s.size,
-                        s.opacity * 100.0,
-                        if s.visible { "" } else { ", hidden" },
-                        layout.opacity * 100.0
-                    )
-                }
-                None => format!(
-                    "Drag a control; tap one to pick it | all {:.0}% | Look: buttons {} the camera",
-                    layout.opacity * 100.0,
-                    if layout.pass_through { "also turn" } else { "don't turn" }
-                ),
-            };
-            let y = (gui.h * 0.32).floor() - 12.0;
+        if t.quick_menu {
+            let title = format!(
+                "Layout  |  opacity {:.0}%  |  edit in the launcher",
+                layout.opacity * 100.0
+            );
+            let y = (gui.h * 0.18).floor() - 12.0;
             let tw = HudBatch::text_width(atlas, &title);
             batch.text(atlas, &title, ((gui.w - tw) / 2.0).floor(), y, 0xFFFF_FFFF, true);
-            for (action, label, r) in gui.panel() {
-                let mut label = label;
-                if action == EditAction::Toggle
-                    && t.selected.is_some_and(|id| !layout.spec(id).visible)
-                {
-                    label = "Show";
-                }
-                if action == EditAction::PassThrough && !layout.looks(t.selected) {
-                    label = "Look: off";
-                }
-                let current = (action == EditAction::AddButton && t.capture_key)
-                    || matches!(
-                    (action, layout.preset),
-                    (EditAction::Dpad, Preset::Dpad)
-                        | (EditAction::Standard, Preset::Standard)
-                        | (EditAction::Bedrock, Preset::Bedrock)
-                        | (EditAction::Custom, Preset::Custom)
+            let kind = compact_kind(layout);
+            for (action, label, r) in gui.quick_panel() {
+                let current = matches!(
+                    (action, kind),
+                    (QuickAction::Joystick, "modern")
+                        | (QuickAction::Dpad, "classic")
+                        | (QuickAction::Pvp, "pvp")
                 );
                 let fill = if current { rgba(40, 110, 48, 230) } else { rgba(30, 30, 30, 220) };
                 batch.fill(atlas, r[0], r[1], r[2], r[3], fill);
@@ -1408,6 +1646,34 @@ impl Game<'_> {
         }
     }
 
+    fn touch_quick(&mut self, action: QuickAction) {
+        match action {
+            QuickAction::Joystick => self.touch_apply_compact("modern"),
+            QuickAction::Dpad => self.touch_apply_compact("classic"),
+            QuickAction::Pvp => self.touch_apply_compact("pvp"),
+            QuickAction::FadeDown => {
+                self.touch.layout.opacity = (self.touch.layout.opacity - 0.1).max(0.1);
+                self.touch.layout.save();
+            }
+            QuickAction::FadeUp => {
+                self.touch.layout.opacity = (self.touch.layout.opacity + 0.1).min(1.0);
+                self.touch.layout.save();
+            }
+            QuickAction::Close => self.touch.quick_menu = false,
+        }
+    }
+
+    fn touch_apply_compact(&mut self, template: &str) {
+        let opacity = self.touch.layout.opacity;
+        self.touch.layout = TouchLayout::compact(template);
+        self.touch.layout.opacity = opacity;
+        self.touch.buttons = compact_buttons();
+        self.touch.more_open = false;
+        self.touch.layout.save();
+        save_buttons(&self.touch.buttons);
+    }
+
+    #[allow(dead_code)]
     fn touch_edit(&mut self, action: EditAction) {
         match action {
             EditAction::AddButton => {
@@ -1526,6 +1792,10 @@ impl Game<'_> {
             Id::Dpad => Finger::Dpad,
             // Place and break act at the crosshair only.
             Id::AimToggle => Finger::Done,
+            Id::More => {
+                self.touch.more_open = !self.touch.more_open;
+                Finger::Done
+            }
             Id::Mount => {
                 // Riding: get off (sneak); else use what is under the aim (a horse, a boat).
                 if self.riding.is_some() {
@@ -1592,8 +1862,9 @@ impl Game<'_> {
                 Finger::Done
             }
             Id::Edit => {
-                self.touch.editing = true;
-                self.touch.dirty = false;
+                self.touch.quick_menu = !self.touch.quick_menu;
+                self.touch.editing = false;
+                self.touch.more_open = false;
                 self.touch.selected = None;
                 Finger::Done
             }
@@ -1631,11 +1902,7 @@ impl Game<'_> {
         let dead = STEADY_PX * f64::from(scale);
         match touch.phase {
             TouchPhase::Started => {
-                let finger = if self.touch_profile_shown() && gui.profile_hit(p) {
-                    #[cfg(target_os = "android")]
-                    super::android_ime::open_profile();
-                    Finger::Done
-                } else if self.touch_close_shown() && gui.close_hit(p) {
+                let finger = if self.touch_close_shown() && gui.close_hit(p) {
                     self.touch_back();
                     Finger::Done
                 } else if !self.touch_controls_shown()
@@ -1654,39 +1921,27 @@ impl Game<'_> {
                     // (again, after the system's back gesture hid it), any other tap hides it.
                     self.touch.ime_retap = true;
                     Finger::Pointer
-                } else if self.touch.editing {
-                    if self.touch.capture_key && gui.panel_hit(p).is_none() {
-                        // Waiting for a key: a tap anywhere but the panel gives up.
-                        self.touch_capture_cancel();
-                        Finger::Done
-                    } else if let Some(action) = gui.panel_hit(p) {
-                        self.touch_edit(action);
-                        Finger::Done
-                    } else if let Some(i) = gui.custom_hit(&self.touch.buttons, p) {
-                        self.touch.selected = None;
-                        self.touch.selected_button = Some(i);
-                        let (c, _) = gui.custom(&self.touch.buttons[i]);
-                        Finger::DragCustom(i, [c[0] - p[0], c[1] - p[1]])
-                    } else if let Some(control) = gui.hit(&self.touch.layout, p, true) {
-                        self.touch.selected_button = None;
-                        self.touch.selected = Some(control);
-                        let (c, _) = gui.place(&self.touch.layout, control);
-                        Finger::Drag(control, [c[0] - p[0], c[1] - p[1]])
+                } else if self.touch.quick_menu {
+                    if let Some(action) = gui.quick_panel_hit(p) {
+                        self.touch_quick(action);
                     } else {
-                        self.touch.selected = None;
-                        self.touch.selected_button = None;
-                        Finger::Done
+                        self.touch.quick_menu = false;
                     }
-                } else if let Some(i) = gui.custom_hit(&self.touch.buttons, p) {
+                    Finger::Done
+                } else if self.touch.editing {
+                    // Drag editor removed; close any leftover state.
+                    self.touch.editing = false;
+                    Finger::Done
+                } else if let Some(i) = gui.custom_hit(&self.touch.buttons, p, self.touch.more_open, self.touch.editing) {
                     self.touch_custom(i, true);
                     Finger::Custom(i)
-                } else if let Some(control) = gui.hit(&self.touch.layout, p, false)
+                } else if let Some(control) = gui.hit(&self.touch.layout, p, false, self.touch.more_open)
                     && matches!(control, Id::Attack | Id::Use)
                 {
                     let i = if control == Id::Attack { 1 } else { 0 };
                     let look = self.touch.layout.looks(Some(control));
                     Finger::Trigger { i, steady: Steady::new(pos), since: Instant::now(), look }
-                } else if let Some(control) = gui.hit(&self.touch.layout, p, false) {
+                } else if let Some(control) = gui.hit(&self.touch.layout, p, false, self.touch.more_open) {
                     self.touch.press_at = pos;
                     self.touch.pressing = Some(control);
                     if control == Id::Dpad && gui.dpad_at(&self.touch.layout, p) == Some([0, 0]) {
@@ -1715,8 +1970,11 @@ impl Game<'_> {
                         self.touch_stick(&gui, p);
                         Finger::Stick
                     }
-                } else {
+                } else if !self.touch.layout.look_right || p[0] >= gui.w * 0.5 {
                     Finger::Look { steady: Steady::new(pos), start: pos, since: Instant::now(), moved: false, attacking: false, uses: false }
+                } else {
+                    self.touch.more_open = false;
+                    Finger::Done
                 };
                 self.touch.fingers.insert(id, finger);
             }
@@ -1873,15 +2131,13 @@ impl Game<'_> {
                 Some((label, bind)) if !bind.trim().is_empty() => {
                     let (label, bind) = (label.trim(), bind.trim());
                     let label = if label.is_empty() { bind.trim_start_matches('/') } else { label };
-                    let b = CustomButton { x: 0.5, y: 0.45, size: 11.0, label: label.chars().take(8).collect(), bind: bind.to_owned(), sprite: String::new() };
+                    let b = CustomButton { x: 0.5, y: 0.45, size: 11.0, label: label.chars().take(8).collect(), bind: bind.to_owned(), sprite: String::new(), in_more: false };
                     if !b.valid() {
                         format!("Unknown key: {bind}")
                     } else {
                         self.touch.buttons.push(b);
                         save_buttons(&self.touch.buttons);
-                        self.touch.editing = true;
-                        self.touch.selected_button = Some(self.touch.buttons.len() - 1);
-                        format!("Button \"{label}\" added: drag it into place, then Save")
+                        format!("Button \"{label}\" added. Move it in the launcher layout editor.")
                     }
                 }
                 _ => "Usage: /button add <label> = <key | /command>   (e.g. /button add Wheel = R)".to_owned(),
@@ -1931,12 +2187,9 @@ impl Game<'_> {
         }
         self.touch_capture_cancel();
         let label = key_label(name);
-        self.touch.buttons.push(CustomButton { x: 0.5, y: 0.45, size: 11.0, label: label.clone(), bind: name.to_owned(), sprite: String::new() });
+        self.touch.buttons.push(CustomButton { x: 0.5, y: 0.45, size: 11.0, label: label.clone(), bind: name.to_owned(), sprite: String::new(), in_more: false });
         save_buttons(&self.touch.buttons);
-        self.touch.editing = true;
-        self.touch.selected = None;
-        self.touch.selected_button = Some(self.touch.buttons.len() - 1);
-        self.touch_button_reply(format!("Button \"{label}\" added: drag it into place, then Save"));
+        self.touch_button_reply(format!("Button \"{label}\" added. Move it in the launcher layout editor."));
     }
 
     /// No key for a new button after all: the keyboard goes away.
@@ -2049,7 +2302,9 @@ impl Game<'_> {
         self.touch.knob = v;
         self.pad.injected.left = v;
         // Bedrock: the stick pushed all the way forward sprints.
-        if self.touch.layout.preset == Preset::Bedrock && v[1] > 0.93 && v[0].abs() < 0.4 && !self.touch.sprinting {
+        if (self.touch.layout.preset == Preset::Bedrock || self.touch.layout.stick_sprint)
+            && v[1] > 0.93 && v[0].abs() < 0.4 && !self.touch.sprinting
+        {
             self.touch.sprinting = true;
             self.pad.injected.set(Button::LeftStick, true);
         }

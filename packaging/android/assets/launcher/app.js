@@ -75,9 +75,13 @@ const DICT = [
   ['Выкл', 'Off'],
   ['Геймпад', 'Gamepad'],
   ['Графика', 'Graphics'],
+  ['Генерация кадров', 'Frame generation'],
+  ['Динамическое разрешение', 'Dynamic resolution'],
+  ['Целевой FPS', 'Target FPS'],
+  ['Телефон, баланс', 'Phone, balanced'],
+  ['Телефон, производительность', 'Phone, performance'],
   ['Дальность прорисовки', 'Render distance'],
   ['Движение', 'Movement'],
-  ['Демонстрационный режим', 'Demo mode'],
   ['Достижения', 'Advancements'],
   ['Джойстик', 'Joystick'],
   ['Добавить кнопку', 'Add button'],
@@ -304,9 +308,13 @@ const RU2UK = new Map([
   ['Выкл', 'Вимк'],
   ['Геймпад', 'Геймпад'],
   ['Графика', 'Графіка'],
+  ['Генерация кадров', 'Генерація кадрів'],
+  ['Динамическое разрешение', 'Динамічна роздільність'],
+  ['Целевой FPS', 'Цільовий FPS'],
+  ['Телефон, баланс', 'Телефон, баланс'],
+  ['Телефон, производительность', 'Телефон, продуктивність'],
   ['Дальность прорисовки', 'Дальність промальовування'],
   ['Движение', 'Рух'],
-  ['Демонстрационный режим', 'Демонстраційний режим'],
   ['Достижения', 'Досягнення'],
   ['Джойстик', 'Джойстик'],
   ['Добавить кнопку', 'Додати кнопку'],
@@ -819,7 +827,7 @@ function renderPlay() {
   } else {
     status.textContent = t('Требуется проверка', 'Check needed');
     btn.textContent = t('Загрузить', 'Download');
-    text.textContent = t('Демонстрационный режим', 'Demo mode');
+    text.textContent = t('Нажмите «Загрузить», чтобы получить файлы игры.', 'Tap Download to get the game files.');
   }
   $('packName').textContent = N.derived ? 'horizon-derived.zip ✓' : 'horizon-derived.zip';
 }
@@ -1364,7 +1372,14 @@ function renderSettings() {
   if ($('vsync')) $('vsync').checked = settingS.vsync !== false;
   if ($('hideNav')) $('hideNav').checked = settingS.hideNav !== false;
   if ($('cutout')) $('cutout').value = settingS.cutout || 'short';
-  if ($('preset')) $('preset').value = settingS.preset || 'balanced';
+  if ($('preset')) {
+    const p = settingS.preset || 'balanced';
+    $('preset').value = p;
+    if ($('preset').value !== p) $('preset').value = 'custom';
+  }
+  if ($('frameGeneration')) $('frameGeneration').value = settingS.frameGeneration === 'fsr3.1' ? 'fsr3.1' : 'off';
+  if ($('dynamicResolution')) $('dynamicResolution').checked = settingS.dynamicResolution === true || settingS.dynamicResolution === 'true';
+  if ($('targetFps')) $('targetFps').value = String(settingS.targetFps > 0 ? settingS.targetFps : 60);
   if ($('lodDistance')) {
     $('lodDistance').value = settingS.lodDistance || 0;
     $('lodDistanceValue').textContent = (settingS.lodDistance || 0) ? (settingS.lodDistance + t(' чанков', ' chunks')) : t('Выкл', 'Off');
@@ -1375,8 +1390,8 @@ function renderSettings() {
   if ($('language')) $('language').value = L.lang || N.language || '';
   syncLayoutSelect();
 }
-const SETTINGS = ['renderer', 'distance', 'fps', 'resolution', 'ao', 'clouds', 'particles', 'guiScale', 'vsync', 'preset', 'lodDistance', 'hideNav', 'cutout'];
-const PRESET_KEYS = ['distance', 'resolution', 'clouds', 'particles', 'lodDistance'];
+const SETTINGS = ['renderer', 'distance', 'fps', 'resolution', 'ao', 'clouds', 'particles', 'guiScale', 'vsync', 'preset', 'lodDistance', 'hideNav', 'cutout', 'frameGeneration', 'dynamicResolution', 'targetFps'];
+const PRESET_KEYS = ['distance', 'resolution', 'clouds', 'particles', 'lodDistance', 'dynamicResolution', 'targetFps'];
 for (const key of SETTINGS) {
   const el = $(key);
   if (!el) continue;
@@ -1542,6 +1557,7 @@ const touchLabels = {
   hotbar: ['Быстрый выбор', 'Quick select'], back: ['Назад / Esc', 'Back / Esc'], menu: ['Меню', 'Menu'],
   F1: ['Скрыть HUD (F1)', 'Hide HUD (F1)'], F2: ['Скриншот (F2)', 'Screenshot (F2)'],
   F3: ['Отладка (F3)', 'Debug (F3)'], playerlist: ['Список игроков (Tab)', 'Player list (Tab)'],
+  drop: ['Выбросить', 'Drop'], more: ['Ещё', 'More'],
   custom: ['Своя клавиша', 'Custom key']
 };
 const PAD_DEFAULTS = {
@@ -1591,25 +1607,49 @@ const clone = x => JSON.parse(JSON.stringify(x));
 const uid = () => (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const clamp = (n, min, max, def) => typeof n === 'number' && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
 function makeItem(action, x = 50, y = 50, scale = 1, icon = '', bind = '') {
-  return { id: uid(), action, icon, bind, x, y, scale, size: 100, alpha: 85, hidden: false, camera: ['attack', 'use'].includes(action) };
+  return { id: uid(), action, icon, bind, x, y, scale, size: 100, alpha: 85, hidden: false, inMore: false, camera: ['attack', 'use'].includes(action) };
 }
 function freshTouch(template = 'modern') {
-  const items = template === 'empty' ? [] : [
-    ['F1', 5, 10, .65], ['F2', 12, 10, .65], ['F3', 19, 10, .65], ['F5', 26, 10, .65], ['gear', 34, 10, .65],
-    ['pause', 94, 10, .8], ['chat', 86, 10, .65], ['playerlist', 42, 10, .65], ['move', 15, 72, 1.9], ['sprint', 8, 41, .85],
-    ['jump', 90, 53, 1], ['sneak', 93, 79, .9], ['attack', 77, 57, 1], ['use', 78, 82, 1],
-    ['inventory', 66, 70, .8], ['slotPrev', 32, 89, .65], ['slotNext', 68, 89, .65]
-  ].map(a => makeItem(...a, a[0] === 'playerlist' ? 'TAB' : ''));
-  if (template === 'pvp') for (const i of items) if (['attack', 'jump', 'sprint'].includes(i.action)) i.size = 145;
-  return { preset: template === 'classic' ? 'dpad' : 'joystick', aspect: 'wide', global: 100, noPassThrough: false, items, template };
+  // Two thumbs (+ optional index): left = move, right = jump/attack/use, rare actions in «Ещё».
+  if (template === 'empty') {
+    return { preset: 'joystick', aspect: 'wide', global: 100, noPassThrough: true, lookRight: true, stickSprint: false, items: [], template };
+  }
+  const dpad = template === 'classic';
+  const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size }, extra);
+  const items = [
+    item('move', dpad ? 18 : 17, dpad ? 73 : 75, 120, { scale: dpad ? 1.7 : 1.85 }),
+    item('sneak', 31, dpad ? 54 : 55, 120),
+    ...(dpad ? [item('sprint', 7, 50, 120)] : []),
+    item('inventory', 66, 91, 120),
+    item('attack', 72, 55, 125),
+    item('use', 72, 78, 125),
+    item('jump', 88, 70, 160),
+    item('pause', 96, 9, 120),
+    item('more', 91, 9, 120),
+    item('chat', 86, 9, 120),
+    item('F1', 62, 22, 120, { inMore: true }),
+    item('F2', 73, 22, 120, { inMore: true }),
+    item('F3', 83, 22, 120, { inMore: true }),
+    item('F5', 94, 22, 120, { inMore: true }),
+    item('playerlist', 73, 36, 120, { inMore: true }),
+    item('gear', 83, 36, 120, { inMore: true }),
+    item('drop', 94, 36, 120, { inMore: true })
+  ];
+  if (template === 'pvp') for (const i of items) if (['attack', 'jump'].includes(i.action)) i.size = Math.max(i.size, 155);
+  return {
+    preset: dpad ? 'dpad' : 'joystick', aspect: 'wide', global: 100,
+    noPassThrough: true, lookRight: true, stickSprint: !dpad, items, template
+  };
 }
 function parseTouch(raw) {
   if (!raw || !Array.isArray(raw.items) || raw.items.length > 64) throw Error(t('Неверный список кнопок (до 64)', 'Bad button list (up to 64)'));
-  return {
+  const layout = {
     preset: raw.preset === 'dpad' ? 'dpad' : 'joystick',
     aspect: ['wide', 'normal', 'tablet'].includes(raw.aspect) ? raw.aspect : 'wide',
     global: clamp(raw.global, 20, 100, 100),
     noPassThrough: raw.noPassThrough === true,
+    lookRight: raw.lookRight !== false,
+    stickSprint: raw.stickSprint === true,
     template: ['modern', 'classic', 'pvp', 'empty'].includes(raw.template) ? raw.template : 'modern',
     items: raw.items.map(i => {
       if (!i || typeof i !== 'object') throw Error(t('Некорректная кнопка', 'Bad button'));
@@ -1622,21 +1662,82 @@ function parseTouch(raw) {
         bind: typeof i.bind === 'string' ? i.bind.slice(0, 80) : '',
         x: clamp(i.x, 0, 100, 50), y: clamp(i.y, 0, 100, 50), scale: clamp(i.scale, .5, 2, 1),
         size: clamp(i.size, 45, 200, 100), alpha: clamp(i.alpha, 15, 100, 85),
-        hidden: i.hidden === true, camera: i.camera === true
+        hidden: i.hidden === true, inMore: i.inMore === true, camera: i.camera === true
       });
     })
   };
+  ensureChat(layout);
+  return layout;
+}
+/** Chat, More and Pause sit in one tight top-right row (equal 5% spacing), Chat just left of More. */
+const TOP_Y = 9, TOP_CHAT_X = 86, TOP_MORE_X = 91, TOP_PAUSE_X = 96;
+const OLD_CHAT_X = 72, OLD_MORE_X = 83, OLD_PAUSE_X = 94;
+function nearPct(v, t) { return Math.abs(Number(v) - t) <= 1.5; }
+function atPct(item, x, y) {
+  return !!(item && !item.inMore && !item.hidden && nearPct(item.x, x) && nearPct(item.y, y));
+}
+function placeTop(item, x, y) {
+  let c = false;
+  if (item.x !== x) { item.x = x; c = true; }
+  if (item.y !== y) { item.y = y; c = true; }
+  if (item.inMore) { item.inMore = false; c = true; }
+  if (item.hidden) { item.hidden = false; c = true; }
+  if (!(item.size >= 45)) { item.size = 120; c = true; }
+  return c;
+}
+function needsTopRowMigrate(items) {
+  if (!Array.isArray(items)) return false;
+  const chat = items.find(i => i && i.action === 'chat');
+  const more = items.find(i => i && i.action === 'more');
+  const pause = items.find(i => i && i.action === 'pause');
+  const buried = !chat || chat.inMore || chat.hidden;
+  return buried || (atPct(chat, OLD_CHAT_X, TOP_Y) && (!more || atPct(more, OLD_MORE_X, TOP_Y)) && (!pause || atPct(pause, OLD_PAUSE_X, TOP_Y)));
+}
+function ensureChat(layout) {
+  if (!layout || layout.template === 'empty' || !Array.isArray(layout.items)) return false;
+  let chat = layout.items.find(i => i.action === 'chat');
+  const more = layout.items.find(i => i.action === 'more');
+  const pause = layout.items.find(i => i.action === 'pause');
+  const buried = !chat || chat.inMore || chat.hidden;
+  const moveMore = atPct(more, OLD_MORE_X, TOP_Y);
+  const movePause = atPct(pause, OLD_PAUSE_X, TOP_Y);
+  const oldRow = (atPct(chat, OLD_CHAT_X, TOP_Y) || buried) && (!more || moveMore) && (!pause || movePause);
+  let changed = false;
+  if (!chat) {
+    layout.items.push(Object.assign(makeItem('chat', TOP_CHAT_X, TOP_Y, 1), { size: 120 }));
+    chat = layout.items[layout.items.length - 1];
+    changed = true;
+  } else if (buried) {
+    chat.inMore = false;
+    chat.hidden = false;
+    if (!(chat.size >= 45)) chat.size = 120;
+    changed = true;
+  }
+  if (oldRow) {
+    if (placeTop(chat, TOP_CHAT_X, TOP_Y)) changed = true;
+    if (moveMore && placeTop(more, TOP_MORE_X, TOP_Y)) changed = true;
+    if (movePause && placeTop(pause, TOP_PAUSE_X, TOP_Y)) changed = true;
+  } else if (buried && more && !more.inMore && !more.hidden) {
+    if (placeTop(chat, Math.max(0, more.x - 5), more.y)) changed = true;
+  } else if (buried) {
+    if (placeTop(chat, TOP_CHAT_X, TOP_Y)) changed = true;
+  }
+  return changed;
 }
 function makeProfile(name, layout) {
   return { id: uid(), name: String(name).trim().slice(0, 60) || t('Без названия', 'Untitled'), layout };
 }
 let profiles = [];
+let chatMigrated = false;
 if (Array.isArray(L.layouts)) {
   for (const p of L.layouts.slice(0, 40)) {
     try {
+      const rawItems = p.layout && Array.isArray(p.layout.items) ? p.layout.items : [];
+      const needsRow = needsTopRowMigrate(rawItems);
       const item = makeProfile(p.name, parseTouch(p.layout));
       if (typeof p.id === 'string' && !profiles.some(q => q.id === p.id)) item.id = p.id;
       profiles.push(item);
+      if (needsRow && item.layout.template !== 'empty') chatMigrated = true;
     } catch (e) { }
   }
 }
@@ -1648,6 +1749,7 @@ let activeProfile = profiles.find(p => p.id === L.activeLayout) || profiles[0];
 let touch = activeProfile.layout;
 let selected = touch.items[0] ? touch.items[0].id : null;
 let preview = false;
+let moreOpen = false;
 let padBinds = {};
 let padLoaded = false;
 const screen = $('touchScreen');
@@ -1659,7 +1761,8 @@ function itemLabel(i) {
 }
 function spriteFor(action) {
   if (action === 'move') return touch.preset === 'dpad' ? 'dpad' : 'joystick-combined';
-  if (action === 'playerlist') return 'blank';
+  if (action === 'playerlist') return 'playerlist';
+  if (action === 'more') return 'menu';
   return action === 'custom' ? 'custom' : action;
 }
 function persist() {
@@ -1755,6 +1858,7 @@ function renderTouch() {
   root.replaceChildren();
   for (const it of touch.items) {
     if (preview && it.hidden) continue;
+    if (it.inMore && !moreOpen) continue;
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'touch-button' + (it.id === selected && !preview ? ' selected' : '')
@@ -1773,7 +1877,7 @@ function renderTouch() {
     b.append(icon);
     if (!preview) {
       // A corner handle: drag it out to grow the button, in to shrink it (the size slider moves too).
-      const grip = document.createElement('i'); // not a span: the icon rules for .touch-button span would stretch it over the whole button
+      const grip = document.createElement('div'); // div: not a span (icon stretch) and not an i (progress-bar styles)
       grip.className = 'touch-resize';
       grip.setAttribute('aria-hidden', 'true');
       let rs = null;
@@ -1805,6 +1909,7 @@ function renderTouch() {
     let drag = null;
     b.onpointerdown = e => {
       if (preview || e.button !== 0) return;
+      if (e.target.closest && e.target.closest('.touch-resize')) return;
       e.preventDefault();
       markSelected(root, b, it);
       drag = { x: e.clientX, y: e.clientY, ox: parseFloat(b.style.left), oy: parseFloat(b.style.top) };
@@ -1816,7 +1921,13 @@ function renderTouch() {
       it.y = drag.oy + (e.clientY - drag.y) / screen.clientHeight * 100;
       position(it, b, true);
     };
-    b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => {
+    b.onpointerup = b.onpointercancel = b.onlostpointercapture = e => {
+      if (it.action === 'more' && drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 12) {
+        drag = null;
+        moreOpen = !moreOpen;
+        renderTouch();
+        return;
+      }
       if (drag) { drag = null; persist(); applyLayout(); }
     };
     b.onkeydown = e => {
@@ -1835,6 +1946,11 @@ function change(fn) { fn(); renderTouch(); persist(); applyLayout(); }
 /** Hands the selected layout to the game (touch_layout_v2.json + touch_buttons.json). */
 function applyLayout() {
   fire('saveLayout', { name: activeProfile.name, layout: touch });
+}
+if (typeof chatMigrated !== 'undefined' && chatMigrated) {
+  chatMigrated = false;
+  persist();
+  applyLayout();
 }
 function renderPad() {
   const root = $('padRows');

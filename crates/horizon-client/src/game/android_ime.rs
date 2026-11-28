@@ -125,6 +125,8 @@ fn call(method: &str) {
 }
 
 /// Open the profile screen (`HorizonActivity.openProfile`): name and skin.
+/// The in-game HUD no longer shows a profile button; the launcher profile page remains.
+#[allow(dead_code)]
 pub(super) fn open_profile() {
     let Some(app) = super::ANDROID_APP.get() else {
         return;

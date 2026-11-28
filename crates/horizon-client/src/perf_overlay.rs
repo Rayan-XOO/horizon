@@ -48,12 +48,17 @@ impl FrameGraph {
                 .fold(0.0, f32::max)
                 + 6.0,
         );
+        // On Android the top-right is the Chat / More / Pause row; keep this box clear of it.
+        #[cfg(target_os = "android")]
+        let x = 2.0;
+        #[cfg(not(target_os = "android"))]
         let x = batch.width - width - 2.0;
+        let y = 2.0;
         let graph = if mode == Overlay::Graph { 42.0 } else { 0.0 };
         batch.fill(
             atlas,
             x,
-            2.0,
+            y,
             width,
             4.0 + lines.len() as f32 * 10.0 + graph,
             rgba(0, 0, 0, 144),
@@ -68,7 +73,7 @@ impl FrameGraph {
                 atlas,
                 &Text::literal(line.clone()),
                 x + 3.0,
-                4.0 + i as f32 * 10.0,
+                y + 2.0 + i as f32 * 10.0,
                 color,
                 true,
             );
@@ -77,7 +82,7 @@ impl FrameGraph {
             return;
         }
         // Bars of frame time on a 0..33 ms scale; lines at 60 and 30 fps.
-        let (gy, gh) = (4.0 + lines.len() as f32 * 10.0 + 2.0, 36.0);
+        let (gy, gh) = (y + 4.0 + lines.len() as f32 * 10.0, 36.0);
         let scale = gh / 33.3;
         let bar = (width - 6.0) / HISTORY as f32;
         for (i, &(ms, cpu, _)) in self.frames.iter().enumerate() {

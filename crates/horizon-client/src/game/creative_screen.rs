@@ -179,11 +179,11 @@ impl Game<'_> {
         let mut hovered: Option<(ItemStack, bool)> = None;
         // Use the same padded slot bounds as clicks and the other menus, so
         // highlights and tooltips remain visible between adjacent items.
-        // Touch: the search X is a button of its own, never a slot to highlight under it.
-        let over_x = cfg!(target_os = "android") && tab.search && {
-            let (x, y, w, h) = CREATIVE_SEARCH_X;
+        // Touch: the shared close X is a button of its own, never a slot to highlight under it.
+        let over_x = cfg!(target_os = "android") && {
+            let (x, y, w, h) = CREATIVE_CLOSE_X;
             let (mx, my) = self.cursor;
-            mx >= ox + x - 2.0 && my >= oy + y - 2.0 && mx < ox + x + w + 2.0 && my < oy + y + h + 2.0
+            mx >= ox + x - 3.0 && my >= oy + y - 3.0 && mx < ox + x + w + 3.0 && my < oy + y + h + 3.0
         };
         let hovered_slot = if over_x { None } else { self.slot_at(batch, self.cursor.0, self.cursor.1) };
         if tab.inventory {
@@ -252,12 +252,12 @@ impl Game<'_> {
                 ox + Creative::SCROLL_X,
                 oy + Creative::SCROLL_Y + self.creative_screen.scroller_offset(),
             );
-            // Touch: an X right of the box clears the search and closes the keyboard,
-            // drawn over everything of the grid (no slot hover covers it).
-            if cfg!(target_os = "android") && tab.search {
-                let (x, y, w, h) = CREATIVE_SEARCH_X;
-                batch.sprite_scaled(&self.gui.atlas, "horizon/creative/search_clear", ox + x, oy + y, w, h, u32::MAX);
-            }
+        }
+        // Touch: one red X at the inventory's top-right closes the screen (and search).
+        // Drawn last so no slot or hover fill covers it.
+        if cfg!(target_os = "android") {
+            let (x, y, w, h) = CREATIVE_CLOSE_X;
+            batch.sprite_scaled(&self.gui.atlas, "horizon/creative/search_clear", ox + x, oy + y, w, h, u32::MAX);
         }
         let effect_tip = self.draw_inventory_effects(batch, (ox, oy), Creative::WIDTH as i32);
         self.draw_creative_pages(batch, ox, oy);
@@ -446,6 +446,9 @@ impl Game<'_> {
             }
             return;
         }
+        if !right && self.creative_close_click(ox, oy) {
+            return;
+        }
         if !right && self.creative_search_click(ox, oy) {
             return;
         }
@@ -461,20 +464,26 @@ impl Game<'_> {
             self.inventory_press(right);
         }
     }
+    /// The shared close X at the inventory's top-right: clear search and close the screen.
+    pub(super) fn creative_close_click(&mut self, ox: f32, oy: f32) -> bool {
+        if !cfg!(target_os = "android") {
+            return false;
+        }
+        let (x, y, w, h) = CREATIVE_CLOSE_X;
+        let (mx, my) = self.cursor;
+        if mx < ox + x - 3.0 || my < oy + y - 3.0 || mx >= ox + x + w + 3.0 || my >= oy + y + h + 3.0 {
+            return false;
+        }
+        self.creative_screen.search.set_value("");
+        self.creative_screen.scroll = 0.0;
+        self.creative_screen.osk_closed = true;
+        self.touch_back();
+        true
+    }
     /// A click on the search tab's box (`EditBox.onClick`).
     pub(super) fn creative_search_click(&mut self, ox: f32, oy: f32) -> bool {
         if !self.creative_screen.tab().search {
             return false;
-        }
-        if cfg!(target_os = "android") {
-            let (x, y, w, h) = CREATIVE_SEARCH_X;
-            let (mx, my) = self.cursor;
-            if mx >= ox + x && my >= oy + y && mx < ox + x + w && my < oy + y + h {
-                self.creative_screen.search.set_value("");
-                self.creative_screen.scroll = 0.0;
-                self.creative_screen.osk_closed = true;
-                return true;
-            }
         }
         let (x, y, w, h) = (ox + 82.0, oy + 6.0, 80.0, 9.0);
         let (mx, my) = self.cursor;
@@ -492,5 +501,6 @@ impl Game<'_> {
     }
 }
 
-/// The touch X beside the creative search box: x, y, width, height from the screen's corner.
-const CREATIVE_SEARCH_X: (f32, f32, f32, f32) = (163.0, 4.0, 11.0, 11.0);
+/// The shared close X at the creative inventory's top-right (panel space).
+/// Above the scroller (x=175, y=18) and clear of the search box (ends at x=162).
+const CREATIVE_CLOSE_X: (f32, f32, f32, f32) = (182.0, 3.0, 12.0, 12.0);

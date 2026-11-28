@@ -43,6 +43,7 @@ final class TouchLayoutFile {
         CONTROLS.put("drop", "drop");
         CONTROLS.put("mount", "mount");
         CONTROLS.put("aim", "aim_toggle");
+        CONTROLS.put("more", "more");
 
         KEYS.put("back", "key.keyboard.escape");
         KEYS.put("menu", "key.keyboard.escape");
@@ -57,7 +58,7 @@ final class TouchLayoutFile {
     /** The controls the layout gives, every one of them, off unless the layout shows it. */
     private static final String[] ALL_CONTROLS = {
         "stick", "dpad", "aim_toggle", "mount", "f8", "jump", "sneak", "sprint", "attack",
-        "use", "pause", "chat", "keyboard", "inventory", "drop", "f1", "f2", "f3", "f5", "edit",
+        "use", "pause", "chat", "keyboard", "inventory", "drop", "f1", "f2", "f3", "f5", "edit", "more",
     };
 
     /** The game's layout for a launcher layout. */
@@ -92,6 +93,8 @@ final class TouchLayoutFile {
         out.put("preset", "custom");
         out.put("pass_through", !layout.optBoolean("noPassThrough", false));
         out.put("aim", "crosshair");
+        out.put("look_right", layout.optBoolean("lookRight", false));
+        out.put("stick_sprint", layout.optBoolean("stickSprint", false));
         return out.toString();
     }
 
@@ -133,6 +136,7 @@ final class TouchLayoutFile {
         s.put("size", clamp(13.0 * size * base, 6.0, 44.0));
         s.put("opacity", clamp(item.optDouble("alpha", 85.0) / 100.0, 0.15, 1.0));
         s.put("visible", !item.optBoolean("hidden", false));
+        s.put("in_more", item.optBoolean("inMore", false));
         if (item.has("camera")) s.put("look", item.optBoolean("camera", false));
         return s;
     }
@@ -148,7 +152,8 @@ final class TouchLayoutFile {
         } else {
             bind = KEYS.get(action);
             label = item.optString("icon", "").trim();
-            if (label.isEmpty()) label = action;
+            if (label.isEmpty() && action.equals("playerlist")) label = "";
+            else if (label.isEmpty()) label = "";
         }
         if (bind == null) return null;
         JSONObject b = new JSONObject();
@@ -158,8 +163,19 @@ final class TouchLayoutFile {
         b.put("size", clamp(11.0 * size, 5.0, 40.0));
         b.put("label", label.isEmpty() ? "?" : label.substring(0, Math.min(8, label.length())));
         b.put("bind", bind);
-        b.put("sprite", action.isEmpty() ? "custom" : action);
+        b.put("sprite", spriteFor(action, ""));
+        b.put("in_more", item.optBoolean("inMore", false));
         return b;
+    }
+
+
+    /** The atlas name of a launcher action, matching the editor's spriteFor(). */
+    private static String spriteFor(String action, String preset) {
+        if (action == null || action.isEmpty()) return "custom";
+        if (action.equals("move")) return "dpad".equals(preset) ? "dpad" : "joystick-combined";
+        if (action.equals("playerlist")) return "playerlist";
+        if (action.equals("custom")) return "custom";
+        return action;
     }
 
     /** `F6` → `key.keyboard.f6`, `key.playerlist` stays a mapping, `/give` is a command. */

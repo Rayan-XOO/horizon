@@ -1470,6 +1470,7 @@ impl HudAtlas {
                 ("place", &include_bytes!("touch_icons/controls/place.png")[..]),
                 ("right", &include_bytes!("touch_icons/controls/right.png")[..]),
                 ("slotNext", &include_bytes!("touch_icons/controls/slotNext.png")[..]),
+                ("playerlist", &include_bytes!("touch_icons/controls/playerlist.png")[..]),
                 ("slotPrev", &include_bytes!("touch_icons/controls/slotPrev.png")[..]),
                 ("sneak", &include_bytes!("touch_icons/controls/sneak.png")[..]),
                 ("sprint", &include_bytes!("touch_icons/controls/sprint.png")[..]),

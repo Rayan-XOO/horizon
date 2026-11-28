@@ -177,6 +177,8 @@ public final class HorizonBridge {
         s.put("preset", graphics.getOrDefault("preset", "balanced"));
         s.put("lodDistance", intOf(graphics.get("lodDistance"), 0));
         s.put("targetFps", intOf(graphics.get("targetFps"), 0));
+        s.put("frameGeneration", "fsr3.1".equals(graphics.get("frameGeneration")) ? "fsr3.1" : "off");
+        s.put("dynamicResolution", "true".equals(graphics.get("dynamicResolution")));
         s.put("folder", Storage.inShared(a) ? "shared" : "private");
         s.put("hideNav", !"show".equals(HorizonActivity.screenFile(a, "navbar.txt", "hide")));
         s.put("cutout", HorizonActivity.screenFile(a, "cutout.txt", "short"));
@@ -509,7 +511,33 @@ public final class HorizonBridge {
         boolean opaqueIce = false;
         boolean fxaa = false;
         boolean dither = false;
+        boolean dynRes = false;
+        int targetFps = 0;
         switch (name == null ? "" : name) {
+            case "mobile_balanced":
+                distance = 10;
+                simulation = 8;
+                clouds = "fast";
+                particles = 1;
+                resolution = 70;
+                dynRes = true;
+                targetFps = 60;
+                break;
+            case "mobile_performance":
+                distance = 8;
+                simulation = 6;
+                clouds = "false";
+                particles = 2;
+                shadows = false;
+                blend = 0;
+                mipmaps = 0;
+                entityDistance = "0.5";
+                leaves = false;
+                weather = 3;
+                resolution = 55;
+                dynRes = true;
+                targetFps = 60;
+                break;
             case "full_performance":
                 distance = 6;
                 simulation = 5;
@@ -595,10 +623,12 @@ public final class HorizonBridge {
         setKey(graphics, "animatedTextures", "true");
         setKey(graphics, "ditherCutoutMips", String.valueOf(dither));
         setKey(graphics, "resolutionScale", String.valueOf(resolution));
-        setKey(graphics, "dynamicResolution", "false");
+        setKey(graphics, "dynamicResolution", dynRes ? "true" : "false");
+        if (targetFps > 0) setKey(graphics, "targetFps", String.valueOf(targetFps));
         setKey(graphics, "fxaa", String.valueOf(fxaa));
         setKey(graphics, "taa", "false");
         setKey(graphics, "upscaling", "native");
+        // Frame generation is a launcher-only toggle; presets do not change it.
     }
 
     private void setSetting(String key, String value) {
@@ -648,6 +678,15 @@ public final class HorizonBridge {
                     break;
                 case "lodDistance":
                     setKey(graphics, "lodDistance", clamp(value, 0, 4096));
+                    break;
+                case "frameGeneration":
+                    setKey(graphics, "frameGeneration", "fsr3.1".equals(value) ? "fsr3.1" : "off");
+                    break;
+                case "dynamicResolution":
+                    setKey(graphics, "dynamicResolution", "true".equals(value) ? "true" : "false");
+                    break;
+                case "targetFps":
+                    setKey(graphics, "targetFps", clamp(value, 30, 240));
                     break;
                 case "font":
                     prefs().edit().putString("font", value).apply();
