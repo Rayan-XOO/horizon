@@ -889,3 +889,164 @@ pub(super) fn station_inputs(gs: &GuestStation) -> Vec<ItemStack> {
         .map(|(_, _, inputs)| inputs.filter_map(|s| gs.menu.slot(s).cloned()).collect())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod enchant_click_tests {
+    use horizon_client::{
+        items::ItemStack,
+        lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig},
+    };
+    use horizon_protocol::packets::{
+        configuration::ClientInformation,
+        play::{ContainerButtonClick, Serverbound, UseItemOn},
+    };
+    use std::sync::{Arc, atomic::AtomicI32, mpsc};
+
+    /// A guest's button click on an enchanting table offer goes through the
+    /// real station path (`lan_open_station`, `lan_station_button`,
+    /// `lan_enchant`): the sword gains its enchantments, the guest's lapis
+    /// drops by the offer's level, and the guest's own seed picks the offer.
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_guest_button_click_enchants_the_sword_and_spends_its_lapis() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.set_allow_commands(true);
+        assert!(game.run_command("fill 4 99 2 8 99 6 minecraft:stone"));
+        assert!(game.run_command("setblock 6 100 4 minecraft:enchanting_table"));
+        game.lan_host(
+            crate::game::lan::LanSettings {
+                port: 0,
+                guest_commands: true,
+                force_game_mode: false,
+            },
+            NetConfig {
+                announce: false,
+                ..NetConfig::loopback(0, "enchant-click-test".into(), 2)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: true,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 2,
+                integrated: false,
+                levels: Default::default(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 2,
+                uuid: 22002,
+                name: "Enchanter".into(),
+                properties: Vec::new(),
+                info: ClientInformation::new(2),
+                brand: "test".into(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            2,
+            [4.5, 100.0, 4.5],
+            2,
+        );
+        guest.dimension = "minecraft:overworld".into();
+        guest.placed = true;
+        guest.loaded = true;
+        guest.on_ground = true;
+        guest.yaw = 90.0;
+        guest.permission = 2;
+        let mut host = game.lan.take().unwrap();
+        host.hub.guests.push(guest);
+        // The sword in the first hotbar slot, lapis in the second.
+        host.hub.guests[0].inventory[0] = Some(ItemStack::new("minecraft:diamond_sword", 1));
+        host.hub.guests[0].inventory[1] = Some(ItemStack::new("minecraft:lapis_lazuli", 64));
+        host.hub.guests[0].xp_level = 30;
+        // The guest opens the table with its own use packet.
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::UseItemOn(UseItemOn {
+                hand: 0,
+                pos: [6, 100, 4],
+                face: 5,
+                cursor: [0.0, 0.5, 0.5],
+                inside: false,
+                world_border: false,
+                sequence: 1,
+            }),
+        );
+        let window = host
+            .play
+            .get(&2)
+            .and_then(|p| p.station.as_ref())
+            .map(|s| s.window)
+            .expect("the table's station opened");
+        // Swap the sword and lapis into the table's two inputs, then let the
+        // host notice with a click on an empty slot (nothing moves, the change
+        // still runs slotsChanged and makes the offers).
+        let env = game.menu_env();
+        let gs = host.play.get_mut(&2).unwrap().station.as_mut().unwrap();
+        gs.menu.set_slot(&env, 0, Some(ItemStack::new("minecraft:diamond_sword", 1)));
+        gs.menu
+            .set_slot(&env, 1, Some(ItemStack::new("minecraft:lapis_lazuli", 64)));
+        gs.menu.enchant_changed = true;
+        // The first button packet sees the old (empty-slot) offers, so it only
+        // recomputes them for the sword; the cost it pays is that offer's.
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::ContainerButtonClick(ContainerButtonClick {
+                container: window,
+                button: 0,
+            }),
+        );
+        let cost = host
+            .play
+            .get(&2)
+            .unwrap()
+            .station
+            .as_ref()
+            .unwrap()
+            .menu
+            .data[0];
+        assert!(cost > 0, "the sword got a first offer: {cost}");
+        // The second click on offer 0 goes through lan_enchant.
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::ContainerButtonClick(ContainerButtonClick {
+                container: window,
+                button: 0,
+            }),
+        );
+        game.lan = Some(host);
+        let gs = game
+            .lan
+            .as_ref()
+            .unwrap()
+            .play
+            .get(&2)
+            .unwrap()
+            .station
+            .as_ref()
+            .unwrap();
+        let lapis = gs.menu.slot(1).as_ref().map(|l| l.count);
+        let sword = gs.menu.slot(0).as_ref().map(|i| i.item.clone());
+        assert_eq!(lapis, Some(64 - cost as u32), "the guest paid the lapis");
+        assert_eq!(sword.as_deref(), Some("minecraft:diamond_sword"), "the sword");
+        assert!(
+            !gs.menu.slot(0).as_ref().unwrap().enchantments().is_empty(),
+            "the sword is enchanted"
+        );
+    }
+}
