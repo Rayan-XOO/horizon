@@ -35,7 +35,7 @@
             android:exported="true"
             android:theme="@style/HorizonLauncher"
             android:launchMode="singleTask"
-            android:screenOrientation="unspecified"
+            android:screenOrientation="sensorLandscape"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|smallestScreenSize|fontScale|locale|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender">
             <intent-filter>
@@ -74,6 +74,7 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|smallestScreenSize" />
         <activity
             android:name=".MsaLoginActivity"
+            android:screenOrientation="sensorLandscape"
             android:exported="false"
             android:theme="@style/HorizonProfile"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|smallestScreenSize"

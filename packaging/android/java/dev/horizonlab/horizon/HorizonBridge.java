@@ -88,7 +88,8 @@ public final class HorizonBridge {
     public String state() {
         try {
             return stateJson().toString();
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            android.util.Log.e("HorizonBridge", "state", e);
             return "{}";
         }
     }
@@ -125,6 +126,7 @@ public final class HorizonBridge {
         try {
             return SetupActivity.nativeReady(data().getAbsolutePath()) == 1;
         } catch (Throwable t) {
+            android.util.Log.e("HorizonBridge", "ready", t);
             return false;
         }
     }
@@ -447,7 +449,7 @@ public final class HorizonBridge {
     }
 
     private void download() {
-        final String home = home().getAbsolutePath();
+        final String home = data().getAbsolutePath();
         final String url = SetupActivity.nativeDefaultUrl();
         a.runOnUiThread(new Runnable() {
             public void run() {
