@@ -741,6 +741,18 @@ fn server_profile(address: &str) -> Option<horizon_protocol::adapter::ServerVers
     ServerVersion::from_protocol(protocol).filter(|v| *v != ServerVersion::Current)
 }
 
+/// Whether a connection to a server of `version` speaks the native 1.21.11
+/// codec instead of the older-server adapter. Only the 1.21.11 profile draws
+/// from 1.21.11's own tables; every other profile keeps 26.3's tables and
+/// maps a 1.21.11 server's ids into them.
+fn speaks_native_774(
+    profile: horizon_core::profile::GameProfile,
+    version: horizon_protocol::adapter::ServerVersion,
+) -> bool {
+    version == horizon_protocol::adapter::ServerVersion::V1_21_11
+        && profile == horizon_core::profile::GameProfile::V1_21_11
+}
+
 /// `Connection.exceptionCaught`: a read that timed out ends with
 /// `disconnect.timeout`, any other failure with `disconnect.genericReason`
 /// ("Internal Exception: ..."); a stream the server closed ends with
@@ -828,10 +840,7 @@ fn run(
         }
         if let Some(version) = version {
             log::info!("Joining {address} as a {} server", version.name());
-            if version == horizon_protocol::adapter::ServerVersion::V1_21_11
-                && horizon_core::profile::GameProfile::selected()
-                    == horizon_core::profile::GameProfile::V1_21_11
-            {
+            if speaks_native_774(horizon_core::profile::GameProfile::selected(), version) {
                 // The 1.21.11 profile draws from 1.21.11's own tables, so it
                 // speaks 1.21.11's codec: ids and layouts are its own, with no
                 // translation to the pinned release.
@@ -1532,6 +1541,27 @@ fn continues_after_failed_join(lan: bool, signed_in: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_1_21_11_profile_speaks_native_774() {
+        use horizon_core::profile::GameProfile;
+        use horizon_protocol::adapter::ServerVersion;
+        // The 1.21.11 profile speaks 774 natively to a 1.21.11 server.
+        assert!(speaks_native_774(
+            GameProfile::V1_21_11,
+            ServerVersion::V1_21_11
+        ));
+        // The pin keeps 26.3's tables, so a 1.21.11 server is adapted, not native.
+        assert!(!speaks_native_774(
+            GameProfile::Pinned,
+            ServerVersion::V1_21_11
+        ));
+        // A 1.21.11 profile still adapts any older server it is asked to join.
+        assert!(!speaks_native_774(
+            GameProfile::V1_21_11,
+            ServerVersion::V1_21_10,
+        ));
+    }
 
     #[test]
     fn a_login_reason_repeating_its_argument_stays_bounded() {
