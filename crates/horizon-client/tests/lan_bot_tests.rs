@@ -2008,6 +2008,87 @@ fn a_1_21_11_guest_reads_a_change_to_its_own_inventory_menu() {
     );
 }
 
+/// A native 1.21.11 (774) guest is told about changes to the armor and
+/// off-hand slots of its own inventory menu (container 0). After the host puts
+/// a helmet in the guest's head slot and a shield in its off hand, the per-tick
+/// broadcast sends `ContainerSetSlot` for container 0 slots 5 and 45, and the
+/// guest reads each stack. The hotbar test above reads only slot 36, so the
+/// armor (`5..=8`) and off-hand (`45`) halves of the inventory menu's diff had
+/// no 774 guest-read test: a wrong `menu_slot` mapping would go unnoticed.
+#[test]
+fn a_1_21_11_guest_reads_its_armor_and_offhand_slots() {
+    use horizon_client::items::ItemStack;
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (bot, _) = join_with(ServerVersion::V1_21_11, port, "Wearer", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.hub.guests.is_empty() {
+        s.tick(&[]);
+        assert!(Instant::now() < deadline, "guest did not join");
+        thread::yield_now();
+    }
+    // The host equips the guest, as a click on the inventory menu's armor slot
+    // or a pickup into the off hand does. Armor index 0 is the head slot and 3
+    // the feet, which the inventory menu names slots 5 and 8; the off hand is
+    // slot 45. Two different armor pieces catch a slot mapped to the wrong
+    // armor index.
+    let helmet = Some(ItemStack::new("minecraft:leather_helmet", 1));
+    let boots = Some(ItemStack::new("minecraft:iron_boots", 1));
+    let shield = Some(ItemStack::new("minecraft:stick", 1));
+    s.hub.guests[0].armor[0] = helmet.clone();
+    s.hub.guests[0].armor[3] = boots.clone();
+    s.hub.guests[0].offhand = shield.clone();
+    let expected_helmet = s.hub.stack(&helmet);
+    let expected_boots = s.hub.stack(&boots);
+    let expected_shield = s.hub.stack(&shield);
+    let (seen_head, seen_feet, seen_off) = run(&mut s, move || {
+        let (mut head, mut feet, mut off) = (None, None, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && (head.is_none() || feet.is_none() || off.is_none()) {
+            let (id, payload) = bot.recv().map_err(|e| format!("slot: {e}"))?;
+            if let Ok(C::ContainerSetSlot(p)) = C::decode(id, &payload)
+                && p.container == 0
+            {
+                match p.slot {
+                    5 => head = Some(p.item),
+                    8 => feet = Some(p.item),
+                    45 => off = Some(p.item),
+                    _ => {}
+                }
+            }
+        }
+        Ok((head, feet, off))
+    });
+    assert_eq!(
+        seen_head,
+        Some(expected_helmet),
+        "the guest reads the helmet in its head slot"
+    );
+    assert_eq!(
+        seen_feet,
+        Some(expected_boots),
+        "the guest reads the boots in its feet slot"
+    );
+    assert_eq!(
+        seen_off,
+        Some(expected_shield),
+        "the guest reads the shield in its off hand"
+    );
+}
+
 /// A native 1.21.11 (774) guest that drops while a chest is open leaves the
 /// host serving: the connection closes mid-menu, the host frees that guest's
 /// menu once it notices the leave, and a second 774 guest opens the same chest
