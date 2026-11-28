@@ -23,6 +23,8 @@
     "horizon-core": "engine",
     "horizon-hooks": "engine",
     "horizon-items": "engine",
+    "horizon-mod-sdk": "engine",
+    "horizon-native-abi": "engine",
     "horizon-narrator": "engine",
     "horizon-perf-format": "engine",
     "horizon-prepare": "engine",
@@ -33,6 +35,7 @@
     "horizon-world": "engine",
 
     "cargo-horizon-mod": "platform",
+    "horizon-android": "platform",
     "horizon-anticheat": "platform",
     "horizon-chat-filter": "platform",
     "horizon-dualsense": "platform",
@@ -86,6 +89,8 @@
     "forbidden": ["arboard", "cpal", "gilrs", "ureq", "wgpu", "winit"]
   },
   "allowed": [
+    "horizon-android -> horizon-friends",
+    "horizon-android -> horizon-telemetry",
     "horizon-client -> horizon-anticheat",
     "horizon-client -> horizon-chat-filter",
     "horizon-client -> horizon-cosmetics",
