@@ -416,6 +416,49 @@ fn main() {
             result = subprocess.run([str(path / "probe")], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_use_item_on_outside_border_fails_before_prediction(self):
+        source = (ROOT / "crates/horizon-client/src/game/remote.rs").read_text()
+        method = source.index("    fn remote_use_item_on(&mut self, hand: Hand) -> bool {")
+        start = source.index("        if let Some(hit) = self.pick() {", method)
+        end = source.index("            // ShelfBlock.useItemOn consumes", start)
+        branch = source[start:end].rstrip()
+        fixture = r'''
+#![allow(dead_code)]
+#[derive(Clone, Copy)]
+struct Hit { pos: [i32; 3] }
+#[derive(Clone, Copy)]
+struct Border { contains: bool }
+impl Border {
+    fn contains(&self, _: f64, _: f64) -> bool { self.contains }
+}
+struct Game { border: Border, hit: Option<Hit> }
+impl Game {
+    fn pick(&self) -> Option<Hit> { self.hit }
+    fn use_item_on(&mut self) -> bool {
+BRANCH
+        }
+        false
+    }
+}
+fn main() {
+    let mut game = Game {
+        border: Border { contains: false },
+        hit: Some(Hit { pos: [6, 64, 0] }),
+    };
+    assert!(game.use_item_on(), "outside border ends the click before prediction");
+    game.border.contains = true;
+    assert!(!game.use_item_on(), "an inside target still reaches the use path");
+}
+'''.replace("BRANCH", branch)
+        with tempfile.TemporaryDirectory(prefix="use-border-") as directory:
+            path = Path(directory)
+            (path / "main.rs").write_text(fixture)
+            compiled = subprocess.run(["rustc", "--edition=2024", str(path / "main.rs"), "-o", str(path / "probe")],
+                                      capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            result = subprocess.run([str(path / "probe")], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

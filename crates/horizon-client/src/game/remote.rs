@@ -8199,6 +8199,9 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|stack| &*stack.item == "minecraft:debug_stick");
         if let Some(hit) = self.pick() {
+            if !self.border.contains(f64::from(hit.pos[0]), f64::from(hit.pos[2])) {
+                return true;
+            }
             // ShelfBlock.useItemOn consumes a nonempty main-hand click client-side
             // without predicting the inventory swap or swinging.
             let shelf_reacts = hand == Hand::Main
