@@ -12,6 +12,23 @@ pub(super) fn hit_sound_tick(tick_number: u32) -> bool {
     tick_number != 0 && tick_number.is_multiple_of(4)
 }
 
+/// `ServerPlayerGameMode.tick`'s dig level events. 26.3 broadcasts 2019 (a
+/// crumb on the face) and 2020 (the same crumb plus the hit sound) from the
+/// server; 1.21.11 dropped both and leaves the hit and crumb to the mining
+/// player's client, while `destroyBlockProgress` still draws the crack for
+/// everyone else. Sending them under 774 would double both for a native
+/// client and show crumbs to players who only see the crack in vanilla.
+pub(super) fn dig_level_event(
+    profile: horizon_core::profile::GameProfile,
+    ticks: u32,
+) -> Option<i32> {
+    if profile == horizon_core::profile::GameProfile::V1_21_11 {
+        None
+    } else {
+        Some(if ticks.is_multiple_of(4) { 2020 } else { 2019 })
+    }
+}
+
 impl Game<'_> {
     /// `ItemStack.mineBlock` for the held stack once a survival player has
     /// mined the block `name`: an item with a `tool` component counts as used
@@ -103,11 +120,11 @@ impl Game<'_> {
         self.award_stat("used", &item, 1);
     }
 
-    /// `ServerPlayerGameMode.tick` while a player digs: level event 2020 every
-    /// fourth tick since the START (the hit sound), else 2019 (the crack only),
-    /// for everyone around, the digger included (`levelEvent(null, ...)`).
     pub(super) fn destroy_progress_event(&mut self, pos: [i32; 3], face: [i32; 3], ticks: u32) {
-        let id = if ticks.is_multiple_of(4) { 2020 } else { 2019 };
+        let Some(id) = dig_level_event(horizon_core::profile::GameProfile::selected(), ticks)
+        else {
+            return;
+        };
         let direction = horizon_core::geometry::Direction::ALL
             .iter()
             .position(|d| d.normal() == face)

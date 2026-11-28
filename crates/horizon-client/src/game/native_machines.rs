@@ -67,7 +67,7 @@ impl Game<'_> {
     }
 
     /// `ServerLevel.destroyBlockProgress`: shows breaker `breaker`'s crack on
-    /// the block at `pos` at stage `progress` (0 to 9) to the players within 64
+    /// the block at `pos` at stage `progress` (0 to 9) to the players within 32
     /// blocks, as a zombie breaking a door shows its; any other stage takes the
     /// crack away. A machine passes an id of its own that no entity has (a
     /// negative one), the same each time, so a new stage replaces its old one;
