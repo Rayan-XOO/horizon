@@ -597,6 +597,7 @@
 - 27.11.2026: зона переназначена на полный прогон тестов, регрессию, `mod_api_smoke` и зелёный master.
 - 28.11.2026: полный прогон на сервере зелёный: `cargo test --workspace` 257 целей, 10899 тестов, 0 падений (C-заголовки из локального sysroot), Python 1117 тестов OK, `mod_api_smoke` грузит ABI 4 / wire v1, SDK 0.4.0 и демо руки/предмета.
 - 28.11.2026: `check_native_window.py` получил `--headless`: без окна, GPU и порта проверяет вход в свежий мир и сохранение для обоих профилей. Оба профиля зелёные: 1.21.11 (stats/advancements в корне, DataVersion 4671) и 26.3 (под players, DataVersion 5023), 0 ошибок декодирования.
+- 28.11.2026: `pr_ready.py` находил красный layers-gate на новых крейтах мод API. `horizon-mod-sdk` и `horizon-native-abi` отнесены к engine, `horizon-android` к platform с двумя исключениями для Horizon-сервисов; `check_layers.py --base master` зелёный.
 
 ### Прогресс lane-net (релиз)
 
