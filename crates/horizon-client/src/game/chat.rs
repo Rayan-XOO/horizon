@@ -1959,8 +1959,6 @@ impl Game<'_> {
             _ => Difficulty::Normal,
         };
     }
-    /// The world clock is Horizon's own command state: 1.21.11 has no
-    /// `world_clocks.dat`, so it lives in a file of its own under `data/`.
     fn world_clocks_path(profile: GameProfile, root: &Path) -> PathBuf {
         let name = if profile == GameProfile::V1_21_11 {
             "horizon_world_clocks"
