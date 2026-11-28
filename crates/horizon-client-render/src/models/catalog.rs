@@ -787,7 +787,7 @@ mod tests {
                 continue;
             };
             match prepared.catalog.collect(id, position) {
-                Err(_) => missing.push(format!("{}", state.name)),
+                Err(_) => missing.push(state.name.to_string()),
                 // A baked face whose sprite is absent from the atlas draws
                 // vanilla's missing texture (a "block without a texture").
                 Ok(models) => {
@@ -799,7 +799,7 @@ mod tests {
                             sprite == "minecraft:missingno" || !sprites.layers.contains_key(sprite)
                         })
                     {
-                        untextured.push(format!("{}", state.name));
+                        untextured.push(state.name.to_string());
                     }
                 }
             }

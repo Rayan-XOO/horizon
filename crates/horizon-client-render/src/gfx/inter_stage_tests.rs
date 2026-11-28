@@ -302,7 +302,7 @@ fn unaligned_buffers(source: &str) -> Vec<(bool, String)> {
                 continue;
             }
             let size = module.types[var.ty].inner.size(module.to_ctx());
-            if size % 16 != 0 {
+            if !size.is_multiple_of(16) {
                 out.push((
                     compute,
                     format!(

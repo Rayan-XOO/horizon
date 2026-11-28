@@ -7,6 +7,7 @@ use horizon_mod_sdk::{
     render::Hand as SdkHand,
 };
 use horizon_native_abi::player_flags as flag;
+use winit::{event::MouseButton, keyboard::KeyCode};
 
 impl Game<'_> {
     pub(in crate::game) fn mod_player_flags(&self) -> Option<u32> {
@@ -209,26 +210,13 @@ impl Game<'_> {
     }
 
     pub(super) fn sdk_held_keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self
-            .physical_keys
-            .iter()
-            .chain(self.keys.iter())
-            .filter_map(|&k| keybinds::key_name(k).map(str::to_owned))
-            .chain(
-                self.physical_buttons
-                    .iter()
-                    .map(|&button| keybinds::mouse_name(button)),
-            )
-            .collect();
-        if self.left {
-            keys.push("key.mouse.left".into());
-        }
-        if self.right {
-            keys.push("key.mouse.right".into());
-        }
-        keys.sort_unstable();
-        keys.dedup();
-        keys
+        held_key_names(
+            &self.physical_keys,
+            &self.keys,
+            &self.physical_buttons,
+            self.left,
+            self.right,
+        )
     }
 
     /// `net::players`: the server's tab list as the client holds it.
@@ -854,6 +842,34 @@ fn player_client_row(
     }
 }
 
+fn held_key_names<'a>(
+    physical_keys: impl IntoIterator<Item = &'a KeyCode>,
+    keys: impl IntoIterator<Item = &'a KeyCode>,
+    physical_buttons: impl IntoIterator<Item = &'a MouseButton>,
+    left: bool,
+    right: bool,
+) -> Vec<String> {
+    let mut names: Vec<String> = physical_keys
+        .into_iter()
+        .chain(keys)
+        .filter_map(|&key| keybinds::key_name(key).map(str::to_owned))
+        .chain(
+            physical_buttons
+                .into_iter()
+                .map(|&button| keybinds::mouse_name(button)),
+        )
+        .collect();
+    if left {
+        names.push("key.mouse.left".into());
+    }
+    if right {
+        names.push("key.mouse.right".into());
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 #[cfg(test)]
 mod server_player_tests {
     #[test]
@@ -1059,5 +1075,31 @@ mod server_name_lookup_tests {
             net::SERVER_DISPLAY_NAME_READ
         ));
         assert!(!super::Game::is_server_name_read(net::PLAYER_SKIN_READ));
+    }
+}
+
+#[cfg(test)]
+mod held_key_tests {
+    use winit::{event::MouseButton, keyboard::KeyCode};
+
+    #[test]
+    fn a_tick_snapshot_lists_each_held_key_and_button_once() {
+        let physical = [KeyCode::KeyW, KeyCode::Space];
+        let logical = [KeyCode::KeyW, KeyCode::ShiftLeft];
+        let buttons = [MouseButton::Left, MouseButton::Middle];
+        assert_eq!(
+            super::held_key_names(&physical, &logical, &buttons, true, false),
+            vec![
+                "key.keyboard.left.shift",
+                "key.keyboard.space",
+                "key.keyboard.w",
+                "key.mouse.left",
+                "key.mouse.middle"
+            ]
+        );
+        assert_eq!(
+            super::held_key_names(&[], &[], &[], false, false),
+            Vec::<String>::new()
+        );
     }
 }
