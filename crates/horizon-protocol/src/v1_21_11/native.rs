@@ -292,6 +292,8 @@ impl Native774 {
                 State::Play,
                 id @ (cb::CONTAINER_SET_CONTENT
                 | cb::CONTAINER_SET_SLOT
+                | cb::SET_CURSOR_ITEM
+                | cb::SET_PLAYER_INVENTORY
                 | cb::SET_EQUIPMENT
                 | cb::MERCHANT_OFFERS
                 | cb::RECIPE_BOOK_ADD
@@ -3562,5 +3564,63 @@ mod interact_tests {
         let cost_b = offer.cost_b.as_ref().expect("the second cost is kept");
         assert_eq!((cost_b.item, cost_b.count), (7, 3));
         assert_eq!((offer.uses, offer.max_uses), (12, 16));
+    }
+
+    /// A carried stack a host sends reaches a 1.21.11 client as 774's
+    /// `set_cursor_item` with its component patch in 774's component numbers.
+    /// Most 774 guests only ever got carried stacks through this packet when
+    /// they picked an item up in a container, so its item branch was never
+    /// driven: `SET_CURSOR_ITEM` fell to the pass-through arm, which left the
+    /// pinned component id (41) in a body the guest reads as 774's (45). The
+    /// served patch is compared against the same stack encoded natively, so a
+    /// missing remap shows up byte for byte.
+    #[test]
+    fn served_cursor_item_rewrites_its_component_to_774_numbers() {
+        use crate::adapter::ids::Way;
+        use crate::item::{Component, Stack};
+        use crate::packets::play::SetCursorItem;
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_writing(State::Play);
+        // Component `stored_enchantments` is the pinned kind 45 and 1.21.11's id 41
+        // (`component::STORED_ENCHANTMENTS`, remapped by `DATA_COMPONENT_TYPE_DOWN`).
+        // An empty list carries no inner enchantment ids, so only the type id moves.
+        let stack = Stack {
+            added: vec![(
+                crate::item::component::STORED_ENCHANTMENTS,
+                Component::Enchantments(Vec::new()),
+            )],
+            ..Stack::new(26, 2)
+        };
+        let packet = SetCursorItem {
+            item: Some(stack.clone()),
+        };
+        // What the host writes: the pinned id, then the patch in pinned numbers.
+        let mut pinned = Writer::new();
+        {
+            let _pinned = crate::adapter::ids::pinned();
+            pinned.varint(ids::play::clientbound::SET_CURSOR_ITEM);
+            SetCursorItem::write(&packet, &mut pinned);
+        }
+        let served = server.serving_clientbound(&pinned.data).unwrap().unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::clientbound::SET_CURSOR_ITEM,
+            "the carried stack goes out as 774's set_cursor_item"
+        );
+        // The same packet written in 1.21.11's numbers is the body the guest expects.
+        let expected = {
+            let _write = VERSION
+                .ids()
+                .map(|ids| crate::adapter::ids::renumbering(ids, Way::NativeWrite));
+            let mut w = Writer::new();
+            SetCursorItem::write(&packet, &mut w);
+            w.data
+        };
+        assert_eq!(
+            r.rest(),
+            &expected[..],
+            "the patch carries 774's component id, not the pinned one"
+        );
     }
 }
