@@ -2148,4 +2148,147 @@ fn a_1_21_11_guest_leaving_with_a_chest_open_keeps_the_host_serving() {
     );
 }
 
+/// A native 1.21.11 (774) guest clicking a slot past its open menu (the
+/// "slot300" clamp) must not tear the host or the guest: `container_click`
+/// keeps the guest, ignores the out-of-range slot, and drops nothing. The
+/// older chest check only sends an in-range slot, so a missing clamp would
+/// only show up as a moved stack, a dropped item or a kicked guest on the
+/// real wire.
+#[test]
+fn a_1_21_11_guest_clicking_past_its_menu_keeps_the_host_serving() {
+    use horizon_client::{
+        containers::BlockEntity,
+        items::ItemStack,
+        lan::menu::{Rules, Slots},
+    };
+    struct NoRules;
+    impl Rules for NoRules {
+        fn items(&self) -> &horizon_client::items::Items {
+            unreachable!("a refused click never asks for the item table")
+        }
+        fn max_stack(&self, _: &str) -> u32 {
+            64
+        }
+        fn armor_index(&self, _: &str) -> Option<usize> {
+            None
+        }
+    }
+    let Some(resources) = resources() else {
+        return;
+    };
+    let net = NetConfig {
+        accept_older_clients: true,
+        older_clients_play: true,
+        ..NetConfig::loopback(0, "Test - World".into(), 8)
+    };
+    let mut s = server_with(&resources, net);
+    let port = s.hub.lan.port;
+    let mut bot = run(&mut s, move || {
+        let (mut bot, _) = join_with(ServerVersion::V1_21_11, port, "Clamper", true)
+            .map_err(|e| format!("join: {e}"))?
+            .map_err(|r| format!("refused: {r}"))?;
+        let mut chunks = 0;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && chunks < 9 {
+            let (id, payload) = bot.recv().map_err(|e| format!("packet: {e}"))?;
+            if id == horizon_protocol::ids::play::clientbound::DISCONNECT {
+                return Err("disconnected".into());
+            }
+            if let Ok(C::ChunkBatchFinished(_)) = C::decode(id, &payload) {
+                bot.send(
+                    S::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick: 20.0,
+                    })
+                    .encode(),
+                )?;
+            } else if let Ok(C::LevelChunkWithLight(_)) = C::decode(id, &payload) {
+                chunks += 1;
+            }
+        }
+        assert!(chunks >= 9, "only {chunks} chunks");
+        Ok(bot)
+    });
+    let conn = s.hub.guests[0].conn;
+    let at = s.hub.guests[0].position;
+    let key = (
+        at[0].floor() as i32,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 2,
+    );
+    s.world.set(key.0, key.1, key.2, BlockStateId(2)).unwrap();
+    let mut items = vec![None; 27];
+    items[0] = Some(ItemStack::new("minecraft:diamond", 5));
+    items[5] = Some(ItemStack::new("minecraft:emerald", 2));
+    s.world
+        .block_entities
+        .insert(key, BlockEntity::Chest(items.clone()));
+    let before = items.clone();
+    s.hub.open_container(
+        conn,
+        "minecraft:generic_9x3",
+        horizon_protocol::text::translatable("container.chest", &[]),
+        key,
+        Slots::Block(key),
+        items,
+        None,
+    );
+    let window = s.hub.guests[0].menu.as_ref().unwrap().window;
+    let (mut bot, state) = run(&mut s, move || {
+        loop {
+            let (id, payload) = bot.recv().map_err(|e| format!("content: {e}"))?;
+            if let Ok(C::ContainerSetContent(p)) = C::decode(id, &payload)
+                && p.container == window
+            {
+                return Ok((bot, p.state));
+            }
+        }
+    });
+    // A 27-slot chest has 63 clickable slots; 300 is far past the menu.
+    let bot = run(&mut s, move || {
+        bot.send(
+            S::ContainerClick(play::ContainerClick {
+                container: window,
+                state,
+                slot: 300,
+                button: 0,
+                input: 0,
+                changed: Vec::new(),
+                carried: None,
+            })
+            .encode(),
+        )
+        .map_err(|e| format!("click: {e}"))?;
+        Ok(bot)
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let click = loop {
+        if let Some(S::ContainerClick(p)) =
+            s.packets.iter().find(|p| matches!(p, S::ContainerClick(_)))
+        {
+            break p.clone();
+        }
+        assert!(Instant::now() < deadline, "the host never saw the click");
+        s.tick(&[]);
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!((click.container, click.slot), (window, 300));
+    // The guard takes the click without dropping the guest or moving a stack,
+    // the way `AbstractContainerMenu.clicked` refuses an invalid slot.
+    let drops = s.hub.container_click(conn, &click, &mut s.world, &NoRules);
+    assert!(drops.is_empty(), "a refused click drops nothing: {drops:?}");
+    assert_eq!(
+        s.world
+            .block_entities
+            .get(&key)
+            .map(|b| b.slots().to_vec()),
+        Some(before),
+        "an out-of-range click must not move any slot"
+    );
+    assert!(
+        s.hub.guests.iter().any(|g| g.conn == conn && g.left_reason.is_empty()),
+        "the host dropped the guest over an out-of-range click"
+    );
+    drop(bot);
+}
+
 
