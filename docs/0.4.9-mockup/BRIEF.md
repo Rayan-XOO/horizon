@@ -79,3 +79,6 @@ J. Android сборка x86_64 (Chromebook, просили на 4PDA #154, кр�
 - Кнопка ИГРАТЬ НЕ должна вызывать `finish()` у активити лаунчера: игра в процессе `:game` поверх него в той же задаче, после краша или «Выйти из игры» Android возвращает лаунчер.
 - Файлы в internal storage: `game.running` (игра запущена), `crash-last.txt` (отчёт). Не трогай.
 - Проверка: положить `crash-test.txt` (текст `panic`, `error` или `native`) в папку игры и нажать ИГРАТЬ.
+
+## Сборка APK (важно)
+В общем .git/config стоит core.autocrlf=true, поэтому .sh в этом worktree с CRLF и bash build_apk.sh падает (pipefail: invalid option). Собирай так: sed "s/\r$//" packaging/android/build_apk.sh > /tmp/build_apk_lf.sh && PROFILE=release bash /tmp/build_apk_lf.sh (или используй ~/terminals/build-crash.sh как пример). Глобальный конфиг не менять.
