@@ -2,7 +2,47 @@
 //! `onTickRateChanged`), the players' autosaves, and the world's metadata (level.dat).
 use super::*;
 
+/// Set once the world was saved on the way out of a panicking frame ([`guard_panics`]).
+pub static EMERGENCY_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static EMERGENCY_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs one step of the event loop. If it panics, the world is saved first (the player's place
+/// and items included: the save writes the player's data with level.dat), then the panic goes on
+/// and ends the game with its report. Without this a crash lost everything since the last autosave.
+pub(super) fn guard_panics<'a>(
+    split: &mut split::Split<'a>,
+    step: impl FnOnce(&mut split::Split<'a>),
+) {
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(split))) {
+        split.host.emergency_save();
+        std::panic::resume_unwind(panic);
+    }
+}
+
 impl Game<'_> {
+    /// Saves the open world after a panic. A panic inside this save (the state may be half
+    /// changed) or a second one while it runs does not try again.
+    fn emergency_save(&mut self) {
+        use std::sync::atomic::Ordering;
+        if EMERGENCY_RUNNING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if self.remote.is_some() || self.world_root.as_os_str().is_empty() || self.options.dedicated.is_some() {
+            return;
+        }
+        log::warn!("Horizon: saving the world before the crash ends the game");
+        let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.save_game_with(true)));
+        match saved {
+            Ok(Ok(())) => {
+                horizon_client::logging::flush();
+                EMERGENCY_SAVED.store(true, Ordering::SeqCst);
+                log::warn!("Horizon: the world was saved");
+            }
+            Ok(Err(error)) => log::error!("Horizon: the emergency save failed: {error}"),
+            Err(_) => log::error!("Horizon: the emergency save panicked"),
+        }
+    }
+
     pub(super) fn save_game(&mut self) -> Result<()> {
         self.save_game_with(true)
     }

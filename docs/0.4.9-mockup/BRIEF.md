@@ -74,3 +74,8 @@ J. Android сборка x86_64 (Chromebook, просили на 4PDA #154, кр�
 
 ## Исходники макета от пользователя 28.11 17:30
 Папка docs/0.4.9-mockup/horizon-layouts/: index.html, style.css, app.js (ИСХОДНИКИ макета: бери стили/анимации/логику отсюда, удобнее чем base64 из большого HTML), banner/news/grass картинки, controls/*.png (готовые PNG иконки сенсорных кнопок, использовать в редакторе раскладки и в игре), touch-textures.png/json и approved-atlas.png (атлас иконок), README.md. Используй эти файлы вместо вытаскивания base64.
+### Для лаунчера (пункт 2 и далее), по итогам работы grok над крашем
+- Окно краша нативное: `CrashActivity` (Java). Из твоего лаунчера (WebView-активити) вызывай `CrashActivity.showIfPending(this)` в `onResume()`, больше ничего. Не переписывай CrashInfo/CrashActivity.
+- Кнопка ИГРАТЬ НЕ должна вызывать `finish()` у активити лаунчера: игра в процессе `:game` поверх него в той же задаче, после краша или «Выйти из игры» Android возвращает лаунчер.
+- Файлы в internal storage: `game.running` (игра запущена), `crash-last.txt` (отчёт). Не трогай.
+- Проверка: положить `crash-test.txt` (текст `panic`, `error` или `native`) в папку игры и нажать ИГРАТЬ.

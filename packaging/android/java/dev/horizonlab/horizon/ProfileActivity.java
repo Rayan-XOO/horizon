@@ -488,7 +488,7 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
             Intent i = new Intent(this, HorizonActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             startActivity(i);
-            finish();
+            // Not finished: the launcher stays under the game, so a crash or Quit Game returns here.
         } else if (v == driver) {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -725,6 +725,7 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
     @Override
     protected void onResume() {
         super.onResume();
+        CrashActivity.showIfPending(this);
         if (waitingAccess) {
             waitingAccess = false;
             if (Storage.granted(this)) moveToShared();

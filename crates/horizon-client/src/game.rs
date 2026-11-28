@@ -59,6 +59,7 @@ mod armor_stands;
 mod atlas_slots;
 mod attachment_sync;
 mod autosave;
+pub use autosave::EMERGENCY_SAVED;
 mod banners;
 mod beacon;
 mod beds;

@@ -42,6 +42,7 @@
         <activity
             android:name=".HorizonActivity"
             android:exported="false"
+            android:process=":game"
             android:screenOrientation="sensorLandscape"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustNothing|stateHidden"
@@ -55,6 +56,11 @@
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|smallestScreenSize"
             android:windowSoftInputMode="adjustPan|stateHidden" />
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:theme="@style/HorizonProfile"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|smallestScreenSize" />
         <activity
             android:name=".MsaLoginActivity"
             android:exported="false"
