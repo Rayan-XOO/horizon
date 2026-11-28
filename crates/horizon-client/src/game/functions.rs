@@ -14,7 +14,8 @@ use horizon_client::{
     scoreboard::bracketed,
     text::{self, Text},
 };
-use horizon_world::nbt::Tag;
+use horizon_core::profile::GameProfile;
+use horizon_world::nbt::{Compound, JavaString, Tag};
 
 /// A `TimerQueue` event.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,6 +186,123 @@ impl FnState {
     fn command_level(&self) -> u8 {
         self.permission.unwrap_or(2)
     }
+}
+
+fn scheduled_events(profile: GameProfile, root: &std::path::Path) -> Option<Vec<Tag>> {
+    if profile == GameProfile::V1_21_11 {
+        let level = save::read_dat(&root.join("level.dat"))?;
+        let Tag::List(events) = level.get("Data")?.get("ScheduledEvents")?.clone() else {
+            return None;
+        };
+        return Some(events);
+    }
+    let file = save::read_dat(&save::saved_data_path_for(
+        profile,
+        root,
+        "scheduled_events",
+    ))?;
+    let Tag::List(events) = file.get("data")?.get("events")?.clone() else {
+        return None;
+    };
+    Some(events)
+}
+fn read_schedule(profile: GameProfile, root: &std::path::Path) -> Vec<(String, i64)> {
+    let legacy = profile == GameProfile::V1_21_11;
+    let Some(events) = scheduled_events(profile, root) else {
+        return Vec::new();
+    };
+    events
+        .into_iter()
+        .filter_map(|e| {
+            let callback = if legacy { "Callback" } else { "callback" };
+            if e.get(callback).is_none() {
+                return None;
+            }
+            let (time, id) = if legacy {
+                (
+                    match e.get("TriggerTime") {
+                        Some(Tag::Long(v)) => *v,
+                        _ => return None,
+                    },
+                    match e.get("Name") {
+                        Some(Tag::String(s)) => s.to_string_lossy(),
+                        _ => return None,
+                    },
+                )
+            } else {
+                (
+                    match e.get("trigger_time") {
+                        Some(Tag::Long(v)) => *v,
+                        _ => return None,
+                    },
+                    match e.get("id") {
+                        Some(Tag::String(s)) => s.to_string_lossy(),
+                        _ => return None,
+                    },
+                )
+            };
+            Some((id, time))
+        })
+        .collect()
+}
+fn write_schedule(profile: GameProfile, root: &std::path::Path, events: &[Scheduled]) -> bool {
+    let legacy = profile == GameProfile::V1_21_11;
+    let list = events
+        .iter()
+        .map(|e| {
+            let (kind, name) = match e.id.strip_prefix('#') {
+                Some(tag) => ("minecraft:function_tag", tag),
+                None => ("minecraft:function", e.id.as_str()),
+            };
+            if legacy {
+                Tag::compound([
+                    ("Name", Tag::String(e.id.as_str().into())),
+                    ("TriggerTime", Tag::Long(e.time)),
+                    (
+                        "Callback",
+                        Tag::compound([
+                            ("Type", Tag::String(kind.into())),
+                            ("Name", Tag::String(name.into())),
+                        ]),
+                    ),
+                ])
+            } else {
+                Tag::compound([
+                    ("trigger_time", Tag::Long(e.time)),
+                    ("id", Tag::String(e.id.as_str().into())),
+                    (
+                        "callback",
+                        Tag::compound([
+                            ("type", Tag::String(kind.into())),
+                            ("id", Tag::String(name.into())),
+                        ]),
+                    ),
+                ])
+            }
+        })
+        .collect();
+    if legacy {
+        let path = root.join("level.dat");
+        let mut root_map = match save::read_dat(&path) {
+            Some(Tag::Compound(map)) => map,
+            _ => Compound::new(),
+        };
+        let mut data = match root_map.remove(&JavaString::from("Data")) {
+            Some(Tag::Compound(data)) => data,
+            _ => Compound::new(),
+        };
+        data.insert(JavaString::from("ScheduledEvents"), Tag::List(list));
+        root_map.insert(JavaString::from("Data"), Tag::Compound(data));
+        return save::write_dat(&path, Tag::Compound(root_map)).is_ok();
+    }
+    save::write_dat(
+        &save::saved_data_path_for(profile, root, "scheduled_events"),
+        Tag::compound([
+            ("data", Tag::compound([("events", Tag::List(list))])),
+            ("DataVersion", Tag::Int(profile.data_version())),
+        ]),
+    )
+    .is_ok()
 }
 
 impl Game<'_> {
@@ -398,27 +516,12 @@ impl Game<'_> {
 
     // ---- scheduled events ------------------------------------------------------
 
-    fn schedule_path(&self) -> std::path::PathBuf {
-        self.world_root.join("data/minecraft/scheduled_events.dat")
-    }
     fn load_schedule(&mut self) {
-        let Some(root) = save::read_dat(&self.schedule_path()) else {
-            return;
-        };
-        let Some(Tag::List(events)) = root.get("data").and_then(|d| d.get("events")) else {
-            return;
-        };
-        for e in events {
-            let (Some(Tag::Long(time)), Some(Tag::String(id)), Some(cb)) =
-                (e.get("trigger_time"), e.get("id"), e.get("callback"))
-            else {
-                continue;
-            };
-            let _ = cb;
+        for (id, time) in read_schedule(GameProfile::selected(), &self.world_root) {
             self.fns.next_seq += 1;
             self.fns.schedule.push(Scheduled {
-                id: id.to_string_lossy(),
-                time: *time,
+                id,
+                time,
                 seq: self.fns.next_seq,
             });
         }
@@ -427,38 +530,13 @@ impl Game<'_> {
         if !self.fns.loaded || self.remote.is_some() {
             return;
         }
-        let mut events = self.fns.schedule.clone();
-        events.sort_by_key(|e| (e.time, e.seq));
-        let list = events
-            .iter()
-            .map(|e| {
-                let (kind, name) = match e.id.strip_prefix('#') {
-                    Some(tag) => ("minecraft:function_tag", tag),
-                    None => ("minecraft:function", e.id.as_str()),
-                };
-                Tag::compound([
-                    ("trigger_time", Tag::Long(e.time)),
-                    ("id", Tag::String(e.id.as_str().into())),
-                    (
-                        "callback",
-                        Tag::compound([
-                            ("type", Tag::String(kind.into())),
-                            ("id", Tag::String(name.into())),
-                        ]),
-                    ),
-                ])
-            })
-            .collect();
-        if events.is_empty() && !self.schedule_path().exists() {
+        let profile = GameProfile::selected();
+        if self.fns.schedule.is_empty() && scheduled_events(profile, &self.world_root).is_none() {
             return;
         }
-        let _ = save::write_dat(
-            &self.schedule_path(),
-            Tag::compound([
-                ("data", Tag::compound([("events", Tag::List(list))])),
-                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-            ]),
-        );
+        let mut events = self.fns.schedule.clone();
+        events.sort_by_key(|e| (e.time, e.seq));
+        let _ = write_schedule(profile, &self.world_root, &events);
     }
 
     // ---- ticking -----------------------------------------------------------------
@@ -2771,3 +2849,57 @@ mod required_tag_tests {
 
 #[cfg(test)]
 include!("functions/typed_state_range_tests.rs");
+
+#[cfg(test)]
+mod saved_schedule_tests {
+    use super::*;
+
+    #[test]
+    fn scheduled_events_use_each_releases_codec() {
+        let root = std::env::temp_dir().join(format!("horizon-schedule-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let events = [
+            Scheduled {
+                id: "test:foo".into(),
+                time: 1234,
+                seq: 1,
+            },
+            Scheduled {
+                id: "#test:tag".into(),
+                time: 5678,
+                seq: 2,
+            },
+        ];
+        let expected = vec![("test:foo".into(), 1234), ("#test:tag".into(), 5678)];
+
+        assert!(write_schedule(GameProfile::V1_21_11, &root, &events));
+        let level = save::read_dat(&root.join("level.dat")).unwrap();
+        let Tag::List(items) = level.get("Data").unwrap().get("ScheduledEvents").unwrap() else {
+            panic!("1.21.11 keeps a flat list in level.dat");
+        };
+        assert_eq!(items[0].get("Name"), Some(&Tag::String("test:foo".into())));
+        assert_eq!(items[0].get("TriggerTime"), Some(&Tag::Long(1234)));
+        assert_eq!(
+            items[1].get("Callback").unwrap().get("Type"),
+            Some(&Tag::String("minecraft:function_tag".into()))
+        );
+        assert!(!root.join("data/minecraft/scheduled_events.dat").exists());
+        assert_eq!(read_schedule(GameProfile::V1_21_11, &root), expected);
+
+        let pinned = GameProfile::Pinned;
+        assert!(write_schedule(pinned, &root, &events));
+        let file = save::saved_data_path_for(pinned, &root, "scheduled_events");
+        let saved = save::read_dat(&file).unwrap();
+        assert_eq!(
+            saved.get("DataVersion"),
+            Some(&Tag::Int(pinned.data_version()))
+        );
+        let Tag::List(items) = saved.get("data").unwrap().get("events").unwrap() else {
+            panic!("26.3 keeps a list in the saved-data file");
+        };
+        assert_eq!(items[0].get("id"), Some(&Tag::String("test:foo".into())));
+        assert_eq!(items[0].get("trigger_time"), Some(&Tag::Long(1234)));
+        assert_eq!(read_schedule(pinned, &root), expected);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
