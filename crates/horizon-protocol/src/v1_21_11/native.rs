@@ -2453,10 +2453,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut r = Reader::new(&served);
-        assert_eq!(
-            r.varint().unwrap(),
-            ids::play::serverbound::CONTAINER_CLICK
-        );
+        assert_eq!(r.varint().unwrap(), ids::play::serverbound::CONTAINER_CLICK);
         match play::Serverbound::decode(ids::play::serverbound::CONTAINER_CLICK, r.rest()).unwrap()
         {
             play::Serverbound::ContainerClick(p) => {
