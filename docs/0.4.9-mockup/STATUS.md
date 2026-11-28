@@ -11,7 +11,7 @@
 - [x] 9. [grok, ветка release/0.4.9-crash] ГОТОВО: HorizonActivity в процессе :game, game.running/crash-last.txt, panic hook + Java handler + ApplicationExitInfo для сигналов/OOM (CrashInfo.java, android_crash.rs). Игра в процессе :game, маркеры запуска/выхода, crash report (panic + сигналы + ошибки init)
 - [x] 10. [grok] ГОТОВО: CrashActivity.java (окно как crash-dialog.png, RU/EN через Ui.t), возврат в лаунчер, crash-test.txt (panic|error|native) в папке игры. Окно краша как crash-dialog.png при возврате в лаунчер, кнопки работают, отладочный crash-test
 - [x] 11. Менеджер раскладок в лаунчере (сохранение JSON на устройстве, импорт/экспорт); ошибка чтения файла раскладки показывается пользователю
-- [ ] 12. Игра применяет выбранную раскладку (сенсорный оверлей)
+- [x] 12. Игра применяет выбранную раскладку (сенсорный оверлей); проверено: адаптер пишет `touch_layout_v2.json`/`touch_buttons.json`, игра читает их из каталога игры
 - [ ] 13. Десктоп: окно краша в launcher/ при ненулевом коде выхода
 - [ ] 14. Финальная сборка PROFILE=release APK без HORIZON_DEFAULT_GAME_VERSION, без ассетов Mojang; список изменений в docs/0.4.9-mockup/CHANGES.md
 - [ ] 15. Язык RU/EN: переключатель в настройках, все строки лаунчера и окна краша в двух языках
