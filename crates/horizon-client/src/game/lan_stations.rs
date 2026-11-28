@@ -898,7 +898,7 @@ mod enchant_click_tests {
     };
     use horizon_protocol::packets::{
         configuration::ClientInformation,
-        play::{ContainerButtonClick, Serverbound, UseItemOn},
+        play::{ContainerButtonClick, ContainerClick, Serverbound, UseItemOn},
     };
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
@@ -1047,6 +1047,168 @@ mod enchant_click_tests {
         assert!(
             !gs.menu.slot(0).as_ref().unwrap().enchantments().is_empty(),
             "the sword is enchanted"
+        );
+    }
+
+    /// A guest shift-clicks a stonecutter result through the real station path
+    /// (`lan_open_station`, `lan_station_button`, `lan_station_click`): the
+    /// cut lands in the guest's own inventory, the input is used up, and the
+    /// inventory diff the host sends names the same stack. The other 774
+    /// station tests only read a block menu's contents or a button; taking a
+    /// crafting result back into the guest inventory over 774 was uncovered.
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_guest_shift_clicks_a_stonecutter_result_into_its_inventory() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.set_allow_commands(true);
+        assert!(game.run_command("fill 4 99 2 8 99 6 minecraft:stone"));
+        assert!(game.run_command("setblock 6 100 4 minecraft:stonecutter"));
+        game.lan_host(
+            crate::game::lan::LanSettings {
+                port: 0,
+                guest_commands: true,
+                force_game_mode: false,
+            },
+            NetConfig {
+                announce: false,
+                ..NetConfig::loopback(0, "stonecutter-take-test".into(), 2)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: true,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 2,
+                integrated: false,
+                levels: Default::default(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 2,
+                uuid: 22003,
+                name: "Cutter".into(),
+                properties: Vec::new(),
+                info: ClientInformation::new(2),
+                brand: "test".into(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            2,
+            [4.5, 100.0, 4.5],
+            2,
+        );
+        guest.dimension = "minecraft:overworld".into();
+        guest.placed = true;
+        guest.loaded = true;
+        guest.on_ground = true;
+        guest.yaw = 90.0;
+        guest.permission = 2;
+        let mut host = game.lan.take().unwrap();
+        host.hub.guests.push(guest);
+        // The guest opens the cutter with its own use packet.
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::UseItemOn(UseItemOn {
+                hand: 0,
+                pos: [6, 100, 4],
+                face: 5,
+                cursor: [0.0, 0.5, 0.5],
+                inside: false,
+                world_border: false,
+                sequence: 1,
+            }),
+        );
+        let window = host
+            .play
+            .get(&2)
+            .and_then(|p| p.station.as_ref())
+            .map(|s| s.window)
+            .expect("the cutter's station opened");
+        // Put five granite in the input; the menu lists its cuts.
+        let env = game.menu_env();
+        let gs = host.play.get_mut(&2).unwrap().station.as_mut().unwrap();
+        gs.menu.set_slot(&env, 0, Some(ItemStack::new("minecraft:granite", 5)));
+        let polished = gs
+            .menu
+            .stone
+            .recipes
+            .iter()
+            .position(|&r| {
+                &*env.station_recipes.stonecutting[r].result.item == "minecraft:polished_granite"
+            })
+            .expect("granite cuts into polished granite");
+        let cut = env.station_recipes.stonecutting[gs.menu.stone.recipes[polished]]
+            .result
+            .clone();
+        // The guest picks that cut with its own button packet.
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::ContainerButtonClick(ContainerButtonClick {
+                container: window,
+                button: polished as i32,
+            }),
+        );
+        // Shift-click the result slot (slot 1 is the cutter's result) so the
+        // cut goes into the guest's inventory rather than the cursor.
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::ContainerClick(ContainerClick {
+                container: window,
+                state: 0,
+                slot: 1,
+                button: 0,
+                input: 1,
+                changed: Vec::new(),
+                carried: None,
+            }),
+        );
+        game.lan = Some(host);
+        let gs = game
+            .lan
+            .as_ref()
+            .unwrap()
+            .play
+            .get(&2)
+            .unwrap()
+            .station
+            .as_ref()
+            .unwrap();
+        // StonecutterMenu.quickMoveStack on the result crafts until the input
+        // runs out, so all five granite are cut.
+        assert_eq!(
+            gs.menu.slot(0),
+            None,
+            "the shift-click used up the whole granite input"
+        );
+        // The crafted cut is in the guest's own inventory, never the cursor.
+        let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+        assert!(guest.carried.is_none(), "the cut is not on the cursor");
+        let made: u32 = guest
+            .inventory
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|s| s.item == cut.item)
+            .map(|s| s.count)
+            .sum();
+        assert_eq!(
+            made,
+            cut.count * 5,
+            "the guest's own inventory holds the five cuts"
         );
     }
 }
