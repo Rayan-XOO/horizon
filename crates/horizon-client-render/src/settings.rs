@@ -445,7 +445,7 @@ impl Settings {
                 crate::graphics::Preset::MobileBalanced
             };
             log::info!("Horizon: first start on a phone, graphics preset {}", preset.name());
-            crate::graphics_preset::apply_preset(preset, &mut self);
+            crate::graphics::apply_preset(preset, &mut self);
         }
         let kb = mem_total_kb();
         if kb == 0 || kb >= 7 * 1024 * 1024 {
