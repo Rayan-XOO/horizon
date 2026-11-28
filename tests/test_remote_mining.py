@@ -54,6 +54,11 @@ impl World {
         u32::from(!self.broken.contains(&[x, y, z]))
     }
 }
+#[derive(Clone, Copy)]
+struct Border { contains: bool }
+impl Border {
+    fn contains(&self, _: f64, _: f64) -> bool { self.contains }
+}
 struct Audio { played: Vec<String>, captured: Vec<String> }
 impl Audio {
     // Level.playSound: captured for the LAN guests.
@@ -83,6 +88,7 @@ struct Game {
     remote: Option<Remote>, mining: Option<Mining>, creative: bool,
     world: World, res: Resources, player: Option<Player>, audio: Audio,
     hit: Hit, sequence: i32, packets: Vec<play::PlayerAction>, restricted: bool,
+    border: Border,
 }
 impl Game {
     fn main_hand_key(&self) -> String { String::new() }
@@ -96,7 +102,7 @@ impl Game {
             player: Some(Player { ground: Ground { on_ground: true } }),
             audio: Audio { played: Vec::new(), captured: Vec::new() },
             hit: Hit { pos: [0, 64, 0], face: 1 }, sequence: 0, packets: vec![],
-            restricted: false,
+            restricted: false, border: Border { contains: true },
         }
     }
     fn pick(&self) -> Option<Hit> { Some(self.hit) }
@@ -239,6 +245,16 @@ fn main() {
         assert!(game.audio.played.is_empty());
         assert!(game.mining.is_none());
         assert!(game.remote.as_ref().unwrap().destroying.is_none());
+    }
+    // MultiPlayerGameMode.startDestroyBlock refuses a target outside the
+    // border before prediction, in Survival and in Creative.
+    for creative in [false, true] {
+        let mut game = Game::new(0.0, 1.0, creative);
+        game.border.contains = false;
+        game.remote_mining(true);
+        assert!(game.world.broken.is_empty());
+        assert!(game.packets.is_empty());
+        assert!(game.audio.played.is_empty());
     }
 }
 '''.replace("METHOD", source[start:end].replace("pub(super) fn", "fn")
