@@ -37,6 +37,10 @@ final class Storage {
         return dir;
     }
 
+    static File privateHome(Context c) {
+        return appDir(c);
+    }
+
     static File sharedDir() {
         return new File(Environment.getExternalStorageDirectory(), "Horizon");
     }
@@ -61,6 +65,10 @@ final class Storage {
     static boolean usable(File dir) {
         dir.mkdirs();
         if (!dir.isDirectory()) return false;
+        try {
+            new File(dir, ".nomedia").createNewFile();
+        } catch (Exception ignored) {
+        }
         File probe = new File(dir, ".horizon-write-test");
         try (FileOutputStream out = new FileOutputStream(probe)) {
             out.write(1);
@@ -118,14 +126,32 @@ final class Storage {
         void moved(long files, String name);
     }
 
-    /**
-     * Moves everything in `from` into `to`, keeping what `to` already has (a file already there
-     * stays and the old copy is left where it was, so nothing is lost either way). A rename
-     * when the system allows it, else a copy that is checked by size before the original goes.
-     */
+    private static final String[] USER_ENTRIES = {
+            "saves", "resourcepacks", "shaderpacks", "mods", "horizon-mods", "horizon-mods.txt",
+            "logs", "screenshots", "crash-reports", "options.txt", "horizon-graphics.txt",
+            "servers.dat", "touch_layout_v2.json", "touch_buttons.json", "horizon-player.txt",
+            "horizon-skin.png", "horizon-skin.txt"
+    };
+
+    /** Moves only the folders and files a player opens by hand; game assets stay in the app folder. */
     static long move(File from, File to, Progress progress) throws IOException {
         long[] count = {0};
-        moveInto(from, to, progress, count);
+        for (String name : USER_ENTRIES) {
+            File k = new File(from, name);
+            if (!k.exists()) continue;
+            File target = new File(to, name);
+            if (k.isDirectory()) {
+                moveInto(k, target, progress, count);
+            } else if (!target.exists()) {
+                if (!k.renameTo(target)) {
+                    copy(k, target);
+                    if (target.length() != k.length()) throw new IOException("short copy of " + k);
+                    k.delete();
+                }
+                count[0]++;
+                progress.moved(count[0], name);
+            }
+        }
         return count[0];
     }
 

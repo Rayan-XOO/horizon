@@ -59,6 +59,10 @@ public class SetupActivity extends Activity
         return Storage.home(c).getAbsolutePath();
     }
 
+    static String dataHome(Context c) {
+        return Storage.privateHome(c).getAbsolutePath();
+    }
+
     /** Whether the derived pack can be found (a build URL or the local zip). */
     private boolean haveDerived() {
         return !nativeDefaultUrl().isEmpty() || new File(home, "horizon-derived.zip").isFile();
@@ -100,7 +104,7 @@ public class SetupActivity extends Activity
                     .show();
             return;
         }
-        home = home(this);
+        home = dataHome(this);
         if (nativeReady(home) == 1) {
             launch();
             return;

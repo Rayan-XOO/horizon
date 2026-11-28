@@ -47,6 +47,10 @@ public final class HorizonBridge {
         return new File(SetupActivity.home(a));
     }
 
+    private File data() {
+        return Storage.privateHome(a);
+    }
+
     private File internal() {
         return a.getFilesDir();
     }
@@ -86,7 +90,7 @@ public final class HorizonBridge {
         o.put("granted", Storage.granted(a));
         o.put("ready", setupReady());
         o.put("defaultUrl", SetupActivity.nativeDefaultUrl());
-        o.put("derived", new File(home(), "horizon-derived.zip").isFile());
+        o.put("derived", new File(data(), "horizon-derived.zip").isFile());
         o.put("nick", readName());
         o.put("licensed", Msa.signedIn(a));
         o.put("arms", readModel() ? "slim" : "classic");
@@ -104,7 +108,7 @@ public final class HorizonBridge {
 
     private boolean setupReady() {
         try {
-            return SetupActivity.nativeReady(home().getAbsolutePath()) == 1;
+            return SetupActivity.nativeReady(data().getAbsolutePath()) == 1;
         } catch (Throwable t) {
             return false;
         }
@@ -925,9 +929,9 @@ public final class HorizonBridge {
     }
 
     private JSONObject installDerived(Uri uri) throws Exception {
-        File tmp = new File(home(), "horizon-derived.zip.part");
+        File tmp = new File(data(), "horizon-derived.zip.part");
         copy(uri, tmp, 4L << 30);
-        File dst = new File(home(), "horizon-derived.zip");
+        File dst = new File(data(), "horizon-derived.zip");
         if (dst.exists() && !dst.delete()) throw new Exception("delete failed");
         if (!tmp.renameTo(dst)) throw new Exception("rename failed");
         JSONObject o = new JSONObject();

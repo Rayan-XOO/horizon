@@ -31,11 +31,8 @@ fn shared_home(internal: &std::path::Path) -> Option<std::path::PathBuf> {
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     std::hint::black_box(&MOD_API_LEVEL);
-    // The game's home: the app's external files folder
-    // (/sdcard/Android/data/dev.horizonlab.horizon/files), which a file manager or
-    // `adb push` can reach; internal storage when there is none. The launcher can move it to a
-    // "Horizon" folder in the root of the storage (Storage.java), which `home-path.txt` names;
-    // used only while it can be written (the all-files permission can be taken back).
+    // The private app folder keeps the downloaded resources; the playable home holds the files
+    // players open by hand and can be moved to a "Horizon" folder named by `home-path.txt`.
     let app_home = app
         .external_data_path()
         .or_else(|| app.internal_data_path())
@@ -46,7 +43,7 @@ fn android_main(app: AndroidApp) {
     unsafe {
         std::env::set_var("HORIZON_HOME", &home);
         if std::env::var_os("HORIZON_RESOURCES").is_none() {
-            std::env::set_var("HORIZON_RESOURCES", home.join("resources"));
+            std::env::set_var("HORIZON_RESOURCES", app_home.join("resources"));
         }
         std::env::set_var("HOME", &home);
         if let Some(internal) = app.internal_data_path() {

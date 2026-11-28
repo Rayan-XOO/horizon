@@ -299,7 +299,7 @@ final class Ui {
 
         private void load() {
             loaded = true;
-            File dir = new File(SetupActivity.home(getContext()), "resources/assets/minecraft/textures/gui/title/background");
+            File dir = new File(SetupActivity.dataHome(getContext()), "resources/assets/minecraft/textures/gui/title/background");
             Bitmap[] faces = new Bitmap[4];
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inPreferredConfig = Bitmap.Config.ARGB_8888;

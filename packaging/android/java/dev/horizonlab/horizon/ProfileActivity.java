@@ -692,8 +692,8 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
             new android.app.AlertDialog.Builder(this)
                     .setTitle(Ui.t("Папка приложения", "App folder"))
                     .setMessage(Ui.t(
-                            "Перенести миры, моды, логи и файлы игры обратно в Android/data? Папка Horizon станет пустой.",
-                            "Move the worlds, mods, logs and game files back to Android/data? The Horizon folder will be empty."))
+                            "Перенести миры, моды, логи и настройки обратно в Android/data? Папка Horizon станет пустой.",
+                            "Move the worlds, mods, logs and settings back to Android/data? The Horizon folder will be empty."))
                     .setPositiveButton(Ui.t("Перенести", "Move"), (d, w) -> migrate(Storage.home(this), Storage.appDir(this), null))
                     .setNegativeButton(Ui.t("Отмена", "Cancel"), null)
                     .show();
@@ -702,8 +702,8 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
         new android.app.AlertDialog.Builder(this)
                 .setTitle(Ui.t("Папка Horizon", "The Horizon folder"))
                 .setMessage(Ui.t(
-                        "Игра может хранить свои файлы (saves, mods, resourcepacks, logs…) в папке Horizon в корне памяти — рядом с Download и Android. Её видно в любом файловом менеджере, и она не удаляется вместе с приложением.\n\nДля этого Android попросит «Доступ ко всем файлам». Без него всё остаётся в Android/data/dev.horizonlab.horizon/files, как раньше. Уже скачанное перенесётся, ничего не потеряется.",
-                        "The game can keep its files (saves, mods, resourcepacks, logs…) in a Horizon folder in the root of the storage, next to Download and Android. Any file manager sees it, and it stays when the app is uninstalled.\n\nAndroid will ask for \"All files access\" for that. Without it everything stays in Android/data/dev.horizonlab.horizon/files, as before. What's already downloaded moves over, nothing is lost."))
+                            "В папке Horizon в корне памяти можно держать миры, моды, паки, логи и настройки — рядом с Download и Android. Файлы игры (ресурсы и текстуры) останутся в Android/data и не появятся в галерее.\n\nДля этого Android попросит «Доступ ко всем файлам». Без него всё остаётся в Android/data/dev.horizonlab.horizon/files, как раньше. Уже скачанное перенесётся, ничего не потеряется.",
+                            "The Horizon folder in the root of the storage can hold worlds, mods, packs, logs and settings, next to Download and Android. The game files (resources and textures) stay in Android/data and won't show up in the gallery.\n\nAndroid will ask for \"All files access\" for that. Without it everything stays in Android/data/dev.horizonlab.horizon/files, as before. What's already downloaded moves over, nothing is lost."))
                 .setPositiveButton(Ui.t("Дать доступ", "Grant access"), (d, w) -> {
                     if (Storage.granted(this)) {
                         moveToShared();
