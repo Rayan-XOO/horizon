@@ -1613,4 +1613,172 @@ mod enchant_click_tests {
         assert_eq!(gs.menu.slot(1), None, "the diamond sword was used up");
         assert_eq!(gs.menu.slot(2), None, "the netherite ingot was used up");
     }
+
+    /// A guest picks a loom pattern with its button packet and shift-clicks
+    /// the result into its own inventory through the real station path
+    /// (`lan_open_station`, `lan_station_button`, `lan_station_click`): the
+    /// banner lands in the inventory carrying the dyed pattern, and one banner
+    /// and one dye are used up. The other 774 station tests opened the loom and
+    /// read its menu id; taking the woven banner was uncovered.
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_guest_weaves_a_loom_pattern_and_takes_it_into_its_inventory() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.set_allow_commands(true);
+        assert!(game.run_command("fill 4 99 2 8 99 6 minecraft:stone"));
+        assert!(game.run_command("setblock 6 100 4 minecraft:loom"));
+        game.lan_host(
+            crate::game::lan::LanSettings {
+                port: 0,
+                guest_commands: true,
+                force_game_mode: false,
+            },
+            NetConfig {
+                announce: false,
+                ..NetConfig::loopback(0, "loom-take-test".into(), 2)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: true,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 2,
+                integrated: false,
+                levels: Default::default(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 2,
+                uuid: 22007,
+                name: "Weaver".into(),
+                properties: Vec::new(),
+                info: ClientInformation::new(2),
+                brand: "test".into(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            2,
+            [4.5, 100.0, 4.5],
+            2,
+        );
+        guest.dimension = "minecraft:overworld".into();
+        guest.placed = true;
+        guest.loaded = true;
+        guest.on_ground = true;
+        guest.yaw = 90.0;
+        guest.permission = 2;
+        let mut host = game.lan.take().unwrap();
+        host.hub.guests.push(guest);
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::UseItemOn(UseItemOn {
+                hand: 0,
+                pos: [6, 100, 4],
+                face: 5,
+                cursor: [0.0, 0.5, 0.5],
+                inside: false,
+                world_border: false,
+                sequence: 1,
+            }),
+        );
+        let window = host
+            .play
+            .get(&2)
+            .and_then(|p| p.station.as_ref())
+            .map(|s| s.window)
+            .expect("the loom's station opened");
+        let env = game.menu_env();
+        let gs = host.play.get_mut(&2).unwrap().station.as_mut().unwrap();
+        gs.menu
+            .set_slot(&env, 0, Some(ItemStack::new("minecraft:white_banner", 1)));
+        gs.menu
+            .set_slot(&env, 1, Some(ItemStack::new("minecraft:red_dye", 1)));
+        // A plain banner offers the patterns that need no pattern item; pick
+        // the first one with the same button packet the client sends.
+        let pattern = gs
+            .menu
+            .loom_patterns
+            .first()
+            .cloned()
+            .expect("a plain banner has a pattern to pick");
+        assert_eq!(gs.menu.slot(3), None, "no result until a pattern is picked");
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::ContainerButtonClick(ContainerButtonClick {
+                container: window,
+                button: 0,
+            }),
+        );
+        game.lan = Some(host);
+        let gs = game
+            .lan
+            .as_ref()
+            .unwrap()
+            .play
+            .get(&2)
+            .unwrap()
+            .station
+            .as_ref()
+            .unwrap();
+        let result = gs.menu.slot(3).cloned().expect("the picked pattern's banner");
+        assert_eq!(&*result.item, "minecraft:white_banner");
+        let layers = horizon_client::banner::layers(&result);
+        assert_eq!(layers.len(), 1, "the pick wove one pattern layer");
+        assert_eq!(&*layers[0].pattern, &*pattern);
+        assert_eq!(&*layers[0].color, "red", "the dye colours the pattern");
+        // Shift-click the result (slot 3 is the loom's result) so it goes into
+        // the guest's inventory rather than the cursor.
+        let mut host = game.lan.take().unwrap();
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::ContainerClick(ContainerClick {
+                container: window,
+                state: 0,
+                slot: 3,
+                button: 0,
+                input: 1,
+                changed: Vec::new(),
+                carried: None,
+            }),
+        );
+        game.lan = Some(host);
+        let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+        assert!(guest.carried.is_none(), "the banner is not on the cursor");
+        let made: u32 = guest
+            .inventory
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|s| s.item == result.item)
+            .filter(|s| horizon_client::banner::layers(s).len() == 1)
+            .map(|s| s.count)
+            .sum();
+        assert_eq!(made, 1, "the woven banner is in the inventory");
+        let gs = game
+            .lan
+            .as_ref()
+            .unwrap()
+            .play
+            .get(&2)
+            .unwrap()
+            .station
+            .as_ref()
+            .unwrap();
+        assert_eq!(gs.menu.slot(0), None, "the banner was used up");
+        assert_eq!(gs.menu.slot(1), None, "the dye was used up");
+    }
 }
