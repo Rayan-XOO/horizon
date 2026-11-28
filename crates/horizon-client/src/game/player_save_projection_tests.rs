@@ -269,3 +269,38 @@ fn actual_player_save_tracks_mutable_body_and_keeps_guest_context() {
         "actual saved-player projection failures: {failures:#?}"
     );
 }
+
+#[test]
+fn impulse_impact_is_projected_into_the_player_tag() {
+    let doubles = |values: [f64; 3]| {
+        Tag::List(
+            values
+                .iter()
+                .map(|&v| Tag::Double(v.to_bits()))
+                .collect(),
+        )
+    };
+    let stale = doubles([1.0, 2.0, 3.0]);
+    let mut level = horizon_client::save::Level::default();
+    level.player_extra = Some(Tag::compound([(
+        "current_explosion_impact_pos",
+        stale.clone(),
+    )]));
+    level.player_impulse_impact = Some(Some([4.0, 5.0, 6.0]));
+    assert_eq!(
+        level.player_tag().get("current_explosion_impact_pos"),
+        Some(&doubles([4.0, 5.0, 6.0]))
+    );
+    level.player_impulse_impact = Some(None);
+    assert!(
+        level
+            .player_tag()
+            .get("current_explosion_impact_pos")
+            .is_none()
+    );
+    level.player_impulse_impact = None;
+    assert_eq!(
+        level.player_tag().get("current_explosion_impact_pos"),
+        Some(&stale)
+    );
+}

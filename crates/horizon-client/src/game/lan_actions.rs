@@ -170,7 +170,12 @@ pub(super) struct GuestSwap {
     i: usize,
     play: GuestPlay,
     player: Option<PlayerMotion>,
-    player_save_projection: (Option<i32>, Option<bool>),
+    player_save_projection: (
+        Option<i32>,
+        Option<Option<[f64; 3]>>,
+        Option<bool>,
+        Option<bool>,
+    ),
     /// The guest's eye height and the game's.
     eye: (f32, f32),
     yaw: f32,
@@ -529,6 +534,8 @@ impl Game<'_> {
         );
         let player_save_projection = (
             self.level.player_impulse_grace.take(),
+            self.level.player_impulse_impact.take(),
+            self.level.player_ignore_fall_damage.take(),
             self.level.player_fall_particles.take(),
         );
         self.sculk.swap_player(&mut play.sculk);
@@ -1069,7 +1076,9 @@ impl Game<'_> {
         std::mem::swap(&mut self.level.recipe_book, &mut g.recipe_book);
         std::mem::swap(&mut self.level.player_extra, &mut g.saved);
         self.level.player_impulse_grace = player_save_projection.0;
-        self.level.player_fall_particles = player_save_projection.1;
+        self.level.player_impulse_impact = player_save_projection.1;
+        self.level.player_ignore_fall_damage = player_save_projection.2;
+        self.level.player_fall_particles = player_save_projection.3;
         std::mem::swap(&mut self.stats, &mut play.stats);
         std::mem::swap(&mut self.hook, &mut play.hook);
         self.adv.loaded = adv_loaded;

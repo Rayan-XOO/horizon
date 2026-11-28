@@ -3762,6 +3762,8 @@ pub struct Level {
     /// Current body's save projection. None before a live body supplies it;
     /// retained raw data stays intact until then.
     pub player_impulse_grace: Option<i32>,
+    pub player_impulse_impact: Option<Option<[f64; 3]>>,
+    pub player_ignore_fall_damage: Option<bool>,
     pub player_fall_particles: Option<bool>,
     pub food_exhaustion: f32,
     pub food_tick_timer: i32,
@@ -3992,6 +3994,8 @@ impl Level {
     }
     pub fn read_player(&mut self, p: &Tag) {
         self.player_impulse_grace = None;
+        self.player_impulse_impact = None;
+        self.player_ignore_fall_damage = None;
         self.player_fall_particles = None;
         let n = |k: &str| number(p.get(k));
         let f = |k: &str| float(p.get(k));
@@ -4251,6 +4255,28 @@ impl Level {
                 }),
             ),
         ];
+        if let Some(impact) = self.player_impulse_impact {
+            match impact {
+                Some(pos) => entries.push(("current_explosion_impact_pos", doubles(&pos))),
+                None => {
+                    if let Tag::Compound(map) = &mut p {
+                        map.remove(&JavaString::from("current_explosion_impact_pos"));
+                    }
+                }
+            }
+        }
+        if horizon_core::profile::GameProfile::selected()
+            == horizon_core::profile::GameProfile::V1_21_11
+        {
+            if let Some(ignore) = self.player_ignore_fall_damage {
+                entries.push((
+                    "ignore_fall_damage_from_current_explosion",
+                    Tag::Byte(i8::from(ignore)),
+                ));
+            }
+        } else if let Tag::Compound(map) = &mut p {
+            map.remove(&JavaString::from("ignore_fall_damage_from_current_explosion"));
+        }
         // LivingEntity.addAdditionalSaveData omits empty equipment and an empty
         // effect list. PlayerEquipment.isEmpty also counts the selected hotbar
         // item, which the codec never writes: holding one saves `equipment: {}`.
