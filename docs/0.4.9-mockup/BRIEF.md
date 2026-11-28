@@ -92,3 +92,29 @@ L. В игре: при поиске в креативном инвентаре (
 
 ## Уточнение 28.11 18:38 к пункту A (перенос файлов)
 При переносе в общую/удобную папку переносить ТОЛЬКО: saves, shaderpacks, resourcepacks, mods, logs, screenshots, crash-reports, options.txt (настройки игры), раскладки управления, servers.dat (список серверов). Всё остальное (ассеты, текстуры, библиотеки, кэш, versions) остаётся в приватной папке приложения, чтобы не засорять галерею и память.
+
+## Находки с S24 FE (Exynos 2400, Xclipse 940), 28.11 18:50
+
+Проверено на SM-S721B, Android 16. То же падение FPS в мире у друга, поэтому скорее всего на всех Exynos/Xclipse, не только на этом аппарате.
+
+### M. OpenGL ES падает при каждом запуске (не баг компиляции шейдеров)
+
+При `graphicsApi:opengl` процесс `:game` получает SIGSEGV (код 1, SEGV_MAPERR, fault addr 0x0, null pointer dereference) в tid `android_main`, сразу после `startup handoff`, до лога `first frame`. В latest.log пайплайны уже готовы, ошибок компиляции шейдеров нет.
+
+Backtrace: `#00-#04` в `/vendor/lib64/egl/libGLESv2_samsung.so`, кадр `#04 GL_DispatchCompute+112`, дальше `libhorizon.so`, `#25 android_main`. wgpu пишет адаптер как `ANGLE ((Samsung Xclipse 940) on Vulkan 1.3.279)`, но падает нативная Samsung GLES-библиотека: похоже на нулевой указатель в таблице `glDispatchCompute`.
+
+GPU culling в этом прогоне был Unavailable (`gpuCulling:false`), таймер GPU выключен, HDR не предлагался, occlusion culling off. Но compute всё равно вызывается из других мест: анимация спрайтов (`gfx/animate.rs`, при `animatedTextures:true` есть CPU-фолбэк, но compute-путь тоже жив), скины (`entity_skin.rs`), постпроцесс пака (`pack_post.rs`), weather, displace, flat и др. Эти вызовы не отключаются вместе с GPU culling.
+
+Задача для лайна (это не правка в одну строку): на Android GLES / этом драйвере считать compute нерабочим: не создавать compute pipeline и не вызывать `dispatch_workgroups`, оставить CPU-фолбэки. Не полагаться на `DownlevelFlags::COMPUTE_SHADERS`, если драйвер врёт. После правки проверить на этом S24 FE с `graphicsApi:opengl`. Пока OpenGL ES на Xclipse не запускается.
+
+### N. Vulkan в мире держит ~34 FPS (не чистый кап 30 Гц)
+
+В меню 60 FPS, gpu ~2.8 мс. После входа в мир кадры стабилизируются около 32 мс (~31-38 FPS, пользователь видит ~34) и так остаются. Не троттлинг: thermal none, батарея 29-38 C. Поверхность 2340x1080 Bgra8Unorm, `resolutionScale:100`, дальность 12, 394-537 секций, `gpuCulling:false`, occlusion off, `presentMode:auto` (в прогоне был Mailbox, не FIFO), `framePacing:efficient`, `targetFps:60`, `maxFps:120`, `enableVsync:false`. Это не похоже на vsync FIFO на 30 Гц (тогда было бы ровно ~33.3 или 30). Ближе к GPU-bound на полном разрешении без GPU culling.
+
+Эксперименты для лайна (сразу в код можно не лезть):
+- включить `gpuCulling`, если на Vulkan Xclipse оно вообще Offered (на GLES было Unavailable; на Vulkan это надо явно проверить в логе);
+- дефолт Android: `resolutionScale` 75-80% и/или меньшая дальность прорисовки;
+- сравнить `framePacing:precise` и `efficient` (`end_frame_on_grid` спит до следующего кадра);
+- снять, что говорит дисплей (120 Гц или 60) и сколько images в swapchain.
+
+Правку FPS в код по этим замерам пока не вносил.
