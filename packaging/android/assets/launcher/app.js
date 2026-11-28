@@ -450,6 +450,7 @@ $('play').onclick = () => {
   fire('launch', { version: '26.3', name: N.nick || '' });
 };
 $('download').onclick = () => {
+  if (setupRunning) return;
   if (N.ready && !setupRunning) {
     refresh();
     toast(t('Файлы игры на месте', 'The game files are in place'));
