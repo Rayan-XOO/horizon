@@ -333,11 +333,44 @@ pub fn scale(
     }
 }
 
+/// Top insets for the two F3 columns, in the overlay's own (scaled) pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Insets {
+    pub left_top: i32,
+    pub right_top: i32,
+}
+
+impl Default for Insets {
+    fn default() -> Self {
+        Self {
+            left_top: 2,
+            right_top: 2,
+        }
+    }
+}
+
 /// `extractLines` for both columns under the overlay's pose: each line's
 /// background first, then the text, right-aligned in the right column.
 pub fn draw(font: &Font, columns: [&[String]; 2], scale: f32, width: i32) -> Vec<GuiDraw> {
+    draw_insets(font, columns, scale, width, Insets::default())
+}
+
+/// Like [`draw`], with a top inset per column so the lines clear the FPS
+/// overlay and the Android Chat / More / Pause row.
+pub fn draw_insets(
+    font: &Font,
+    columns: [&[String]; 2],
+    scale: f32,
+    width: i32,
+    insets: Insets,
+) -> Vec<GuiDraw> {
     let mut out = vec![GuiDraw::Push(vec![PoseOp::Scale(scale, scale)])];
     for (lines, align_left) in [(columns[0], true), (columns[1], false)] {
+        let top0 = if align_left {
+            insets.left_top
+        } else {
+            insets.right_top
+        };
         let placed: Vec<(&String, i32, i32, i32)> = lines
             .iter()
             .enumerate()
@@ -345,7 +378,7 @@ pub fn draw(font: &Font, columns: [&[String]; 2], scale: f32, width: i32) -> Vec
             .map(|(i, l)| {
                 let w = font.width(l) as i32;
                 let left = if align_left { 2 } else { width - 2 - w };
-                (l, left, 2 + LINE_HEIGHT * i as i32, w)
+                (l, left, top0 + LINE_HEIGHT * i as i32, w)
             })
             .collect();
         for (_, left, top, w) in &placed {

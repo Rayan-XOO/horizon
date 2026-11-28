@@ -254,7 +254,11 @@ impl Default for Settings {
             cutout_leaves: true,
             improved_transparency: false,
             attack_indicator: 1,
-            inactivity_fps_limit: "afk".into(),
+            inactivity_fps_limit: if cfg!(target_os = "android") {
+                "minimized".into()
+            } else {
+                "afk".into()
+            },
             prioritize_chunk_updates: 0,
             menu_blur: 5,
             invert_y: false,
@@ -413,9 +417,27 @@ impl Settings {
         settings.keys.set("key.emote", &emote);
         // Only the first start's defaults: what the player sets afterwards stays.
         #[cfg(target_os = "android")]
-        let settings = if first_run { settings.fit_phone() } else { settings };
+        let mut settings = if first_run { settings.fit_phone() } else { settings };
         #[cfg(not(target_os = "android"))]
         let _ = first_run;
+        // Phones used to default to `afk`, which caps at 30 fps after a minute
+        // even while the player is holding a stick if that input was not counted.
+        // Move an existing `afk` to `minimized` once; a later choice of `afk` stays.
+        #[cfg(target_os = "android")]
+        {
+            if let Some(dir) = path.parent() {
+                let marker = dir.join("horizon-inactivity-migrated.txt");
+                if !marker.exists() {
+                    if settings.inactivity_fps_limit == "afk" {
+                        settings.inactivity_fps_limit = "minimized".into();
+                        settings.save(path);
+                    }
+                    if let Err(e) = fs::write(&marker, "minimized\n") {
+                        log::warn!("Horizon: {e} writing {}", marker.display());
+                    }
+                }
+            }
+        }
         // `Options.load`: `sharePresence` decides what the friends service posts.
         crate::social::set_share_presence(crate::social::SharePresence::of(
             settings.file.int("sharePresence").clamp(0, 2) as u8,

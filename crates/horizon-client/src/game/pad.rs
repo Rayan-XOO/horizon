@@ -435,6 +435,11 @@ impl Game<'_> {
         self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
         let mut state = hardware.merge(&self.pad.injected);
         let activity = self.pad.activity.observe(&state, &self.settings.controller);
+        let threshold = self.settings.controller.trigger_threshold;
+        let pad_held = gamepad::radial(state.left, self.settings.controller.move_deadzone) != [0.0; 2]
+            || gamepad::radial(state.right, self.settings.controller.look_deadzone) != [0.0; 2]
+            || state.buttons != 0
+            || state.triggers.iter().any(|&t| t >= threshold);
         for (i, (stick, deadzone)) in [
             (&mut state.left, self.settings.controller.move_deadzone),
             (&mut state.right, self.settings.controller.look_deadzone),
@@ -453,12 +458,15 @@ impl Game<'_> {
         for button in std::mem::take(&mut self.pad.taps) {
             self.pad.injected.set(button, false);
         }
-        let threshold = self.settings.controller.trigger_threshold;
         let edges = self.pad.edges.update(&state, threshold);
         // On Android the touch controls drive the virtual pad: only the hardware one counts.
         let hardware_active = hardware.active(&self.settings.controller);
-        if activity && self.pad_focused() {
+        // A held stick or button is still playing, even if the stick is not moving
+        // and even if the window just lost focus.
+        if activity || pad_held {
             self.last_input = Instant::now();
+        }
+        if activity && self.pad_focused() {
             // Touch is not a controller: no pad cursor, glyphs or pad keyboard for it.
             if !touch_only && (hardware_active || !cfg!(target_os = "android")) {
                 self.pad.in_use = true;

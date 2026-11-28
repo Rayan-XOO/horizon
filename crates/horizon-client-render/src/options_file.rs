@@ -155,7 +155,11 @@ static TABLE: LazyLock<Vec<Def>> = LazyLock::new(|| {
         id("textureFiltering", 3, 0),
         def("maxFps", O(FrameLimit), V::Int(120)),
         b("improvedTransparency", false),
-        n("inactivityFpsLimit", INACTIVITY, 1),
+        n(
+            "inactivityFpsLimit",
+            INACTIVITY,
+            if cfg!(target_os = "android") { 0 } else { 1 },
+        ),
         i("mipmapLevels", 0, 4, 4),
         id("narrator", 4, 0),
         id("particles", 3, 0),

@@ -1878,6 +1878,9 @@ impl Game<'_> {
         let Some((gui, scale)) = self.touch_gui() else {
             return;
         };
+        // Joystick, camera drag, buttons, and menu taps all count as activity
+        // so the AFK frame-rate cap does not kick in while the player is touching.
+        self.last_input = Instant::now();
         let pos = [touch.location.x, touch.location.y];
         let p = [(pos[0] / f64::from(scale)) as f32, (pos[1] / f64::from(scale)) as f32];
         let id = touch.id;

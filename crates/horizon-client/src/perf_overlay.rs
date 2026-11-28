@@ -8,6 +8,23 @@ use crate::{
 use std::collections::VecDeque;
 
 const HISTORY: usize = 160;
+/// Lines in the numbers box (fps, frame time, cpu/gpu).
+const NUMBER_LINES: usize = 3;
+const LINE_PX: f32 = 10.0;
+const BOX_PAD: f32 = 4.0;
+const GRAPH_PX: f32 = 42.0;
+/// Top-left / top-right margin of the box.
+pub const BOX_MARGIN: f32 = 2.0;
+
+/// Inclusive GUI-pixel bottom of the performance overlay, plus a small gap,
+/// so F3 can start below it. `0` when the overlay is off.
+pub fn box_bottom(mode: Overlay) -> f32 {
+    if mode == Overlay::Off {
+        return 0.0;
+    }
+    let graph = if mode == Overlay::Graph { GRAPH_PX } else { 0.0 };
+    BOX_MARGIN + BOX_PAD + NUMBER_LINES as f32 * LINE_PX + graph + 2.0
+}
 
 #[derive(Default)]
 pub struct FrameGraph {
@@ -54,13 +71,13 @@ impl FrameGraph {
         #[cfg(not(target_os = "android"))]
         let x = batch.width - width - 2.0;
         let y = 2.0;
-        let graph = if mode == Overlay::Graph { 42.0 } else { 0.0 };
+        let graph = if mode == Overlay::Graph { GRAPH_PX } else { 0.0 };
         batch.fill(
             atlas,
             x,
             y,
             width,
-            4.0 + lines.len() as f32 * 10.0 + graph,
+            BOX_PAD + lines.len() as f32 * LINE_PX + graph,
             rgba(0, 0, 0, 144),
         );
         for (i, line) in lines.iter().enumerate() {
