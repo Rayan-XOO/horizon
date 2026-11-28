@@ -77,6 +77,8 @@ fn face_direction(face: u8) -> u8 { face }
 // Game/block_breaking.rs: continueDestroyBlock's hit-sound cadence, keyed on
 // the tick count before this one (#2277), shared with the local hand.
 fn hit_sound_tick(tick_number: u32) -> bool { tick_number != 0 && tick_number.is_multiple_of(4) }
+fn selected_hit_sound_tick(tick_number: u32) -> bool { hit_sound_tick(tick_number) }
+fn selected_start_breaking_effects() -> bool { true }
 struct Game {
     remote: Option<Remote>, mining: Option<Mining>, creative: bool,
     world: World, res: Resources, player: Option<Player>, audio: Audio,
