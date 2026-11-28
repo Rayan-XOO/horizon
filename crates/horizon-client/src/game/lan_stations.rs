@@ -1304,7 +1304,8 @@ mod enchant_click_tests {
         );
         let env = game.menu_env();
         let gs = host.play.get_mut(&2).unwrap().station.as_mut().unwrap();
-        gs.menu.set_slot(&env, 0, Some(ItemStack::new("minecraft:diamond_sword", 1)));
+        gs.menu
+            .set_slot(&env, 0, Some(ItemStack::new("minecraft:diamond_sword", 1)));
         game.lan_guest_packet(
             &mut host,
             2,
@@ -1329,5 +1330,141 @@ mod enchant_click_tests {
             "the rename reaches the anvil's result"
         );
         assert_eq!(gs.menu.data[0], 1, "a rename costs one level");
+    }
+
+    /// A guest takes an enchanted sword's grindstone result with a shift-click
+    /// through the real station path (`lan_open_station`, `lan_station_click`):
+    /// the sword lands in its own inventory without enchantments and the input
+    /// is used up. The other 774 station tests only read slots or one button;
+    /// taking a crafted result back from a grindstone was uncovered.
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_guest_takes_a_grindstone_result_into_its_inventory() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.set_allow_commands(true);
+        assert!(game.run_command("fill 4 99 2 8 99 6 minecraft:stone"));
+        assert!(game.run_command("setblock 6 100 4 minecraft:grindstone"));
+        game.lan_host(
+            crate::game::lan::LanSettings {
+                port: 0,
+                guest_commands: true,
+                force_game_mode: false,
+            },
+            NetConfig {
+                announce: false,
+                ..NetConfig::loopback(0, "grindstone-take-test".into(), 2)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: true,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 2,
+                integrated: false,
+                levels: Default::default(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 2,
+                uuid: 22005,
+                name: "Grinder".into(),
+                properties: Vec::new(),
+                info: ClientInformation::new(2),
+                brand: "test".into(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            2,
+            [4.5, 100.0, 4.5],
+            2,
+        );
+        guest.dimension = "minecraft:overworld".into();
+        guest.placed = true;
+        guest.loaded = true;
+        guest.on_ground = true;
+        guest.yaw = 90.0;
+        guest.permission = 2;
+        let mut host = game.lan.take().unwrap();
+        host.hub.guests.push(guest);
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::UseItemOn(UseItemOn {
+                hand: 0,
+                pos: [6, 100, 4],
+                face: 5,
+                cursor: [0.0, 0.5, 0.5],
+                inside: false,
+                world_border: false,
+                sequence: 1,
+            }),
+        );
+        let window = host
+            .play
+            .get(&2)
+            .and_then(|p| p.station.as_ref())
+            .map(|s| s.window)
+            .expect("the grindstone's station opened");
+        let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
+        sword.set_crafting_enchantments(vec![("minecraft:sharpness".into(), 5)]);
+        let env = game.menu_env();
+        let gs = host.play.get_mut(&2).unwrap().station.as_mut().unwrap();
+        gs.menu.set_slot(&env, 0, Some(sword));
+        assert!(
+            gs.menu
+                .slot(2)
+                .is_some_and(|s| s.crafting_enchantments().is_empty()),
+            "the grindstone's result has no enchantments"
+        );
+        // Slot 2 is the result. Shift-click moves it to the guest's inventory.
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::ContainerClick(ContainerClick {
+                container: window,
+                state: 0,
+                slot: 2,
+                button: 0,
+                input: 1,
+                changed: Vec::new(),
+                carried: None,
+            }),
+        );
+        game.lan = Some(host);
+        let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+        let cleaned: Vec<_> = guest
+            .inventory
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|s| &*s.item == "minecraft:diamond_sword")
+            .collect();
+        assert_eq!(cleaned.len(), 1, "the cleaned sword is in the inventory");
+        assert!(
+            cleaned[0].crafting_enchantments().is_empty(),
+            "the sword lost its enchantments"
+        );
+        let gs = game
+            .lan
+            .as_ref()
+            .unwrap()
+            .play
+            .get(&2)
+            .unwrap()
+            .station
+            .as_ref()
+            .unwrap();
+        assert_eq!(gs.menu.slot(0), None, "the enchanted input was used up");
     }
 }
