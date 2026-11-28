@@ -15,6 +15,7 @@ use horizon_client::{
     screen_draw::Measure,
     text::{ClickEvent, Style, Text},
 };
+use horizon_core::profile::GameProfile;
 use horizon_world::registry::{BlockRegistry, BlockStateId};
 use std::{
     collections::BTreeMap,
@@ -1958,6 +1959,14 @@ impl Game<'_> {
             _ => Difficulty::Normal,
         };
     }
+    fn world_clocks_path(profile: GameProfile, root: &Path) -> PathBuf {
+        let name = if profile == GameProfile::V1_21_11 {
+            "horizon_world_clocks"
+        } else {
+            "world_clocks"
+        };
+        horizon_client::save::saved_data_path_for(profile, root, name)
+    }
     /// `ServerClockManager.ServerClockInstance.loadFrom`: restore the existing
     /// Overworld state when a world opens; clear the other command-state cache.
     pub(super) fn load_world_state(&mut self) {
@@ -1967,7 +1976,8 @@ impl Game<'_> {
         self.ui.command_clocks.clear();
         // PrimaryLevelData: the difficulty comes back from level.dat's difficulty_settings.
         self.ui.difficulty = self.level.difficulty_id();
-        if let Ok(bytes) = std::fs::read(self.world_root.join("data/minecraft/world_clocks.dat"))
+        let clock_path = Self::world_clocks_path(GameProfile::selected(), &self.world_root);
+        if let Ok(bytes) = std::fs::read(&clock_path)
             && let Ok(raw) = horizon_world::compression::Compression::Gzip.decode(&bytes, 1 << 20)
             && let Ok((root, _)) =
                 horizon_world::nbt::read_named(&raw, horizon_world::nbt::Limits::default())
@@ -2005,7 +2015,7 @@ impl Game<'_> {
         // The other clocks stay as saved; the overworld one keeps the fields Horizon
         // does not model, and (like vanilla's codec) omits rate, partial tick and
         // pause while they have their defaults.
-        let path = self.world_root.join("data/minecraft/world_clocks.dat");
+        let path = Self::world_clocks_path(GameProfile::selected(), &self.world_root);
         let existing = horizon_client::save::read_dat(&path);
         let mut data = match existing.as_ref().and_then(|r| r.get("data")) {
             Some(d @ Tag::Compound(_)) => d.clone(),
@@ -2038,7 +2048,10 @@ impl Game<'_> {
         }
         let root = Tag::compound([
             ("data", data),
-            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            (
+                "DataVersion",
+                Tag::Int(GameProfile::selected().data_version()),
+            ),
         ]);
         if let Err(e) = horizon_client::save::write_dat(&path, root) {
             log::warn!("the world clocks were not written: {e}");
@@ -2846,8 +2859,26 @@ mod damage_type_registry_tests {
         assert!(parse("damage @s 1 example:missing").is_err());
         assert!(
             reg.tags("minecraft:damage_type")
-                .contains(&"minecraft:is_fire".to_owned()),
+                .contains(&"minecraft:magic".to_owned()),
             "vanilla's damage type tags stay"
+        );
+    }
+}
+
+#[cfg(test)]
+mod world_clock_path_tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_file_follows_the_profile() {
+        let root = Path::new("/world");
+        assert_eq!(
+            Game::world_clocks_path(GameProfile::V1_21_11, root),
+            root.join("data/horizon_world_clocks.dat")
+        );
+        assert_eq!(
+            Game::world_clocks_path(GameProfile::Pinned, root),
+            root.join("data/minecraft/world_clocks.dat")
         );
     }
 }

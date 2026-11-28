@@ -12,7 +12,7 @@ use horizon_client::{
     },
     text::Text,
 };
-use horizon_core::position::BlockPos;
+use horizon_core::{position::BlockPos, profile::GameProfile};
 use horizon_protocol::packets::play;
 use horizon_world::{
     compression::Compression,
@@ -240,7 +240,7 @@ impl Game<'_> {
             size,
             blocks,
             &entities,
-            horizon_core::version::DATA_VERSION,
+            GameProfile::selected().data_version(),
         )
     }
 
@@ -334,7 +334,7 @@ impl Game<'_> {
                         [0; 3],
                         Vec::new(),
                         &[],
-                        horizon_core::version::DATA_VERSION,
+                        GameProfile::selected().data_version(),
                     )
                 },
                 |e| e.tag,
