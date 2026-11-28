@@ -1995,6 +1995,104 @@ def lectern_pick_shape(properties):
     return [_rotate_horizontal(box, properties.get("facing", "north")) for box in boxes]
 
 
+def shelf_pick_shape(properties):
+    """`ShelfBlock.SHAPES`: the back plate, bottom lip and top lip, by facing.
+
+    The chain and powered state change the model, not the pick box.
+    """
+    base = [
+        [0.0, 12 / 16, 11 / 16, 1.0, 1.0, 13 / 16],
+        [0.0, 0.0, 13 / 16, 1.0, 1.0, 1.0],
+        [0.0, 0.0, 11 / 16, 1.0, 4 / 16, 13 / 16],
+    ]
+    facing = (properties or {}).get("facing", "north")
+    return union_boxes([_rotate_horizontal(box, facing) for box in base])
+
+
+def bed_pick_shape(properties):
+    """`BedBlock.SHAPES`: a 3x9 mat with the two raised foot posts.
+
+    The head turns with `facing` and the foot with its opposite.
+    """
+    properties = properties or {}
+    base = [
+        [0.0, 3 / 16, 0.0, 1.0, 9 / 16, 1.0],
+        [0.0, 0.0, 0.0, 3 / 16, 3 / 16, 3 / 16],
+        [13 / 16, 0.0, 0.0, 1.0, 3 / 16, 3 / 16],
+    ]
+    facing = properties.get("facing", "north")
+    opposite = {
+        "north": "south",
+        "south": "north",
+        "east": "west",
+        "west": "east",
+    }
+    direction = facing if properties.get("part") == "head" else opposite[facing]
+    return union_boxes([_rotate_horizontal(box, direction) for box in base])
+
+
+def bamboo_pick_shape(properties):
+    """`BambooStalkBlock.getShape`: a 6 px or 10 px column, before its offset."""
+    width = 10 if str((properties or {}).get("leaves", "")).lower() == "large" else 6
+    return column_box(width, 0, 16)
+
+
+def pitcher_crop_pick_shape(properties):
+    """`PitcherCropBlock.makeShapes`: the two halves of a growing 6/10 px column."""
+    properties = properties or {}
+    age = int(properties.get("age", 0))
+    heights = (0, 9, 11, 22, 26)
+    extent = (4 if age == 0 else 6) + heights[age]
+    width = 6 if age == 0 else 10
+    if properties.get("half") == "upper":
+        top = max(0, -1 + extent - 16)
+        return column_box(width, 0, top) if top else []
+    return column_box(width, -1, min(16, -1 + extent))
+
+
+def wall_torch_pick_shape(properties):
+    """`WallTorchBlock.SHAPES`: a 5 px wide bracket at the back of the block."""
+    facing = (properties or {}).get("facing", "north")
+    return [_rotate_horizontal(_box_z(5.0, 3.0, 13.0, 11.0, 16.0), facing)]
+
+
+def sea_pickle_pick_shape(properties):
+    """`SeaPickleBlock.getShape`: one to four pickles, wider as they cluster."""
+    count = int((properties or {}).get("pickles", 1))
+    if count >= 4:
+        return column_box(12, 0, 7)
+    if count == 3:
+        return column_box(12, 0, 6)
+    if count == 2:
+        return column_box(10, 0, 6)
+    return column_box(4, 0, 6)
+
+
+def azalea_pick_shape(properties=None):
+    """`AzaleaBlock.SHAPE`: a full top slab around a 4 px vertical stem."""
+    return union_boxes([column_box(16, 8, 16)[0], column_box(4, 0, 8)[0]])
+
+
+CLASS_COLUMN_SHAPES = {
+    "minecraft:seagrass": column_box(12, 0, 12),
+    "minecraft:tall_seagrass": column_box(12, 0, 16),
+    "minecraft:waterlily": column_box(14, 0, 1.5),
+    "minecraft:spore_blossom": column_box(12, 13, 16),
+    "minecraft:mangrove_roots": column_box(16, 0, 16),
+}
+WALL_TORCH_KINDS = {
+    "minecraft:wall_torch",
+    "minecraft:redstone_wall_torch",
+}
+CLASS_SHAPE_KINDS = set(CLASS_COLUMN_SHAPES) | WALL_TORCH_KINDS | {
+    "minecraft:azalea",
+    "minecraft:flowering_azalea",
+    "minecraft:bamboo_stalk",
+    "minecraft:pitcher_crop",
+    "minecraft:sea_pickle",
+}
+
+
 SEGMENT_KINDS = {"minecraft:flower_bed", "minecraft:leaf_litter"}
 
 
@@ -2467,10 +2565,117 @@ def piston_pick_shape(kind, properties):
     return [_rotate_all(platform, facing), _rotate_all(stem, facing)]
 
 
+def union_boxes(boxes):
+    """Merge overlapping boxes the way `Shapes.or` reports them through `toAabbs`.
+
+    Vanilla stores outlines as a union of voxels on a 1/16 grid (finer where a
+    class uses half pixels or thirds, such as a lectern), then greedily joins
+    whole rows and slabs before emitting boxes. Writing each model element or
+    class part as its own box left the pick ray, destroy cracks and outline
+    offset on strips vanilla merges away.
+    """
+    if not boxes or len(boxes) == 1:
+        return boxes
+    quantized = None
+    for scale in (16, 32, 48, 64):
+        candidate = []
+        for box in boxes:
+            row = []
+            for value in box:
+                scaled = float(value) * scale
+                rounded = round(scaled)
+                if abs(scaled - rounded) > 1e-5:
+                    break
+                row.append(rounded)
+            if len(row) != len(box):
+                candidate = None
+                break
+            if row[3] <= row[0] or row[4] <= row[1] or row[5] <= row[2]:
+                continue
+            candidate.append(row)
+        if candidate is not None:
+            quantized = candidate
+            break
+    if quantized is None:
+        return boxes
+    if not quantized:
+        return []
+
+    mins = [min(row[axis] for row in quantized) for axis in range(3)]
+    maxs = [max(row[axis + 3] for row in quantized) for axis in range(3)]
+    work = set()
+    for row in quantized:
+        for x in range(row[0], row[3]):
+            for y in range(row[1], row[4]):
+                for z in range(row[2], row[5]):
+                    work.add((x, y, z))
+
+    def z_strip_full(x, y, z0, z1):
+        return all((x, y, z) in work for z in range(z0, z1))
+
+    def rectangle_full(x0, x1, z0, z1, y):
+        return all(z_strip_full(x, y, z0, z1) for x in range(x0, x1))
+
+    merged = []
+    for y in range(mins[1], maxs[1]):
+        for x in range(mins[0], maxs[0]):
+            start = -1
+            for z in range(mins[2], maxs[2] + 1):
+                full = z < maxs[2] and (x, y, z) in work
+                if full:
+                    if start == -1:
+                        start = z
+                    continue
+                if start == -1:
+                    continue
+                x_end, y_end = x, y
+                for zz in range(start, z):
+                    work.discard((x, y, zz))
+                while x_end < maxs[0] and z_strip_full(x_end + 1, y, start, z):
+                    for zz in range(start, z):
+                        work.discard((x_end + 1, y, zz))
+                    x_end += 1
+                while y_end + 1 < maxs[1] and rectangle_full(
+                    x, x_end + 1, start, z, y_end + 1
+                ):
+                    for xx in range(x, x_end + 1):
+                        for zz in range(start, z):
+                            work.discard((xx, y_end + 1, zz))
+                    y_end += 1
+                merged.append(
+                    [
+                        x / scale,
+                        y / scale,
+                        start / scale,
+                        (x_end + 1) / scale,
+                        (y_end + 1) / scale,
+                        z / scale,
+                    ]
+                )
+                start = -1
+    return merged
+
+
 def special_pick_shape(kind, name, properties):
     """The class outline for families whose model box is not their `getShape`."""
     if kind == "minecraft:wall":
         return wall_pick_shape(properties)
+    if kind == "minecraft:shelf":
+        return shelf_pick_shape(properties)
+    if kind == "minecraft:bed":
+        return bed_pick_shape(properties)
+    if kind in CLASS_SHAPE_KINDS:
+        if kind in ("minecraft:azalea", "minecraft:flowering_azalea"):
+            return azalea_pick_shape()
+        if kind == "minecraft:bamboo_stalk":
+            return bamboo_pick_shape(properties)
+        if kind == "minecraft:pitcher_crop":
+            return pitcher_crop_pick_shape(properties)
+        if kind == "minecraft:sea_pickle":
+            return sea_pickle_pick_shape(properties)
+        if kind in WALL_TORCH_KINDS:
+            return wall_torch_pick_shape(properties)
+        return CLASS_COLUMN_SHAPES[kind]
     if kind == "minecraft:fence_gate":
         return gate_pick_shape(properties)
     if kind in BAR_KINDS:
@@ -2546,7 +2751,7 @@ def special_pick_shape(kind, name, properties):
     return class_pick_shape(name, properties)
 
 
-def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
+def _outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     """The outline boxes of one state as `gameplay-facts.json` carries them,
     in block space: a full state is the unit cube (its model may have several
     identical elements, or none as a family rule), a non-full state its own
@@ -2557,6 +2762,9 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
         return grindstone_pick_shape(properties, block_boxes)
     if (
         kind == "minecraft:wall"
+        or kind == "minecraft:shelf"
+        or kind == "minecraft:bed"
+        or kind in CLASS_SHAPE_KINDS
         or kind == "minecraft:fence_gate"
         or kind in BAR_KINDS
         or kind in FIRE_KINDS
@@ -2606,6 +2814,13 @@ def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
     if is_full:
         return [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
     return block_boxes or []
+
+
+def outline_for_state(kind, properties, is_full, block_boxes=None, name=None):
+    """The state's outline after vanilla's `Shapes.or` box merge."""
+    return union_boxes(
+        _outline_for_state(kind, properties, is_full, block_boxes, name)
+    )
 
 
 # `Shapes.rotateHorizontal`'s order: NORTH is the shape as written, and each
@@ -2743,21 +2958,7 @@ def unit_shape_get_shape(kind, properties, name=None):
         # (`CopperChestBlock` inherits it without an override).
         return chest_get_shape(properties)
     if kind == "minecraft:bed":
-        # `BedBlock.SHAPES = rotateHorizontal(or(column(16, 3, 9),
-        # box(0,0,0,3,3,3), rotate(box(0,0,0,3,3,3), Y_90)))`: the mattress slab
-        # plus two foot posts; `getShape` reads the direction opposite to
-        # `getConnectedDirection` (facing, or its opposite for the head).
-        base = [
-            [0.0, 3.0 / 16, 0.0, 1.0, 9.0 / 16, 1.0],
-            [0.0, 0.0, 0.0, 3.0 / 16, 3.0 / 16, 3.0 / 16],
-            [13.0 / 16, 0.0, 0.0, 1.0, 3.0 / 16, 3.0 / 16],
-        ]
-        direction = facing
-        if properties.get("part", "foot") == "head":
-            direction = _HORIZONTAL_ORDER[(_HORIZONTAL_ORDER.index(facing) + 2) % 4]
-        # `SHAPES.get(connectedDirection(facing).getOpposite())`.
-        shape_direction = _HORIZONTAL_ORDER[(_HORIZONTAL_ORDER.index(direction) + 2) % 4]
-        return [_rotate_horizontal(b, shape_direction) for b in base]
+        return bed_pick_shape(properties)
     if kind == "minecraft:shulker_box":
         # Closed shell is `Shapes.block()`; the open lid grows with the
         # animation (the game's `context_outline` handles the open box).
@@ -3478,7 +3679,7 @@ def main():
                     if picked is not None:
                         # A block family whose `getShape` is built in code
                         # (berry bush, crop, heads) overrides the drawn model.
-                        boxes = picked
+                        boxes = union_boxes(picked)
                         if not picked:
                             is_full = False
                     elif is_full or state_boxes:
@@ -3490,7 +3691,7 @@ def main():
                         # no box. The class `getShape` is still the pick ray.
                         boxes = fallback
                 elif picked is not None:
-                    boxes = picked
+                    boxes = union_boxes(picked)
                     if not picked:
                         is_full = False
                 elif fallback := (

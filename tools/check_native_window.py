@@ -135,6 +135,7 @@ def headless_smoke(control, run, profile):
     status = control("status", timeout=8)
     assert state["screen"] == "playing", state["screen"]
     assert state["player"] is not None, "player never spawned"
+    assert status["server"]["joined"], "client never joined the world"
     assert status["server"]["loaded"] and status["server"]["decode_errors"] == 0, status["server"]
     assert state["ticks"] > 0, state["ticks"]
     control("save", timeout=30)
