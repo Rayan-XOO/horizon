@@ -99,8 +99,8 @@
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/zip" />
             </intent-filter>
-            <!-- File managers that send any type: matched by the .hnmod / .hmod name. -->
-            <intent-filter android:label="Install mod">
+            <!-- File managers that send any type: matched by the file name. -->
+            <intent-filter android:label="Install in Horizon">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
@@ -110,6 +110,10 @@
                 <data android:pathPattern=".*\\..*\\.hnmod" />
                 <data android:pathPattern=".*\\.hmod" />
                 <data android:pathPattern=".*\\..*\\.hmod" />
+                <data android:pathPattern=".*\\.hshader" />
+                <data android:pathPattern=".*\\..*\\.hshader" />
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\..*\\.zip" />
             </intent-filter>
         </activity>
         <service

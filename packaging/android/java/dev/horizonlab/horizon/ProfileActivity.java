@@ -314,12 +314,12 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
         });
         card.addView(glow, Ui.gap(this, 6));
 
-        Ui.section(card, Ui.t("Моды", "Mods"));
+        Ui.section(card, Ui.t("Моды и паки", "Mods and packs"));
         card.addView(Ui.text(this, Ui.t(
-                ".hnmod со сборкой для Android или .hmod. Или положите файл в папку mods/ в папке игры.",
-                "A .hnmod with an Android build, or a .hmod. Or drop the file into mods/ in the game folder."),
+                ".hnmod, .hmod, шейдер .hshader или zip с папкой shaders/, ресурспак .zip. Или положите файл в mods/, shaderpacks/ или resourcepacks/ в папке игры.",
+                "A .hnmod, a .hmod, a .hshader or shaders/ folder zip, or a resource pack .zip. Or drop the file into mods/, shaderpacks/ or resourcepacks/ in the game folder."),
                 12, Ui.MUTED, false));
-        mods = Ui.button(this, Ui.t("Установить мод", "Install a mod"), false);
+        mods = Ui.button(this, Ui.t("Установить мод или пак", "Install a mod or pack"), false);
         mods.setOnClickListener(this);
         card.addView(mods, Ui.gap(this, 8));
 
