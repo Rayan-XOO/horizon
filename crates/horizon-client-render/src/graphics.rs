@@ -105,7 +105,20 @@ pub enum Preset {
     Custom,
 }
 impl Preset {
-    pub const ALL: [Preset; 8] = [
+    /// The presets the in-game graphics screen's stepper offers. The phone presets
+    /// (`MobileBalanced`, `MobilePerformance`) are applied on a phone's first start and read
+    /// from `horizon-graphics.txt` (`parse`), but are not in this list until the screen shows
+    /// them: the launcher's own graphics page picks them.
+    pub const ALL: [Preset; 6] = [
+        Preset::FullPerformance,
+        Preset::Performance,
+        Preset::Balanced,
+        Preset::Quality,
+        Preset::Ultra,
+        Preset::Custom,
+    ];
+    /// Every preset, the phone ones included, in the order a file or a launcher lists them.
+    pub const EVERY: [Preset; 8] = [
         Preset::FullPerformance,
         Preset::Performance,
         Preset::Balanced,
@@ -144,7 +157,7 @@ impl Preset {
         matches!(self, Preset::MobileBalanced | Preset::MobilePerformance)
     }
     fn parse(s: &str) -> Self {
-        Self::ALL
+        Self::EVERY
             .into_iter()
             .find(|p| p.name() == s)
             .unwrap_or_default()
@@ -1815,6 +1828,34 @@ mod tests {
                 assert_eq!(s.horizon.leaf_culling, mode, "{preset:?}");
                 assert_eq!(Graphics::parse(&s.horizon.serialize()), s.horizon);
             }
+        }
+    }
+
+    /// The phone presets render below the screen's size and let Dynamic Resolution hold the
+    /// target frame rate, with GPU Culling's Auto and occlusion culling on: the levers that
+    /// answer BRIEF N's ~34 FPS at full resolution on a phone GPU.
+    #[test]
+    fn mobile_presets_render_below_screen_size_and_hold_the_frame_rate() {
+        for preset in [Preset::MobileBalanced, Preset::MobilePerformance] {
+            assert!(preset.is_mobile(), "{preset:?}");
+            let mut s = crate::settings::Settings::default();
+            apply_preset(preset, &mut s);
+            let g = &s.horizon;
+            assert_eq!(g.preset, preset);
+            assert!(g.resolution_scale < 100, "{preset:?} renders below 100%");
+            assert!(g.dynamic_resolution, "{preset:?} holds the frame rate");
+            assert_eq!(g.target_fps, 60, "{preset:?}");
+            assert_eq!(g.gpu_culling, GpuCullingMode::Auto, "{preset:?}");
+            assert!(g.cave_culling, "{preset:?} keeps occlusion culling");
+            // The chosen preset survives a save and load.
+            assert_eq!(Graphics::parse(&g.serialize()), *g);
+        }
+        // The desktop presets still draw at the size the player set, without Dynamic Resolution.
+        for preset in [Preset::Performance, Preset::Balanced, Preset::Quality] {
+            assert!(!preset.is_mobile(), "{preset:?}");
+            let mut s = crate::settings::Settings::default();
+            apply_preset(preset, &mut s);
+            assert!(!s.horizon.dynamic_resolution, "{preset:?}");
         }
     }
 

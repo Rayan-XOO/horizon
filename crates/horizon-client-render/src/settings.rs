@@ -438,16 +438,19 @@ impl Settings {
     /// Xclipse 940). A preset the player already picked is left alone.
     #[cfg(target_os = "android")]
     fn fit_phone(mut self) -> Self {
+        let kb = mem_total_kb();
         if self.horizon.preset == crate::graphics::Preset::Custom {
-            let preset = if mem_total_kb() != 0 && mem_total_kb() < 4 * 1024 * 1024 {
+            let preset = if kb != 0 && kb < 4 * 1024 * 1024 {
                 crate::graphics::Preset::MobilePerformance
             } else {
                 crate::graphics::Preset::MobileBalanced
             };
-            log::info!("Horizon: first start on a phone, graphics preset {}", preset.name());
+            log::info!(
+                "Horizon: first start on a phone, graphics preset {}",
+                preset.name()
+            );
             crate::graphics::apply_preset(preset, &mut self);
         }
-        let kb = mem_total_kb();
         if kb == 0 || kb >= 7 * 1024 * 1024 {
             return self;
         }
