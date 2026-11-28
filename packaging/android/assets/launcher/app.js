@@ -47,6 +47,11 @@ const DICT = [
   ['Быстрые действия', 'Quick actions'],
   ['Вернуть стандартный', 'Reset to default'],
   ['Вертикальная синхронизация', 'VSync'],
+  ['Управление в игре', 'Controls in the game'],
+  ['Выбери способ передвижения и раскладку кнопок.', 'Pick how you move and the button layout.'],
+  ['Кнопки (крестовина)', 'Buttons (D-pad)'],
+  ['Запомнить и больше не спрашивать', 'Remember and don\'t ask again'],
+  ['Спрашивать раскладку при запуске', 'Ask for the layout on launch'],
   ['Экран', 'Screen'],
   ['Скрывать панель навигации в игре', 'Hide the navigation bar in the game'],
   ['Вырез экрана', 'Display cutout'],
@@ -552,14 +557,38 @@ function friendlyError(raw) {
   if (e.includes('Dns') || e.includes('onnect') || e.includes('timed out') || e.includes('Network')) return t('Нет связи с сервером. Проверьте интернет.', 'Could not reach the server. Check the connection.');
   return t('Что-то пошло не так. Нажмите «Повторить», загрузка продолжится.', 'Something went wrong. Tap Retry; the download continues.');
 }
+function startGame() { fire('launch', { version: '26.3', name: N.nick || '' }); }
 $('play').onclick = () => {
   if (!N.ready) {
     toast(t('Сначала загрузите файлы игры.', 'Download the game files first.'));
     go('home');
     return;
   }
-  fire('launch', { version: '26.3', name: N.nick || '' });
+  if (L.skipLaunchAsk) return startGame();
+  options($('launchLayout'), profiles.map(p => [p.id, p.name]), activeProfile.id);
+  $('launchMove').value = touch.preset === 'dpad' ? 'dpad' : 'joystick';
+  $('launchRemember').checked = false;
+  $('launchDialog').showModal();
 };
+$('launchLayout').onchange = () => {
+  const p = profiles.find(q => q.id === $('launchLayout').value);
+  if (p) $('launchMove').value = p.layout.preset === 'dpad' ? 'dpad' : 'joystick';
+};
+$('launchCancel').onclick = () => $('launchDialog').close();
+$('launchGo').onclick = () => {
+  const id = $('launchLayout').value;
+  if (id && id !== activeProfile.id) selectProfile(id);
+  const move = $('launchMove').value === 'dpad' ? 'dpad' : 'joystick';
+  if (touch.preset !== move) change(() => { touch.preset = move; });
+  else applyLayout();
+  if ($('launchRemember').checked) { L.skipLaunchAsk = true; saveLocal(); if ($('askLayout')) $('askLayout').checked = false; }
+  $('launchDialog').close();
+  startGame();
+};
+if ($('askLayout')) {
+  $('askLayout').checked = !L.skipLaunchAsk;
+  $('askLayout').onchange = () => { L.skipLaunchAsk = !$('askLayout').checked; saveLocal(); };
+}
 $('download').onclick = () => {
   if (setupRunning) return;
   if (N.ready && !setupRunning) {
