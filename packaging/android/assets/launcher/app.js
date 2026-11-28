@@ -47,6 +47,12 @@ const DICT = [
   ['Быстрые действия', 'Quick actions'],
   ['Вернуть стандартный', 'Reset to default'],
   ['Вертикальная синхронизация', 'VSync'],
+  ['Экран', 'Screen'],
+  ['Скрывать панель навигации в игре', 'Hide the navigation bar in the game'],
+  ['Вырез экрана', 'Display cutout'],
+  ['По краям экрана', 'Short edges'],
+  ['Не заходить под камеру', 'Stay clear of the camera'],
+  ['Всегда под камеру', 'Draw under the camera'],
   ['Взять предмет', 'Pick item'],
   ['Войти через Microsoft', 'Sign in with Microsoft'],
   ['Все', 'All'],
@@ -993,6 +999,8 @@ function renderSettings() {
   if ($('particles')) $('particles').value = String(settingS.particles || 0);
   if ($('guiScale')) $('guiScale').value = String(settingS.guiScale || 0);
   if ($('vsync')) $('vsync').checked = settingS.vsync !== false;
+  if ($('hideNav')) $('hideNav').checked = settingS.hideNav !== false;
+  if ($('cutout')) $('cutout').value = settingS.cutout || 'short';
   if ($('preset')) $('preset').value = settingS.preset || 'balanced';
   if ($('lodDistance')) {
     $('lodDistance').value = settingS.lodDistance || 0;
@@ -1004,7 +1012,7 @@ function renderSettings() {
   if ($('language')) $('language').value = L.lang || N.language || '';
   syncLayoutSelect();
 }
-const SETTINGS = ['renderer', 'distance', 'fps', 'resolution', 'ao', 'clouds', 'particles', 'guiScale', 'vsync', 'preset', 'lodDistance'];
+const SETTINGS = ['renderer', 'distance', 'fps', 'resolution', 'ao', 'clouds', 'particles', 'guiScale', 'vsync', 'preset', 'lodDistance', 'hideNav', 'cutout'];
 const PRESET_KEYS = ['distance', 'resolution', 'clouds', 'particles', 'lodDistance'];
 for (const key of SETTINGS) {
   const el = $(key);

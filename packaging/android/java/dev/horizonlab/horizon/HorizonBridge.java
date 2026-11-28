@@ -176,6 +176,8 @@ public final class HorizonBridge {
         s.put("lodDistance", intOf(graphics.get("lodDistance"), 0));
         s.put("targetFps", intOf(graphics.get("targetFps"), 0));
         s.put("folder", Storage.inShared(a) ? "shared" : "private");
+        s.put("hideNav", !"show".equals(HorizonActivity.screenFile(a, "navbar.txt", "hide")));
+        s.put("cutout", HorizonActivity.screenFile(a, "cutout.txt", "short"));
         return s;
     }
 
@@ -602,6 +604,13 @@ public final class HorizonBridge {
             File options = new File(home(), "options.txt");
             File graphics = new File(home(), "horizon-graphics.txt");
             switch (key) {
+                case "hideNav":
+                    Files.write(new File(a.getFilesDir(), "navbar.txt").toPath(), ("true".equals(value) ? "hide\n" : "show\n").getBytes(StandardCharsets.UTF_8));
+                    return;
+                case "cutout":
+                    Files.write(new File(a.getFilesDir(), "cutout.txt").toPath(), ((value.equals("never") || value.equals("always") ? value : "short") + "\n").getBytes(StandardCharsets.UTF_8));
+                    a.runOnUiThread(new Runnable() { public void run() { HorizonActivity.applyCutout(a); } });
+                    return;
                 case "renderer":
                     setKey(graphics, "graphicsApi", value.equals("opengl") ? "opengl" : value.equals("vulkan") ? "vulkan" : "auto");
                     break;

@@ -74,7 +74,7 @@ public class HorizonActivity extends NativeActivity {
                 }
                 // The bars came back (a swipe, a dialog, the keyboard closing) while playing:
                 // hidden again after a moment, as immersive sticky mode does.
-                if (android.os.Build.VERSION.SDK_INT >= 30 && ime == 0
+                if (android.os.Build.VERSION.SDK_INT >= 30 && ime == 0 && navHidden()
                         && in.isVisible(android.view.WindowInsets.Type.navigationBars())) {
                     v.removeCallbacks(rehide);
                     v.postDelayed(rehide, 1500);
@@ -103,6 +103,20 @@ public class HorizonActivity extends NativeActivity {
 
     /** Full screen: the navigation and status bars stay hidden; a swipe from the edge shows them for a moment. */
     @SuppressWarnings("deprecation")
+    /** A one-word setting the launcher writes in the app's files (navbar.txt, cutout.txt). */
+    static String screenFile(Context c, String name, String def) {
+        try {
+            String t = new String(java.nio.file.Files.readAllBytes(new java.io.File(c.getFilesDir(), name).toPath()), java.nio.charset.StandardCharsets.UTF_8).trim();
+            return t.isEmpty() ? def : t;
+        } catch (Exception e) {
+            return def;
+        }
+    }
+
+    private boolean navHidden() {
+        return !"show".equals(screenFile(this, "navbar.txt", "hide"));
+    }
+
     private void hideSystemBars() {
         android.view.Window window = getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -112,11 +126,16 @@ public class HorizonActivity extends NativeActivity {
             if (c == null) c = window.getInsetsController();
             if (c != null) {
                 c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                c.hide(android.view.WindowInsets.Type.systemBars());
+                if (navHidden()) {
+                    c.hide(android.view.WindowInsets.Type.systemBars());
+                } else {
+                    c.hide(android.view.WindowInsets.Type.statusBars());
+                    c.show(android.view.WindowInsets.Type.navigationBars());
+                }
             }
         }
         // Some skins (MIUI, older One UI) still read the old flags: set them as well.
-        {
+        if (navHidden()) {
             window.getDecorView().setSystemUiVisibility(
                 android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                     | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
