@@ -1,6 +1,6 @@
 # STATUS 0.4.9 (отмечай [x] + короткая заметка, коммит на каждый пункт)
 
-- [ ] 1. Разобраться в текущем Android лаунчере и игре: записать ниже карту функций (что где, что есть/нет относительно макета)
+- [x] 1. Разобраться в текущем Android лаунчере и игре: карта функций ниже (Java-файлы, что читает игра, чего нет)
 - [ ] 2. Перенести макет в assets APK (packaging/android/...), WebView-активити лаунчера, мост `Horizon` (Java @JavascriptInterface), сборка APK проходит
 - [ ] 3. Вкладка Играть: версия 26.3, ИГРАТЬ, загрузка ресурсов с прогрессом, проверка файлов, derived pack
 - [ ] 4. Моды: список/установка/удаление .hnmod
@@ -19,4 +19,41 @@
 - [ ] 17. Анимации из макета сохранены/повторены, нажатия на тач-экране, проверка на телефонном портрете и горизонтали
 
 ## Карта функций
-(заполнить в пункте 1)
+
+### Текущий Android-лаунчер (`packaging/android/java/dev/horizonlab/horizon/`)
+| Файл | Что делает | Есть в макете? |
+|---|---|---|
+| `SetupActivity.java` | Первый запуск: `nativeReady`/`nativeStatus`, экран загрузки ресурсов (скачивание 26.3, derived pack, прогресс), затем `launch()` → `ProfileActivity` | Да: «Играть» + прогресс + «Требуется проверка» |
+| `SetupService.java` | Foreground-сервис, держит загрузку в фоне; уведомление с прогрессом | Нет отдельного экрана (встроено в «Играть») |
+| `ProfileActivity.java` | Старый «лаунчер» в одну панель: ник, скин (SkinView), руки, вход Microsoft (Msa), Turnip, вырез, моды, папка игры, логи, бета-вкладка | Нет: макет разносит это по вкладкам Профиль/Скины/Настройки/Моды |
+| `SkinView.java` | Рисует скин 16×32 из PNG (фронт) | Нет: макет использует 3D-подобное превью из canvas |
+| `Msa.java` | Вход Microsoft: WebView-код → Xbox/XSTS/Minecraft токены, обновление, `horizon-player.txt` | Да: «Войти через Microsoft» |
+| `MsaLoginActivity.java` | WebView на login.live.com | Да: за кнопкой входа |
+| `ModImportActivity.java` | Установка `.hnmod`/`.hmod` в `mods/`/`horizon-mods/` | Да: вкладка «Моды» |
+| `Storage.java` | Папка игры: `Android/data` или `Horizon/` в корне, перенос, права | Да: «Папка игры» в настройках |
+| `LogShare.java` | ZIP логов/крашей + шаринг/DocumentsProvider | Частично: кнопка «Открыть папку логов» в окне краша |
+| `HorizonActivity.java` | NativeActivity игры + мост клавиатуры; `quit()`/`onDestroy` → `System.exit` | Да: кнопка ИГРАТЬ (запуск) |
+| `Turnip.java` | Свой Vulkan-драйвер (экспериментально) | Нет в макете (оставляем в настройках как есть) |
+| `Ui.java` | Стиль нативных экранов (кнопки/панели/панорама) | Заменяется HTML/CSS макета |
+| `HorizonDocumentsProvider.java` | Файлы папки игры в системном «Файлы» | Да: «Открыть папку» |
+
+### Игра (Rust, что читает лаунчер)
+| Данные | Где читается |
+|---|---|
+| Ник | `horizon-player.txt` (`offline_name.rs`) |
+| Скин + руки | `horizon-skin.png` (64×64/64×32), `horizon-skin.txt` `model:slim|classic` (`game/local_skin.rs`) |
+| Папка игры | `home-path.txt` (`android_main.rs::shared_home`) |
+| Ресурсы/готовность | `resources/horizon-resources.json` + `facts.json` (`android_setup.rs::ready`) |
+| Моды | `mods/` (`.hnmod`), `horizon-mods/` (`.hmod`), `horizon-mods.txt` (`mod_list.rs`) |
+| Графика: API | `horizon-graphics.txt` `graphicsApi:` (`graphics.rs`), `graphicsApi` в `horizon-graphics.txt` |
+| Графика: FPS/дальность | `options.txt` `maxFps`, `renderDistance` (`options_file.rs`) |
+| Раскладка сенсора | `touch_layout_v2.json` (`game/touch.rs::TouchLayout`), свои кнопки `touch_buttons.json` |
+| Краш-отчёты | `crash-reports/crash-*.txt` (`crash.rs::Report::text`/`save`) |
+
+### Чего нет и что добавляем в 0.4.9
+- WebView-лаунчер по макету (вкладки, боковая панель, нижняя навигация) — новый `LauncherActivity` + `assets/launcher/`.
+- Мост `Horizon` (`@JavascriptInterface`): профиль, скин, моды, настройки, ресурсы, версия, папка, раскладки, запуск.
+- Процесс игры `:game` + маркеры `launch.pending`/`clean exit` + окно краша.
+- Библиотека раскладок в лаунчере + нативное применение выбранной раскладки в игре.
+- Версия 0.4.9 везде (манифест, `horizon-android` Cargo, тексты).
+
