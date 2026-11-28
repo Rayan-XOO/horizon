@@ -7966,7 +7966,7 @@ impl Game<'_> {
                 f64::from(pos[1]) + 0.5,
                 f64::from(pos[2]) + 0.5,
             ];
-            self.audio.play(
+            self.audio.play_local(
                 &s.break_sound,
                 Some(at),
                 (s.volume + 1.0) / 2.0,

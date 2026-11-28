@@ -339,6 +339,83 @@ fn main() {
             result = subprocess.run([str(path / "probe")], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_predicted_break_sound_is_not_captured(self):
+        source = (ROOT / "crates/horizon-client/src/game/remote.rs").read_text()
+        start = source.index("        // Block.playerWillDestroy's destroy event")
+        end = source.index("        // The server's block update follows", start)
+        branch = source[start:end].rstrip()
+        fixture = r'''
+#![allow(dead_code)]
+#[derive(Clone, Copy)]
+struct BlockStateId(u32);
+#[derive(Clone, Debug, PartialEq)]
+struct Heard { event: String, at: Option<[f64; 3]>, volume: f32, pitch: f32 }
+#[derive(Clone)]
+struct Sounds { break_sound: String, volume: f32, pitch: f32 }
+struct Facts { sounds: Sounds, fire: bool }
+impl Facts {
+    fn get(&self, _: BlockStateId) -> &Facts { self }
+    fn has_class(&self, class: &str) -> bool { class == "BaseFireBlock" && self.fire }
+}
+struct Resources { facts: Facts }
+impl Resources { fn facts(&self) -> &Facts { &self.facts } }
+struct Audio { played: Vec<Heard>, captured: Vec<Heard> }
+impl Audio {
+    fn heard(event: &str, at: Option<[f64; 3]>, volume: f32, pitch: f32) -> Heard {
+        Heard { event: event.to_owned(), at, volume, pitch }
+    }
+    fn play(&mut self, event: &str, at: Option<[f64; 3]>, volume: f32, pitch: f32) {
+        let heard = Self::heard(event, at, volume, pitch);
+        self.played.push(heard.clone());
+        self.captured.push(heard);
+    }
+    fn play_local(&mut self, event: &str, at: Option<[f64; 3]>, volume: f32, pitch: f32) {
+        self.played.push(Self::heard(event, at, volume, pitch));
+    }
+}
+struct Game { res: Resources, audio: Audio, particles: usize }
+impl Game {
+    fn predicted_break(&mut self, pos: [i32; 3], state: BlockStateId) {
+BRANCH
+    }
+    fn destroy_particles(&mut self, _: [i32; 3], _: BlockStateId) {
+        self.particles += 1;
+    }
+}
+fn main() {
+    let mut game = Game {
+        res: Resources { facts: Facts { fire: false, sounds: Sounds {
+            break_sound: "minecraft:block.stone.break".into(), volume: 1.0, pitch: 1.0,
+        } } },
+        audio: Audio { played: Vec::new(), captured: Vec::new() },
+        particles: 0,
+    };
+    game.predicted_break([1, 2, 3], BlockStateId(5));
+    assert_eq!(game.audio.played, vec![Heard {
+        event: "minecraft:block.stone.break".into(),
+        at: Some([1.5, 2.5, 3.5]), volume: 1.0, pitch: 0.8,
+    }]);
+    assert!(
+        game.audio.captured.is_empty(),
+        "the server already plays the destroy event for the breaker and the guests"
+    );
+    assert_eq!(game.particles, 1);
+    game.res.facts.fire = true;
+    game.audio.played.clear();
+    game.predicted_break([1, 2, 3], BlockStateId(6));
+    assert!(game.audio.played.is_empty(), "BaseFireBlock skips the destroy event");
+    assert_eq!(game.particles, 1);
+}
+'''.replace("BRANCH", branch)
+        with tempfile.TemporaryDirectory(prefix="break-sound-") as directory:
+            path = Path(directory)
+            (path / "main.rs").write_text(fixture)
+            compiled = subprocess.run(["rustc", "--edition=2024", str(path / "main.rs"), "-o", str(path / "probe")],
+                                      capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            result = subprocess.run([str(path / "probe")], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
