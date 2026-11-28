@@ -1437,11 +1437,22 @@ impl Codec<Option<Hashed>> for HashedSlot {
         let item = r.varint()?;
         let count = checked_count(r.varint()?)?;
         let n = r.count(256)?;
-        let added = (0..n)
-            .map(|_| Ok((r.varint()?, r.i32()?)))
-            .collect::<Result<_>>()?;
+        let mut added = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            let raw = r.varint()?;
+            let hash = r.i32()?;
+            if ids::dropped_component(raw).is_none() {
+                added.push((ids::component(raw), hash));
+            }
+        }
         let n = r.count(256)?;
-        let removed = (0..n).map(|_| r.varint()).collect::<Result<_>>()?;
+        let mut removed = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            let raw = r.varint()?;
+            if ids::dropped_component(raw).is_none() {
+                removed.push(ids::component(raw));
+            }
+        }
         Ok(Some(Hashed {
             item,
             count,

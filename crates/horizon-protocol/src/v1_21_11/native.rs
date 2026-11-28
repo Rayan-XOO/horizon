@@ -2409,8 +2409,140 @@ mod tests {
                 slot: 4,
                 container: 2,
                 enabled: false,
-            })
+            }            )
         );
+    }
+
+    #[test]
+    fn a_774_guests_container_click_rewrites_hashed_component_ids_for_the_host() {
+        use crate::adapter::ids as context;
+        use crate::item::{Hashed, component};
+
+        let wire_item = 1;
+        let expected = Hashed {
+            item: wire_item,
+            count: 3,
+            added: vec![(component::DYED_COLOR, 0x1122_3344)],
+            removed: Vec::new(),
+        };
+        let hashed = |w: &mut Writer, item: i32, count: i32, hash: i32| {
+            w.bool(true);
+            w.varint(item);
+            w.varint(count);
+            w.varint(1);
+            w.varint(42);
+            w.i32(hash);
+            w.varint(0);
+        };
+        let mut click = Writer::new();
+        click.varint(7);
+        click.varint(1);
+        click.i16(13);
+        click.i8(0);
+        click.varint(2);
+        click.varint(1);
+        click.i16(13);
+        hashed(&mut click, 1, 3, 0x1122_3344);
+        hashed(&mut click, 1, 5, 0x5566_7788);
+
+        let server = std::sync::Arc::new(Native774::new()).server_session();
+        server.set_reading(State::Play);
+        server.set_writing(State::Play);
+        let served = server
+            .serving_serverbound(&body(nids::play::serverbound::CONTAINER_CLICK, &click.data))
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&served);
+        assert_eq!(
+            r.varint().unwrap(),
+            ids::play::serverbound::CONTAINER_CLICK
+        );
+        match play::Serverbound::decode(ids::play::serverbound::CONTAINER_CLICK, r.rest()).unwrap()
+        {
+            play::Serverbound::ContainerClick(p) => {
+                let mut carried = expected.clone();
+                carried.count = 5;
+                carried.added[0].1 = 0x5566_7788;
+                assert_eq!(p.container, 7);
+                assert_eq!(p.state, 1);
+                assert_eq!(p.slot, 13);
+                assert_eq!(p.button, 0);
+                assert_eq!(p.input, 2);
+                assert_eq!(p.changed, vec![(13, Some(expected))]);
+                assert_eq!(p.carried, Some(carried));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let client = Native774::new();
+        client.set_writing(State::Play);
+        let outgoing = client
+            .serverbound(
+                &play::Serverbound::ContainerClick(play::ContainerClick {
+                    container: 7,
+                    state: 1,
+                    slot: 13,
+                    button: 0,
+                    input: 2,
+                    changed: vec![(
+                        13,
+                        Some(Hashed {
+                            item: wire_item,
+                            count: 3,
+                            added: vec![(component::DYED_COLOR, 0x1122_3344)],
+                            removed: Vec::new(),
+                        }),
+                    )],
+                    carried: None,
+                })
+                .encode(),
+            )
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&outgoing);
+        assert_eq!(
+            r.varint().unwrap(),
+            nids::play::serverbound::CONTAINER_CLICK
+        );
+        let payload = r.rest();
+        let mut r = Reader::new(payload);
+        assert_eq!(r.varint().unwrap(), 7);
+        assert_eq!(r.varint().unwrap(), 1);
+        assert_eq!(r.i16().unwrap(), 13);
+        assert_eq!(r.i8().unwrap(), 0);
+        assert_eq!(r.varint().unwrap(), 2);
+        assert_eq!(r.varint().unwrap(), 1);
+        assert_eq!(r.i16().unwrap(), 13);
+        assert!(r.bool().unwrap());
+        assert_eq!(r.varint().unwrap(), 1, "item");
+        assert_eq!(r.varint().unwrap(), 3, "count");
+        assert_eq!(r.varint().unwrap(), 1, "added components");
+        assert_eq!(r.varint().unwrap(), 42, "dyed_color in 774");
+        assert_eq!(r.i32().unwrap(), 0x1122_3344);
+        assert_eq!(r.varint().unwrap(), 0, "removed components");
+        assert!(!r.bool().unwrap(), "carried");
+        assert_eq!(r.remaining(), 0);
+        let decoded = {
+            let _native = context::renumbering(VERSION.ids().unwrap(), context::Way::Native);
+            play::Serverbound::decode(ids::play::serverbound::CONTAINER_CLICK, payload).unwrap()
+        };
+        match decoded {
+            play::Serverbound::ContainerClick(p) => {
+                assert_eq!(
+                    p.changed,
+                    vec![(
+                        13,
+                        Some(Hashed {
+                            item: wire_item,
+                            count: 3,
+                            added: vec![(component::DYED_COLOR, 0x1122_3344)],
+                            removed: Vec::new(),
+                        })
+                    )]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
