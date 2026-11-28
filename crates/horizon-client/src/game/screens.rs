@@ -116,6 +116,16 @@ impl Screen {
             Self::Win => false,
         }
     }
+    /// Whether a GUI screen with its own widgets is open over the world: Frame Generation is
+    /// off then, so no reprojected frame sits behind the inventory, a container, the pause
+    /// menu or chat. The world-only states (playing, the emote wheel, a native mod's screen and
+    /// Studio, which draw through the screen hooks) keep it on.
+    pub(super) fn gui_open(self) -> bool {
+        !matches!(
+            self,
+            Self::Playing | Self::EmoteWheel | Self::Mod | Self::Studio
+        )
+    }
 }
 
 /// The pause menu grid's origin: GridLayout of two 98px columns (padding 4),
@@ -1051,6 +1061,32 @@ mod tests {
         ] {
             assert!(!screen.blurs_background(true));
             assert!(!screen.blurs_background(false));
+        }
+    }
+
+    /// Frame Generation is off while a GUI screen with its own widgets is open over the world,
+    /// and stays on in the world-only states.
+    #[test]
+    fn a_gui_screen_open_turns_frame_generation_off() {
+        for screen in [
+            Screen::Creative,
+            Screen::Inventory,
+            Screen::Chat,
+            Screen::Paused,
+            Screen::Dead,
+            Screen::Options,
+            Screen::CommandBlock,
+            Screen::BlockEditor,
+        ] {
+            assert!(screen.gui_open(), "{}", screen.id());
+        }
+        for screen in [
+            Screen::Playing,
+            Screen::EmoteWheel,
+            Screen::Mod,
+            Screen::Studio,
+        ] {
+            assert!(!screen.gui_open(), "{}", screen.id());
         }
     }
 

@@ -431,9 +431,26 @@ impl Settings {
     /// Java servers at the desktop default of 12 chunks: the client cannot
     /// answer keep-alives, so the tab list shows thousands of ms, then the
     /// process dies. The mined items are already on the server.
+    ///
+    /// Every phone's first start also picks a phone graphics preset (`MobileBalanced`, or
+    /// `MobilePerformance` under 4 GiB), so the world renders below the screen's size and
+    /// Dynamic Resolution holds the frame rate (BRIEF N: ~34 FPS at full resolution on an
+    /// Xclipse 940). A preset the player already picked is left alone.
     #[cfg(target_os = "android")]
     fn fit_phone(mut self) -> Self {
         let kb = mem_total_kb();
+        if self.horizon.preset == crate::graphics::Preset::Custom {
+            let preset = if kb != 0 && kb < 4 * 1024 * 1024 {
+                crate::graphics::Preset::MobilePerformance
+            } else {
+                crate::graphics::Preset::MobileBalanced
+            };
+            log::info!(
+                "Horizon: first start on a phone, graphics preset {}",
+                preset.name()
+            );
+            crate::graphics::apply_preset(preset, &mut self);
+        }
         if kb == 0 || kb >= 7 * 1024 * 1024 {
             return self;
         }

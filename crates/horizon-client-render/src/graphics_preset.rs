@@ -12,7 +12,9 @@ use crate::settings::Settings;
 /// culling on a worker, the block-entity caches and GPU Culling's Auto (which tries it only
 /// where it makes frames faster), keeps cave culling, the sky, the fog, the weather and the
 /// animated textures on, uploads meshes unthrottled and draws at a fixed resolution without
-/// TAA.
+/// TAA. The phone presets (`MobileBalanced`, `MobilePerformance`) instead render below the
+/// screen's size and turn on Dynamic Resolution, which holds `target_fps` by scaling the world
+/// between `resolution_scale` (the floor) and 100%.
 struct Table {
     render_distance: i32,
     simulation_distance: i32,
@@ -32,6 +34,10 @@ struct Table {
     resolution_scale: u32,
     fxaa: bool,
     dither_cutout_mips: bool,
+    /// Dynamic Resolution: the world's scale rises toward 100% while the GPU keeps
+    /// `target_fps`, and falls back toward `resolution_scale` (the floor) where it can't.
+    dynamic_resolution: bool,
+    target_fps: u32,
 }
 
 fn table(preset: Preset) -> Option<Table> {
@@ -52,6 +58,8 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 75,
             fxaa: false,
             dither_cutout_mips: false,
+            dynamic_resolution: false,
+            target_fps: 60,
         },
         Preset::Performance => Table {
             render_distance: 8,
@@ -69,6 +77,8 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 100,
             fxaa: false,
             dither_cutout_mips: false,
+            dynamic_resolution: false,
+            target_fps: 60,
         },
         Preset::Balanced => Table {
             render_distance: 12,
@@ -86,6 +96,8 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 100,
             fxaa: false,
             dither_cutout_mips: false,
+            dynamic_resolution: false,
+            target_fps: 60,
         },
         Preset::Quality => Table {
             render_distance: 16,
@@ -103,6 +115,8 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 100,
             fxaa: true,
             dither_cutout_mips: false,
+            dynamic_resolution: false,
+            target_fps: 60,
         },
         Preset::Ultra => Table {
             render_distance: 24,
@@ -120,6 +134,46 @@ fn table(preset: Preset) -> Option<Table> {
             resolution_scale: 100,
             fxaa: true,
             dither_cutout_mips: true,
+            dynamic_resolution: false,
+            target_fps: 60,
+        },
+        Preset::MobileBalanced => Table {
+            render_distance: 10,
+            simulation_distance: 6,
+            clouds: "fast",
+            particles: 1,
+            entity_shadows: false,
+            biome_blend: 0,
+            mipmap_levels: 2,
+            entity_distance: 0.75,
+            cutout_leaves: true,
+            weather_radius: 5,
+            lod_distance: 0,
+            opaque_ice: false,
+            resolution_scale: 70,
+            fxaa: false,
+            dither_cutout_mips: false,
+            dynamic_resolution: true,
+            target_fps: 60,
+        },
+        Preset::MobilePerformance => Table {
+            render_distance: 8,
+            simulation_distance: 5,
+            clouds: "false",
+            particles: 2,
+            entity_shadows: false,
+            biome_blend: 0,
+            mipmap_levels: 0,
+            entity_distance: 0.5,
+            cutout_leaves: false,
+            weather_radius: 3,
+            lod_distance: 0,
+            opaque_ice: true,
+            resolution_scale: 55,
+            fxaa: false,
+            dither_cutout_mips: false,
+            dynamic_resolution: true,
+            target_fps: 60,
         },
         Preset::Custom => return None,
     })
@@ -162,7 +216,8 @@ pub fn apply_preset(preset: Preset, s: &mut Settings) {
     g.animated_textures = true;
     g.dither_cutout_mips = t.dither_cutout_mips;
     g.resolution_scale = t.resolution_scale;
-    g.dynamic_resolution = false;
+    g.dynamic_resolution = t.dynamic_resolution;
+    g.target_fps = t.target_fps;
     g.fxaa = t.fxaa;
     g.taa = false;
     g.upscaling = Upscaling::Native;

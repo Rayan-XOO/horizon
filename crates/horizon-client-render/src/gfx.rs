@@ -802,6 +802,9 @@ pub struct Frame<'a> {
     pub cave_culling: bool,
     /// Title screen: only the dedicated panorama cube map and the HUD.
     pub title: bool,
+    /// A GUI screen (inventory, a container, the pause menu, chat, a book...) is open over the
+    /// world: Frame Generation is off, so its reprojected frames never sit behind the GUI.
+    pub gui_open: bool,
     /// Lava, powder snow, blindness, darkness or a boss bar's world fog leaves out the sky pass
     /// (`fog::sky_pass_skipped`).
     pub sky_blocked: bool,
@@ -7982,12 +7985,14 @@ impl Renderer {
         laps.lap("r_prepare");
         // Frame generation: its present thread acquires and presents, this frame draws
         // into frames of its own. Not over menus that blur the frame, a shader pack's
-        // own post passes, HDR (or the 16-bit frame it was started with) or the title screen.
+        // own post passes, HDR (or the 16-bit frame it was started with) or the title screen;
+        // and not while a GUI screen (inventory, container, chat...) is open over the world.
         let fg = self.frame_gen.on
             && !self.frame_gen.paused
             && self.hdr.is_none()
             && self.output.frame.format == self.config.format.remove_srgb_suffix()
             && !frame.title
+            && !frame.gui_open
             && frame.menu_blur.is_none()
             && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
             && self.native.as_ref().is_none_or(|n| n.post.is_none())

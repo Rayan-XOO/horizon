@@ -119,8 +119,22 @@ GPU culling в этом прогоне был Unavailable (`gpuCulling:false`), 
 
 Правку FPS в код по этим замерам пока не вносил.
 
-### Генерация кадров — только в лаунчере
+### Ключи графики для лаунчера (по итогам FG1/FG2/FG3)
 
-Переключатель `frameGeneration:off|fsr3.1` («Генерация кадров», по умолчанию off) живёт **только в настройках лаунчера**, не в игровом меню графики. При слиянии `release/0.4.9-fg`: если там появится внутриигровой пункт FG — скрыть его, чтобы не было двух переключателей. Лаунчер пишет тот же ключ в `horizon-graphics.txt`, что читает игра.
+`horizon-graphics.txt` в папке игры. Лаунчер пишет те же ключи, что читает игра (`graphics.rs::Graphics::parse`). Большинство ключей можно менять и в игре. Телефонные пресеты задаются строкой `preset:`:
 
-Другие ключи для лаунчера (безвредны, если текущая игра их ещё не знает): `preset:mobile_balanced|mobile_performance`, `dynamicResolution`, `targetFps`, `resolutionScale`.
+- `preset:mobile_balanced` — 70% разрешение, Dynamic Resolution держит 60, GPU Culling Auto, occlusion on, RD 10. Рекомендуемый дефолт на телефоне (ставится сам при первом запуске на Android).
+- `preset:mobile_performance` — 55% разрешение, RD 8, минимум эффектов (для слабых GPU / <4 ГиБ RAM).
+- `preset:full_performance|performance|balanced|quality|ultra|custom` — десктопные.
+
+Отдельные ключи (перекрывают пресет, применяются сразу):
+- `resolutionScale:50..200` — разрешение мира в %, пол для Dynamic Resolution.
+- `dynamicResolution:true|false` — масштаб едет между `resolutionScale` (пол) и 100%, держа `targetFps`.
+- `targetFps:30..240` — цель Dynamic Resolution (60 для 60 Гц, 120 для 120 Гц экранов).
+- `gpuCulling:off|on|auto` — Auto включает там, где CPU-bound и это ускоряет кадр (на Vulkan Xclipse доступно).
+- `framePacing:efficient|precise` — Efficient (fixed-grid) по умолчанию, не занижает кап на телефоне.
+- `frameGeneration:off|timewarp` — генерация кадров (**только в лаунчере**, «Генерация кадров», по умолчанию off). Лёгкий async timewarp: реальные кадры вполовину частоты, промежуточный кадр — репроекция предыдущего только по повороту камеры (один fullscreen pass, без optical flow и векторов движения). HUD рисуется поверх без варпа; в меню/инвентаре выключается. Порт FSR 3.1 (`fsr3.1`, optical flow) скрыт: на устройстве он опускал FPS. Старое значение `fsr3.1` в файле читается как `timewarp`. Пункта в игровых настройках графики нет.
+- `upscaling:native|quality|balanced|performance|ultraPerformance` — работает только с `taa:true`; `upscalingSharpness:0..100`.
+- `fxaa:true|false`, `taa:true|false`, `batteryMode:true|false`, `presentMode:auto|fifo|mailbox|immediate`.
+
+Замер (FG3): `cargo test -p horizon-client-render --lib graphics::tests::dynamic_resolution_reaches_60_fps_on_the_reported_phone_gpu` прогоняет 36 000 кадров на числах пункта N (18 мс GPU на 100%) и проверяет, что масштаб садится под бюджет 60 FPS и не уползает вверх; `mobile_presets_render_below_screen_size_and_hold_the_frame_rate` — что пресеты задают эти ключи.
