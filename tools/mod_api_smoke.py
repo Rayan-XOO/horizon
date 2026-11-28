@@ -8,10 +8,12 @@ Android NDK), then checks the ABI 4 layout (struct sizes, offsets and the ABI
 number) and runs the two loading tests with the built libraries. The native mod
 must answer log/HUD/key/command and the SDK mod must answer
 init/command/frame and publish hand and item poses; the demo's wire version is
-checked against the one this SDK speaks. The demo's host library is also packed
-into a .hnmod to check the bundle layout; it is not an Android build and must
-not be installed on a phone. It needs only cargo and the toolchain already used
-by the repository.
+checked against the one this SDK speaks. The demo's own host tests then check
+that its swing, inspect and offhand hooks actually move the bones, not just
+that the library answers. The demo's host library is also packed into a .hnmod
+to check the bundle layout; it is not an Android build and must not be
+installed on a phone. It needs only cargo and the toolchain already used by
+the repository.
 """
 
 import json
@@ -122,9 +124,22 @@ def main():
             "HORIZON_SDK_TEST_VERSION": SDK_WIRE_VERSION,
         },
     )
+    run(
+        [
+            "cargo",
+            "test",
+            "--offline",
+            "--manifest-path",
+            str(ROOT / "mods" / "first-person-demo" / "Cargo.toml"),
+            "--target-dir",
+            str(OUT / "first-person-demo"),
+            "--test",
+            "pose",
+        ]
+    )
     bundle = pack_demo(demo)
     run(["cargo", "run", "--offline", "-p", "cargo-horizon-mod", "--", "check", str(bundle)])
-    print("ABI 4 layout, the SDK wire version and both mods load; the demo publishes hand and item poses")
+    print("ABI 4 layout, the SDK wire version and both mods load; the demo's host tests move the hand and item bones")
 
 
 if __name__ == "__main__":
