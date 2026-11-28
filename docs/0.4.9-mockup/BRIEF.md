@@ -118,3 +118,23 @@ GPU culling в этом прогоне был Unavailable (`gpuCulling:false`), 
 - снять, что говорит дисплей (120 Гц или 60) и сколько images в swapchain.
 
 Правку FPS в код по этим замерам пока не вносил.
+
+### Ключи графики для лаунчера (по итогам FG1/FG2/FG3)
+
+`horizon-graphics.txt` в папке игры. Лаунчер пишет те же ключи, что читает игра (`graphics.rs::Graphics::parse`); менять их можно и в игре. Телефонные пресеты задаются строкой `preset:`:
+
+- `preset:mobile_balanced` — 70% разрешение, Dynamic Resolution держит 60, GPU Culling Auto, occlusion on, RD 10. Рекомендуемый дефолт на телефоне (ставится сам при первом запуске на Android).
+- `preset:mobile_performance` — 55% разрешение, RD 8, минимум эффектов (для слабых GPU / <4 ГиБ RAM).
+- `preset:full_performance|performance|balanced|quality|ultra|custom` — десктопные.
+
+Отдельные ключи (перекрывают пресет, применяются сразу):
+- `resolutionScale:50..200` — разрешение мира в %, пол для Dynamic Resolution.
+- `dynamicResolution:true|false` — масштаб едет между `resolutionScale` (пол) и 100%, держа `targetFps`.
+- `targetFps:30..240` — цель Dynamic Resolution (60 для 60 Гц, 120 для 120 Гц экранов).
+- `gpuCulling:off|on|auto` — Auto включает там, где CPU-bound и это ускоряет кадр (на Vulkan Xclipse доступно).
+- `framePacing:efficient|precise` — Efficient (fixed-grid) по умолчанию, не занижает кап на телефоне.
+- `frameGeneration:off|fsr3.1` — генерация кадров (по умолчанию off); сама выключается в меню/инвентаре.
+- `upscaling:native|quality|balanced|performance|ultraPerformance` — работает только с `taa:true`; `upscalingSharpness:0..100`.
+- `fxaa:true|false`, `taa:true|false`, `batteryMode:true|false`, `presentMode:auto|fifo|mailbox|immediate`.
+
+Замер (FG3): `cargo test -p horizon-client-render --lib graphics::tests::dynamic_resolution_reaches_60_fps_on_the_reported_phone_gpu` прогоняет 36 000 кадров на числах пункта N (18 мс GPU на 100%) и проверяет, что масштаб садится под бюджет 60 FPS и не уползает вверх; `mobile_presets_render_below_screen_size_and_hold_the_frame_rate` — что пресеты задают эти ключи.

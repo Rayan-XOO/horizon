@@ -1859,6 +1859,44 @@ mod tests {
         }
     }
 
+    /// Host benchmark of the phone preset's Dynamic Resolution against BRIEF N's numbers: on
+    /// the S24 FE a world frame costs ~18 ms on the GPU at full resolution (~34 FPS, the report).
+    /// With the mobile preset's 70% floor, the loop must drive the GPU time under the 60 FPS
+    /// budget and then hold there, not drift up, over thousands of frames.
+    #[test]
+    fn dynamic_resolution_reaches_60_fps_on_the_reported_phone_gpu() {
+        use crate::dynamic_resolution::{DynamicResolution, Pace};
+        let mut d = DynamicResolution::new();
+        let floor = 70;
+        // GPU cost falls with the pixels: 18 ms at 100%, so (scale/100)^2 of it at `scale`.
+        let gpu_at = |scale: u32| 18.0 * (scale as f32 / 100.0).powi(2);
+        let budget = 1000.0 / 60.0;
+        let mut frames = 0u32;
+        // Ten minutes of frames at 60 FPS: the scale must settle and stay, and the frame stay
+        // under budget (no upward drift as it climbs toward 100%).
+        while frames < 36_000 {
+            let scale = d.scale(floor);
+            let gpu = gpu_at(scale);
+            let frame_ms = gpu.max(1000.0 / 120.0);
+            if let Some(next) = d.observe(Some(gpu), frame_ms, floor, 60, Pace::Quick) {
+                assert!(next >= floor && next <= 100, "{next}");
+            }
+            frames += 1;
+        }
+        let settled = d.scale(floor);
+        assert!(settled >= floor, "{settled}");
+        assert!(
+            gpu_at(settled) <= budget * 1.05,
+            "GPU {:.2} ms at {settled}% is over the 60 FPS budget {budget:.2} ms",
+            gpu_at(settled)
+        );
+        // The scale did not creep up to 100% (which would put the frame back over budget).
+        assert!(
+            settled < 100,
+            "settled at {settled}%: the frame would be over budget"
+        );
+    }
+
     #[test]
     fn custom_packs_turn_leaf_culling_off() {
         let g = Graphics {
