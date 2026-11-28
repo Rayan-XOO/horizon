@@ -113,6 +113,7 @@ const DICT = [
   ['Сбросить', 'Reset'],
   ['Своя', 'Custom'],
   ['Своя клавиша / надпись', 'Custom key / label'],
+  ['Свой шрифт', 'Custom font'],
   ['Системный', 'System'],
   ['Скины', 'Skins'],
   ['Скрыть', 'Hide'],
@@ -817,7 +818,7 @@ function renderSettings() {
   }
   if ($('folderLabel')) $('folderLabel').textContent = N.home || '';
   if ($('folder')) $('folder').value = settingS.folder === 'shared' ? 'shared' : 'private';
-  if ($('fontMode')) $('fontMode').value = L.fontMode === 'system' ? 'system' : 'pixel';
+  if ($('fontMode')) $('fontMode').value = L.fontMode === 'system' ? 'system' : L.fontMode === 'custom' ? 'custom' : 'pixel';
   if ($('language')) $('language').value = L.lang || N.language || '';
   syncLayoutSelect();
 }
@@ -855,26 +856,20 @@ $('fontMode').onchange = () => setFont($('fontMode').value);
 function setFont(mode) {
   L.fontMode = mode;
   saveLocal();
-  document.documentElement.dataset.font = mode === 'system' ? 'system' : 'pixel';
+  document.documentElement.dataset.font = mode === 'system' ? 'system' : mode === 'custom' ? 'custom' : 'pixel';
   fire('setSetting', { key: 'font', value: mode });
 }
-$('fontImport').onclick = () => $('fontFile').click();
-$('fontFile').onchange = async e => {
-  const f = e.target.files[0];
-  e.target.value = '';
-  if (!f) return;
-  if (f.size > 8 * 1024 * 1024) return toast(t('Выбери файл шрифта до 8 МБ', 'Pick a font file up to 8 MB'));
-  try {
-    const font = new FontFace('UserGameFont', await f.arrayBuffer());
-    await font.load();
-    document.fonts.add(font);
-    document.documentElement.dataset.font = 'custom';
-    toast(t('Шрифт подключён', 'Font loaded'));
-  } catch (err) {
-    toast(t('Не удалось прочитать шрифт', 'Could not read the font'));
+$('fontImport').onclick = async () => {
+  const r = await nativeCall('pick', { kind: 'font' });
+  if (!r || r.error !== undefined || !r.ok) {
+    if (r && r.error && r.error !== 'cancelled') toast(t('Не удалось прочитать шрифт', 'Could not read the font'));
+    return;
   }
+  await loadSavedFont(true);
+  setFont('custom');
+  toast(t('Шрифт подключён', 'Font loaded'));
 };
-async function loadSavedFont() {
+async function loadSavedFont(force) {
   if (!N.fontFile) return;
   const r = await nativeCall('font');
   if (!r || !r.base64) return;
@@ -883,7 +878,7 @@ async function loadSavedFont() {
     const font = new FontFace('UserGameFont', bytes.buffer);
     await font.load();
     document.fonts.add(font);
-    if (L.fontMode === 'custom') document.documentElement.dataset.font = 'custom';
+    if (force || L.fontMode === 'custom') document.documentElement.dataset.font = 'custom';
   } catch (e) { }
 }
 setTimeout(loadSavedFont, 800);
@@ -1343,6 +1338,6 @@ $('touchSave').onclick = () => {
   }
 };
 if (screen && window.ResizeObserver) new ResizeObserver(() => { if (screen.clientWidth) renderTouch(); }).observe(screen);
-document.documentElement.dataset.font = L.fontMode === 'system' ? 'system' : 'pixel';
+document.documentElement.dataset.font = L.fontMode === 'system' ? 'system' : L.fontMode === 'custom' ? 'custom' : 'pixel';
 go(location.hash.slice(1) || 'home', false);
 if (H && typeof H.request === 'function') H.request(JSON.stringify({ action: 'refresh', payload: {} }));

@@ -740,6 +740,7 @@ public final class HorizonBridge {
                     String ext = lower.endsWith(".woff2") ? "woff2" : lower.endsWith(".woff") ? "woff" : lower.endsWith(".otf") ? "otf" : "ttf";
                     writeFile(new File(internal(), "launcher-font." + ext), bytes);
                     prefs().edit().putString("fontFile", "launcher-font." + ext).apply();
+                    result.put("ok", true);
                     result.put("base64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP));
                     result.put("type", ext.equals("otf") ? "font/otf" : ext.equals("woff2") ? "font/woff2" : "font/ttf");
                     break;
