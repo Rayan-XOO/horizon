@@ -310,8 +310,15 @@ impl super::Adapter {
 
         let supports_storage =
             supported((3, 1), (4, 3)) || extensions.contains("GL_ARB_shader_storage_buffer_object");
-        let supports_compute =
-            supported((3, 1), (4, 3)) || extensions.contains("GL_ARB_compute_shader");
+        // Horizon: Samsung Xclipse (Exynos 2200/2400) GLES lists compute shaders, but its
+        // libGLESv2_samsung.so crashes in glDispatchCompute (null entry). Report no compute
+        // there so every compute user takes its CPU or draw path instead.
+        let broken_compute = cfg!(target_os = "android") && renderer.to_lowercase().contains("xclipse");
+        if broken_compute {
+            log::warn!("compute shaders off on this driver: {renderer}");
+        }
+        let supports_compute = !broken_compute
+            && (supported((3, 1), (4, 3)) || extensions.contains("GL_ARB_compute_shader"));
         let supports_work_group_params = supports_compute;
 
         // ANGLE provides renderer strings like: "ANGLE (Apple, Apple M1 Pro, OpenGL 4.1)"
