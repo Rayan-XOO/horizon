@@ -82,3 +82,6 @@ J. Android сборка x86_64 (Chromebook, просили на 4PDA #154, кр�
 
 ## Сборка APK (важно)
 В общем .git/config стоит core.autocrlf=true, поэтому .sh в этом worktree с CRLF и bash build_apk.sh падает (pipefail: invalid option). Собирай так: sed "s/\r$//" packaging/android/build_apk.sh > /tmp/build_apk_lf.sh && PROFILE=release bash /tmp/build_apk_lf.sh (или используй ~/terminals/build-crash.sh как пример). Глобальный конфиг не менять.
+
+## Дополнение 28.11 18:29
+K. При нажатии Играть показывать выбор раскладки (список сохранённых раскладок с превью: стандартная, свои, геймпад/клава), галочка "Запомнить, больше не спрашивать" (сбросить можно в настройках). Стиль и анимации как в макете.
