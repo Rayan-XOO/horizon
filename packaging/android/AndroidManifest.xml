@@ -59,7 +59,7 @@
         <activity
             android:name=".CrashActivity"
             android:exported="false"
-            android:theme="@style/HorizonProfile"
+            android:theme="@style/HorizonCrashDialog"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|smallestScreenSize" />
         <activity
             android:name=".MsaLoginActivity"
