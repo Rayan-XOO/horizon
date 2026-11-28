@@ -514,6 +514,14 @@ impl Drop for Autosaves {
 /// RootVehicle compound of the ride (`ServerPlayer.saveParentVehicle`).
 pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     level.player_impulse_grace = guest.motion.as_ref().map(|p| p.impulse.reset_grace_time);
+    level.player_impulse_impact = guest
+        .motion
+        .as_ref()
+        .map(|p| p.impulse.impact_position.map(|at| [at.x, at.y, at.z]));
+    level.player_ignore_fall_damage = guest
+        .motion
+        .as_ref()
+        .map(|p| p.impulse.ignores_fall_damage());
     level.player_fall_particles = guest
         .motion
         .as_ref()
