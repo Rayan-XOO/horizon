@@ -894,12 +894,13 @@ pub(super) fn station_inputs(gs: &GuestStation) -> Vec<ItemStack> {
 mod enchant_click_tests {
     use crate::game::stations::Kind as StationKind;
     use horizon_client::{
+        containers::{Beacon, BlockEntity},
         items::ItemStack,
         lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig},
     };
     use horizon_protocol::packets::{
         configuration::ClientInformation,
-        play::{ContainerButtonClick, ContainerClick, RenameItem, Serverbound, UseItemOn},
+        play::{self, ContainerButtonClick, ContainerClick, RenameItem, Serverbound, UseItemOn},
     };
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
@@ -1780,5 +1781,131 @@ mod enchant_click_tests {
             .unwrap();
         assert_eq!(gs.menu.slot(0), None, "the banner was used up");
         assert_eq!(gs.menu.slot(1), None, "the dye was used up");
+    }
+
+    #[test]
+    #[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+    fn a_guest_clicking_a_beacon_power_spends_the_payment_and_sets_the_effect() {
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.set_allow_commands(true);
+        assert!(game.run_command("fill 4 99 2 8 99 6 minecraft:stone"));
+        assert!(game.run_command("setblock 6 100 4 minecraft:beacon"));
+        game.world.block_entities.insert(
+            (6, 100, 4),
+            BlockEntity::Beacon(Box::new(Beacon {
+                levels: 4,
+                sections: vec![(0xffffff, 4)],
+                ..Default::default()
+            })),
+        );
+        game.lan_host(
+            crate::game::lan::LanSettings {
+                port: 0,
+                guest_commands: true,
+                force_game_mode: false,
+            },
+            NetConfig {
+                announce: false,
+                ..NetConfig::loopback(0, "beacon-power-test".into(), 2)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: true,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 2,
+                integrated: false,
+                levels: Default::default(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 2,
+                uuid: 22008,
+                name: "Priest".into(),
+                properties: Vec::new(),
+                info: ClientInformation::new(2),
+                brand: "test".into(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            2,
+            [4.5, 100.0, 4.5],
+            2,
+        );
+        guest.dimension = "minecraft:overworld".into();
+        guest.placed = true;
+        guest.loaded = true;
+        guest.on_ground = true;
+        guest.yaw = 90.0;
+        guest.permission = 2;
+        let mut host = game.lan.take().unwrap();
+        host.hub.guests.push(guest);
+        let speed = host
+            .hub
+            .registry_id("minecraft:mob_effect", "minecraft:speed")
+            .expect("speed is a registered mob effect");
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::UseItemOn(UseItemOn {
+                hand: 0,
+                pos: [6, 100, 4],
+                face: 5,
+                cursor: [0.0, 0.5, 0.5],
+                inside: false,
+                world_border: false,
+                sequence: 1,
+            }),
+        );
+        let window = host
+            .play
+            .get(&2)
+            .and_then(|p| p.station.as_ref())
+            .map(|s| s.window)
+            .expect("the beacon's station opened");
+        let env = game.menu_env();
+        let gs = host.play.get_mut(&2).unwrap().station.as_mut().unwrap();
+        gs.menu
+            .set_slot(&env, 0, Some(ItemStack::new("minecraft:iron_ingot", 1)));
+        game.lan_guest_packet(
+            &mut host,
+            2,
+            Serverbound::SetBeacon(play::SetBeacon {
+                primary: Some(speed),
+                secondary: None,
+            }),
+        );
+        game.lan = Some(host);
+        let (primary, secondary) = match game.world.block_entities.get(&(6, 100, 4)) {
+            Some(BlockEntity::Beacon(b)) => (b.primary.clone(), b.secondary.clone()),
+            _ => panic!("the beacon block entity is still there"),
+        };
+        assert_eq!(primary.as_deref(), Some("minecraft:speed"));
+        assert_eq!(secondary, None);
+        let gs = game
+            .lan
+            .as_ref()
+            .unwrap()
+            .play
+            .get(&2)
+            .unwrap()
+            .station
+            .as_ref()
+            .unwrap();
+        assert_eq!(window, gs.window);
+        assert_eq!(gs.menu.slot(0), None, "the payment was spent");
+        assert_eq!(gs.menu.data[1], speed + 1, "the encoded power is synced");
     }
 }
