@@ -224,7 +224,6 @@ final class CrashInfo {
         sb.append("Version: Rust Edition ").append(GAME).append('\n');
         sb.append("Exit code: ").append(exit).append('\n');
         sb.append("Reason: ").append(oneLine(reason)).append('\n');
-        sb.append("Module: ").append(module.isEmpty() ? "horizon_client" : module).append('\n');
         sb.append("File: ").append(file.isEmpty() ? "-" : file);
         return sb.toString();
     }
