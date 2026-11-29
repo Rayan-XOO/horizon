@@ -147,7 +147,7 @@ impl Game<'_> {
 
     pub(super) fn inventory_origin(&self, batch: &HudBatch) -> (f32, f32) {
         if self.screen == Screen::Creative {
-            return Self::creative_origin(batch);
+            return self.creative_origin(batch);
         }
         let width = self.native_screen_width().unwrap_or(176.0);
         let (x, y) = batch.centered_origin(width, self.screen_height());
@@ -242,11 +242,20 @@ impl Game<'_> {
             return None;
         }
         let (ox, oy) = self.inventory_origin(batch);
+        let s = if self.screen == Screen::Creative {
+            self.creative_layout(batch).scale
+        } else {
+            1.0
+        };
         self.slots().into_iter().find(|&i| {
             let (sx, sy) = self.slot_position(i);
             // AbstractContainerScreen.isHovering: the 16x16 slot grows by one
             // pixel on every side, so the gaps between slots still hover one.
-            x >= ox + sx - 1.0 && x < ox + sx + 17.0 && y >= oy + sy - 1.0 && y < oy + sy + 17.0
+            // When the creative inventory is scaled, hits use the same scale
+            // as the drawn slots.
+            let lx = (x - ox) / s;
+            let ly = (y - oy) / s;
+            lx >= sx - 1.0 && lx < sx + 17.0 && ly >= sy - 1.0 && ly < sy + 17.0
         })
     }
     /// `AbstractContainerScreen.extractSlotHighlightBack` and

@@ -364,7 +364,12 @@ impl Game<'_> {
     ) -> horizon_client::container_screen::Image {
         let (ox, oy) = self.inventory_origin(batch);
         let (shift, width, height) = if self.screen == Screen::Creative {
-            (0.0, Creative::WIDTH as i32, Creative::HEIGHT as i32)
+            let s = self.creative_layout(batch).scale;
+            (
+                0.0,
+                (Creative::WIDTH * s) as i32,
+                (Creative::HEIGHT * s) as i32,
+            )
         } else {
             let (shift, width) = match self.station.as_ref().map(|s| s.kind) {
                 Some(stations::Kind::Merchant) => (-50.0, 276),

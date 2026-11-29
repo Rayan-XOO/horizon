@@ -211,6 +211,158 @@ pub fn item_group_key(id: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// Where the creative inventory panel is drawn: the origin of the 195×136
+/// window, plus a uniform scale applied about that origin. On desktop the
+/// scale is always 1 and the origin is the vanilla centred position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CreativeLayout {
+    pub ox: f32,
+    pub oy: f32,
+    pub scale: f32,
+}
+
+impl CreativeLayout {
+    /// Map a screen-space point into unscaled panel space.
+    pub fn to_local(self, x: f32, y: f32) -> (f32, f32) {
+        let s = self.scale.max(1e-6);
+        ((x - self.ox) / s, (y - self.oy) / s)
+    }
+    /// Map an unscaled panel-space point into screen space.
+    pub fn map(self, x: f32, y: f32) -> (f32, f32) {
+        (self.ox + x * self.scale, self.oy + y * self.scale)
+    }
+    /// Whether a screen-space cursor is inside the unscaled rectangle
+    /// `(x, y, w, h)` once the layout's scale is applied.
+    pub fn contains(self, cursor: (f32, f32), x: f32, y: f32, w: f32, h: f32) -> bool {
+        let (lx, ly) = self.to_local(cursor.0, cursor.1);
+        lx >= x && lx < x + w && ly >= y && ly < y + h
+    }
+}
+
+/// Top tabs hang this many unscaled pixels above the panel; the bottom tab
+/// row extends the same distance below `HEIGHT` (tab y = HEIGHT − 4, h = 32).
+pub const TAB_OVERHANG: f32 = 28.0;
+/// NeoForge page buttons sit this many unscaled pixels above the panel origin.
+pub const PAGE_BUTTON_OFFSET: f32 = 50.0;
+
+/// Place and scale the creative inventory on a GUI of `gui_w` × `gui_h`.
+///
+/// On Android the panel is scaled up (preferred 1.5×) and nudged slightly up
+/// and to the right, then clamped so it stays on-screen and clear of the
+/// hotbar, the FPS overlay (`overlay_right` × `overlay_bottom`, 0 if off)
+/// and the Chat/More/Pause row. `page_buttons` reserves room for NeoForge's
+/// page controls above the top tabs. Desktop always returns the vanilla
+/// centred 1× layout.
+pub fn layout_on_screen(
+    gui_w: f32,
+    gui_h: f32,
+    overlay_right: f32,
+    overlay_bottom: f32,
+    page_buttons: bool,
+    android: bool,
+) -> CreativeLayout {
+    let centered = CreativeLayout {
+        ox: ((gui_w - Creative::WIDTH) / 2.0).trunc(),
+        oy: ((gui_h - Creative::HEIGHT) / 2.0).trunc(),
+        scale: 1.0,
+    };
+    if !android {
+        return centered;
+    }
+
+    const MARGIN: f32 = 4.0;
+    const HOTBAR: f32 = 32.0;
+    const PREFERRED: f32 = 1.5;
+    const NUDGE_X: f32 = 16.0;
+    const NUDGE_Y: f32 = 12.0;
+    const BTN_HALF: f32 = 20.0;
+
+    let local_top = if page_buttons {
+        PAGE_BUTTON_OFFSET
+    } else {
+        TAB_OVERHANG
+    };
+    let local_bottom = Creative::HEIGHT + TAB_OVERHANG;
+    let button_left = gui_w * 0.86 - BTN_HALF;
+    let button_bottom = gui_h * 0.09 + BTN_HALF;
+    let left_min = MARGIN;
+    let right_max = gui_w - MARGIN;
+    let bottom_safe = gui_h - HOTBAR;
+    let top_abs_min = MARGIN;
+
+    let place = |scale: f32| -> Option<(f32, f32)> {
+        let pw = Creative::WIDTH * scale;
+        let ph = Creative::HEIGHT * scale;
+        let mut ox = ((gui_w - pw) / 2.0).trunc() + NUDGE_X;
+        let mut oy = ((gui_h - ph) / 2.0).trunc() - NUDGE_Y;
+
+        if ox < left_min {
+            ox = left_min;
+        }
+        if ox + pw > right_max {
+            ox = right_max - pw;
+        }
+        if ox < left_min {
+            return None;
+        }
+
+        let mut top_safe = top_abs_min;
+        if overlay_bottom > 0.0 && ox < overlay_right + MARGIN && ox + pw > 0.0 {
+            top_safe = top_safe.max(overlay_bottom + MARGIN);
+        }
+        if ox + pw > button_left {
+            let overflow = ox + pw - button_left;
+            if ox - overflow >= left_min {
+                ox -= overflow;
+            } else {
+                top_safe = top_safe.max(button_bottom + MARGIN);
+            }
+        }
+        if overlay_bottom > 0.0 && ox < overlay_right + MARGIN && ox + pw > 0.0 {
+            top_safe = top_safe.max(overlay_bottom + MARGIN);
+        }
+
+        let aabb_h = (local_top + local_bottom) * scale;
+        if aabb_h > bottom_safe - top_safe {
+            return None;
+        }
+
+        let mut top = oy - local_top * scale;
+        if top < top_safe {
+            oy += top_safe - top;
+        }
+        let bottom = oy + local_bottom * scale;
+        if bottom > bottom_safe {
+            oy -= bottom - bottom_safe;
+        }
+        top = oy - local_top * scale;
+        if top < top_safe - 0.01 || oy + local_bottom * scale > bottom_safe + 0.01 {
+            return None;
+        }
+        if ox < left_min - 0.01 || ox + pw > right_max + 0.01 {
+            return None;
+        }
+        Some((ox, oy))
+    };
+
+    let max_from_box = ((right_max - left_min) / Creative::WIDTH)
+        .min((bottom_safe - top_abs_min) / (local_top + local_bottom));
+    let mut scale = PREFERRED.min(max_from_box);
+    if scale < 1.0 {
+        scale = 1.0;
+    }
+    while scale > 1.0 + 0.0005 {
+        if let Some((ox, oy)) = place(scale) {
+            return CreativeLayout { ox, oy, scale };
+        }
+        scale = (scale - 0.05).max(1.0);
+    }
+    if let Some((ox, oy)) = place(1.0) {
+        return CreativeLayout { ox, oy, scale: 1.0 };
+    }
+    centered
+}
+
 impl Creative {
     pub const WIDTH: f32 = 195.0;
     pub const HEIGHT: f32 = 136.0;
@@ -1924,5 +2076,157 @@ mod tests {
         let bare = Creative::from_json(&Creative::fallback_tabs(&[])).unwrap();
         assert_eq!(bare.tabs.len(), 1);
         assert!(bare.tabs[0].inventory);
+    }
+
+    fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+    }
+
+    fn layout_aabb(l: CreativeLayout, page_buttons: bool) -> [f32; 4] {
+        let top = if page_buttons {
+            PAGE_BUTTON_OFFSET
+        } else {
+            TAB_OVERHANG
+        };
+        [
+            l.ox,
+            l.oy - top * l.scale,
+            l.ox + Creative::WIDTH * l.scale,
+            l.oy + (Creative::HEIGHT + TAB_OVERHANG) * l.scale,
+        ]
+    }
+
+    fn assert_android_layout(
+        w: f32,
+        h: f32,
+        overlay_right: f32,
+        overlay_bottom: f32,
+        page_buttons: bool,
+    ) -> CreativeLayout {
+        let l = layout_on_screen(w, h, overlay_right, overlay_bottom, page_buttons, true);
+        let aabb = layout_aabb(l, page_buttons);
+        assert!(aabb[0] >= -0.01, "left off-screen {aabb:?} on {w}x{h}");
+        assert!(aabb[1] >= -0.01, "top off-screen {aabb:?} on {w}x{h}");
+        assert!(aabb[2] <= w + 0.01, "right off-screen {aabb:?} on {w}x{h}");
+        assert!(aabb[3] <= h + 0.01, "bottom off-screen {aabb:?} on {w}x{h}");
+        assert!(
+            aabb[3] <= h - 32.0 + 0.01,
+            "overlaps hotbar {aabb:?} on {w}x{h}"
+        );
+        if overlay_bottom > 0.0 {
+            let overlay = [0.0, 0.0, overlay_right, overlay_bottom];
+            assert!(
+                !rects_overlap(aabb, overlay),
+                "overlaps FPS overlay {aabb:?} vs {overlay:?} on {w}x{h}"
+            );
+        }
+        let buttons = [w * 0.86 - 20.0, h * 0.09 - 20.0, w, h * 0.09 + 20.0];
+        assert!(
+            !rects_overlap(aabb, buttons),
+            "overlaps Chat/More/Pause {aabb:?} vs {buttons:?} on {w}x{h}"
+        );
+        // A slot's drawn box and its hit box share the same scale.
+        let (sx, sy) = (9.0, 18.0);
+        let (dx, dy) = l.map(sx, sy);
+        assert!((dx - (l.ox + sx * l.scale)).abs() < 1e-5);
+        assert!((dy - (l.oy + sy * l.scale)).abs() < 1e-5);
+        let (lx, ly) = l.to_local(dx + 8.0 * l.scale, dy + 8.0 * l.scale);
+        assert!((lx - (sx + 8.0)).abs() < 1e-4);
+        assert!((ly - (sy + 8.0)).abs() < 1e-4);
+        let centre = (dx + 8.0 * l.scale, dy + 8.0 * l.scale);
+        assert!(
+            l.contains(centre, sx, sy, 16.0, 16.0),
+            "slot centre {centre:?} not in hit box, local {:?} layout {l:?} on {w}x{h}",
+            l.to_local(centre.0, centre.1)
+        );
+        assert!(!l.contains((dx - l.scale, dy), sx, sy, 16.0, 16.0));
+        l
+    }
+
+    #[test]
+    fn desktop_creative_layout_stays_vanilla() {
+        let l = layout_on_screen(780.0, 360.0, 140.0, 38.0, false, false);
+        assert_eq!(l.scale, 1.0);
+        assert_eq!(l.ox, ((780.0_f32 - 195.0) / 2.0).trunc());
+        assert_eq!(l.oy, ((360.0_f32 - 136.0) / 2.0).trunc());
+    }
+
+    #[test]
+    fn android_creative_inventory_grows_and_shifts_up_right() {
+        // S25 / S24 FE landscape at GUI scale 3 (2340×1080 → 780×360).
+        let centered = layout_on_screen(780.0, 360.0, 0.0, 0.0, false, false);
+        let l = assert_android_layout(780.0, 360.0, 140.0, 38.0, false);
+        assert!(
+            (l.scale - 1.5).abs() < 1e-4,
+            "expected preferred 1.5, got {}",
+            l.scale
+        );
+        // Compare centres: a larger panel can have a smaller origin than the
+        // vanilla 1x window and still sit slightly right and up of centre.
+        let cx = |layout: CreativeLayout| layout.ox + Creative::WIDTH * layout.scale / 2.0;
+        let cy = |layout: CreativeLayout| layout.oy + Creative::HEIGHT * layout.scale / 2.0;
+        assert!(
+            cx(l) > cx(centered),
+            "should shift right: centre {} vs {}",
+            cx(l),
+            cx(centered)
+        );
+        assert!(
+            cy(l) < cy(centered),
+            "should shift up: centre {} vs {}",
+            cy(l),
+            cy(centered)
+        );
+
+        // Graph overlay is taller; still clear of it.
+        assert_android_layout(780.0, 360.0, 140.0, 80.0, false);
+
+        // x86_64 Chromebook, 16:9 at GUI scale 3 and 4, and 16:10.
+        for (w, h) in [
+            (640.0, 360.0),
+            (480.0, 270.0),
+            (683.0, 384.0),
+            (640.0, 400.0),
+        ] {
+            let cl = layout_on_screen(w, h, 0.0, 0.0, false, false);
+            let al = assert_android_layout(w, h, 140.0, 38.0, false);
+            assert!(al.scale >= 1.0);
+            if al.scale > 1.0 + 1e-4 {
+                assert!(al.ox >= cl.ox - 0.01 || al.scale > 1.0);
+            }
+            assert_android_layout(w, h, 140.0, 80.0, true);
+        }
+    }
+
+    #[test]
+    fn android_close_x_and_tabs_follow_the_same_scale() {
+        let l = layout_on_screen(780.0, 360.0, 140.0, 38.0, false, true);
+        // Close X at (182, 3, 12, 12) and a right-side top tab stay on-screen.
+        let (cx, cy) = l.map(182.0, 3.0);
+        assert!(cx + 12.0 * l.scale <= 780.0);
+        assert!(cy >= 0.0);
+        let (tx, ty) = Creative::tab_position(&Tab {
+            id: "search".into(),
+            title: String::new(),
+            icon: String::new(),
+            items: Vec::new(),
+            top: true,
+            column: 6,
+            search: true,
+            inventory: false,
+            hotbar: false,
+            page: 0,
+            name: None,
+        });
+        let (sx, sy) = l.map(tx, ty);
+        assert!(sx >= 0.0 && sy >= 0.0);
+        assert!(sx + 26.0 * l.scale <= 780.0);
+        assert!(l.contains(
+            (sx + 13.0 * l.scale, sy + 16.0 * l.scale),
+            tx,
+            ty,
+            26.0,
+            32.0
+        ));
     }
 }

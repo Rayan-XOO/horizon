@@ -270,7 +270,8 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|(owner, _)| owner.native_id() == "recipes");
         let left = if self.screen == Screen::Creative {
-            Self::creative_origin(batch).0 + 198.0 + MARGIN
+            let layout = self.creative_layout(batch);
+            layout.ox + 198.0 * layout.scale + MARGIN
         } else {
             (image.left + image.width) as f32 + MARGIN
         };

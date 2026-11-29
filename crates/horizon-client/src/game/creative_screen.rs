@@ -21,8 +21,33 @@ impl Game<'_> {
         self.screen == Screen::Creative && !self.creative_screen.tab().inventory
     }
 
-    pub(super) fn creative_origin(batch: &HudBatch) -> (f32, f32) {
-        batch.centered_origin(Creative::WIDTH, Creative::HEIGHT)
+    pub(super) fn creative_layout(&self, batch: &HudBatch) -> CreativeLayout {
+        let android = cfg!(target_os = "android");
+        let (overlay_right, overlay_bottom) = if android {
+            let mode = self.settings.horizon.overlay;
+            let bottom = crate::perf_overlay::box_bottom(mode);
+            let right = if bottom > 0.0 {
+                crate::perf_overlay::BOX_MARGIN + 140.0
+            } else {
+                0.0
+            };
+            (right, bottom)
+        } else {
+            (0.0, 0.0)
+        };
+        horizon_client::creative::layout_on_screen(
+            batch.width,
+            batch.height,
+            overlay_right,
+            overlay_bottom,
+            self.creative_screen.pages() > 1,
+            android,
+        )
+    }
+
+    pub(super) fn creative_origin(&self, batch: &HudBatch) -> (f32, f32) {
+        let l = self.creative_layout(batch);
+        (l.ox, l.oy)
     }
     /// A creative tab's title: `itemGroup.*` for vanilla's; a mod tab's
     /// `itemGroup.<mod>.<name>`, else its `title` as a lang key (a mod's own
@@ -85,7 +110,9 @@ impl Game<'_> {
     pub(super) fn draw_creative(&mut self, batch: &mut HudBatch) {
         // CreativeModeInventoryScreen: `CommonComponents.EMPTY` for a title.
         screen_info::begin_container("creative");
-        let (ox, oy) = Self::creative_origin(batch);
+        let layout = self.creative_layout(batch);
+        let CreativeLayout { ox, oy, scale } = layout;
+        let start = batch.vertices.len();
         let selected = self.creative_screen.selected;
         // Only what is drawn of the tabs: their stacks stay where they are.
         let tabs = self.creative_screen.tab_headers();
@@ -106,7 +133,7 @@ impl Game<'_> {
             if i != selected && self.creative_screen.on_page(t) {
                 let (tx, ty) = Creative::tab_position(t);
                 batch.sprite(&self.gui.atlas, &tab_sprite(t, false), ox + tx, oy + ty);
-                let mouse = (self.cursor.0 - ox, self.cursor.1 - oy);
+                let mouse = layout.to_local(self.cursor.0, self.cursor.1);
                 if Creative::tab_wants_hand(t, false, mouse) {
                     horizon_client::widgets::request_cursor(
                         horizon_client::widgets::Cursor::PointingHand,
@@ -182,21 +209,15 @@ impl Game<'_> {
         // Touch: the shared close X is a button of its own, never a slot to highlight under it.
         let over_x = cfg!(target_os = "android") && {
             let (x, y, w, h) = CREATIVE_CLOSE_X;
-            let (mx, my) = self.cursor;
-            mx >= ox + x - 3.0 && my >= oy + y - 3.0 && mx < ox + x + w + 3.0 && my < oy + y + h + 3.0
+            layout.contains(self.cursor, x - 3.0, y - 3.0, w + 6.0, h + 6.0)
         };
-        let hovered_slot = if over_x { None } else { self.slot_at(batch, self.cursor.0, self.cursor.1) };
+        let hovered_slot = if over_x {
+            None
+        } else {
+            self.slot_at(batch, self.cursor.0, self.cursor.1)
+        };
         if tab.inventory {
-            self.draw_player_preview(
-                batch,
-                ox + 73.0,
-                oy + 6.0,
-                ox + 105.0,
-                oy + 49.0,
-                20.0,
-                0.0625,
-            );
-            let trash = Self::creative_trash_hovered(batch, self.cursor);
+            let trash = self.creative_trash_hovered(batch, self.cursor);
             let (tx, ty) = Creative::TRASH_POSITION;
             if trash {
                 self.draw_slot_highlight(batch, false, ox + tx, oy + ty);
@@ -257,17 +278,44 @@ impl Game<'_> {
         // Drawn last so no slot or hover fill covers it.
         if cfg!(target_os = "android") {
             let (x, y, w, h) = CREATIVE_CLOSE_X;
-            batch.sprite_scaled(&self.gui.atlas, "horizon/creative/search_clear", ox + x, oy + y, w, h, u32::MAX);
+            batch.sprite_scaled(
+                &self.gui.atlas,
+                "horizon/creative/search_clear",
+                ox + x,
+                oy + y,
+                w,
+                h,
+                u32::MAX,
+            );
         }
-        let effect_tip = self.draw_inventory_effects(batch, (ox, oy), Creative::WIDTH as i32);
         self.draw_creative_pages(batch, ox, oy);
+        if (scale - 1.0).abs() > 1e-6 {
+            batch.scale_since(start, ox, oy, scale, scale);
+        }
+        // The player preview uses a 3D clip in screen space, so it is drawn
+        // at already-scaled coordinates rather than going through scale_since.
+        if tab.inventory {
+            self.draw_player_preview(
+                batch,
+                ox + 73.0 * scale,
+                oy + 6.0 * scale,
+                ox + 105.0 * scale,
+                oy + 49.0 * scale,
+                20.0 * scale,
+                0.0625,
+            );
+        }
+        if tab.search {
+            let search = &mut self.creative_screen.search;
+            search.x = ox + 82.0 * scale;
+            search.y = oy + 6.0 * scale;
+            search.width = 80.0 * scale;
+        }
+        let effect_tip =
+            self.draw_inventory_effects(batch, (ox, oy), (Creative::WIDTH * scale) as i32);
         for t in tabs.iter().filter(|t| self.creative_screen.on_page(t)) {
             let (tx, ty) = Creative::tab_position(t);
-            if self.cursor.0 >= ox + tx
-                && self.cursor.0 < ox + tx + 26.0
-                && self.cursor.1 >= oy + ty
-                && self.cursor.1 < oy + ty + 32.0
-            {
+            if layout.contains(self.cursor, tx, ty, 26.0, 32.0) {
                 self.tooltip(
                     batch,
                     &self.creative_tab_title(t),
@@ -278,7 +326,7 @@ impl Game<'_> {
         }
         self.draw_carried(batch);
         if tab.inventory {
-            if Self::creative_trash_hovered(batch, self.cursor) {
+            if self.creative_trash_hovered(batch, self.cursor) {
                 // `CreativeModeInventoryScreen`: the destroy slot's tooltip is
                 // `inventory.binSlot`, not an English literal.
                 let destroy = self.translate("inventory.binSlot", "Destroy Item");
@@ -308,39 +356,35 @@ impl Game<'_> {
             self.draw_tooltip_lines(batch, &lines, self.cursor.0, self.cursor.1);
         }
         // CreativeModeInventoryScreen.checkTabHovering: a tab says its name.
-        if let Some(i) = Creative::hovered_tab(&tabs, (ox, oy), self.cursor)
-            && let Some(t) = tabs.get(i)
+        if let Some(i) = Creative::hovered_tab(
+            &tabs,
+            (0.0, 0.0),
+            layout.to_local(self.cursor.0, self.cursor.1),
+        ) && let Some(t) = tabs.get(i)
         {
             let title = self.creative_tab_title(t);
             self.tooltip(batch, &title, self.cursor.0, self.cursor.1);
         }
     }
-    pub(super) fn creative_trash_hovered(batch: &HudBatch, cursor: (f32, f32)) -> bool {
-        let (ox, oy) = Self::creative_origin(batch);
+    pub(super) fn creative_trash_hovered(&self, batch: &HudBatch, cursor: (f32, f32)) -> bool {
+        let layout = self.creative_layout(batch);
         let (x, y) = Creative::TRASH_POSITION;
-        cursor.0 >= ox + x
-            && cursor.0 < ox + x + 16.0
-            && cursor.1 >= oy + y
-            && cursor.1 < oy + y + 16.0
+        layout.contains(cursor, x, y, 16.0, 16.0)
     }
     /// NeoForge's creative page buttons, 20 square, 50 above the screen at
     /// its left and right edges: -1 or 1 for the one at `cursor`, when there
     /// is more than one page.
     pub(super) fn creative_page_button(
-        ox: f32,
-        oy: f32,
+        layout: CreativeLayout,
         cursor: (f32, f32),
         pages: u32,
     ) -> Option<i64> {
         if pages <= 1 {
             return None;
         }
-        let y = oy - 50.0;
-        let inside =
-            |x: f32| cursor.0 >= x && cursor.0 < x + 20.0 && cursor.1 >= y && cursor.1 < y + 20.0;
-        if inside(ox) {
+        if layout.contains(cursor, 0.0, -50.0, 20.0, 20.0) {
             Some(-1)
-        } else if inside(ox + Creative::WIDTH - 20.0) {
+        } else if layout.contains(cursor, Creative::WIDTH - 20.0, -50.0, 20.0, 20.0) {
             Some(1)
         } else {
             None
@@ -355,7 +399,8 @@ impl Game<'_> {
         let atlas = &self.gui.atlas;
         let y = oy - 50.0;
         for (x, label, step) in [(ox, "<", -1), (ox + Creative::WIDTH - 20.0, ">", 1)] {
-            let hover = Self::creative_page_button(ox, oy, self.cursor, pages) == Some(step);
+            let hover = Self::creative_page_button(self.creative_layout(batch), self.cursor, pages)
+                == Some(step);
             let page = self.creative_screen.page as i64 + step;
             let active = (0..pages as i64).contains(&page);
             let sprite = match (active, hover) {
@@ -395,11 +440,13 @@ impl Game<'_> {
             return;
         };
         let batch = HudBatch::new(size);
-        let (ox, oy) = Self::creative_origin(&batch);
+        let layout = self.creative_layout(&batch);
+        let CreativeLayout { ox, oy, scale: _ } = layout;
         let (cx, cy) = self.cursor;
+        let (lx, ly) = layout.to_local(cx, cy);
         // NeoForge's page buttons, when mods add tabs.
         if let Some(step) =
-            Self::creative_page_button(ox, oy, (cx, cy), self.creative_screen.pages())
+            Self::creative_page_button(layout, (cx, cy), self.creative_screen.pages())
         {
             // Page buttons are outside the inventory panel; their release must
             // not throw a carried stack, including when the button is disabled.
@@ -418,7 +465,7 @@ impl Game<'_> {
                 continue;
             }
             let (tx, ty) = Creative::tab_position(t);
-            if cx >= ox + tx && cx < ox + tx + 26.0 && cy >= oy + ty && cy < oy + ty + 32.0 {
+            if layout.contains((cx, cy), tx, ty, 26.0, 32.0) {
                 select_creative_tab(&mut self.creative_screen, &mut self.inv_clicks, i);
                 self.refresh_saved_hotbars();
                 self.inv_drag = None;
@@ -427,7 +474,7 @@ impl Game<'_> {
             }
         }
         if self.creative_inventory_open() {
-            if Self::creative_trash_hovered(&batch, self.cursor) {
+            if self.creative_trash_hovered(&batch, self.cursor) {
                 if self.has_shift_down() {
                     let before = self.player_equipment();
                     self.inventory.fill(None);
@@ -446,17 +493,17 @@ impl Game<'_> {
             }
             return;
         }
-        if !right && self.creative_close_click(ox, oy) {
+        if !right && self.creative_close_click(layout) {
             return;
         }
-        if !right && self.creative_search_click(ox, oy) {
+        if !right && self.creative_search_click(layout) {
             return;
         }
         // Holding the scrollbar scrolls as the mouse moves (mouseDragged).
         if !right
             && self
                 .creative_screen
-                .press_scrollbar(cx - ox, cy - oy, &self.pack.names)
+                .press_scrollbar(lx, ly, &self.pack.names)
         {
             return;
         }
@@ -465,13 +512,12 @@ impl Game<'_> {
         }
     }
     /// The shared close X at the inventory's top-right: clear search and close the screen.
-    pub(super) fn creative_close_click(&mut self, ox: f32, oy: f32) -> bool {
+    pub(super) fn creative_close_click(&mut self, layout: CreativeLayout) -> bool {
         if !cfg!(target_os = "android") {
             return false;
         }
         let (x, y, w, h) = CREATIVE_CLOSE_X;
-        let (mx, my) = self.cursor;
-        if mx < ox + x - 3.0 || my < oy + y - 3.0 || mx >= ox + x + w + 3.0 || my >= oy + y + h + 3.0 {
+        if !layout.contains(self.cursor, x - 3.0, y - 3.0, w + 6.0, h + 6.0) {
             return false;
         }
         self.creative_screen.search.set_value("");
@@ -481,20 +527,19 @@ impl Game<'_> {
         true
     }
     /// A click on the search tab's box (`EditBox.onClick`).
-    pub(super) fn creative_search_click(&mut self, ox: f32, oy: f32) -> bool {
+    pub(super) fn creative_search_click(&mut self, layout: CreativeLayout) -> bool {
         if !self.creative_screen.tab().search {
             return false;
         }
-        let (x, y, w, h) = (ox + 82.0, oy + 6.0, 80.0, 9.0);
-        let (mx, my) = self.cursor;
-        if mx < x || my < y || mx >= x + w || my >= y + h {
+        if !layout.contains(self.cursor, 82.0, 6.0, 80.0, 9.0) {
             return false;
         }
+        let (mx, my) = self.cursor;
         let shift = self.has_shift_down();
         let search = &mut self.creative_screen.search;
-        search.x = x;
-        search.y = y;
-        search.width = w;
+        search.x = layout.ox + 82.0 * layout.scale;
+        search.y = layout.oy + 6.0 * layout.scale;
+        search.width = 80.0 * layout.scale;
         search.click(&self.gui.atlas, mx, shift, false);
         self.creative_screen.osk_closed = false;
         true

@@ -532,7 +532,7 @@ use horizon_client::{
     collisions,
     containers::{BlockEntity, Providers},
     crafting::Recipes,
-    creative::{Creative, Names},
+    creative::{Creative, CreativeLayout, Names},
     entities::{Experience, ExperienceOrb, ItemEntity},
     environment::Environment,
     first_person::{Hand, SwingAnimation},
@@ -10418,8 +10418,9 @@ impl Game<'_> {
                             self.world_options_drag();
                         }
                         if self.screen == Screen::Creative {
-                            let (_, oy) = Self::creative_origin(&b);
-                            self.creative_screen.drag_scrollbar(self.cursor.1 - oy);
+                            let layout = self.creative_layout(&b);
+                            let (_, ly) = layout.to_local(self.cursor.0, self.cursor.1);
+                            self.creative_screen.drag_scrollbar(ly);
                         }
                         if self.screen == Screen::Inventory {
                             self.station_drag();
