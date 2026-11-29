@@ -1,0 +1,53 @@
+/.local/
+/target/
+**/__pycache__/
+*.py[cod]
+/.venv/
+# Downloaded/decompiled game content and private profiling artifacts.
+*.jar
+*.class
+*.jfr
+*.hprof
+/decompiled/
+/minecraft/
+/assets/
+/run/
+/logs/
+/dist/
+/mods/horizon/build/
+/saves/
+/backups/
+/tools/logs/
+.DS_Store
+# What the client writes to its working directory when run from the repo root.
+/options.txt
+/debug-profile.json
+/horizon.txt
+/horizon-graphics.txt
+/horizon-controller.txt
+/horizon-extras.txt
+/horizon-player.txt
+/servers.dat
+/command_history.txt
+/screenshots/
+/.horizon-cache/
+/crash-reports/
+/debug/
+
+# Release-only compiled original exporter bundle.
+/exporters/
+
+# Android release signing keys: never commit.
+keystore
+*.jks
+*.keystore
+keystore.properties
+.horizon-keys/
+/mods/hello-android/target/
+/mods/hello-android/Cargo.lock
+/mods/first-person-demo/target/
+/mods/first-person-demo/Cargo.lock
+
+# local secrets, never commit
+password.txt
+*.jks

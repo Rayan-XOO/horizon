@@ -1,0 +1,11 @@
+# Generated files that tests compare byte for byte with what they generate: LF on every OS, also
+# where Git for Windows' core.autocrlf would check them out with CRLF.
+docs/launcher-commands.md text eol=lf
+docs/horizon-ctl-commands.md text eol=lf
+crates/horizon-theme/tokens.css text eol=lf
+docs/api/*-reference.md text eol=lf
+# Executable Python tools run through their `#!/usr/bin/env python3` shebang: with CRLF the kernel
+# hands env a `python3\r` and the tool exits 127 ("No such file"), so they must stay LF everywhere
+# even under Git for Windows' core.autocrlf. `tools/parity_shim.py` is installed as `java`/`javac`
+# on PATH by tools/parity.py.
+tools/*.py text eol=lf

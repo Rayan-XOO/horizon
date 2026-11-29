@@ -1,0 +1,858 @@
+//! Chat on the server side, as ServerGamePacketListenerImpl and PlayerList
+//! handle it: chat sessions validated against the services' keys, signed
+//! messages checked link by link, the acknowledged window, and messages
+//! relayed with each connection's numbering and signature cache.
+use super::{HostEvent, Hub};
+use horizon_client_core::text::Text;
+use horizon_protocol::{
+    packets::play::{self, Clientbound as C},
+    secure_chat::{self, Body, Chain, ChatSession, DecodeError, ProfileKey, Signature, Unpacked},
+    text::{literal, translatable},
+};
+use horizon_world::nbt::{JavaString, Tag};
+
+/// A player's chat message is about to be sent to everyone (after the secure-chat chain and the chat
+/// filter took it). A mod may cancel it, which drops it for everybody (the sender is not told, so push
+/// a line to `replies` to answer them), or only answer. It cannot change the text: a signed message
+/// would no longer verify. Once for each message a player sends, on a server. Commands are
+/// `native_player_command`. API 399.
+#[inline(never)]
+pub fn native_player_chat(
+    player: u128,
+    name: &str,
+    message: &str,
+    replies: &mut Vec<Text>,
+    cancel: &mut bool,
+) {
+    crate::native_client_hooks::player_chat(player, name, message, replies, cancel);
+}
+
+/// `native_player_chat` with the sender's permission level (`level`, their operator level, 0
+/// for everyone else): heard after v1, with the same cancel and replies. A mod that uses this
+/// hook need not use v1, and a mod that uses both hears the message twice. It cannot change the
+/// text. Once for each message a player sends, on a server. API 609.
+#[inline(never)]
+pub fn native_player_chat_v2(
+    player: u128,
+    name: &str,
+    level: u8,
+    message: &str,
+    replies: &mut Vec<Text>,
+    cancel: &mut bool,
+) {
+    crate::native_client_hooks::player_chat_v2(player, name, level, message, replies, cancel);
+}
+
+/// The look of a player's chat line as the players see it (the chat decorate hook, as vanilla's
+/// `ChatDecorator`): a mod sets `decorated` to the text that replaces the message in the line.
+/// The signed body stays the original message, so its signature still checks; only the shown
+/// text changes, and it is sent as the unsigned content. Heard after `native_player_chat` let
+/// the message through, on a server. API 607.
+#[inline(never)]
+pub fn native_chat_decorate(player: u128, name: &str, message: &str, decorated: &mut Option<Text>) {
+    crate::native_client_hooks::chat_decorate(player, name, message, decorated);
+}
+
+/// Now, in epoch milliseconds (Instant.now()).
+pub fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// StringUtil.isAllowedChatCharacter.
+fn allowed(c: char) -> bool {
+    c != '\u{a7}' && c >= ' ' && c != '\u{7f}'
+}
+
+/// A translatable message in red.
+fn red(key: &str) -> Tag {
+    let mut t = translatable(key, &[]);
+    if let Tag::Compound(map) = &mut t {
+        map.insert(
+            JavaString::from("color"),
+            Tag::String(JavaString::from("red")),
+        );
+    }
+    t
+}
+
+/// PlayerChatMessage as the server relays it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatMessage {
+    pub sender: u128,
+    /// The link's index in the sender's chain (0 when unsigned).
+    pub index: i32,
+    pub signature: Option<Signature>,
+    pub content: String,
+    /// Epoch milliseconds.
+    pub timestamp: i64,
+    pub salt: i64,
+    pub last_seen: Vec<Signature>,
+    /// What clients show instead of the signed text (withUnsignedContent).
+    pub unsigned_content: Option<Tag>,
+}
+
+impl ChatMessage {
+    /// The message a chain let through: a signed one keeps its body;
+    /// PlayerChatMessage.unsigned takes the time now, no salt, nothing seen.
+    pub fn new(sender: u128, unpacked: Unpacked, body: &Body, now: i64) -> Self {
+        let (index, signature, timestamp, salt, last_seen) = match unpacked {
+            Unpacked::Unsigned => (0, None, now, 0, Vec::new()),
+            Unpacked::Signed { index, signature } => (
+                index,
+                Some(signature),
+                body.timestamp,
+                body.salt,
+                body.last_seen.to_vec(),
+            ),
+        };
+        Self {
+            sender,
+            index,
+            signature,
+            content: body.content.to_owned(),
+            timestamp,
+            salt,
+            last_seen,
+            unsigned_content: None,
+        }
+    }
+    /// withUnsignedContent: what a mod's `native_chat_decorate` made of the
+    /// message is what clients show, as unsigned content beside the signed
+    /// body, which stays as the sender signed it (its content, signature,
+    /// time, salt and last seen), so the signature still verifies. None
+    /// leaves the message shown as signed.
+    pub fn decorate(&mut self, decorated: Option<Text>) {
+        self.unsigned_content =
+            decorated.map(|line| crate::lan::data::component_nbt(&line.component()));
+    }
+    /// hasExpiredServer.
+    pub fn expired(&self, now: i64) -> bool {
+        now > self.timestamp + secure_chat::EXPIRES_AFTER_SERVER
+    }
+    /// PlayerList.verifyChatTrusted: signed and not expired.
+    pub fn trusted(&self, now: i64) -> bool {
+        self.signature.is_some() && !self.expired(now)
+    }
+}
+
+impl Hub {
+    /// MinecraftServer.enforceSecureProfile.
+    pub fn enforces_secure_chat(&self) -> bool {
+        self.lan.shared.config.enforces_secure_chat()
+    }
+
+    /// Component.getString in the server's language, for the log.
+    pub(crate) fn english(&self, tag: &Tag) -> String {
+        match &self.lan.shared.config.log {
+            Some(log) => horizon_protocol::text::plain(tag, &log.lang),
+            None => horizon_protocol::text::plain(tag, &Default::default()),
+        }
+    }
+
+    /// tryHandleChat: an illegal character disconnects; with chat hidden a
+    /// message (not a command) is refused. Whether to go on.
+    pub fn try_handle_chat(&mut self, i: usize, message: &str, command: bool) -> bool {
+        let conn = self.guests[i].conn;
+        if !message.chars().all(allowed) {
+            self.kick(
+                conn,
+                translatable("multiplayer.disconnect.illegal_characters", &[]),
+            );
+            return false;
+        }
+        // ChatVisiblity.HIDDEN.
+        if !command && self.guests[i].info.chat_visibility == 2 {
+            self.guests[i].send(&C::SystemChat(play::SystemChat {
+                content: red("chat.disabled.options"),
+                overlay: false,
+            }));
+            return false;
+        }
+        true
+    }
+
+    /// unpackAndApplyLastSeen: the acknowledged messages, or a disconnect.
+    pub fn apply_last_seen(
+        &mut self,
+        i: usize,
+        update: &play::LastSeenUpdate,
+        events: &mut Vec<HostEvent>,
+    ) -> Option<Vec<Signature>> {
+        let g = &mut self.guests[i];
+        match g
+            .last_seen
+            .apply_update(update.offset, update.acknowledged, update.checksum)
+        {
+            Ok(seen) => Some(seen),
+            // Vanilla logs the ValidationException's stack trace after the line.
+            Err(_) => {
+                events.push(HostEvent::Error(format!(
+                    "Failed to validate message acknowledgements from {}",
+                    g.name
+                )));
+                let conn = g.conn;
+                self.kick(
+                    conn,
+                    translatable("multiplayer.disconnect.chat_validation_failed", &[]),
+                );
+                None
+            }
+        }
+    }
+
+    /// handleChatAck.
+    pub(super) fn chat_ack(&mut self, i: usize, offset: i32, events: &mut Vec<HostEvent>) {
+        let g = &mut self.guests[i];
+        if g.last_seen.apply_offset(offset).is_err() {
+            events.push(HostEvent::Error(format!(
+                "Failed to validate message acknowledgement offset from {}",
+                g.name
+            )));
+            let conn = g.conn;
+            self.kick(
+                conn,
+                translatable("multiplayer.disconnect.chat_validation_failed", &[]),
+            );
+        }
+    }
+
+    /// handleMessageDecodeFailure: logged, and the reason in red for the player.
+    pub fn decode_failure(&mut self, i: usize, e: DecodeError, events: &mut Vec<HostEvent>) {
+        let reason = red(e.key());
+        events.push(HostEvent::Warn(format!(
+            "Failed to update secure chat state for {}: '{}'",
+            self.guests[i].name,
+            self.english(&reason)
+        )));
+        self.guests[i].send(&C::SystemChat(play::SystemChat {
+            content: reason,
+            overlay: false,
+        }));
+    }
+
+    /// handleChat: the acknowledgements, then the message through the
+    /// sender's chain, then to everyone.
+    pub(super) fn handle_chat(&mut self, i: usize, c: play::Chat, events: &mut Vec<HostEvent>) {
+        let Some(last_seen) = self.apply_last_seen(i, &c.last_seen, events) else {
+            return;
+        };
+        if !self.try_handle_chat(i, &c.message, false) {
+            return;
+        }
+        let (enforce, now) = (self.enforces_secure_chat(), now_millis());
+        let body = Body {
+            content: &c.message,
+            timestamp: c.timestamp,
+            salt: c.salt,
+            last_seen: &last_seen,
+        };
+        let signature = c.signature.as_deref().and_then(secure_chat::signature);
+        let g = &mut self.guests[i];
+        let (uuid, name) = (g.uuid, g.name.clone());
+        let mut message = match g
+            .chain
+            .unpack(uuid, signature.as_ref(), &body, enforce, now)
+        {
+            Ok(unpacked) => ChatMessage::new(uuid, unpacked, &body, now),
+            Err(e) => return self.decode_failure(i, e, events),
+        };
+        if message.signature.is_some() && message.expired(now) {
+            events.push(HostEvent::Warn(format!(
+                "Received expired chat: '{}'. Is the client/server system time unsynchronized?",
+                message.content
+            )));
+        }
+        // The chat filter (docs/chat-filter.md): after the chain took the message, before anyone sees it.
+        if !self.chat_allowed(
+            i,
+            &[&message.content],
+            super::chat_filter::Place::Chat,
+            events,
+        ) {
+            return;
+        }
+        // The mods may refuse it (a muted player), before anyone sees it.
+        if self.mods_loaded {
+            let (mut cancel, mut replies) = (false, Vec::new());
+            native_player_chat(uuid, &name, &message.content, &mut replies, &mut cancel);
+            let level = self.guests[i].permission;
+            native_player_chat_v2(
+                uuid,
+                &name,
+                level,
+                &message.content,
+                &mut replies,
+                &mut cancel,
+            );
+            for line in replies {
+                self.guests[i].send(&C::SystemChat(play::SystemChat {
+                    content: crate::lan::data::component_nbt(&line.component()),
+                    overlay: false,
+                }));
+            }
+            if cancel {
+                return;
+            }
+            let mut decorated = None;
+            native_chat_decorate(uuid, &name, &message.content, &mut decorated);
+            message.decorate(decorated);
+        }
+        let bound = play::ChatTypeBound {
+            chat_type: self.chat_type,
+            name: self.player_display_name(uuid, &name),
+            target: None,
+        };
+        let line = format!("<{name}> {}", message.content);
+        self.broadcast_chat(&message, &bound, line, events);
+        events.push(HostEvent::PlayerChat {
+            sender: uuid,
+            text: message.content,
+        });
+    }
+
+    /// handleChatSessionUpdate: a new profile key, validated against the
+    /// services' keys, starts a new chain and is announced to everyone.
+    pub(super) fn chat_session_update(
+        &mut self,
+        i: usize,
+        p: play::ChatSessionUpdate,
+        events: &mut Vec<HostEvent>,
+    ) {
+        let key = ProfileKey {
+            expires_at: p.expires_at,
+            key: p.key,
+            signature: p.key_signature,
+        };
+        let g = &self.guests[i];
+        let (conn, uuid) = (g.conn, g.uuid);
+        let old = g.chain.session().map(|s| s.profile_key.expires_at);
+        if g.chain.session().is_some_and(|s| s.profile_key == key) {
+            return;
+        }
+        if old.is_some_and(|old| key.expires_at < old) {
+            self.kick(
+                conn,
+                translatable("multiplayer.disconnect.expired_public_key", &[]),
+            );
+            return;
+        }
+        let secure = self.lan.shared.config.secure_chat.clone();
+        let keys = secure.as_deref().map_or(&[][..], |s| s.keys());
+        if keys.is_empty() {
+            events.push(HostEvent::Warn(format!(
+                "Ignoring chat session from {} due to missing Services public key",
+                g.name
+            )));
+            return;
+        }
+        match ChatSession::validate(p.session, key, keys, uuid) {
+            Ok(session) => {
+                let data = session.data();
+                self.guests[i].chain = Chain::keyed(session);
+                // resetPlayerChatState: INITIALIZE_CHAT to every player.
+                self.broadcast(&C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+                    actions: 2,
+                    entries: vec![play::PlayerInfo {
+                        uuid,
+                        chat_session: Some(data),
+                        ..Default::default()
+                    }],
+                }));
+            }
+            Err(reason) => {
+                events.push(HostEvent::Error(
+                    "Failed to validate profile key".to_owned(),
+                ));
+                self.kick(conn, translatable(reason, &[]));
+            }
+        }
+    }
+
+    /// PlayerList.broadcastChatMessage: logged (`[Not Secure]` unless signed
+    /// and fresh), then sent to every player.
+    pub fn broadcast_chat(
+        &mut self,
+        message: &ChatMessage,
+        bound: &play::ChatTypeBound,
+        line: String,
+        events: &mut Vec<HostEvent>,
+    ) {
+        let secure = message.trusted(now_millis());
+        events.push(HostEvent::Chat { line, secure });
+        for k in 0..self.guests.len() {
+            if self.guests[k].placed {
+                self.send_chat(k, message, bound);
+            }
+        }
+    }
+
+    /// ServerPlayer.sendChatMessage (players who show chat) and
+    /// sendPlayerChatMessage: numbered for the connection, the last seen
+    /// packed against its cache; a signed message joins the cache and the
+    /// messages the player must acknowledge.
+    pub fn send_chat(&mut self, k: usize, message: &ChatMessage, bound: &play::ChatTypeBound) {
+        let g = &mut self.guests[k];
+        if g.info.chat_visibility != 0 {
+            return;
+        }
+        let last_seen = message
+            .last_seen
+            .iter()
+            .map(|s| g.signatures.pack(s))
+            .collect();
+        g.send(&C::PlayerChat(play::PlayerChat {
+            global_index: g.chat_index,
+            sender: message.sender,
+            index: message.index,
+            signature: message.signature.map(|s| s.to_vec()),
+            content: message.content.clone(),
+            timestamp: message.timestamp,
+            salt: message.salt,
+            last_seen,
+            unsigned_content: message.unsigned_content.clone(),
+            filter: (0, Vec::new()),
+            chat_type: bound.clone(),
+        }));
+        g.chat_index += 1;
+        if let Some(signature) = &message.signature {
+            g.signatures.push(&message.last_seen, Some(signature));
+            g.last_seen.add_pending(signature);
+            if g.last_seen.tracked_count() > 4096 {
+                let conn = g.conn;
+                self.kick(
+                    conn,
+                    translatable("multiplayer.disconnect.too_many_pending_chats", &[]),
+                );
+            }
+        }
+    }
+
+    /// sendChatMessage of a system message: a disguised chat, to players
+    /// who show chat.
+    fn send_disguised(&self, k: usize, message: Tag, chat_type: play::ChatTypeBound) {
+        let g = &self.guests[k];
+        if g.info.chat_visibility == 0 {
+            g.send(&C::DisguisedChat(play::DisguisedChat {
+                message,
+                chat_type,
+            }));
+        }
+    }
+
+    /// A chat line as a player who is on, disguised: no signature, named as the player is shown,
+    /// to the players who show chat (a mod's character or a bot's line). `message` is the
+    /// component. False when the player isn't on.
+    pub fn chat_as(&self, uuid: u128, message: Tag) -> bool {
+        let Some(name) = self
+            .guests
+            .iter()
+            .find(|g| g.placed && g.uuid == uuid)
+            .map(|g| g.name.clone())
+        else {
+            return false;
+        };
+        let bound = play::ChatTypeBound {
+            chat_type: self.chat_type,
+            name: self.player_display_name(uuid, &name),
+            target: None,
+        };
+        for k in 0..self.guests.len() {
+            if self.guests[k].placed {
+                self.send_disguised(k, message.clone(), bound.clone());
+            }
+        }
+        true
+    }
+
+    /// The tab-list name a server mod set for a connected player, as plain
+    /// text. None while they are offline or when no name was set. Read by the
+    /// SDK server half's `net::server_list_name`.
+    pub fn sdk_list_name(&self, player: u128) -> Option<String> {
+        if !self.guests.iter().any(|g| g.placed && g.uuid == player) {
+            return None;
+        }
+        self.list_names.get(&player).map(|name| {
+            horizon_client::scoreboard::comp_text(&horizon_client::scoreboard::tag_to_json(name))
+                .plain()
+        })
+    }
+
+    /// The nickname a server mod set for a connected player, as plain text.
+    /// None while they are offline or when no nickname was set. Read by the
+    /// SDK server half's `net::server_nickname`.
+    pub fn sdk_nickname(&self, player: u128) -> Option<String> {
+        if !self.guests.iter().any(|g| g.placed && g.uuid == player) {
+            return None;
+        }
+        self.nicknames.get(&player).cloned()
+    }
+
+    /// The chat display name a server mod set for a connected player, as
+    /// plain text. None while they are offline or when no name was set. Read
+    /// by the SDK server half's `net::server_display_name`.
+    pub fn sdk_display_name(&self, player: u128) -> Option<String> {
+        if !self.guests.iter().any(|g| g.placed && g.uuid == player) {
+            return None;
+        }
+        self.display_names
+            .get(&player)
+            .map(|name| horizon_client::scoreboard::comp_text(name).plain())
+    }
+
+    /// collectSignedArguments, or collectUnsignedArguments when the client
+    /// signed none: each of the command's message arguments (`parsed`, by
+    /// name) through the sender's chain.
+    pub fn signed_arguments(
+        &mut self,
+        i: usize,
+        p: &play::ChatCommandSigned,
+        parsed: &[(String, String)],
+        last_seen: &[Signature],
+        events: &mut Vec<HostEvent>,
+    ) -> Result<Vec<(String, ChatMessage)>, DecodeError> {
+        let (enforce, now) = (self.enforces_secure_chat(), now_millis());
+        let g = &mut self.guests[i];
+        let uuid = g.uuid;
+        let mut out = Vec::new();
+        if p.arguments.is_empty() {
+            for (name, value) in parsed {
+                // SignedMessageBody.unsigned.
+                let body = Body {
+                    content: value,
+                    timestamp: now,
+                    salt: 0,
+                    last_seen: &[],
+                };
+                let unpacked = g.chain.unpack(uuid, None, &body, enforce, now)?;
+                out.push((name.clone(), ChatMessage::new(uuid, unpacked, &body, now)));
+            }
+            return Ok(out);
+        }
+        let mismatch = |events: &mut Vec<HostEvent>| {
+            let names = |l: &mut dyn Iterator<Item = &String>| {
+                l.map(String::as_str).collect::<Vec<_>>().join(", ")
+            };
+            events.push(HostEvent::Error(format!(
+                "Signed command mismatch between server and client ('{}'): got [{}] from client, but expected [{}]",
+                p.command,
+                names(&mut p.arguments.iter().map(|a| &a.0)),
+                names(&mut parsed.iter().map(|a| &a.0)),
+            )));
+            DecodeError::InvalidCommandSignature
+        };
+        for (name, signature) in &p.arguments {
+            let Some((_, value)) = parsed.iter().find(|(n, _)| n == name) else {
+                g.chain.set_broken();
+                return Err(mismatch(events));
+            };
+            let body = Body {
+                content: value,
+                timestamp: p.timestamp,
+                salt: p.salt,
+                last_seen,
+            };
+            let signature = secure_chat::signature(signature);
+            let unpacked = g
+                .chain
+                .unpack(uuid, signature.as_ref(), &body, enforce, now)?;
+            out.push((name.clone(), ChatMessage::new(uuid, unpacked, &body, now)));
+        }
+        if parsed.iter().any(|(n, _)| !out.iter().any(|(o, _)| o == n)) {
+            return Err(mismatch(events));
+        }
+        Ok(out)
+    }
+
+    /// `PlayerList.broadcastChatMessage` for a non-player command source:
+    /// an unsigned message with the source's display name, visible as player chat.
+    /// `except` is a connection that gets the line another way (with its
+    /// command's captured output).
+    pub fn broadcast_source_chat(
+        &self,
+        chat_type: &str,
+        name: Tag,
+        message: Tag,
+        except: Option<u32>,
+    ) {
+        let bound = play::ChatTypeBound {
+            chat_type: self.chat_type_id(chat_type),
+            name,
+            target: None,
+        };
+        for (k, guest) in self.guests.iter().enumerate() {
+            if guest.placed && Some(guest.conn) != except {
+                self.send_disguised(k, message.clone(), bound.clone());
+            }
+        }
+    }
+
+    /// A message command's chat (SayCommand, EmoteCommands): to everyone,
+    /// bound to `chat_type` and the sender's name.
+    pub fn broadcast_command_chat(
+        &mut self,
+        i: usize,
+        chat_type: &str,
+        message: Option<ChatMessage>,
+        text: &str,
+        events: &mut Vec<HostEvent>,
+    ) {
+        let (uuid, name) = (self.guests[i].uuid, self.guests[i].name.clone());
+        let bound = play::ChatTypeBound {
+            chat_type: self.chat_type_id(chat_type),
+            name: self.player_display_name(uuid, &name),
+            target: None,
+        };
+        let line = match chat_type {
+            "say_command" => format!("[{name}] {text}"),
+            _ => format!("* {name} {text}"),
+        };
+        match message {
+            Some(message) => self.broadcast_chat(&message, &bound, line, events),
+            // An unsigned command packet (no signing context):
+            // PlayerChatMessage.system, a disguised chat.
+            None => {
+                events.push(HostEvent::Chat {
+                    line,
+                    secure: false,
+                });
+                for k in 0..self.guests.len() {
+                    if self.guests[k].placed {
+                        self.send_disguised(k, literal(text), bound.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// MsgCommand.sendMessage to each target: the outgoing line for the
+    /// sender, the incoming one for the target. Nothing is logged.
+    pub fn whisper(
+        &mut self,
+        i: usize,
+        targets: &[usize],
+        message: Option<ChatMessage>,
+        text: &str,
+    ) {
+        let (uuid, name) = (self.guests[i].uuid, self.guests[i].name.clone());
+        let (outgoing, incoming) = (
+            self.chat_type_id("msg_command_outgoing"),
+            self.chat_type_id("msg_command_incoming"),
+        );
+        for &t in targets {
+            let target = self.player_display_name(self.guests[t].uuid, &self.guests[t].name);
+            let out = play::ChatTypeBound {
+                chat_type: outgoing,
+                name: self.player_display_name(uuid, &name),
+                target: Some(target),
+            };
+            let inc = play::ChatTypeBound {
+                chat_type: incoming,
+                name: self.player_display_name(uuid, &name),
+                target: None,
+            };
+            match &message {
+                Some(m) => {
+                    self.send_chat(i, m, &out);
+                    self.send_chat(t, m, &inc);
+                }
+                None => {
+                    self.send_disguised(i, literal(text), out);
+                    self.send_disguised(t, literal(text), inc);
+                }
+            }
+        }
+    }
+
+    /// A chat type's registry id.
+    fn chat_type_id(&self, name: &str) -> i32 {
+        self.sync
+            .id("minecraft:chat_type", &format!("minecraft:{name}"))
+            .unwrap_or(self.chat_type)
+    }
+}
+
+#[cfg(test)]
+mod decorate_tests {
+    use super::*;
+
+    /// A decorated message keeps the body its sender signed and only adds the
+    /// line clients show; an undecorated one is shown as signed.
+    #[test]
+    fn decorating_keeps_the_signed_body() {
+        let seen = [[7u8; secure_chat::SIGNATURE_BYTES]];
+        let body = Body {
+            content: "hello",
+            timestamp: 1_000,
+            salt: 42,
+            last_seen: &seen,
+        };
+        let signed = Unpacked::Signed {
+            index: 3,
+            signature: [9u8; secure_chat::SIGNATURE_BYTES],
+        };
+        let mut message = ChatMessage::new(1, signed, &body, 2_000);
+        let before = message.clone();
+        message.decorate(None);
+        assert_eq!(message, before);
+        let line = Text::literal("[VIP] hello");
+        message.decorate(Some(line.clone()));
+        assert_eq!(
+            message.unsigned_content,
+            Some(crate::lan::data::component_nbt(&line.component()))
+        );
+        assert_eq!(
+            ChatMessage {
+                unsigned_content: None,
+                ..message
+            },
+            before
+        );
+    }
+}
+
+#[cfg(test)]
+mod chat_as_tests {
+    use super::*;
+
+    fn hub_with_bob() -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
+        let sync = std::sync::Arc::new(super::super::SyncData::empty());
+        let config = crate::lan::NetConfig {
+            announce: false,
+            ..crate::lan::NetConfig::loopback(0, "ChatAsTest".into(), 2)
+        };
+        let lan = super::super::Lan::start_with(sync.clone(), config).unwrap();
+        let encoder = super::super::ChunkEncoder::new(
+            [] as [(std::sync::Arc<str>, bool); 0],
+            &horizon_protocol::registry::Builtin::default(),
+            &[],
+            &[],
+        );
+        let hub_config = super::super::HubConfig {
+            default_game_mode: 0,
+            guest_commands: false,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 10,
+            simulation_distance: 10,
+            dimension: "minecraft:overworld".into(),
+            allow_flight: false,
+            seed: 0,
+            max_players: 20,
+            integrated: false,
+            levels: Default::default(),
+        };
+        let mut hub = Hub::new(lan, sync, encoder, hub_config);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut guest = super::super::Guest::new(
+            crate::lan::Joined {
+                conn: 1,
+                uuid: 7,
+                name: "Bob".into(),
+                properties: Vec::new(),
+                info: horizon_protocol::packets::configuration::ClientInformation::new(8),
+                brand: "vanilla".into(),
+                sender: crate::lan::PlayerSender::new(tx, std::sync::Arc::default()),
+                latency: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+                configured: Default::default(),
+            },
+            1,
+            [0.5, 64.0, 0.5],
+            8,
+        );
+        guest.placed = true;
+        guest.dimension = "minecraft:overworld".into();
+        hub.guests.push(guest);
+        (hub, rx)
+    }
+
+    /// The decoded chat packets' content, in order.
+    fn contents(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> Vec<Tag> {
+        let mut out = Vec::new();
+        while let Ok(crate::lan::Out::Packet(body)) = rx.try_recv() {
+            let mut r = horizon_protocol::buf::Reader::new(&body);
+            let id = r.varint().unwrap();
+            match C::decode(id, r.rest()).unwrap() {
+                C::DisguisedChat(p) => out.push(p.message),
+                C::SystemChat(p) => out.push(p.content),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// A disguised line says `<Bob> hi all`: the sender's display name, then the words.
+    #[test]
+    fn a_disguised_line_names_its_sender_and_carries_the_words() {
+        let (hub, rx) = hub_with_bob();
+        let line = Text::translate(
+            "chat.type.text",
+            &[Text::literal("Bob"), Text::literal("hi_all")],
+        );
+        assert!(hub.chat_as(7, crate::lan::data::component_nbt(&line.component())));
+        let sent = contents(&rx);
+        assert_eq!(sent.len(), 1);
+        let mut lang = horizon_protocol::text::Language::new();
+        lang.insert("chat.type.text".into(), "<%s> %s".into());
+        assert_eq!(
+            horizon_protocol::text::plain(&sent[0], &lang),
+            "<Bob> hi_all"
+        );
+    }
+
+    /// A disguised line for a player who isn't on reaches nobody.
+    #[test]
+    fn a_disguised_line_for_an_offline_player_shows_nothing() {
+        let (hub, rx) = hub_with_bob();
+        assert!(!hub.chat_as(
+            1234,
+            crate::lan::data::component_nbt(&Text::literal("nobody hears this").component(),)
+        ));
+        assert!(contents(&rx).is_empty());
+    }
+
+    /// The server half reads back the tab name a mod gave one player.
+    #[test]
+    fn a_server_mod_reads_a_players_tab_name_back() {
+        let (mut hub, _) = hub_with_bob();
+        assert_eq!(hub.sdk_list_name(7), None);
+        hub.set_list_name(
+            7,
+            Some(crate::lan::data::component_nbt(
+                &Text::literal("[ADMIN] Bob").component(),
+            )),
+        );
+        assert_eq!(hub.sdk_list_name(7).as_deref(), Some("[ADMIN] Bob"));
+        assert_eq!(hub.sdk_list_name(1234), None);
+        hub.set_list_name(7, None);
+        assert_eq!(hub.sdk_list_name(7), None);
+    }
+
+    /// The server half reads back the nickname a mod gave one player.
+    #[test]
+    fn a_server_mod_reads_a_players_nickname_back() {
+        let (mut hub, _) = hub_with_bob();
+        assert_eq!(hub.sdk_nickname(7), None);
+        hub.set_nickname(7, Some("Count Bob".into()));
+        assert_eq!(hub.sdk_nickname(7).as_deref(), Some("Count Bob"));
+        assert_eq!(hub.sdk_nickname(1234), None);
+        hub.set_nickname(7, None);
+        assert_eq!(hub.sdk_nickname(7), None);
+    }
+
+    /// The server half reads back the chat display name a mod gave one player.
+    #[test]
+    fn a_server_mod_reads_a_players_display_name_back() {
+        let (mut hub, _) = hub_with_bob();
+        assert_eq!(hub.sdk_display_name(7), None);
+        hub.display_names
+            .insert(7, Text::literal("Count Bob").component());
+        assert_eq!(hub.sdk_display_name(7).as_deref(), Some("Count Bob"));
+        assert_eq!(hub.sdk_display_name(1234), None);
+        hub.display_names.remove(&7);
+        assert_eq!(hub.sdk_display_name(7), None);
+    }
+}

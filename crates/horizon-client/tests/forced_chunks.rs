@@ -1,0 +1,301 @@
+//! A `/forceload`ed chunk reaches vanilla's rings (#2785): vanilla holds a
+//! FORCED ticket at level 31 (`ChunkMap.FORCED_TICKET_LEVEL`), the level
+//! rises one per ring (`ChunkTracker.computeLevelFromNeighbor`) and picks the
+//! column's status (`ChunkLevel.generationStatus`). The chunk itself and the
+//! two rings around it are level chunks with their light, the third ring has
+//! its features and the fourth only its terrain.
+extern crate horizon_client_lib as horizon_client;
+use horizon_client::{
+    assets::Assets,
+    biome::Biomes,
+    blocks::BlockFacts,
+    chunk::Chunk,
+    level_loading::Status,
+    light::LightTables,
+    mesher::MeshTables,
+    models,
+    section_mask::SectionMask,
+    streaming::{ChunkGenerator, Proto, Streaming, WorkerContext},
+    world::World,
+};
+use horizon_world::registry::BlockStateId;
+use std::{
+    path::Path,
+    sync::{Arc, Condvar, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn resources() -> Option<std::path::PathBuf> {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client");
+    // The playing profile's prepared resources when they are here, else the
+    // pinned version's; either decodes the same way.
+    let selected = base.join(horizon_core::profile::GameProfile::selected().resources_name());
+    let pinned = base.join(horizon_core::VANILLA_VERSION);
+    [selected, pinned]
+        .into_iter()
+        .find(|root| root.join("items.json").exists())
+}
+
+/// A column under generation, and whether it has its features.
+struct Column {
+    x: i32,
+    z: i32,
+    decorated: bool,
+}
+
+/// A generator that makes every column: a proto, decorated on request, and
+/// finished into a level chunk.
+struct Plain;
+
+impl ChunkGenerator for Plain {
+    type Worker = ();
+    fn worker(&self) {}
+    fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+        Box::new(Column {
+            x,
+            z,
+            decorated: false,
+        })
+    }
+    fn decorates(&self) -> bool {
+        true
+    }
+    /// The centre gets its features, as vanilla's FEATURES step does; the
+    /// neighbours are only written to.
+    fn decorate(&self, _: &mut (), region: &mut [Proto; 9]) {
+        region[4].downcast_mut::<Column>().unwrap().decorated = true;
+    }
+    fn is_decorated(&self, proto: &Proto) -> bool {
+        proto.downcast_ref::<Column>().is_some_and(|c| c.decorated)
+    }
+    fn finish(&self, proto: Proto) -> Chunk {
+        let column = *proto.downcast::<Column>().unwrap();
+        Chunk::empty(column.x, column.z)
+    }
+    fn light_view(&self, proto: &Proto) -> Option<Chunk> {
+        let column = proto.downcast_ref::<Column>()?;
+        Some(Chunk::empty(column.x, column.z))
+    }
+    fn non_air_sections(&self, proto: &Proto) -> Option<SectionMask> {
+        proto.downcast_ref::<Column>()?;
+        Some(SectionMask::single(4))
+    }
+}
+
+fn context(root: &Path) -> Arc<WorkerContext> {
+    let assets = Arc::new(Assets::load(root).unwrap());
+    let render = Arc::new(assets.reload(root).unwrap());
+    let facts = BlockFacts::load(root, assets.registry).unwrap();
+    let visibility = models::load_visibility(root, assets.registry).unwrap();
+    Arc::new(WorkerContext {
+        tables: Arc::new(MeshTables::new(&assets, &render, &facts, visibility).unwrap()),
+        light: Arc::new(LightTables::load(root, assets.registry, &facts).unwrap()),
+        biomes: Arc::new(Biomes::load(root).unwrap()),
+        assets,
+        render: render.clone(),
+    })
+}
+
+#[test]
+fn forced_chunks_reach_vanillas_rings() {
+    let Some(root) = resources() else {
+        return;
+    };
+    let context = context(&root);
+    let mut streaming = Streaming::new(Arc::new(Plain), context, 2);
+    // The player stands far away: only the forced chunk's own rings are
+    // generated.
+    streaming.center = (0, 0);
+    streaming.radius = 2;
+    streaming.forced.insert((40, -40));
+    let mut world = World::new(BlockStateId(0), 0);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut quiet = 0;
+    while quiet < 20 {
+        assert!(Instant::now() < deadline, "streaming never settled");
+        let before = world.chunks.len();
+        let _ = streaming.update(&mut world);
+        thread::sleep(Duration::from_millis(5));
+        let idle = !streaming.busy() && before == world.chunks.len();
+        quiet = if idle { quiet + 1 } else { 0 };
+    }
+    // The chunk itself and the two rings around it are level chunks with
+    // their light.
+    for (dx, dz) in (-2..=2).flat_map(|dx| (-2..=2).map(move |dz| (dx, dz))) {
+        let (x, z) = (40 + dx, -40 + dz);
+        assert!(
+            world.chunks.contains_key(&(x, z)),
+            "({x}, {z}) is not a level chunk"
+        );
+        assert!(streaming.is_lit(x, z), "({x}, {z}) has no light");
+    }
+    // The third ring has its features, the fourth only its terrain.
+    for (dx, dz) in (-4i32..=4).flat_map(|dx| (-4i32..=4).map(move |dz| (dx, dz))) {
+        let (x, z) = (40 + dx, -40 + dz);
+        let ring = dx.abs().max(dz.abs());
+        let status = streaming.latest_status(&world, x, z);
+        // A level chunk's light layers count a neighbour at FEATURES as
+        // vanilla's do one at INITIALIZE_LIGHT (#4294); not one at TERRAIN.
+        let proto = streaming.proto_sections(x, z);
+        if ring == 3 {
+            assert_eq!(status, Some(Status::Features), "({x}, {z})");
+            assert_eq!(proto, Some(SectionMask::single(4)), "({x}, {z})");
+        } else if ring == 4 {
+            assert_eq!(status, Some(Status::Terrain), "({x}, {z})");
+            assert_eq!(proto, None, "({x}, {z})");
+        } else {
+            assert_eq!(proto, None, "({x}, {z})");
+        }
+    }
+}
+
+/// A mod that writes sections raw lights them again at once: a roof of stone
+/// put over a lit, open column takes the sky light from under it, without
+/// waiting for the workers (`Streaming::relight_now`).
+#[test]
+fn relight_now_lights_chunks_written_raw() {
+    let Some(root) = resources() else {
+        return;
+    };
+    let mut streaming = Streaming::new(Arc::new(Plain), context(&root), 1);
+    let mut world = World::new(BlockStateId(0), 0);
+    for z in 0..3 {
+        for x in 0..3 {
+            world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
+        }
+    }
+    let all: Vec<(i32, i32)> = world.chunks.keys().copied().collect();
+    // Only the middle column has all eight neighbours.
+    assert_eq!(streaming.relight_now(&mut world, &all), 1);
+    let sky = |world: &World| world.chunks[&(1, 1)].light(8, 50, 8) >> 4;
+    assert_eq!(sky(&world), 15, "open sky");
+    assert!(streaming.is_lit(1, 1));
+    // A roof over the three-by-three chunks, written without any light work.
+    for key in &all {
+        let chunk = Arc::make_mut(world.chunks.get_mut(key).unwrap());
+        for i in 0..256 {
+            chunk.set(i & 15, 100, i >> 4, 1);
+        }
+    }
+    assert_eq!(sky(&world), 15, "the write alone leaves the old light");
+    world.dirty_light.insert((1, 1));
+    assert_eq!(streaming.relight_now(&mut world, &[(1, 1), (7, 7)]), 1);
+    assert!(sky(&world) < 15, "light under the roof is {}", sky(&world));
+    assert!(!world.dirty_light.contains(&(1, 1)));
+}
+
+/// A generator whose decoration blocks inside the worker until released, so a
+/// decoration is provably still in flight when the test aborts.
+struct GatedDecoration {
+    started: Mutex<bool>,
+    started_cv: Condvar,
+    release: Mutex<bool>,
+    release_cv: Condvar,
+}
+
+impl GatedDecoration {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            started: Mutex::new(false),
+            started_cv: Condvar::new(),
+            release: Mutex::new(false),
+            release_cv: Condvar::new(),
+        })
+    }
+    fn started(&self) -> bool {
+        *self.started.lock().unwrap()
+    }
+    fn release(&self) {
+        *self.release.lock().unwrap() = true;
+        self.release_cv.notify_all();
+    }
+}
+
+impl ChunkGenerator for GatedDecoration {
+    type Worker = ();
+    fn worker(&self) {}
+    fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+        Box::new(Column {
+            x,
+            z,
+            decorated: false,
+        })
+    }
+    fn decorates(&self) -> bool {
+        true
+    }
+    fn decorate(&self, _: &mut (), region: &mut [Proto; 9]) {
+        *self.started.lock().unwrap() = true;
+        self.started_cv.notify_all();
+        let mut release = self.release.lock().unwrap();
+        while !*release {
+            release = self.release_cv.wait(release).unwrap();
+        }
+        region[4].downcast_mut::<Column>().unwrap().decorated = true;
+    }
+    fn is_decorated(&self, proto: &Proto) -> bool {
+        proto.downcast_ref::<Column>().is_some_and(|c| c.decorated)
+    }
+    fn finish(&self, proto: Proto) -> Chunk {
+        let column = *proto.downcast::<Column>().unwrap();
+        Chunk::empty(column.x, column.z)
+    }
+    fn light_view(&self, proto: &Proto) -> Option<Chunk> {
+        let column = proto.downcast_ref::<Column>()?;
+        Some(Chunk::empty(column.x, column.z))
+    }
+    fn non_air_sections(&self, proto: &Proto) -> Option<SectionMask> {
+        proto.downcast_ref::<Column>()?;
+        Some(SectionMask::single(4))
+    }
+}
+
+
+
+/// A decoration still running when the world is saved after `abort_generation`
+/// delivers its result to a streamer whose count was reset: it must be dropped,
+/// not applied, and must not underflow `decorating` (which panicked on exit).
+#[test]
+fn a_decoration_finishing_after_abort_is_dropped() {
+    let Some(root) = resources() else {
+        return;
+    };
+    let generator = GatedDecoration::new();
+    let mut streaming = Streaming::new(generator.clone(), context(&root), 2);
+    streaming.center = (0, 0);
+    streaming.radius = 1;
+    let mut world = World::new(BlockStateId(0), 0);
+    // Let the streamer queue its generations and decorations; the first one
+    // blocks inside the worker.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !generator.started() {
+        if Instant::now() >= deadline {
+            // The prepared resources here couldn't schedule a decoration; the
+            // guard is still exercised wherever they can.
+            return;
+        }
+        let _ = streaming.update(&mut world);
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Abort while the decoration is provably in flight, then let it return.
+    streaming.abort_generation();
+    // No area any more, so the drain below cannot re-queue fresh generation and
+    // hide a count the late decoration corrupted.
+    streaming.radius = -1;
+    generator.release();
+    // The exit path keeps draining results; the late decoration arrives here.
+    // Without the guard, receiving it panicked with "attempt to subtract with
+    // overflow" as the world was saved.
+    let drain_until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let _ = streaming.poll_save(&mut world);
+        let _ = streaming.update(&mut world);
+        if !streaming.busy() || Instant::now() >= drain_until {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    streaming.save(&mut world, true);
+    assert!(!streaming.busy(), "the aborted decoration is still counted");
+}
