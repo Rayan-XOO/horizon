@@ -45,6 +45,31 @@ impl Game<'_> {
         )
     }
 
+    /// Screen-space rectangle of the Android close X (matches the drawn sprite).
+    pub(super) fn creative_close_rect(&self, batch: &HudBatch) -> (f32, f32, f32, f32) {
+        let layout = self.creative_layout(batch);
+        let android = cfg!(target_os = "android");
+        let (overlay_right, overlay_bottom) = if android {
+            let mode = self.settings.horizon.overlay;
+            let bottom = crate::perf_overlay::box_bottom(mode);
+            let right = if bottom > 0.0 {
+                crate::perf_overlay::BOX_MARGIN + 140.0
+            } else {
+                0.0
+            };
+            (right, bottom)
+        } else {
+            (0.0, 0.0)
+        };
+        horizon_client::creative::close_rect(
+            layout,
+            batch.width,
+            batch.height,
+            overlay_right,
+            overlay_bottom,
+        )
+    }
+
     pub(super) fn creative_origin(&self, batch: &HudBatch) -> (f32, f32) {
         let l = self.creative_layout(batch);
         (l.ox, l.oy)
@@ -207,10 +232,8 @@ impl Game<'_> {
         // Use the same padded slot bounds as clicks and the other menus, so
         // highlights and tooltips remain visible between adjacent items.
         // Touch: the shared close X is a button of its own, never a slot to highlight under it.
-        let over_x = cfg!(target_os = "android") && {
-            let (x, y, w, h) = CREATIVE_CLOSE_X;
-            layout.contains(self.cursor, x - 3.0, y - 3.0, w + 6.0, h + 6.0)
-        };
+        let over_x = cfg!(target_os = "android")
+            && horizon_client::creative::point_in_rect(self.cursor, self.creative_close_rect(batch));
         let hovered_slot = if over_x {
             None
         } else {
@@ -272,20 +295,6 @@ impl Game<'_> {
                 scroller,
                 ox + Creative::SCROLL_X,
                 oy + Creative::SCROLL_Y + self.creative_screen.scroller_offset(),
-            );
-        }
-        // Touch: one red X at the inventory's top-right closes the screen (and search).
-        // Drawn last so no slot or hover fill covers it.
-        if cfg!(target_os = "android") {
-            let (x, y, w, h) = CREATIVE_CLOSE_X;
-            batch.sprite_scaled(
-                &self.gui.atlas,
-                "horizon/creative/search_clear",
-                ox + x,
-                oy + y,
-                w,
-                h,
-                u32::MAX,
             );
         }
         self.draw_creative_pages(batch, ox, oy);
@@ -365,6 +374,21 @@ impl Game<'_> {
             let title = self.creative_tab_title(t);
             self.tooltip(batch, &title, self.cursor.0, self.cursor.1);
         }
+        // Touch: one red X to the right and up of the scaled panel. Drawn in
+        // screen space after scale_since so it is not stuck in the old corner,
+        // and last so no slot or hover fill covers it.
+        if cfg!(target_os = "android") {
+            let (x, y, w, h) = self.creative_close_rect(batch);
+            batch.sprite_scaled(
+                &self.gui.atlas,
+                "horizon/creative/search_clear",
+                x,
+                y,
+                w,
+                h,
+                u32::MAX,
+            );
+        }
     }
     pub(super) fn creative_trash_hovered(&self, batch: &HudBatch, cursor: (f32, f32)) -> bool {
         let layout = self.creative_layout(batch);
@@ -441,7 +465,7 @@ impl Game<'_> {
         };
         let batch = HudBatch::new(size);
         let layout = self.creative_layout(&batch);
-        let CreativeLayout { ox, oy, scale: _ } = layout;
+        let CreativeLayout { ox, oy: _, scale: _ } = layout;
         let (cx, cy) = self.cursor;
         let (lx, ly) = layout.to_local(cx, cy);
         // NeoForge's page buttons, when mods add tabs.
@@ -473,6 +497,12 @@ impl Game<'_> {
                 return;
             }
         }
+        // Close X first: the inventory tab used to return before this ran, so
+        // the button never received a tap. The X sits outside the panel, so
+        // clicked_outside would also see it.
+        if !right && self.creative_close_click(&batch) {
+            return;
+        }
         if self.creative_inventory_open() {
             if self.creative_trash_hovered(&batch, self.cursor) {
                 if self.has_shift_down() {
@@ -493,9 +523,6 @@ impl Game<'_> {
             }
             return;
         }
-        if !right && self.creative_close_click(layout) {
-            return;
-        }
         if !right && self.creative_search_click(layout) {
             return;
         }
@@ -511,13 +538,13 @@ impl Game<'_> {
             self.inventory_press(right);
         }
     }
-    /// The shared close X at the inventory's top-right: clear search and close the screen.
-    pub(super) fn creative_close_click(&mut self, layout: CreativeLayout) -> bool {
+    /// The shared close X: clear search and close the screen. The hit box is
+    /// the same screen-space rectangle that is drawn.
+    pub(super) fn creative_close_click(&mut self, batch: &HudBatch) -> bool {
         if !cfg!(target_os = "android") {
             return false;
         }
-        let (x, y, w, h) = CREATIVE_CLOSE_X;
-        if !layout.contains(self.cursor, x - 3.0, y - 3.0, w + 6.0, h + 6.0) {
+        if !horizon_client::creative::point_in_rect(self.cursor, self.creative_close_rect(batch)) {
             return false;
         }
         self.creative_screen.search.set_value("");
@@ -546,6 +573,3 @@ impl Game<'_> {
     }
 }
 
-/// The shared close X at the creative inventory's top-right (panel space).
-/// Above the scroller (x=175, y=18) and clear of the search box (ends at x=162).
-const CREATIVE_CLOSE_X: (f32, f32, f32, f32) = (182.0, 3.0, 12.0, 12.0);

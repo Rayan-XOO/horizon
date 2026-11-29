@@ -373,7 +373,7 @@ impl TouchLayout {
             layout.look_right = saved.look_right;
             layout.stick_sprint = saved.stick_sprint;
         }
-        if layout.ensure_chat() {
+        if layout.ensure_chat() | layout.ensure_drop() {
             layout.save();
         }
         layout
@@ -488,6 +488,45 @@ impl TouchLayout {
         }
         changed
     }
+
+    /// Drop sits just left of the hotbar on the default compact layout. Old
+    /// files that still bury the stock button in More (94%, 36%) are moved;
+    /// a player who hid or placed Drop themselves is left alone.
+    fn ensure_drop(&mut self) -> bool {
+        const X: f32 = 0.34;
+        const Y: f32 = 0.91;
+        const OLD_X: f32 = 0.94;
+        const OLD_Y: f32 = 0.36;
+        let near = |a: f32, b: f32| (a - b).abs() <= 0.015;
+        let drop = self.controls.get(&Id::Drop).copied();
+        let place = match drop {
+            None => true,
+            Some(s) if !s.visible && near(s.x, 0.5) && near(s.y, 0.5) => true,
+            Some(s) if s.in_more && s.visible && near(s.x, OLD_X) && near(s.y, OLD_Y) => true,
+            Some(_) => false,
+        };
+        if !place {
+            return false;
+        }
+        let mut placed = drop.unwrap_or(Spec {
+            x: X,
+            y: Y,
+            size: 15.6,
+            opacity: 1.0,
+            visible: true,
+            look: None,
+            in_more: false,
+        });
+        placed.x = X;
+        placed.y = Y;
+        placed.in_more = false;
+        placed.visible = true;
+        if placed.size < 6.0 {
+            placed.size = 15.6;
+        }
+        self.controls.insert(Id::Drop, placed);
+        true
+    }
     fn save(&self) {
         match serde_json::to_string_pretty(self) {
             Ok(text) => {
@@ -545,7 +584,7 @@ impl TouchLayout {
         controls.insert(Id::F5, item(94.0, 22.0, 120.0, 1.0, 1.0, true));
         controls.insert(Id::Chat, item(86.0, 9.0, 120.0, 1.0, 1.0, false));
         controls.insert(Id::Edit, item(83.0, 36.0, 120.0, 1.0, 1.0, true));
-        controls.insert(Id::Drop, item(94.0, 36.0, 120.0, 1.0, 1.0, true));
+        controls.insert(Id::Drop, item(34.0, 91.0, 120.0, 1.0, 1.0, false));
         Self {
             opacity: 1.0,
             controls,

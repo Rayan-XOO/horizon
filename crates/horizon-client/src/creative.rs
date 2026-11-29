@@ -239,6 +239,88 @@ impl CreativeLayout {
     }
 }
 
+/// Drawn size of the Android close X, in GUI pixels (screen space, not scaled
+/// with the panel). The hit box is this same rectangle.
+pub const CLOSE_SIZE: f32 = 26.0;
+/// Gap between the scaled panel (or the top tabs) and the close X.
+pub const CLOSE_GAP: f32 = 6.0;
+
+/// Whether `cursor` lies in the screen-space rectangle `(x, y, w, h)`.
+pub fn point_in_rect(cursor: (f32, f32), rect: (f32, f32, f32, f32)) -> bool {
+    let (x, y, w, h) = rect;
+    cursor.0 >= x && cursor.0 < x + w && cursor.1 >= y && cursor.1 < y + h
+}
+
+/// Screen-space rectangle `(x, y, w, h)` of the Android close X.
+///
+/// It sits just to the right of the scaled panel and up by the top tabs,
+/// then is clamped on-screen and kept clear of the Chat/More/Pause column
+/// and the FPS overlay.
+pub fn close_rect(
+    layout: CreativeLayout,
+    gui_w: f32,
+    gui_h: f32,
+    overlay_right: f32,
+    overlay_bottom: f32,
+) -> (f32, f32, f32, f32) {
+    const MARGIN: f32 = 4.0;
+    const BTN_HALF: f32 = 20.0;
+    let size = CLOSE_SIZE;
+    let gap = CLOSE_GAP;
+    let button_left = gui_w * 0.86 - BTN_HALF;
+    let button_top = gui_h * 0.09 - BTN_HALF;
+    let button_bottom = gui_h * 0.09 + BTN_HALF;
+
+    let panel_right = layout.ox + Creative::WIDTH * layout.scale;
+    let tabs_top = layout.oy - TAB_OVERHANG * layout.scale;
+
+    let mut x = panel_right + gap;
+    let mut y = tabs_top.max(MARGIN);
+
+    x = x.min(gui_w - MARGIN - size).max(MARGIN);
+    y = y.min(gui_h - MARGIN - size).max(MARGIN);
+
+    let overlaps_buttons = |x: f32, y: f32| {
+        x + size > button_left && y < button_bottom && y + size > button_top
+    };
+    if overlaps_buttons(x, y) {
+        let alt_x = (button_left - gap - size).max(MARGIN);
+        if alt_x + 0.5 >= panel_right {
+            x = alt_x;
+        } else {
+            let alt_y = (tabs_top - gap - size).max(MARGIN);
+            if alt_y + size <= button_top {
+                y = alt_y;
+                x = (panel_right - size)
+                    .max(layout.ox)
+                    .min(gui_w - MARGIN - size)
+                    .max(MARGIN);
+            } else {
+                x = alt_x;
+                y = (button_bottom + gap).min(gui_h - MARGIN - size).max(MARGIN);
+            }
+        }
+    }
+
+    if overlay_bottom > 0.0 && x < overlay_right && y < overlay_bottom {
+        y = (overlay_bottom + gap)
+            .min(gui_h - MARGIN - size)
+            .max(MARGIN);
+    }
+    if overlaps_buttons(x, y) {
+        y = (button_bottom + gap)
+            .min(gui_h - MARGIN - size)
+            .max(MARGIN);
+        if overlaps_buttons(x, y) {
+            x = (button_left - gap - size).max(MARGIN);
+        }
+    }
+
+    x = x.clamp(MARGIN, (gui_w - MARGIN - size).max(0.0));
+    y = y.clamp(MARGIN, (gui_h - MARGIN - size).max(0.0));
+    (x, y, size, size)
+}
+
 /// Top tabs hang this many unscaled pixels above the panel; the bottom tab
 /// row extends the same distance below `HEIGHT` (tab y = HEIGHT − 4, h = 32).
 pub const TAB_OVERHANG: f32 = 28.0;
@@ -2198,13 +2280,66 @@ mod tests {
         }
     }
 
+    fn assert_close_rect(
+        w: f32,
+        h: f32,
+        overlay_right: f32,
+        overlay_bottom: f32,
+        page_buttons: bool,
+    ) -> (CreativeLayout, (f32, f32, f32, f32)) {
+        let l = assert_android_layout(w, h, overlay_right, overlay_bottom, page_buttons);
+        let r = close_rect(l, w, h, overlay_right, overlay_bottom);
+        let (x, y, rw, rh) = r;
+        assert!((rw - CLOSE_SIZE).abs() < 1e-4 && (rh - CLOSE_SIZE).abs() < 1e-4);
+        assert!(x >= -0.01 && y >= -0.01, "close X off-screen {r:?} on {w}x{h}");
+        assert!(
+            x + rw <= w + 0.01 && y + rh <= h + 0.01,
+            "close X off-screen {r:?} on {w}x{h}"
+        );
+        if overlay_bottom > 0.0 {
+            assert!(
+                !rects_overlap([x, y, x + rw, y + rh], [0.0, 0.0, overlay_right, overlay_bottom]),
+                "close X overlaps FPS overlay {r:?} on {w}x{h}"
+            );
+        }
+        let buttons = [w * 0.86 - 20.0, h * 0.09 - 20.0, w, h * 0.09 + 20.0];
+        assert!(
+            !rects_overlap([x, y, x + rw, y + rh], buttons),
+            "close X overlaps Chat/More/Pause {r:?} vs {buttons:?} on {w}x{h}"
+        );
+        let centre = (x + rw / 2.0, y + rh / 2.0);
+        assert!(point_in_rect(centre, r), "centre missed close hit box {r:?}");
+        assert!(!point_in_rect((x - 1.0, y), r));
+        assert!(!point_in_rect((x + rw, y), r));
+        (l, r)
+    }
+
     #[test]
-    fn android_close_x_and_tabs_follow_the_same_scale() {
-        let l = layout_on_screen(780.0, 360.0, 140.0, 38.0, false, true);
-        // Close X at (182, 3, 12, 12) and a right-side top tab stay on-screen.
-        let (cx, cy) = l.map(182.0, 3.0);
-        assert!(cx + 12.0 * l.scale <= 780.0);
-        assert!(cy >= 0.0);
+    fn android_close_x_sits_up_and_right_of_the_panel() {
+        // S25 / S24 FE landscape at GUI scale 3 (2340x1080 -> 780x360).
+        let (l, (x, y, rw, _)) = assert_close_rect(780.0, 360.0, 140.0, 38.0, false);
+        let panel_right = l.ox + Creative::WIDTH * l.scale;
+        let panel_top = l.oy;
+        assert!(
+            x + 0.01 >= panel_right,
+            "close X should sit to the right of the panel: x={x} panel_right={panel_right}"
+        );
+        assert!(
+            y + rw <= panel_top + 8.0,
+            "close X should sit up by the top tabs, not in the panel corner: y={y} panel_top={panel_top}"
+        );
+        // Graph overlay, page buttons, and the smaller Chromebook sizes.
+        assert_close_rect(780.0, 360.0, 140.0, 80.0, false);
+        for (w, h) in [
+            (640.0, 360.0),
+            (480.0, 270.0),
+            (683.0, 384.0),
+            (640.0, 400.0),
+        ] {
+            assert_close_rect(w, h, 140.0, 38.0, false);
+            assert_close_rect(w, h, 140.0, 80.0, true);
+        }
+        // Tabs still scale with the panel.
         let (tx, ty) = Creative::tab_position(&Tab {
             id: "search".into(),
             title: String::new(),

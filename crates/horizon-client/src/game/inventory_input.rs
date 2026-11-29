@@ -150,6 +150,12 @@ impl Game<'_> {
             false,
         );
         if outside {
+            // On a phone, a tap in empty space closes the screen. It must not
+            // throw a held stack: put the stack back, then close.
+            if self.android_touch_ui() {
+                self.android_put_back_and_close();
+                return;
+            }
             // slotId -999: an empty hand throws nothing; a carried stack
             // starts a drag whose release drops it.
             match input {
@@ -357,6 +363,28 @@ impl Game<'_> {
             book,
         )
     }
+    /// A finger on the phone (not a hardware mouse on Android).
+    pub(super) fn android_touch_ui(&self) -> bool {
+        cfg!(target_os = "android") && !self.touch.hardware
+    }
+    /// Put a carried stack back into the inventory, then close the open
+    /// inventory, container or chat. An outside tap uses this instead of
+    /// throwing the stack. If there is no room, the screen stays open and
+    /// the cursor keeps the stack. A remote session lets the close packet
+    /// return the stack, so this does not `give` locally there.
+    pub(super) fn android_put_back_and_close(&mut self) {
+        self.inv_clicks.skip_release();
+        self.inv_drag = None;
+        if self.remote.is_none() {
+            if let Some(stack) = self.carried.take() {
+                if let Some(rest) = self.give(stack) {
+                    self.carried = Some(rest);
+                    return;
+                }
+            }
+        }
+        self.touch_back();
+    }
     /// The open container screen's window: its place and size.
     pub(super) fn container_image(
         &self,
@@ -445,7 +473,11 @@ impl Game<'_> {
             (Release::QuickCraft, _) => self.inventory_release(),
             (Release::Click(input), Target::Outside) => {
                 self.inv_drag = None;
-                self.throw_click(right, input);
+                if self.android_touch_ui() {
+                    self.android_put_back_and_close();
+                } else {
+                    self.throw_click(right, input);
+                }
             }
             (Release::Click(input), Target::Slot(slot)) if self.inv_drag.is_some() => {
                 // The drag never reached a slot: a plain click where it ends.

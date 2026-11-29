@@ -1633,7 +1633,7 @@ function freshTouch(template = 'modern') {
     item('F5', 94, 22, 120, { inMore: true }),
     item('playerlist', 73, 36, 120, { inMore: true }),
     item('gear', 83, 36, 120, { inMore: true }),
-    item('drop', 94, 36, 120, { inMore: true })
+    item('drop', 34, 91, 120)
   ];
   if (template === 'pvp') for (const i of items) if (['attack', 'jump'].includes(i.action)) i.size = Math.max(i.size, 155);
   return {
@@ -1667,6 +1667,7 @@ function parseTouch(raw) {
     })
   };
   ensureChat(layout);
+  ensureDrop(layout);
   return layout;
 }
 /** Chat, More and Pause sit in one tight top-right row (equal 5% spacing), Chat just left of More. */
@@ -1724,6 +1725,32 @@ function ensureChat(layout) {
   }
   return changed;
 }
+const DROP_X = 34, DROP_Y = 91, OLD_DROP_X = 94, OLD_DROP_Y = 36;
+function isStockBuriedDrop(item) {
+  return !!(item && item.inMore && !item.hidden && nearPct(item.x, OLD_DROP_X) && nearPct(item.y, OLD_DROP_Y));
+}
+function needsDropMigrate(items) {
+  if (!Array.isArray(items)) return false;
+  const drop = items.find(i => i && i.action === 'drop');
+  return !drop || isStockBuriedDrop(drop);
+}
+function ensureDrop(layout) {
+  if (!layout || layout.template === 'empty' || !Array.isArray(layout.items)) return false;
+  let drop = layout.items.find(i => i && i.action === 'drop');
+  if (!drop) {
+    layout.items.push(Object.assign(makeItem('drop', DROP_X, DROP_Y, 1), { size: 120 }));
+    return true;
+  }
+  if (isStockBuriedDrop(drop)) {
+    drop.x = DROP_X;
+    drop.y = DROP_Y;
+    drop.inMore = false;
+    drop.hidden = false;
+    if (!(drop.size >= 45)) drop.size = 120;
+    return true;
+  }
+  return false;
+}
 function makeProfile(name, layout) {
   return { id: uid(), name: String(name).trim().slice(0, 60) || t('Без названия', 'Untitled'), layout };
 }
@@ -1734,10 +1761,11 @@ if (Array.isArray(L.layouts)) {
     try {
       const rawItems = p.layout && Array.isArray(p.layout.items) ? p.layout.items : [];
       const needsRow = needsTopRowMigrate(rawItems);
+      const needsDrop = needsDropMigrate(rawItems);
       const item = makeProfile(p.name, parseTouch(p.layout));
       if (typeof p.id === 'string' && !profiles.some(q => q.id === p.id)) item.id = p.id;
       profiles.push(item);
-      if (needsRow && item.layout.template !== 'empty') chatMigrated = true;
+      if ((needsRow || needsDrop) && item.layout.template !== 'empty') chatMigrated = true;
     } catch (e) { }
   }
 }
