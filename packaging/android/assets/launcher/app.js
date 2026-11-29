@@ -791,7 +791,7 @@ function render() {
   $('sideName').textContent = nick || t('Игрок', 'Player');
   $('topName').textContent = nick || t('Игрок', 'Player');
   if ($('nick') && document.activeElement !== $('nick')) $('nick').value = nick;
-  const v = N.version || '0.4.9';
+  const v = N.version || '0.4.9.1';
   const ver = document.querySelector('.sidefoot small');
   if (ver) ver.innerHTML = 'Horizon • ' + v + '<br>' + t('Неофициальный проект', 'Unofficial project');
   renderPlay();
@@ -910,12 +910,45 @@ $('play').onclick = () => {
   options($('launchLayout'), profiles.map(p => [p.id, p.name]), activeProfile.id);
   $('launchMove').value = touch.preset === 'dpad' ? 'dpad' : 'joystick';
   $('launchRemember').checked = false;
+  paintLaunch();
   $('launchDialog').showModal();
 };
 $('launchLayout').onchange = () => {
   const p = profiles.find(q => q.id === $('launchLayout').value);
   if (p) $('launchMove').value = p.layout.preset === 'dpad' ? 'dpad' : 'joystick';
+  paintLaunch();
 };
+function paintLaunch() {
+  const move = $('launchMove');
+  const picks = $('launchMoveBtns');
+  if (picks && move) {
+    for (const b of picks.querySelectorAll('button')) b.classList.toggle('sel', b.dataset.move === move.value);
+  }
+  const box = $('launchLayoutBtns');
+  const sel = $('launchLayout');
+  if (!box || !sel) return;
+  box.replaceChildren();
+  for (const o of sel.options) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = o.textContent;
+    b.classList.toggle('sel', o.value === sel.value);
+    b.onclick = () => {
+      if (sel.value !== o.value) {
+        sel.value = o.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      } else paintLaunch();
+    };
+    box.append(b);
+  }
+}
+const launchMoveBtns = $('launchMoveBtns');
+if (launchMoveBtns) launchMoveBtns.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || !b.dataset.move) return;
+  $('launchMove').value = b.dataset.move;
+  paintLaunch();
+});
 $('launchCancel').onclick = () => $('launchDialog').close();
 $('launchGo').onclick = () => {
   const id = $('launchLayout').value;
@@ -1521,7 +1554,7 @@ const CHANGES = [
 function renderChangelog() {
   const panel = document.querySelector('#news .panel');
   if (!panel) return;
-  const v = N.version || '0.4.9';
+  const v = N.version || '0.4.9.1';
   panel.replaceChildren();
   const tag = document.createElement('span');
   tag.className = 'tag';
@@ -2185,7 +2218,12 @@ let pickSel = null, pickTouch = null;
 function pickerOpen() { return !!$('hpick') && !$('hpick').hidden; }
 function closePicker() {
   const h = $('hpick');
-  if (h) { try { if (h.matches(':popover-open')) h.hidePopover(); } catch (_) {} h.hidden = true; }
+  if (h) {
+    try { if (h.matches(':popover-open')) h.hidePopover(); } catch (_) {}
+    h.hidden = true;
+    if (!h.hasAttribute('popover')) h.setAttribute('popover', 'manual');
+    if (h.parentElement && h.parentElement.tagName === 'DIALOG') document.body.appendChild(h);
+  }
   pickSel = null;
 }
 function pickerTitle(sel) {
@@ -2224,9 +2262,25 @@ function openPicker(sel) {
     if (o.value === sel.value) current = row;
     list.append(row);
   }
-  $('hpick').hidden = false;
-  // Over a modal dialog (the launch prompt) only the top layer is on top: put the picker there too.
-  try { if ($('hpick').showPopover && !$('hpick').matches(':popover-open')) $('hpick').showPopover(); } catch (_) {}
+  const h = $('hpick');
+  const dialog = sel.closest('dialog');
+  // A modal dialog is its own top layer. A sibling popover on Android WebView
+  // (S25) draws behind it, so the rows never take the tap. Parent the picker
+  // into the open dialog instead.
+  if (dialog && dialog.open) {
+    if (h.parentElement !== dialog) dialog.appendChild(h);
+    try { if (h.matches(':popover-open')) h.hidePopover(); } catch (_) {}
+    // [popover]:not(:popover-open) is display:none !important, which would hide
+    // the list inside the dialog. Drop the attribute while it lives there.
+    h.removeAttribute('popover');
+  } else {
+    if (h.parentElement && h.parentElement.tagName === 'DIALOG') document.body.appendChild(h);
+    if (!h.hasAttribute('popover')) h.setAttribute('popover', 'manual');
+  }
+  h.hidden = false;
+  if (!(dialog && dialog.open)) {
+    try { if (h.showPopover && !h.matches(':popover-open')) h.showPopover(); } catch (_) {}
+  }
   if (current) current.scrollIntoView({ block: 'nearest' });
 }
 /* ---- a tap is a tap: a swipe that scrolls a list never clicks what it started on ---- */
@@ -2240,8 +2294,10 @@ document.addEventListener('pointermove', e => {
   if (tapGuard.down && Math.hypot(e.clientX - tapGuard.x, e.clientY - tapGuard.y) > tapSlop()) tapGuard.moved = true;
 }, { capture: true, passive: true });
 // The browser takes the finger over for scrolling: what follows is not a tap.
-document.addEventListener('pointercancel', () => { if (tapGuard.down) { tapGuard.moved = true; tapGuard.until = Date.now() + 350; } }, { capture: true, passive: true });
-document.addEventListener('scroll', () => { if (tapGuard.down) tapGuard.moved = true; tapGuard.until = Date.now() + 120; }, { capture: true, passive: true });
+// Android WebView cancels the pointer on a <select> inside a modal dialog before
+// the native list can open. A finger that did not move is still a tap.
+document.addEventListener('pointercancel', () => { if (tapGuard.down && tapGuard.moved) tapGuard.until = Date.now() + 350; }, { capture: true, passive: true });
+document.addEventListener('scroll', () => { if (tapGuard.down) { tapGuard.moved = true; tapGuard.until = Date.now() + 120; } }, { capture: true, passive: true });
 document.addEventListener('pointerup', () => {
   if (!tapGuard.down) return;
   tapGuard.down = false;
@@ -2251,7 +2307,7 @@ document.addEventListener('pointerup', () => {
 document.addEventListener('click', e => {
   if (Date.now() > tapGuard.until) return;
   // The layout editor's own drags handle themselves.
-  if (e.target.closest && e.target.closest('#touchItems')) return;
+  if (e.target.closest && e.target.closest('#touchItems, #hpick, #launchDialog')) return;
   e.preventDefault();
   e.stopImmediatePropagation();
 }, true);

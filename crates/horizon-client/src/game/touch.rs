@@ -1142,6 +1142,21 @@ fn textured(batch: &mut HudBatch, atlas: &HudAtlas, key: &str, c: [f32; 2], r: f
     batch.sprite_scaled(atlas, key, (c[0] - r).round(), (c[1] - r).round(), r * 2.0, r * 2.0, fade(color, a));
 }
 
+/// What a Drop press does. The button follows `key.drop` (D-pad down by default).
+/// East is not drop, so holding it threw nothing.
+enum DropPress {
+    Pad(Button),
+    /// Drop is unbound: throw the held item directly.
+    Direct,
+}
+
+fn drop_touch_button(binding: Option<Button>) -> DropPress {
+    match binding {
+        Some(button) => DropPress::Pad(button),
+        None => DropPress::Direct,
+    }
+}
+
 /// The launcher texture name of a control.
 fn control_tex(id: Id) -> Option<&'static str> {
     Some(match id {
@@ -1159,6 +1174,7 @@ fn control_tex(id: Id) -> Option<&'static str> {
         Id::F5 => "F5",
         Id::Edit => "gear",
         Id::More => "menu",
+        Id::Drop => "drop",
         _ => return None,
     })
 }
@@ -1878,7 +1894,15 @@ impl Game<'_> {
                 Finger::Done
             }
             Id::Inventory => pad(self, Button::North),
-            Id::Drop => pad(self, Button::East),
+            // key.drop is D-pad down by default, not East. East is back in menus, so a
+            // hardcoded East drew the button and threw nothing.
+            Id::Drop => match drop_touch_button(self.settings.controller.binding("key.drop")) {
+                DropPress::Pad(button) => pad(self, button),
+                DropPress::Direct => {
+                    self.drop_held(false);
+                    Finger::Done
+                }
+            },
             Id::F1 => {
                 self.toggle_hide_gui();
                 Finger::Done
@@ -2432,5 +2456,59 @@ fn click(device_id: DeviceId, state: ElementState) -> WindowEvent {
         device_id,
         state,
         button: MouseButton::Left,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DropPress, Id, TouchLayout, control_tex, drop_touch_button};
+    use horizon_client::gamepad::{Button, PadSettings};
+
+    #[test]
+    fn drop_control_uses_the_launcher_texture() {
+        assert_eq!(control_tex(Id::Drop), Some("drop"));
+        let png: &[u8] = include_bytes!("../../../horizon-client-render/src/touch_icons/controls/drop.png");
+        assert!(png.starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn drop_press_follows_key_drop_not_east() {
+        let settings = PadSettings::default();
+        assert_eq!(settings.binding("key.drop"), Some(Button::DPadDown));
+        assert!(matches!(drop_touch_button(settings.binding("key.drop")), DropPress::Pad(Button::DPadDown)));
+        assert!(matches!(drop_touch_button(Some(Button::West)), DropPress::Pad(Button::West)));
+        assert!(matches!(drop_touch_button(None), DropPress::Direct));
+        assert!(!matches!(drop_touch_button(settings.binding("key.drop")), DropPress::Pad(Button::East)));
+    }
+
+    #[test]
+    fn stock_drop_sits_left_of_the_hotbar_not_in_more() {
+        let layout = TouchLayout::compact("modern");
+        let drop = layout.spec(Id::Drop);
+        assert!(drop.visible);
+        assert!(!drop.in_more);
+        assert!((drop.x - 0.34).abs() < 0.001);
+        assert!((drop.y - 0.91).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_buried_stock_drop_is_moved_and_a_placed_one_is_not() {
+        let mut buried = TouchLayout::compact("modern");
+        buried.controls.insert(
+            Id::Drop,
+            super::Spec { x: 0.94, y: 0.36, size: 15.6, opacity: 1.0, visible: true, look: None, in_more: true },
+        );
+        assert!(buried.ensure_drop());
+        let drop = buried.spec(Id::Drop);
+        assert!(drop.visible && !drop.in_more);
+        assert!((drop.x - 0.34).abs() < 0.001 && (drop.y - 0.91).abs() < 0.001);
+
+        let mut placed = TouchLayout::compact("modern");
+        placed.controls.insert(
+            Id::Drop,
+            super::Spec { x: 0.12, y: 0.4, size: 12.0, opacity: 1.0, visible: true, look: None, in_more: false },
+        );
+        assert!(!placed.ensure_drop());
+        assert!((placed.spec(Id::Drop).x - 0.12).abs() < 0.001);
     }
 }

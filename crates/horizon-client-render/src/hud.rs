@@ -1455,6 +1455,7 @@ impl HudAtlas {
                 ("chat", &include_bytes!("touch_icons/controls/chat.png")[..]),
                 ("custom", &include_bytes!("touch_icons/controls/custom.png")[..]),
                 ("down", &include_bytes!("touch_icons/controls/down.png")[..]),
+                ("drop", &include_bytes!("touch_icons/controls/drop.png")[..]),
                 ("dpad", &include_bytes!("touch_icons/controls/dpad.png")[..]),
                 ("gear", &include_bytes!("touch_icons/controls/gear.png")[..]),
                 ("hotbar", &include_bytes!("touch_icons/controls/hotbar.png")[..]),
