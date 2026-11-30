@@ -32,6 +32,7 @@ public class ModImportActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Ui.immersive(this);
         Intent intent = getIntent();
         Uri uri = null;
         if (Intent.ACTION_SEND.equals(intent.getAction())) {

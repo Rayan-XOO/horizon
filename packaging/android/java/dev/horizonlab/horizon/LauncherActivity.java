@@ -40,6 +40,7 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Ui.immersive(this);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         FrameLayout root = new FrameLayout(this);
@@ -431,5 +432,11 @@ public class LauncherActivity extends Activity {
             web = null;
         }
         super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus) Ui.immersive(this);
     }
 }

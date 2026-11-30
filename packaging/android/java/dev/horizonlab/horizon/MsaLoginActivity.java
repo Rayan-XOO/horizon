@@ -27,6 +27,7 @@ public class MsaLoginActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Ui.immersive(this);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Ui.BG);
         web = new WebView(this);

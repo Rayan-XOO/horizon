@@ -32,6 +32,31 @@ import java.util.Random;
  * (a dirt-like pixel pattern) stands in.
  */
 final class Ui {
+
+    /**
+     * Full screen for the launcher's windows: the status and navigation bars stay hidden, a swipe
+     * from the edge shows them for a moment. Call again when the window regains focus.
+     */
+    @SuppressWarnings("deprecation")
+    static void immersive(android.app.Activity a) {
+        android.view.Window w = a.getWindow();
+        HorizonActivity.applyCutout(a);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                c.hide(android.view.WindowInsets.Type.systemBars());
+            }
+        } else {
+            w.getDecorView().setSystemUiVisibility(
+                android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        }
+    }
     static final int BG = Color.rgb(18, 18, 22);
     static final int CARD = Color.argb(200, 16, 16, 20);
     static final int EDGE = Color.rgb(0, 0, 0);

@@ -71,6 +71,7 @@ public class SetupActivity extends Activity
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Ui.immersive(this);
         File chosen = Storage.chosen(this);
         if (chosen != null && !Storage.granted(this)) {
             // The Horizon folder was chosen, but the access to it is gone (revoked, or a backup
@@ -424,5 +425,11 @@ public class SetupActivity extends Activity
     protected void onDestroy() {
         handler.removeCallbacks(this);
         super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus) Ui.immersive(this);
     }
 }

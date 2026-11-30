@@ -2124,21 +2124,24 @@ $('touchDuplicate').onclick = () => {
 #touchStudio{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;background:#141815;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 #touchStudio[hidden]{display:none!important}
 body.studio-on{overflow:hidden}
-.studio-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;flex:0 0 auto}
-.studio-bar b{font-size:15px}
-.studio-body{flex:1 1 auto;min-height:0;display:flex;gap:10px;padding:0 10px 10px}
-.studio-stage{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:8px;overflow:hidden}
-.studio-stage .editor-toolbar{margin:0;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end}
-.studio-stage .editor-toolbar>button{grid-column:auto}
-.studio-stage .touch-screen{--ar:20/9;margin:0 auto;aspect-ratio:var(--ar);width:min(100%,calc((100dvh - 150px) * (var(--ar))));touch-action:none}
-.studio-stage .touch-screen[data-aspect=normal]{--ar:16/9}
-.studio-stage .touch-screen[data-aspect=tablet]{--ar:4/3}
-.studio-side{flex:0 0 min(340px,40vw);min-height:0;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch}
-.studio-side .touch-inspector{margin:0}
-.studio-side input[type=range]{touch-action:pan-y}
-.studio-side .touch-actions{position:sticky;bottom:0;background:inherit;padding-top:6px}
+.studio-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;flex:0 0 auto}
+.studio-bar b{font-size:14px}
+.studio-top{flex:0 0 auto;max-height:38dvh;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch;padding:0 10px 6px;display:flex;flex-direction:column;gap:6px}
+.studio-top .editor-toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:end;margin:0}
+.studio-top .editor-toolbar>*{flex:1 1 120px;min-width:0}
+.studio-top .touch-inspector{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;padding:6px 8px}
+.studio-top .touch-inspector>*{flex:1 1 210px;min-width:0;margin:0}
+.studio-top .touch-inspector>.sectionhead,.studio-top .touch-inspector>.editor-fields{flex-basis:100%}
+.studio-top .touch-inspector>.sectionhead{margin:0}
+.studio-top .touch-inspector>small{display:none}
+.studio-top .editor-fields{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0}
+.studio-top .editor-fields>label{flex:1 1 150px}
+.studio-top button,.studio-top select{min-height:30px;padding:3px 8px;font-size:12px}
+.studio-top input[type=range]{touch-action:pan-y}
+.studio-top .layout-actions,.studio-top .touch-actions{margin:0}
+.studio-stage{flex:1 1 auto;min-height:0;display:flex;justify-content:center;align-items:center;padding:0 10px 8px;overflow:hidden}
+#touchStudio .touch-screen{--ar:2.1;margin:0;height:100%;width:auto;max-width:100%;max-height:100%;aspect-ratio:var(--ar);touch-action:none}
 .touch-button .stick-zone{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border:2px dashed #9ce96d99;border-radius:50%;background:#9ce96d14;pointer-events:none;z-index:-1}
-@media (orientation:portrait){.studio-body{flex-direction:column}.studio-side{flex:0 0 46%}.studio-stage{flex:0 0 auto}.studio-stage .touch-screen{width:100%}.studio-stage .editor-toolbar{grid-template-columns:1fr 1fr}}
 `;
   document.head.append(css);
   const studio = document.createElement('div');
@@ -2153,28 +2156,34 @@ body.studio-on{overflow:hidden}
   done.type = 'button';
   done.textContent = t('Готово', 'Done');
   bar.append(title, done);
-  const body = document.createElement('div');
-  body.className = 'studio-body';
+  const top = document.createElement('div');
+  top.className = 'studio-top';
   const stage = document.createElement('div');
   stage.className = 'studio-stage';
-  const side = document.createElement('aside');
-  side.className = 'studio-side';
-  stage.append(toolbar, screenEl);
-  side.append(inspector);
-  body.append(stage, side);
-  studio.append(bar, body);
+  // The screen format picker is gone: the preview takes the phone's own shape.
+  const aspectLabel = toolbar.querySelector('#touchAspect');
+  if (aspectLabel && aspectLabel.closest('label')) aspectLabel.closest('label').hidden = true;
+  top.append(toolbar, inspector);
+  stage.append(screenEl);
+  studio.append(bar, top, stage);
   document.body.append(studio);
   const open = document.createElement('button');
   open.type = 'button';
   open.className = 'green wide';
   open.id = 'studioOpen';
-  open.textContent = t('Открыть редактор раскладки (на весь экран)', 'Open the layout editor (full screen)');
+  open.textContent = t('Открыть редактор раскладки', 'Open the layout editor');
   manager.after(open);
   const setOpen = on => {
     studio.hidden = !on;
     document.body.classList.toggle('studio-on', on);
-    if (on) renderTouch();
+    if (on) { fitStudio(); renderTouch(); }
   };
+  // The preview has the shape of the phone held sideways, so buttons sit where they will in the game.
+  const fitStudio = () => {
+    const long = Math.max(window.innerWidth, window.innerHeight), short = Math.max(1, Math.min(window.innerWidth, window.innerHeight));
+    screenEl.style.setProperty('--ar', String(Math.max(1.3, Math.min(2.4, long / short))));
+  };
+  window.addEventListener('resize', () => { if (!studio.hidden) fitStudio(); });
   open.onclick = () => setOpen(true);
   done.onclick = () => setOpen(false);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !studio.hidden && !$('touchAddDialog').open) setOpen(false); });
