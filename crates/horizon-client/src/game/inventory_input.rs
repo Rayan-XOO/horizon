@@ -150,9 +150,9 @@ impl Game<'_> {
             false,
         );
         if outside {
-            // On a phone, a tap in empty space closes the screen. It must not
-            // throw a held stack: put the stack back, then close.
-            if self.android_touch_ui() {
+            // On a phone, a tap in empty space with an empty hand closes the
+            // screen. A held stack falls through and is thrown, as on desktop.
+            if self.android_touch_ui() && self.carried.is_none() {
                 self.android_put_back_and_close();
                 return;
             }
@@ -473,7 +473,7 @@ impl Game<'_> {
             (Release::QuickCraft, _) => self.inventory_release(),
             (Release::Click(input), Target::Outside) => {
                 self.inv_drag = None;
-                if self.android_touch_ui() {
+                if self.android_touch_ui() && self.carried.is_none() {
                     self.android_put_back_and_close();
                 } else {
                     self.throw_click(right, input);

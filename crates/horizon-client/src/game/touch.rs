@@ -236,6 +236,24 @@ fn yes() -> bool {
     true
 }
 
+/// How the joystick finds the finger.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum StickMode {
+    /// The base stays where the layout puts it.
+    #[default]
+    Fixed,
+    /// The base appears under the finger that lands in the stick's zone.
+    Floating,
+    /// Like `Floating`, and the base is dragged along when the finger leaves it.
+    Follow,
+}
+
+/// The stick's zone as a multiple of the stick's radius.
+fn zone_default() -> f32 {
+    3.0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct TouchLayout {
     /// Multiplies every control's opacity.
@@ -255,6 +273,12 @@ pub(super) struct TouchLayout {
     /// Pushing the joystick all the way forward sprints (Bedrock-style).
     #[serde(default)]
     stick_sprint: bool,
+    /// Fixed, floating or following joystick.
+    #[serde(default)]
+    stick_mode: StickMode,
+    /// A floating stick starts within this many radii of its place.
+    #[serde(default = "zone_default")]
+    stick_zone: f32,
 }
 
 impl Default for TouchLayout {
@@ -293,7 +317,7 @@ impl TouchLayout {
             (Id::F5, at(w - 14.0, 12.0, 9.0)),
             (Id::Edit, at(w - 36.0, 12.0, 8.0)),
         ]);
-        Self { opacity: 0.85, controls, preset: Preset::Dpad, pass_through: true, aim: Aim::Crosshair, look_right: false, stick_sprint: false }
+        Self { opacity: 0.85, controls, preset: Preset::Dpad, pass_through: true, aim: Aim::Crosshair, look_right: false, stick_sprint: false, stick_mode: StickMode::Fixed, stick_zone: zone_default() }
     }
 
     /// Bedrock Edition's touch layout: no attack or use buttons (tap to use or hit,
@@ -311,7 +335,7 @@ impl TouchLayout {
         controls.insert(Id::Sneak, at(w - 86.0, h - 24.0, 12.0));
         let _ = bar;
         let controls = layout.controls;
-        Self { opacity: 0.85, controls, preset: Preset::Bedrock, pass_through: true, aim: Aim::Crosshair, look_right: false, stick_sprint: false }
+        Self { opacity: 0.85, controls, preset: Preset::Bedrock, pass_through: true, aim: Aim::Crosshair, look_right: false, stick_sprint: false, stick_mode: StickMode::Fixed, stick_zone: zone_default() }
     }
 
     /// Laid out on a 560 x 270 GUI (a 20:9 phone at GUI scale 4).
@@ -342,7 +366,7 @@ impl TouchLayout {
             (Id::F5, at(69.0, 12.0, 8.0)),
             (Id::Edit, at(90.0, 12.0, 8.0)),
         ]);
-        Self { opacity: 0.85, controls, preset: Preset::Standard, pass_through: true, aim: Aim::Crosshair, look_right: false, stick_sprint: false }
+        Self { opacity: 0.85, controls, preset: Preset::Standard, pass_through: true, aim: Aim::Crosshair, look_right: false, stick_sprint: false, stick_mode: StickMode::Fixed, stick_zone: zone_default() }
     }
 
     fn of(preset: Preset) -> Self {
@@ -372,6 +396,8 @@ impl TouchLayout {
             layout.pass_through = saved.pass_through;
             layout.look_right = saved.look_right;
             layout.stick_sprint = saved.stick_sprint;
+            layout.stick_mode = saved.stick_mode;
+            layout.stick_zone = saved.stick_zone.clamp(1.0, 6.0);
         }
         if layout.ensure_chat() | layout.ensure_drop() {
             layout.save();
@@ -593,6 +619,8 @@ impl TouchLayout {
             aim: Aim::Crosshair,
             look_right: true,
             stick_sprint: !dpad,
+            stick_mode: StickMode::Fixed,
+            stick_zone: zone_default(),
         }
     }
 
@@ -771,6 +799,8 @@ pub(super) struct Touches {
     fingers: HashMap<u64, Finger>,
     /// The joystick knob's offset from the centre, -1..1.
     knob: [f32; 2],
+    /// Where a floating joystick's base is while a finger holds it (GUI pixels).
+    stick_base: Option<[f32; 2]>,
     /// The D-pad's held direction (x right, y forward), if any.
     dpad: Option<[i8; 2]>,
     /// When forward was last let go on the D-pad (a second tap soon after sprints).
@@ -822,6 +852,7 @@ impl Default for Touches {
         Self {
             fingers: HashMap::new(),
             knob: [0.0; 2],
+            stick_base: None,
             dpad: None,
             forward_up: None,
             aim_at: None,
@@ -896,6 +927,9 @@ impl Gui {
         IDS.into_iter()
             .filter(|&id| {
                 let s = layout.spec(id);
+                if id == Id::Stick && !editing && layout.stick_mode != StickMode::Fixed {
+                    return false;
+                }
                 (editing || s.visible) && (editing || more_open || !s.in_more)
             })
             .filter_map(|id| {
@@ -965,6 +999,14 @@ impl Gui {
         }
         [fx.round().clamp(-1.0, 1.0) as i8, fy.round().clamp(-1.0, 1.0) as i8]
     }
+    /// A touch inside a floating joystick's zone.
+    fn stick_zone_hit(&self, layout: &TouchLayout, p: [f32; 2]) -> bool {
+        if layout.stick_mode == StickMode::Fixed || !layout.spec(Id::Stick).visible {
+            return false;
+        }
+        let (c, r) = self.place(layout, Id::Stick);
+        (p[0] - c[0]).hypot(p[1] - c[1]) <= r * layout.stick_zone
+    }
     /// The D-pad or joystick (whichever shows) when `p` is just outside it.
     fn move_margin_hit(&self, layout: &TouchLayout, p: [f32; 2]) -> Option<Id> {
         if layout.spec(Id::Dpad).visible {
@@ -974,7 +1016,7 @@ impl Gui {
                 return Some(Id::Dpad);
             }
         }
-        if layout.spec(Id::Stick).visible {
+        if layout.spec(Id::Stick).visible && layout.stick_mode == StickMode::Fixed {
             let (c, r) = self.place(layout, Id::Stick);
             if (p[0] - c[0]).hypot(p[1] - c[1]) <= r * STICK_MARGIN {
                 return Some(Id::Stick);
@@ -1016,6 +1058,16 @@ impl Gui {
             .find(|(_, _, r)| p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3])
             .map(|(a, _, _)| a)
     }
+}
+
+/// The top of the screen, above which empty space always turns the camera.
+const TOP_LOOK_BAND: f32 = 0.42;
+
+/// Whether an empty-space touch at `p` turns the camera. A layout that keeps the
+/// left half for the thumb (`look_right`) still looks in its top band, so the
+/// top-left corner is not dead.
+fn world_look(gui: &Gui, layout: &TouchLayout, p: [f32; 2]) -> bool {
+    !layout.look_right || p[0] >= gui.w * 0.5 || p[1] < gui.h * TOP_LOOK_BAND
 }
 
 /// A filled square of half-size `r` at `c` (round shapes are gone from the touch HUD).
@@ -1377,6 +1429,7 @@ impl Game<'_> {
         }
         self.touch.fingers.clear();
         self.touch.knob = [0.0, 0.0];
+        self.touch.stick_base = None;
         self.touch.dpad = None;
         self.touch.aim_at = None;
         self.touch.trigger_release = [0; 2];
@@ -1447,6 +1500,7 @@ impl Game<'_> {
                 a *= 0.35;
             }
             let (c, r) = gui.place(layout, id);
+            let c = if id == Id::Stick { t.stick_base.unwrap_or(c) } else { c };
             let squared = layout.preset != Preset::Standard;
             if id == Id::Dpad {
                 let cell = dpad_cell(r);
@@ -2025,6 +2079,13 @@ impl Game<'_> {
                 } else if let Some(slot) = gui.hotbar_slot(p) {
                     self.selected = slot;
                     Finger::Done
+                } else if gui.stick_zone_hit(&self.touch.layout, p) {
+                    // A floating joystick: its base appears under the finger.
+                    self.touch.press_at = pos;
+                    self.touch.pressing = Some(Id::Stick);
+                    self.touch.stick_base = Some(p);
+                    self.touch_stick(&gui, p);
+                    Finger::Stick
                 } else if let Some(control) = gui.move_margin_hit(&self.touch.layout, p) {
                     // Just beside the D-pad or the joystick: a thumb that slipped off them.
                     self.touch.press_at = pos;
@@ -2036,7 +2097,7 @@ impl Game<'_> {
                         self.touch_stick(&gui, p);
                         Finger::Stick
                     }
-                } else if !self.touch.layout.look_right || p[0] >= gui.w * 0.5 {
+                } else if world_look(&gui, &self.touch.layout, p) {
                     Finger::Look { steady: Steady::new(pos), start: pos, since: Instant::now(), moved: false, attacking: false, uses: false }
                 } else {
                     self.touch.more_open = false;
@@ -2107,6 +2168,7 @@ impl Game<'_> {
                 }
                 Some(Finger::Stick) => {
                     self.touch.knob = [0.0, 0.0];
+                    self.touch.stick_base = None;
                     self.pad.injected.left = [0.0, 0.0];
                 }
                 Some(Finger::Dpad) => {
@@ -2359,7 +2421,19 @@ impl Game<'_> {
     }
 
     fn touch_stick(&mut self, gui: &Gui, p: [f32; 2]) {
-        let (c, r) = gui.place(&self.touch.layout, Id::Stick);
+        let (home, r) = gui.place(&self.touch.layout, Id::Stick);
+        let mut c = self.touch.stick_base.unwrap_or(home);
+        if self.touch.layout.stick_mode == StickMode::Follow && self.touch.stick_base.is_some() {
+            // The base trails the finger: it never lets it get further than the rim.
+            let reach = r * 0.6;
+            let d = (p[0] - c[0]).hypot(p[1] - c[1]);
+            if d > reach {
+                let k = (d - reach) / d;
+                c = [c[0] + (p[0] - c[0]) * k, c[1] + (p[1] - c[1]) * k];
+                c = [c[0].clamp(r, (gui.w - r).max(r)), c[1].clamp(r, (gui.h - r).max(r))];
+                self.touch.stick_base = Some(c);
+            }
+        }
         let mut v = [(p[0] - c[0]) / (r * 0.6), (c[1] - p[1]) / (r * 0.6)];
         let len = v[0].hypot(v[1]);
         if len > 1.0 {
@@ -2463,6 +2537,30 @@ fn click(device_id: DeviceId, state: ElementState) -> WindowEvent {
 mod tests {
     use super::{DropPress, Id, TouchLayout, control_tex, drop_touch_button};
     use horizon_client::gamepad::{Button, PadSettings};
+
+    #[test]
+    fn top_left_corner_looks_on_a_look_right_layout() {
+        let gui = super::Gui { w: 560.0, h: 270.0 };
+        let layout = super::TouchLayout::compact("classic");
+        assert!(layout.look_right);
+        assert!(super::world_look(&gui, &layout, [10.0, 10.0]));
+        assert!(!super::world_look(&gui, &layout, [10.0, 200.0]));
+        assert!(super::world_look(&gui, &layout, [400.0, 200.0]));
+    }
+
+    #[test]
+    fn floating_stick_zone_replaces_the_fixed_stick() {
+        let gui = super::Gui { w: 560.0, h: 270.0 };
+        let mut layout = super::TouchLayout::compact("modern");
+        let (c, r) = gui.place(&layout, super::Id::Stick);
+        let far = [c[0] + r * 2.0, c[1]];
+        assert!(!gui.stick_zone_hit(&layout, far));
+        layout.stick_mode = super::StickMode::Floating;
+        assert!(gui.stick_zone_hit(&layout, far));
+        assert!(gui.hit(&layout, c, false, false) != Some(super::Id::Stick));
+        layout.stick_zone = 1.0;
+        assert!(!gui.stick_zone_hit(&layout, far));
+    }
 
     #[test]
     fn drop_control_uses_the_launcher_texture() {

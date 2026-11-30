@@ -1645,7 +1645,7 @@ function makeItem(action, x = 50, y = 50, scale = 1, icon = '', bind = '') {
 function freshTouch(template = 'modern') {
   // Two thumbs (+ optional index): left = move, right = jump/attack/use, rare actions in «Ещё».
   if (template === 'empty') {
-    return { preset: 'joystick', aspect: 'wide', global: 100, noPassThrough: true, lookRight: true, stickSprint: false, items: [], template };
+    return { preset: 'joystick', aspect: 'wide', global: 100, noPassThrough: true, lookRight: true, stickSprint: false, stickMode: 'fixed', zone: 300, items: [], template };
   }
   const dpad = template === 'classic';
   const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size }, extra);
@@ -1671,7 +1671,7 @@ function freshTouch(template = 'modern') {
   if (template === 'pvp') for (const i of items) if (['attack', 'jump'].includes(i.action)) i.size = Math.max(i.size, 155);
   return {
     preset: dpad ? 'dpad' : 'joystick', aspect: 'wide', global: 100,
-    noPassThrough: true, lookRight: true, stickSprint: !dpad, items, template
+    noPassThrough: true, lookRight: true, stickSprint: !dpad, stickMode: 'fixed', zone: 300, items, template
   };
 }
 function parseTouch(raw) {
@@ -1683,6 +1683,8 @@ function parseTouch(raw) {
     noPassThrough: raw.noPassThrough === true,
     lookRight: raw.lookRight !== false,
     stickSprint: raw.stickSprint === true,
+    stickMode: ['floating', 'follow'].includes(raw.stickMode) ? raw.stickMode : 'fixed',
+    zone: clamp(raw.zone, 100, 600, 300),
     template: ['modern', 'classic', 'pvp', 'empty'].includes(raw.template) ? raw.template : 'modern',
     items: raw.items.map(i => {
       if (!i || typeof i !== 'object') throw Error(t('Некорректная кнопка', 'Bad button'));
@@ -1892,6 +1894,7 @@ function updateInspector() {
   $('touchHide').textContent = it && it.hidden ? t('Показать', 'Show') : t('Скрыть', 'Hide');
   $('touchCamera').checked = !!(it && it.camera);
   $('touchPreset').value = touch.preset;
+  if (typeof syncStickOptions === 'function') syncStickOptions();
   $('touchAspect').value = touch.aspect;
   screen.dataset.aspect = touch.aspect;
   screen.classList.toggle('preview-only', preview);
@@ -1936,6 +1939,14 @@ function renderTouch() {
     icon.dataset.sprite = spriteFor(it.action);
     if (it.action === 'custom') icon.textContent = it.icon || it.bind.slice(0, 8);
     b.append(icon);
+    if (it.action === 'move' && touch.preset !== 'dpad' && touch.stickMode !== 'fixed' && !preview) {
+      // The joystick's zone: where a touch makes the stick appear (game: radius = stick radius x zone).
+      const radius = Math.max(6, Math.min(44, 13 * (it.size * it.scale / 100) * 1.6)) * touch.zone / 100;
+      const ring = document.createElement('div');
+      ring.className = 'stick-zone';
+      ring.style.width = ring.style.height = (radius * 2 / 560 * 100) + 'cqw';
+      b.append(ring);
+    }
     if (!preview) {
       // A corner handle: drag it out to grow the button, in to shrink it (the size slider moves too).
       const grip = document.createElement('div'); // div: not a span (icon stretch) and not an i (progress-bar styles)
@@ -1973,11 +1984,16 @@ function renderTouch() {
       if (e.target.closest && e.target.closest('.touch-resize')) return;
       e.preventDefault();
       markSelected(root, b, it);
-      drag = { x: e.clientX, y: e.clientY, ox: parseFloat(b.style.left), oy: parseFloat(b.style.top) };
+      drag = { x: e.clientX, y: e.clientY, ox: parseFloat(b.style.left), oy: parseFloat(b.style.top), moved: false };
       b.setPointerCapture(e.pointerId);
     };
     b.onpointermove = e => {
       if (!drag) return;
+      // A touch that barely moves is a tap, not a drag: nothing slides by accident.
+      if (!drag.moved) {
+        if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 8) return;
+        drag.moved = true;
+      }
       it.x = drag.ox + (e.clientX - drag.x) / screen.clientWidth * 100;
       it.y = drag.oy + (e.clientY - drag.y) / screen.clientHeight * 100;
       position(it, b, true);
@@ -1989,7 +2005,7 @@ function renderTouch() {
         renderTouch();
         return;
       }
-      if (drag) { drag = null; persist(); applyLayout(); }
+      if (drag) { const moved = drag.moved; drag = null; if (moved) { persist(); applyLayout(); } }
     };
     b.onkeydown = e => {
       if (preview || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
@@ -2096,6 +2112,112 @@ $('touchDuplicate').onclick = () => {
   const it = currentTouch();
   if (it) addItem(Object.assign(clone(it), { id: uid(), x: Math.min(95, it.x + 5), y: Math.min(95, it.y + 5) }));
 };
+/* ---- full-screen layout studio + joystick mode ---- */
+(function studioSetup() {
+  const screenEl = $('touchScreen');
+  const toolbar = document.querySelector('.editor-toolbar');
+  const inspector = document.querySelector('.touch-inspector');
+  const manager = document.querySelector('.layout-manager');
+  if (!screenEl || !toolbar || !inspector || !manager) return;
+  const css = document.createElement('style');
+  css.textContent = `
+#touchStudio{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;background:#141815;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#touchStudio[hidden]{display:none!important}
+body.studio-on{overflow:hidden}
+.studio-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;flex:0 0 auto}
+.studio-bar b{font-size:15px}
+.studio-body{flex:1 1 auto;min-height:0;display:flex;gap:10px;padding:0 10px 10px}
+.studio-stage{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:8px;overflow:hidden}
+.studio-stage .editor-toolbar{margin:0;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end}
+.studio-stage .editor-toolbar>button{grid-column:auto}
+.studio-stage .touch-screen{--ar:20/9;margin:0 auto;aspect-ratio:var(--ar);width:min(100%,calc((100dvh - 150px) * (var(--ar))));touch-action:none}
+.studio-stage .touch-screen[data-aspect=normal]{--ar:16/9}
+.studio-stage .touch-screen[data-aspect=tablet]{--ar:4/3}
+.studio-side{flex:0 0 min(340px,40vw);min-height:0;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch}
+.studio-side .touch-inspector{margin:0}
+.studio-side input[type=range]{touch-action:pan-y}
+.studio-side .touch-actions{position:sticky;bottom:0;background:inherit;padding-top:6px}
+.touch-button .stick-zone{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border:2px dashed #9ce96d99;border-radius:50%;background:#9ce96d14;pointer-events:none;z-index:-1}
+@media (orientation:portrait){.studio-body{flex-direction:column}.studio-side{flex:0 0 46%}.studio-stage{flex:0 0 auto}.studio-stage .touch-screen{width:100%}.studio-stage .editor-toolbar{grid-template-columns:1fr 1fr}}
+`;
+  document.head.append(css);
+  const studio = document.createElement('div');
+  studio.id = 'touchStudio';
+  studio.hidden = true;
+  const bar = document.createElement('div');
+  bar.className = 'studio-bar';
+  const title = document.createElement('b');
+  title.textContent = t('Редактор раскладки', 'Layout editor');
+  const done = document.createElement('button');
+  done.className = 'green';
+  done.type = 'button';
+  done.textContent = t('Готово', 'Done');
+  bar.append(title, done);
+  const body = document.createElement('div');
+  body.className = 'studio-body';
+  const stage = document.createElement('div');
+  stage.className = 'studio-stage';
+  const side = document.createElement('aside');
+  side.className = 'studio-side';
+  stage.append(toolbar, screenEl);
+  side.append(inspector);
+  body.append(stage, side);
+  studio.append(bar, body);
+  document.body.append(studio);
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'green wide';
+  open.id = 'studioOpen';
+  open.textContent = t('Открыть редактор раскладки (на весь экран)', 'Open the layout editor (full screen)');
+  manager.after(open);
+  const setOpen = on => {
+    studio.hidden = !on;
+    document.body.classList.toggle('studio-on', on);
+    if (on) renderTouch();
+  };
+  open.onclick = () => setOpen(true);
+  done.onclick = () => setOpen(false);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !studio.hidden && !$('touchAddDialog').open) setOpen(false); });
+  window.closeLayoutStudio = () => { if (studio.hidden) return false; setOpen(false); return true; };
+
+  // Joystick mode and zone (the game: fixed, floating under the finger, or following it).
+  const fields = inspector.querySelector('.editor-fields');
+  const wrap = document.createElement('div');
+  wrap.id = 'stickOptions';
+  const modeLabel = document.createElement('label');
+  modeLabel.append(t('Режим джойстика', 'Joystick mode'));
+  const mode = document.createElement('select');
+  mode.id = 'touchStickMode';
+  for (const [v, ru, en] of [['fixed', 'Фиксированный', 'Fixed'], ['floating', 'Плавающий (появляется под пальцем)', 'Floating (appears under the finger)'], ['follow', 'Следует за пальцем', 'Follows the finger']]) {
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = t(ru, en);
+    mode.append(o);
+  }
+  modeLabel.append(mode);
+  const zoneLabel = document.createElement('label');
+  const zoneValue = document.createElement('b');
+  zoneValue.id = 'touchZoneValue';
+  zoneLabel.append(t('Зона джойстика ', 'Joystick zone '), zoneValue);
+  const zone = document.createElement('input');
+  zone.type = 'range';
+  zone.id = 'touchZone';
+  zone.min = 100; zone.max = 600; zone.step = 25;
+  zoneLabel.append(zone);
+  wrap.append(modeLabel, zoneLabel);
+  (fields || inspector).after(wrap);
+  mode.onchange = e => change(() => { touch.stickMode = e.target.value; });
+  zone.oninput = e => change(() => { touch.zone = +e.target.value; });
+})();
+function syncStickOptions() {
+  const wrap = $('stickOptions');
+  if (!wrap) return;
+  wrap.hidden = touch.preset === 'dpad';
+  $('touchStickMode').value = touch.stickMode || 'fixed';
+  $('touchZone').value = touch.zone || 300;
+  $('touchZoneValue').textContent = (touch.zone || 300) + '%';
+  $('touchZone').parentElement.hidden = (touch.stickMode || 'fixed') === 'fixed';
+}
 const palette = $('touchPalette');
 if (palette) {
   for (const action of Object.keys(touchLabels)) {

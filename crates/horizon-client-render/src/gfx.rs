@@ -7999,6 +7999,23 @@ impl Renderer {
             && (self.surface.is_none()
                 || self.config.usage.contains(wgpu::TextureUsages::COPY_DST));
         if !fg {
+            if self.frame_gen.on && !frame.title && !frame.gui_open && frame.menu_blur.is_none() {
+                // Once: why a requested frame generation does nothing (it adds no FPS then).
+                static EXPLAINED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !EXPLAINED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    log::warn!(
+                        "Horizon: frame generation is on but not running: paused {}, hdr {}, frame format matches {}, shader post {}, swapchain copy {}",
+                        self.frame_gen.paused,
+                        self.hdr.is_some(),
+                        self.output.frame.format == self.config.format.remove_srgb_suffix(),
+                        self.pack_post.as_ref().is_some_and(|p| p.1.is_some())
+                            || self.native.as_ref().is_some_and(|n| n.post.is_some()),
+                        self.surface.is_none()
+                            || self.config.usage.contains(wgpu::TextureUsages::COPY_DST),
+                    );
+                }
+            }
             self.frame_gen.stop();
         }
         // Waits for the submit thread since the last frame's present (this frame's uploads).

@@ -95,6 +95,9 @@ final class TouchLayoutFile {
         out.put("aim", "crosshair");
         out.put("look_right", layout.optBoolean("lookRight", false));
         out.put("stick_sprint", layout.optBoolean("stickSprint", false));
+        String mode = layout.optString("stickMode", "fixed");
+        out.put("stick_mode", mode.equals("floating") || mode.equals("follow") ? mode : "fixed");
+        out.put("stick_zone", clamp(layout.optDouble("zone", 300.0), 100.0, 600.0) / 100.0);
         return out.toString();
     }
 
