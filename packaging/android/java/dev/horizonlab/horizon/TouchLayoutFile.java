@@ -49,8 +49,9 @@ final class TouchLayoutFile {
         KEYS.put("menu", "key.keyboard.escape");
         KEYS.put("playerlist", "key.playerlist");
         KEYS.put("hotbar", "key.keyboard.e");
-        KEYS.put("slotPrev", "key.keyboard.page.up");
-        KEYS.put("slotNext", "key.keyboard.page.down");
+        // slotPrev / slotNext are left out on purpose: PageUp / PageDown are bound to nothing
+        // in the game, so those hotbar arrows did nothing (an old layout still naming them
+        // writes no button).
         KEYS.put("place", "key.mouse.right");
         KEYS.put("mine", "key.mouse.left");
     }

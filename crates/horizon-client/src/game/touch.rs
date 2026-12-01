@@ -686,10 +686,21 @@ impl CustomButton {
 }
 
 fn load_buttons() -> Vec<CustomButton> {
-    std::fs::read_to_string(BUTTONS_FILE)
+    let buttons: Vec<CustomButton> = std::fs::read_to_string(BUTTONS_FILE)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    without_dead_buttons(buttons)
+}
+
+/// The launcher's old hotbar arrows pressed PageUp / PageDown, which nothing in the game
+/// is bound to: they only sat next to the hotbar. Files written before 0.4.9.1 still
+/// carry them.
+fn without_dead_buttons(buttons: Vec<CustomButton>) -> Vec<CustomButton> {
+    buttons
+        .into_iter()
+        .filter(|b| !matches!(b.bind.as_str(), "key.keyboard.page.up" | "key.keyboard.page.down"))
+        .collect()
 }
 
 /// TAB / player list, in the More menu — same place as `freshTouch`.

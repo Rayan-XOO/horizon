@@ -955,7 +955,7 @@ $('launchGo').onclick = () => {
   if (id && id !== activeProfile.id) selectProfile(id);
   const move = $('launchMove').value === 'dpad' ? 'dpad' : 'joystick';
   if (touch.preset !== move) change(() => { touch.preset = move; });
-  else applyLayout();
+  else if (L.appliedLayout !== appliedKey()) applyLayout();
   if ($('launchRemember').checked) { L.skipLaunchAsk = true; saveLocal(); if ($('askLayout')) $('askLayout').checked = false; }
   $('launchDialog').close();
   startGame();
@@ -1808,6 +1808,15 @@ if (!profiles.length) {
   profiles = ['modern', 'classic', 'pvp'].map((tpl, i) =>
     makeProfile([t('Modern', 'Modern'), t('Classic', 'Classic'), 'PvP'][i], freshTouch(tpl)));
 }
+// The hotbar arrows pressed PageUp / PageDown, which the game binds to nothing: they only
+// took space next to the hotbar. Gone from every saved layout and from the palette.
+const DEAD_ACTIONS = new Set(['slotPrev', 'slotNext']);
+for (const p of profiles) {
+  const items = p.layout && Array.isArray(p.layout.items) ? p.layout.items : null;
+  if (!items) continue;
+  const kept = items.filter(i => !DEAD_ACTIONS.has(i && i.action));
+  if (kept.length !== items.length) p.layout.items = kept;
+}
 let activeProfile = profiles.find(p => p.id === L.activeLayout) || profiles[0];
 let touch = activeProfile.layout;
 let selected = touch.items[0] ? touch.items[0].id : null;
@@ -2023,6 +2032,19 @@ function change(fn) { fn(); renderTouch(); persist(); applyLayout(); }
 /** Hands the selected layout to the game (touch_layout_v2.json + touch_buttons.json). */
 function applyLayout() {
   fire('saveLayout', { name: activeProfile.name, layout: touch });
+  L.appliedLayout = appliedKey();
+  saveLocal();
+}
+/** What the game was last given, so Play does not hand the same layout over again. */
+function appliedKey() {
+  return JSON.stringify({ id: activeProfile.id, layout: touch });
+}
+// Play used to write the launcher's layout every time, so a layout edited in the game
+// (its own editor) was lost on the next start. Now Play writes it only when it changed
+// here. Updating from an older launcher: the game already has the layout it was given.
+if (L.appliedLayout === undefined && Array.isArray(L.layouts) && L.layouts.length) {
+  L.appliedLayout = appliedKey();
+  saveLocal();
 }
 if (typeof chatMigrated !== 'undefined' && chatMigrated) {
   chatMigrated = false;
@@ -2252,7 +2274,7 @@ function syncStickOptions() {
 const palette = $('touchPalette');
 if (palette) {
   for (const action of Object.keys(touchLabels)) {
-    if (action === 'custom') continue;
+    if (action === 'custom' || DEAD_ACTIONS.has(action)) continue;
     const b = document.createElement('button');
     b.type = 'button';
     const icon = document.createElement('span');
