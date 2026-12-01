@@ -393,22 +393,15 @@ fn favour() -> bool {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) != 0 }
 }
 
-/// Android can't raise a thread's priority either, but it can keep the thread off the
-/// little cores: the render and server threads stay on the big and prime cores, where a
-/// frame or a tick doesn't wait behind a slow core's clock.
+/// Android lets an app raise its own threads to `THREAD_PRIORITY_DISPLAY` (nice -4),
+/// and its scheduler (EAS) already moves a busy thread to a big core. Pinning the
+/// thread with `sched_setaffinity` instead was inherited by every thread it spawned
+/// (chunk, light and mesh workers), so the whole game ran on the "fast" cores only:
+/// 6 of 10 on Exynos 2400 (F3 said "CPU: 6x"), 4 of 8 on Dimensity 9300/9400.
 #[cfg(target_os = "android")]
 fn favour() -> bool {
-    let Some(fast) = fast_cpus() else {
-        return false;
-    };
-    // SAFETY: `set` is a live, zeroed local; pid 0 is the calling thread.
-    unsafe {
-        let mut set: libc::cpu_set_t = std::mem::zeroed();
-        for cpu in fast {
-            libc::CPU_SET(cpu, &mut set);
-        }
-        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0
-    }
+    // SAFETY: no pointers; on Linux who = 0 with PRIO_PROCESS is the calling thread.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS as _, 0, -4) == 0 }
 }
 
 #[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]

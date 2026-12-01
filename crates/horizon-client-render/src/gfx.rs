@@ -4661,6 +4661,8 @@ impl Renderer {
                 0
             } else if flat::for_vanilla(&info) {
                 flat::MIN_SECTIONS
+            } else if flat::is_android_vulkan(&info) {
+                flat::ANDROID_MIN_SECTIONS
             } else {
                 // Only a shader pack's terrain and shadow pass draw flat here.
                 usize::MAX

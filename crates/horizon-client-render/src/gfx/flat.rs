@@ -173,6 +173,18 @@ pub struct Flat {
 /// sides it shows the eye (`mesher::Sides`), so it counts sections.
 pub const MIN_SECTIONS: usize = 1600;
 
+/// Android Vulkan draws vanilla terrain flat from this many sections. Phone GPUs are
+/// tilers whose drivers pay for every indirect draw: on an Adreno 710 at 16 chunks
+/// a frame's GPU time went from 46 ms per-section to 22 ms flat (GoyDevv's
+/// horizon-android measurements); an Xclipse 940 spent 11 ms of a 13 ms frame in the
+/// world pass per-section at 1,500 sections, the same at 60% resolution.
+pub const ANDROID_MIN_SECTIONS: usize = 512;
+
+/// Vulkan on Android, where per-section indirect draws cost the GPU most.
+pub fn is_android_vulkan(info: &wgpu::AdapterInfo) -> bool {
+    cfg!(target_os = "android") && info.backend == wgpu::Backend::Vulkan
+}
+
 /// Whether flat draws exist: vertex shaders can read storage buffers large
 /// enough for an index page. A shader pack's terrain draws flat wherever they
 /// do, since only there does it read each quad's face normal and `mc_Entity`;
