@@ -144,6 +144,25 @@ mod par_chunks_tests {
         );
         assert_eq!(items, vec![7, 7, 7]);
     }
+
+    /// Scheduler capacities (`cpu_capacity`) of real chips: little cores are
+    /// left out, an all-big-core chip has none to leave out.
+    #[test]
+    fn little_cores_are_told_apart_by_capacity() {
+        let caps = |v: &[u64]| v.iter().copied().enumerate().collect::<Vec<_>>();
+        // Dimensity 9300: 4x A720, 3x X4, 1x X4 prime. No little cores.
+        assert_eq!(super::non_little(&caps(&[600, 600, 600, 600, 924, 924, 924, 1024])), None);
+        // Snapdragon 8 Gen 3: 2x A520, 3x A720 @3.0, 2x A720 @3.15, 1x X4.
+        assert_eq!(
+            super::non_little(&caps(&[257, 257, 810, 810, 810, 851, 851, 1024])),
+            Some(vec![2, 3, 4, 5, 6, 7])
+        );
+        // Helio G99: 6x A55, 2x A76: the two big ones, as before.
+        assert_eq!(super::non_little(&caps(&[284, 284, 284, 284, 284, 284, 1024, 1024])), Some(vec![6, 7]));
+        // One kind only.
+        assert_eq!(super::non_little(&caps(&[1024, 1024, 1024, 1024])), None);
+        assert_eq!(super::non_little(&[]), None);
+    }
 }
 
 /// The chunk worker pool's automatic size (`jobs::default_threads`, Graphics > Worker
@@ -249,11 +268,49 @@ fn cpu_max_freqs() -> Vec<(usize, u64)> {
         .collect()
 }
 
-/// The cores faster than the slowest kind, when there is more than one kind.
+/// Each core's capacity as the kernel's scheduler rates it (`cpu_capacity`, the
+/// fastest core is 1024), by core number. Empty where the kernel doesn't say.
+#[cfg(target_os = "android")]
+fn cpu_capacities() -> Vec<(usize, u64)> {
+    (0..32)
+        .filter_map(|cpu| {
+            let path = format!("/sys/devices/system/cpu/cpu{cpu}/cpu_capacity");
+            let cap = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
+            Some((cpu, cap))
+        })
+        .collect()
+}
+
+/// The cores that are not little ones, by scheduler capacity: a core under
+/// [`LITTLE_SHARE`] of the strongest is a little core (Cortex-A55, A510, A520).
+/// `None` when no core is little: on an all-big-core chip such as Dimensity
+/// 9300/9400 (four X4/X925 and four A720) the A720s are big cores too, and
+/// counting only the top four by clock kept the whole game on four of eight
+/// strong cores.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn non_little(caps: &[(usize, u64)]) -> Option<Vec<usize>> {
+    let strongest = caps.iter().map(|c| c.1).max()?;
+    let big: Vec<usize> = caps
+        .iter()
+        .filter(|c| c.1 * 100 >= strongest * LITTLE_SHARE)
+        .map(|c| c.0)
+        .collect();
+    (!big.is_empty() && big.len() < caps.len()).then_some(big)
+}
+
+/// Percent of the strongest core's capacity under which a core is a little one.
+const LITTLE_SHARE: u64 = 45;
+
+/// The cores faster than the slowest kind, when there is more than one kind:
+/// by scheduler capacity where the kernel gives it, else by top clock.
 #[cfg(target_os = "android")]
 fn fast_cpus() -> Option<Vec<usize>> {
     static FAST: OnceLock<Option<Vec<usize>>> = OnceLock::new();
     FAST.get_or_init(|| {
+        let caps = cpu_capacities();
+        if caps.len() > 1 && caps.iter().any(|c| c.1 > 0) {
+            return non_little(&caps);
+        }
         let freqs = cpu_max_freqs();
         let slowest = freqs.iter().map(|f| f.1).min()?;
         let fast: Vec<usize> = freqs.iter().filter(|f| f.1 > slowest).map(|f| f.0).collect();

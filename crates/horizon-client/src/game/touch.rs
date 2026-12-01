@@ -893,7 +893,31 @@ struct Gui {
 impl Gui {
     fn place(&self, layout: &TouchLayout, id: Id) -> ([f32; 2], f32) {
         let s = layout.spec(id);
-        ([s.x * self.w, s.y * self.h], s.size)
+        let mut c = [s.x * self.w, s.y * self.h];
+        if matches!(id, Id::Drop | Id::Inventory) {
+            c[0] = self.clear_of_hotbar(c, s.size);
+        }
+        (c, s.size)
+    }
+    /// The hotbar is a fixed 182 GUI pixels wide while the layout is in screen
+    /// fractions, so on some screens Drop and Inventory land over slot 1 / 9 and
+    /// a tap meant for the slot throws the item. Push such a button out to the
+    /// nearer side of the bar, clear of its touch reach (`r + 4`).
+    fn clear_of_hotbar(&self, c: [f32; 2], r: f32) -> f32 {
+        const GAP: f32 = 6.0;
+        let left = self.hotbar_x();
+        let right = left + 182.0;
+        if c[1] + r < self.h - 23.0 {
+            return c[0];
+        }
+        if c[0] + r + GAP <= left || c[0] - r - GAP >= right {
+            return c[0];
+        }
+        if c[0] < (left + right) / 2.0 {
+            left - r - GAP
+        } else {
+            right + r + GAP
+        }
     }
     fn custom(&self, b: &CustomButton) -> ([f32; 2], f32) {
         ([b.x * self.w, b.y * self.h], b.size)
@@ -2546,6 +2570,27 @@ mod tests {
         assert!(super::world_look(&gui, &layout, [10.0, 10.0]));
         assert!(!super::world_look(&gui, &layout, [10.0, 200.0]));
         assert!(super::world_look(&gui, &layout, [400.0, 200.0]));
+    }
+
+    /// A tap on hotbar slot 1 or 9 picks the slot on any screen width; Drop and
+    /// Inventory sit beside the bar, never over it.
+    #[test]
+    fn drop_and_inventory_never_cover_the_hotbar() {
+        for w in [480.0, 560.0, 585.0, 640.0, 720.0] {
+            let gui = super::Gui { w, h: 270.0 };
+            let layout = super::TouchLayout::compact("modern");
+            let left = gui.hotbar_x();
+            let (d, dr) = gui.place(&layout, super::Id::Drop);
+            assert!(d[0] + dr + 4.0 <= left, "Drop over slot 1 at width {w}");
+            let (i, ir) = gui.place(&layout, super::Id::Inventory);
+            assert!(i[0] - ir - 4.0 >= left + 182.0, "Inventory over slot 9 at width {w}");
+            let slot1 = [left + 3.0, gui.h - 11.0];
+            let slot9 = [left + 179.0, gui.h - 11.0];
+            assert_eq!(gui.hit(&layout, slot1, false, false), None, "width {w}");
+            assert_eq!(gui.hit(&layout, slot9, false, false), None, "width {w}");
+            assert_eq!(gui.hotbar_slot(slot1), Some(0));
+            assert_eq!(gui.hotbar_slot(slot9), Some(8));
+        }
     }
 
     #[test]

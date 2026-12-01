@@ -333,11 +333,16 @@ pub fn scale(
     }
 }
 
-/// Top insets for the two F3 columns, in the overlay's own (scaled) pixels.
+/// Insets for the two F3 columns, in the overlay's own (scaled) pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct Insets {
     pub left_top: i32,
     pub right_top: i32,
+    /// Gap between each column and its screen edge.
+    pub side: i32,
+    /// On a phone: centre each column vertically in this height, never above
+    /// its top inset. Rounded screen corners hide text in the corners.
+    pub center_in: Option<i32>,
 }
 
 impl Default for Insets {
@@ -345,7 +350,18 @@ impl Default for Insets {
         Self {
             left_top: 2,
             right_top: 2,
+            side: 2,
+            center_in: None,
         }
+    }
+}
+
+/// Top of a column of `lines` lines: its inset, or centred in `center_in`
+/// when that leaves the column lower than the inset.
+pub fn column_top(inset: i32, center_in: Option<i32>, lines: usize) -> i32 {
+    match center_in {
+        Some(height) => inset.max((height - LINE_HEIGHT * lines as i32) / 2),
+        None => inset,
     }
 }
 
@@ -366,18 +382,23 @@ pub fn draw_insets(
 ) -> Vec<GuiDraw> {
     let mut out = vec![GuiDraw::Push(vec![PoseOp::Scale(scale, scale)])];
     for (lines, align_left) in [(columns[0], true), (columns[1], false)] {
-        let top0 = if align_left {
+        let inset = if align_left {
             insets.left_top
         } else {
             insets.right_top
         };
+        let top0 = column_top(inset, insets.center_in, lines.len());
         let placed: Vec<(&String, i32, i32, i32)> = lines
             .iter()
             .enumerate()
             .filter(|(_, l)| !l.is_empty())
             .map(|(i, l)| {
                 let w = font.width(l) as i32;
-                let left = if align_left { 2 } else { width - 2 - w };
+                let left = if align_left {
+                    insets.side
+                } else {
+                    width - insets.side - w
+                };
                 (l, left, top0 + LINE_HEIGHT * i as i32, w)
             })
             .collect();
@@ -650,6 +671,19 @@ pub fn memory_lines(m: ProcessMemory, rate: i64) -> [String; 3] {
 
 #[cfg(test)]
 mod tests {
+    /// On a phone a short F3 column sits in the middle of the screen, away from
+    /// the rounded corners; a long one starts at its inset; desktop keeps the top.
+    #[test]
+    fn phone_columns_are_centred_but_never_above_their_inset() {
+        // 10 lines of 9 px in a 270 px tall screen: (270 - 90) / 2 = 90.
+        assert_eq!(super::column_top(2, Some(270), 10), 90);
+        // Taller than the screen: the inset wins.
+        assert_eq!(super::column_top(40, Some(270), 40), 40);
+        // Centred would be above the FPS box / button row inset.
+        assert_eq!(super::column_top(100, Some(270), 10), 100);
+        assert_eq!(super::column_top(2, None, 10), 2);
+    }
+
     use super::*;
     use horizon_client_render::gfx::pack_timing;
 

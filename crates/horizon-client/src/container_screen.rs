@@ -156,6 +156,13 @@ impl Clicks {
         self.skip_next_release = true;
     }
 
+    /// The release of the press that picked a stack up is normally skipped.
+    /// On a phone, dragging that stack out of the window and letting go is the
+    /// throw, so that release must still run.
+    pub fn keep_outside_release(&mut self) {
+        self.skip_next_release = false;
+    }
+
     /// The screen that takes the pointer over starts with its own state:
     /// `AbstractContainerScreen` holds `isQuickCrafting` and the drag it
     /// belongs to on the screen, so a screen that opens (or closes) drops
@@ -528,5 +535,29 @@ mod tests {
         }
         assert_eq!(hotbar_swap(None, true), None);
         assert_eq!(hotbar_swap(None, false), None);
+    }
+
+    /// Phone: pick a stack up on a slot, drag it out of the window and let go.
+    /// Without `keep_outside_release` that release is swallowed and the stack
+    /// stays in the hand; with it, the release outside clicks (throws).
+    #[test]
+    fn a_stack_dragged_out_of_the_window_is_thrown() {
+        let slot = Target::<usize>::Slot(4);
+        let outside = Target::<usize>::Outside;
+        let mut clicks = Clicks::default();
+        assert_eq!(
+            clicks.press(&slot, Button::Left, true, false, false),
+            Some(Input::Pickup)
+        );
+        let mut swallowed = clicks.clone();
+        assert_eq!(
+            swallowed.release(&outside, Button::Left, false, false, false, false),
+            Release::Nothing
+        );
+        clicks.keep_outside_release();
+        assert_eq!(
+            clicks.release(&outside, Button::Left, false, false, false, false),
+            Release::Click(Input::Pickup)
+        );
     }
 }

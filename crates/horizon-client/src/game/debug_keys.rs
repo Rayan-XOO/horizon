@@ -380,6 +380,14 @@ impl Game<'_> {
             debug_overlay::Insets {
                 left_top,
                 right_top,
+                // Phones: clear the rounded corners and the camera cutout at the
+                // sides, and centre the columns where the screen is square.
+                side: if cfg!(target_os = "android") {
+                    ((width as f32) * 0.035).ceil().max(2.0) as i32
+                } else {
+                    2
+                },
+                center_in: cfg!(target_os = "android").then_some(height),
             },
         );
         if self.debug {

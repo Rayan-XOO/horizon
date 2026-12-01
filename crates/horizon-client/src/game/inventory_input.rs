@@ -460,6 +460,11 @@ impl Game<'_> {
         use horizon_client::container_screen::{Release, Target};
         self.tweak_release();
         let (slot, outside) = self.inventory_target();
+        // The press that picked the stack up asks to skip this release. On a
+        // phone that same gesture, let go outside the window, throws the stack.
+        if outside && self.android_touch_ui() && self.carried.is_some() {
+            self.inv_clicks.keep_outside_release();
+        }
         let dragged = self.inv_drag.as_ref().is_some_and(|(_, s)| !s.is_empty());
         let release = self.inv_clicks.release(
             &Target::of(slot, outside),

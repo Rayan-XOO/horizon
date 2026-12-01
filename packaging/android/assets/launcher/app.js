@@ -2124,9 +2124,14 @@ $('touchDuplicate').onclick = () => {
 #touchStudio{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;background:#141815;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 #touchStudio[hidden]{display:none!important}
 body.studio-on{overflow:hidden}
-.studio-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;flex:0 0 auto}
-.studio-bar b{font-size:14px}
-.studio-top{flex:0 0 auto;max-height:38dvh;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch;padding:0 10px 6px;display:flex;flex-direction:column;gap:6px}
+.studio-quick{position:absolute;z-index:5;top:max(6px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;max-width:calc(100% - 16px);padding:4px 6px 4px 10px;background:#141815e8;border:2px solid #000;box-shadow:inset 0 0 0 1px #ffffff22}
+.studio-quick .q-name{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22vw}
+.studio-quick label{display:flex;align-items:center;gap:6px;margin:0;font-size:11px;white-space:nowrap}
+.studio-quick label b{min-width:34px;text-align:right;font-size:11px}
+.studio-quick input[type=range]{width:min(120px,14vw);touch-action:none}
+.studio-quick button{min-height:28px;padding:2px 10px;font-size:12px;white-space:nowrap}
+.studio-top{position:absolute;z-index:6;top:calc(max(6px,env(safe-area-inset-top)) + 44px);right:8px;width:min(560px,calc(100% - 16px));max-height:calc(100% - 60px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch;padding:8px;background:#141815f2;border:2px solid #000;display:flex;flex-direction:column;gap:6px}
+.studio-top[hidden]{display:none!important}
 .studio-top .editor-toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:end;margin:0}
 .studio-top .editor-toolbar>*{flex:1 1 120px;min-width:0}
 .studio-top .touch-inspector{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;padding:6px 8px}
@@ -2139,7 +2144,7 @@ body.studio-on{overflow:hidden}
 .studio-top button,.studio-top select{min-height:30px;padding:3px 8px;font-size:12px}
 .studio-top input[type=range]{touch-action:pan-y}
 .studio-top .layout-actions,.studio-top .touch-actions{margin:0}
-.studio-stage{flex:1 1 auto;min-height:0;display:flex;justify-content:center;align-items:center;padding:0 10px 8px;overflow:hidden}
+.studio-stage{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;overflow:hidden}
 #touchStudio .touch-screen{--ar:2.1;margin:0;height:100%;width:auto;max-width:100%;max-height:100%;aspect-ratio:var(--ar);touch-action:none}
 .touch-button .stick-zone{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border:2px dashed #9ce96d99;border-radius:50%;background:#9ce96d14;pointer-events:none;z-index:-1}
 `;
@@ -2147,17 +2152,34 @@ body.studio-on{overflow:hidden}
   const studio = document.createElement('div');
   studio.id = 'touchStudio';
   studio.hidden = true;
-  const bar = document.createElement('div');
-  bar.className = 'studio-bar';
-  const title = document.createElement('b');
-  title.textContent = t('Редактор раскладки', 'Layout editor');
+  // Like Standoff 2: the preview is the whole screen, one slim bar on top holds
+  // what is changed all the time (the selected button's size and opacity),
+  // everything else opens under More.
+  const quick = document.createElement('div');
+  quick.className = 'studio-quick';
+  const qName = document.createElement('b');
+  qName.className = 'q-name';
   const done = document.createElement('button');
   done.className = 'green';
   done.type = 'button';
   done.textContent = t('Готово', 'Done');
-  bar.append(title, done);
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.textContent = t('Ещё', 'More');
+  more.setAttribute('aria-expanded', 'false');
+  quick.append(qName);
+  for (const id of ['touchSize', 'touchAlpha']) {
+    const label = $(id) && $(id).closest('label');
+    if (label) quick.append(label);
+  }
+  quick.append(more, done);
   const top = document.createElement('div');
   top.className = 'studio-top';
+  top.hidden = true;
+  const showMore = on => { top.hidden = !on; more.setAttribute('aria-expanded', String(on)); };
+  more.onclick = () => showMore(top.hidden);
+  const syncName = () => { qName.textContent = $('touchName') ? $('touchName').textContent : ''; };
+  if ($('touchName') && window.MutationObserver) new MutationObserver(syncName).observe($('touchName'), { childList: true, characterData: true, subtree: true });
   const stage = document.createElement('div');
   stage.className = 'studio-stage';
   // The screen format picker is gone: the preview takes the phone's own shape.
@@ -2165,7 +2187,7 @@ body.studio-on{overflow:hidden}
   if (aspectLabel && aspectLabel.closest('label')) aspectLabel.closest('label').hidden = true;
   top.append(toolbar, inspector);
   stage.append(screenEl);
-  studio.append(bar, top, stage);
+  studio.append(stage, quick, top);
   document.body.append(studio);
   const open = document.createElement('button');
   open.type = 'button';
@@ -2176,7 +2198,7 @@ body.studio-on{overflow:hidden}
   const setOpen = on => {
     studio.hidden = !on;
     document.body.classList.toggle('studio-on', on);
-    if (on) { fitStudio(); renderTouch(); }
+    if (on) { showMore(false); fitStudio(); renderTouch(); syncName(); }
   };
   // The preview has the shape of the phone held sideways, so buttons sit where they will in the game.
   const fitStudio = () => {
@@ -2185,7 +2207,7 @@ body.studio-on{overflow:hidden}
   };
   window.addEventListener('resize', () => { if (!studio.hidden) fitStudio(); });
   open.onclick = () => setOpen(true);
-  done.onclick = () => setOpen(false);
+  done.onclick = () => { if ($('touchSave')) $('touchSave').click(); setOpen(false); };
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !studio.hidden && !$('touchAddDialog').open) setOpen(false); });
   window.closeLayoutStudio = () => { if (studio.hidden) return false; setOpen(false); return true; };
 
