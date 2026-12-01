@@ -41,6 +41,10 @@ final class Ui {
     static void immersive(android.app.Activity a) {
         android.view.Window w = a.getWindow();
         HorizonActivity.applyCutout(a);
+        // Called from onCreate before setContentView: the decor does not exist yet and
+        // PhoneWindow.getInsetsController() dereferences it (NullPointerException on Android 16,
+        // the launcher closed at start). getDecorView() installs it.
+        w.getDecorView();
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             android.view.WindowInsetsController c = w.getInsetsController();
             if (c != null) {
