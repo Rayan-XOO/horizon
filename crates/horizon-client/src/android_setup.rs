@@ -57,6 +57,22 @@ pub fn ready(resources: &Path) -> bool {
     resources.join("horizon-resources.json").is_file()
         && resources.join("facts.json").is_file()
         && !resources.join(INCOMPLETE).exists()
+        && made_for_this_version(resources)
+}
+
+/// Whether the resources were prepared for the game version this build plays. An update that moves
+/// the version keeps the old resources on the phone, and the game refuses them at load ("resources do
+/// not match the selected profile's data version") on every start; counted as not ready, setup makes
+/// them again instead.
+fn made_for_this_version(resources: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(resources.join("horizon-resources.json")) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    manifest["data_version"].as_i64()
+        == Some(i64::from(horizon_core::profile::GameProfile::selected().data_version()))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -518,4 +534,29 @@ extern "system" fn Java_dev_horizonlab_horizon_SetupActivity_nativeStatus<'a>(
         s.error.replace('\t', " ")
     );
     env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prepared(data_version: i64) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("horizon-ready-{}-{data_version}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("horizon-resources.json"), format!("{{\"data_version\": {data_version}}}")).unwrap();
+        fs::write(dir.join("facts.json"), "{}").unwrap();
+        dir
+    }
+
+    #[test]
+    fn resources_for_another_version_are_prepared_again() {
+        let ours = i64::from(horizon_core::profile::GameProfile::selected().data_version());
+        let current = prepared(ours);
+        assert!(ready(&current));
+        let old = prepared(ours - 1);
+        assert!(!ready(&old));
+        let _ = fs::remove_dir_all(current);
+        let _ = fs::remove_dir_all(old);
+    }
 }
