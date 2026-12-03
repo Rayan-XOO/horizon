@@ -479,7 +479,7 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
             Err(e) => return format!("Java connection ended: {e}"),
         };
         if std::env::var_os("HORIZON_JAVA_TRACE").is_some() && ![cb::LEVEL_CHUNK_WITH_LIGHT, cb::KEEP_ALIVE].contains(&id) {
-            eprintln!("java packet {id} ({} bytes)", body.len());
+            log::warn!("java packet {id} ({} bytes)", body.len());
         }
         let mut r = Reader::new(&body);
         let ok = match id {
@@ -529,10 +529,10 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                             let biomes = java.iter().map(|s| biome_ids.get(s.biomes.get(0) as usize).copied().unwrap_or(1)).collect();
                             let _ = tx.send(FromJava::Chunk { x: p.x, z: p.z, blocks, biomes });
                         }
-                        Err(e) => eprintln!("[java] chunk {} {}: sections: {e}", p.x, p.z),
+                        Err(e) => log::warn!("[java] chunk {} {}: sections: {e}", p.x, p.z),
                     },
                     Ok(_) => {}
-                    Err(e) => eprintln!("[java] chunk packet: {e}"),
+                    Err(e) => log::warn!("[java] chunk packet: {e}"),
                 }
                 true
             }
@@ -972,7 +972,7 @@ fn language() -> &'static text::Language {
                 out.extend(map);
             }
         }
-        println!("language: {} texts", out.len());
+        log::info!("language: {} texts", out.len());
         out
     })
 }

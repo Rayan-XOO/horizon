@@ -544,7 +544,7 @@ impl RakServer {
     fn datagram(&mut self, d: &[u8], from: SocketAddr, now: Instant, events: &mut Vec<RakEvent>) -> Res<()> {
         let Some(&id) = d.first() else { return Ok(()) };
         if trace() && (id & FLAG_VALID == 0 || !self.sessions.contains_key(&from)) {
-            eprintln!("[raknet] {from} offline 0x{id:02x} len {}", d.len());
+            log::warn!("[raknet] {from} offline 0x{id:02x} len {}", d.len());
         }
         if id & FLAG_VALID != 0 && self.sessions.contains_key(&from) {
             return self.online(d, from, now, events);
@@ -674,7 +674,7 @@ impl RakServer {
                 }
                 ID_NEW_INCOMING => {
                     if trace() {
-                        eprintln!("[raknet] {from} connected");
+                        log::warn!("[raknet] {from} connected");
                     }
                     if !s.connected {
                         s.connected = true;

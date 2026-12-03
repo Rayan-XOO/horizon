@@ -89,7 +89,7 @@ pub fn start(cfg: HostConfig) -> Host {
         .name("horizon-bedrock".into())
         .spawn(move || {
             if let Err(e) = run(&cfg, &s, &st) {
-                eprintln!("Bedrock host: {e}");
+                log::warn!("Bedrock host: {e}");
                 if let Ok(mut st) = st.lock() {
                     st.error = Some(e.to_string());
                 }
@@ -120,15 +120,15 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
     if let Some(g) = gate.as_mut() {
         g.set_listing(&cfg.name, "Horizon", 8);
     }
-    println!("listening on UDP {port}; versions: {}", crate::proto::VERSIONS.iter().map(|v| v.name).collect::<Vec<_>>().join(", "));
+    log::info!("listening on UDP {port}; versions: {}", crate::proto::VERSIONS.iter().map(|v| v.name).collect::<Vec<_>>().join(", "));
     // Current clients join over NetherNet: HTTP signaling on TCP `port`, WebRTC on UDP `port + 1`.
     let status_line = Status { name: cfg.name.clone(), level: "Horizon".into(), players: 0, max_players: 8 };
     let media: u16 = media_arg.unwrap_or(port + 1);
     let mut nn = NetherNetServer::bind(addr, ([0, 0, 0, 0], media).into(), load_identity(&cfg.dir), status_line)?;
     nn.public_ip = cfg.public_ip;
-    println!("NetherNet: signaling on TCP {port}, media on UDP {media}, announced as {:?}", nn.public_ip);
+    log::info!("NetherNet: signaling on TCP {port}, media on UDP {media}, announced as {:?}", nn.public_ip);
     let backend = cfg.java.clone();
-    println!("world: {}", backend.as_ref().map_or("flat test world".into(), |(h, p)| format!("Java server {h}:{p}")));
+    log::info!("world: {}", backend.as_ref().map_or("flat test world".into(), |(h, p)| format!("Java server {h}:{p}")));
     crate::recipes::global(); // load them now, not during a join
     // Java clients may use the same address: the signaling port hands them to the Java server.
     nn.java_forward = backend.as_ref().and_then(|(h, p)| std::net::ToSocketAddrs::to_socket_addrs(&(h.as_str(), *p)).ok()?.next());
@@ -137,7 +137,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
         st.error = None;
     }
     nn.jwks = cfg.jwks.clone().or_else(|| cfg.fetch_jwks.and_then(|fetch| fetch()));
-    println!("Mojang token keys: {}", if nn.jwks.is_some() { "loaded, offers are verified" } else { "none, offers are NOT verified" });
+    log::info!("Mojang token keys: {}", if nn.jwks.is_some() { "loaded, offers are verified" } else { "none, offers are NOT verified" });
     let mut conns: HashMap<u64, Conn> = HashMap::new();
     let mut players: HashMap<u64, Player> = HashMap::new();
     let mut closing: Vec<(u64, Instant)> = Vec::new();
@@ -149,7 +149,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
         for ev in nn.poll(now) {
             match ev {
                 NetEvent::Connected(id) => {
-                    println!("nethernet peer {id}: data channel open");
+                    log::info!("nethernet peer {id}: data channel open");
                     let Some(offer) = nn.offer(id) else { continue };
                     let Some(key) = offer.key else { continue };
                     let xuid = offer.verified.then(|| offer.xuid.clone()).flatten();
@@ -165,7 +165,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             Step::Joined => {
                                 let identity = c.identity.clone().unwrap();
                                 let version = c.version.unwrap();
-                                println!(
+                                log::info!(
                                     "JOINED nethernet {id}: {} (xuid {}, {}) on {} [{}], game {:?}, device {:?}",
                                     identity.name,
                                     identity.xuid,
@@ -177,7 +177,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 );
                                 if let Some((host, port)) = &backend {
                                     let name = java_name(&identity.name);
-                                    println!("nethernet {id}: joining {host}:{port} as {name}");
+                                    log::info!("nethernet {id}: joining {host}:{port} as {name}");
                                     if let Some(admit) = cfg.admit {
                                         admit(&name);
                                     }
@@ -217,7 +217,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 let version = c.version.unwrap();
                                 match world::read_auth_input_full(version, &body) {
                                     Ok(a) => players.get_mut(&id).unwrap().input(id, c, a, now),
-                                    Err(e) => println!("nethernet {id}: unreadable PlayerAuthInput: {e:?}"),
+                                    Err(e) => log::info!("nethernet {id}: unreadable PlayerAuthInput: {e:?}"),
                                 }
                             }
                             Step::Packet(world::INVENTORY_TRANSACTION, body)
@@ -228,7 +228,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 // Others' Bedrock runtime ids are their Java entity ids.
                                 let target = runtime as i32;
                                 let known = p.players.contains(&target) || p.entities.contains(&target);
-                                println!("nethernet {id}: {} entity {target} (known {known})", if action == 1 { "attacks" } else { "uses" });
+                                log::info!("nethernet {id}: {} entity {target} (known {known})", if action == 1 { "attacks" } else { "uses" });
                                 if (p.players.contains(&target) || p.entities.contains(&target)) && runtime != p.runtime_id {
                                     if (0..9).contains(&slot) {
                                         p.java.hold(slot as i16);
@@ -243,13 +243,13 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             Step::Packet(world::INVENTORY_TRANSACTION, body) if players.contains_key(&id) => {
                                 let version = c.version.unwrap();
                                 match world::read_transaction(version, &body) {
-                                    Some((kind, actions)) if kind != 2 && kind != 3 => println!("nethernet {id}: transaction kind {kind}: {actions:?}"),
+                                    Some((kind, actions)) if kind != 2 && kind != 3 => log::info!("nethernet {id}: transaction kind {kind}: {actions:?}"),
                                     Some(_) => {}
-                                    None => println!("nethernet {id}: unreadable transaction ({} bytes)", body.len()),
+                                    None => log::info!("nethernet {id}: unreadable transaction ({} bytes)", body.len()),
                                 }
                                 if let Some((slot, all)) = world::read_drop(version, &body) {
                                     // Thrown from the hotbar: Java throws from the held slot.
-                                    println!("nethernet {id}: drops from slot {slot} (all {all})");
+                                    log::info!("nethernet {id}: drops from slot {slot} (all {all})");
                                     let java = &players[&id].java;
                                     if (0..9).contains(&slot) && slot as usize != java.held() {
                                         java.hold(slot as i16);
@@ -267,7 +267,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                     match u.action {
                                         0 => java.use_item_on(u.pos, u.face, [0.5, 0.5, 0.5]),
                                         1 => {
-                                            println!("nethernet {id}: uses the item in slot {} (transaction)", u.hotbar_slot);
+                                            log::info!("nethernet {id}: uses the item in slot {} (transaction)", u.hotbar_slot);
                                             if !players[&id].shield_in_hand() {
                                                 java.use_item(0, players[&id].look.0, players[&id].look.1)
                                             }
@@ -280,7 +280,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             Step::Packet(world::id::ANIMATE, _) if players.contains_key(&id) => players[&id].java.swing(),
                             Step::Packet(world::RESPAWN, body) if players.contains_key(&id) => {
                                 let state = world::read_respawn_state(&body);
-                                println!("nethernet {id}: client respawn state {state:?}");
+                                log::info!("nethernet {id}: client respawn state {state:?}");
                                 if state == Some(2) {
                                     players[&id].java.respawn();
                                 }
@@ -313,7 +313,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                         _ => "",
                                     };
                                     if p.mouseover != target {
-                                        println!("nethernet {id}: looks at {target} ({:?}): {text:?}", p.entity_kinds.get(&target));
+                                        log::info!("nethernet {id}: looks at {target} ({:?}): {text:?}", p.entity_kinds.get(&target));
                                     }
                                     c.send(&[world::interact_text(p.runtime_id, text)]);
                                     players.get_mut(&id).unwrap().mouseover = target;
@@ -348,19 +348,19 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 let version = c.version.unwrap();
                                 match items::read_requests(version, &body) {
                                     Ok(reqs) => players.get_mut(&id).unwrap().stack_requests(id, c, version, reqs),
-                                    Err(e) => println!("nethernet {id}: unreadable ItemStackRequest: {e}"),
+                                    Err(e) => log::info!("nethernet {id}: unreadable ItemStackRequest: {e}"),
                                 }
                             }
                             Step::Packet(world::PACKET_VIOLATION_WARNING, body) => {
                                 if let Some((packet, context)) = world::read_violation(&body) {
-                                    println!("nethernet {id}: the client found packet {packet} malformed: {context}");
+                                    log::info!("nethernet {id}: the client found packet {packet} malformed: {context}");
                                 }
                             }
                             Step::Packet(world::id::REQUEST_CHUNK_RADIUS, body) => {
                                 let version = c.version.unwrap();
                                 let asked = world::read_request_chunk_radius(&body).unwrap_or(4);
                                 let radius = asked.clamp(2, 6);
-                                println!("nethernet {id} asks for {asked} chunks, gets {radius}");
+                                log::info!("nethernet {id} asks for {asked} chunks, gets {radius}");
                                 let r = palette::for_version(version);
                                 let mut out = vec![world::chunk_radius_updated(radius), world::chunk_publisher([0, -60, 0], radius as u32 * 16)];
                                 for cx in -radius..=radius {
@@ -374,12 +374,12 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 }
                             }
                             Step::Packet(world::id::SET_LOCAL_PLAYER_AS_INITIALIZED, _) => {
-                                println!("SPAWNED nethernet {id}: the player is in the world");
+                                log::info!("SPAWNED nethernet {id}: the player is in the world");
                             }
                             Step::Packet(world::id::PLAYER_AUTH_INPUT, _) => {}
-                            Step::Packet(pid, _) => println!("packet {pid} from nethernet {id}"),
+                            Step::Packet(pid, _) => log::info!("packet {pid} from nethernet {id}"),
                             Step::Close(reason) => {
-                                println!("refused nethernet {id}: {reason}");
+                                log::info!("refused nethernet {id}: {reason}");
                                 closing.push((id, now + Duration::from_secs(2)));
                             }
                         }
@@ -389,7 +389,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     }
                 }
                 NetEvent::Closed(id) => {
-                    println!("nethernet peer {id} left");
+                    log::info!("nethernet peer {id} left");
                     conns.remove(&id);
                     players.remove(&id);
                 }
@@ -405,7 +405,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     FromJava::Ready { entity_id, game_type, dimension, position, yaw, pitch } => {
                         p.entity_id = entity_id;
                         p.creative = game_type == 1;
-                        println!("nethernet {id}: in the Java world ({dimension}) at {position:?}, game type {game_type}");
+                        log::info!("nethernet {id}: in the Java world ({dimension}) at {position:?}, game type {game_type}");
                         p.runtime_id = entity_id as u64;
                         p.feet = position;
                         let spawn = Spawn {
@@ -444,7 +444,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         if p.dead {
                             // Joined dead (left on the death screen): Bedrock starts alive, so
                             // the player comes back at once rather than walk around dead.
-                            println!("nethernet {id}: joined dead, respawning");
+                            log::info!("nethernet {id}: joined dead, respawning");
                             p.java.respawn();
                         }
                     }
@@ -484,14 +484,14 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 if let Some(content) = p.inventory.window_content(it) {
                                     c.send(&[content]);
                                 }
-                                println!("nethernet {id}: opened Java menu {menu} as Bedrock container {kind} at {:?}", p.last_click);
+                                log::info!("nethernet {id}: opened Java menu {menu} as Bedrock container {kind} at {:?}", p.last_click);
                             }
                             _ => {
                                 // Not shown on Bedrock yet (crafting, anvil, double chest ...): close it
                                 // on Java too, so the player is not stuck in it.
                                 p.java.close_inventory(container);
                                 c.send(&[world::text("Этот интерфейс пока не поддерживается для Bedrock", true)]);
-                                println!("nethernet {id}: Java menu {menu} is not supported");
+                                log::info!("nethernet {id}: Java menu {menu} is not supported");
                             }
                         }
                     }
@@ -541,7 +541,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             }
                             let just_joined = p.spawned_at.is_none_or(|t| t.elapsed() < Duration::from_secs(10));
                             if !was_dead && p.dead {
-                                println!("nethernet {id}: died{}", if just_joined { " on joining, respawning" } else { "" });
+                                log::info!("nethernet {id}: died{}", if just_joined { " on joining, respawning" } else { "" });
                             }
                             if !was_dead && p.dead && just_joined {
                                 // Left dead, so the server kills the player again as it joins:
@@ -572,7 +572,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                     }
                     FromJava::Respawned { dimension, game_type } => {
-                        println!("nethernet {id}: respawned in {dimension}, game type {game_type}");
+                        log::info!("nethernet {id}: respawned in {dimension}, game type {game_type}");
                         p.respawning = true;
                         p.creative = game_type == 1;
                         let dim = world::bedrock_dimension(&dimension);
@@ -733,7 +733,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                     }
                     FromJava::Abilities { flags, fly_speed, walk_speed } => {
-                        println!("nethernet {id}: abilities {flags:#x}, fly {fly_speed}, walk {walk_speed}");
+                        log::info!("nethernet {id}: abilities {flags:#x}, fly {fly_speed}, walk {walk_speed}");
                         p.abilities = Some((flags, fly_speed, walk_speed));
                         if p.started {
                             c.send(&[world::update_abilities(p.runtime_id as i64, flags, fly_speed, walk_speed, p.spectator)]);
@@ -755,7 +755,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     }
                     FromJava::Teleport { position, yaw, pitch } => {
                         let off = (0..3).map(|i| (position[i] - p.feet[i]).powi(2)).sum::<f64>().sqrt();
-                        println!("nethernet {id}: the Java server moved the player to {position:?} (the client was at {:?}, {off:.3} away)", p.feet);
+                        log::info!("nethernet {id}: the Java server moved the player to {position:?} (the client was at {:?}, {off:.3} away)", p.feet);
                         p.feet = position;
                         // Moves the client sends before it takes the teleport are from where it
                         // was: Java would refuse them and teleport again, round and round.
@@ -780,7 +780,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     }
                     FromJava::PlayerAdded { entity_id, uuid, name, position, yaw, pitch, head_yaw } => {
                         if p.started {
-                            println!("nethernet {id}: {name} in view");
+                            log::info!("nethernet {id}: {name} in view");
                             c.send(&[world::player_list_add(version, uuid, entity_id as i64, &name)]);
                             c.send(&[world::add_player(version, uuid, &name, entity_id as u64, eyes(position), pitch, yaw, head_yaw)]);
                             p.players.insert(entity_id);
@@ -862,11 +862,11 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             }
                         }
                         if passengers.contains(&me) {
-                            println!("nethernet {id}: riding {vehicle}");
+                            log::info!("nethernet {id}: riding {vehicle}");
                             p.vehicle = Some(vehicle);
                             p.vehicle_offset = None;
                         } else if p.vehicle == Some(vehicle) {
-                            println!("nethernet {id}: off {vehicle}");
+                            log::info!("nethernet {id}: off {vehicle}");
                             p.vehicle = None;
                         }
                         if !passengers.is_empty() {
@@ -901,7 +901,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                     }
                     FromJava::Closed(reason) => {
-                        println!("nethernet {id}: Java side closed: {reason}");
+                        log::info!("nethernet {id}: Java side closed: {reason}");
                         c.kick(&format!("Horizon: {reason}"));
                         closing.push((id, now + Duration::from_secs(2)));
                     }
@@ -926,7 +926,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
         for ev in gate.poll(Instant::now()) {
             match ev {
                 GateEvent::Joined { addr, version, identity } => {
-                    println!(
+                    log::info!(
                         "JOINED {addr}: {} (xuid {}, {}) on {} [{}], language {:?}, device {:?}",
                         identity.name,
                         identity.xuid,
@@ -936,11 +936,18 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         identity.language(),
                         identity.client_data.get("DeviceOS"),
                     );
-                    gate.kick(addr, &format!("Horizon: вход работает, {}! Мир подключим на следующем этапе.", identity.name));
+                    // The world is served over NetherNet only: a RakNet join (an old client, or
+                    // a LAN listing) is told how to come in.
+                    let text = if identity.language().is_some_and(|l| l.starts_with("ru")) {
+                        "Horizon: добавьте этот мир как сервер (Серверы → Добавить сервер) по адресу из чата хоста."
+                    } else {
+                        "Horizon: add this world as a server (Servers → Add Server) with the address shown in the host's chat."
+                    };
+                    gate.kick(addr, text);
                 }
-                GateEvent::Packet { addr, id, .. } => println!("packet {id} from {addr}"),
-                GateEvent::Left { addr } => println!("left: {addr}"),
-                GateEvent::Refused { addr, reason } => println!("refused {addr}: {reason}"),
+                GateEvent::Packet { addr, id, .. } => log::info!("packet {id} from {addr}"),
+                GateEvent::Left { addr } => log::info!("left: {addr}"),
+                GateEvent::Refused { addr, reason } => log::info!("refused {addr}: {reason}"),
             }
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -1124,7 +1131,7 @@ impl Player {
     fn stack_requests(&mut self, id: impl std::fmt::Display, c: &mut Conn, version: proto::Version, reqs: Vec<items::Request>) {
         let it = items::for_version(version);
         for req in reqs {
-            println!("nethernet {id}: inventory request {} ({}): {:?}", req.id, if self.creative { "creative" } else { "survival" }, req.actions);
+            log::info!("nethernet {id}: inventory request {} ({}): {:?}", req.id, if self.creative { "creative" } else { "survival" }, req.actions);
             // In a container everyone clicks, as Java's creative client does too.
             let applied = if self.creative && self.inventory.window.is_none() && !req.crafts() {
                 self.inventory.apply(&req, |net| it.creative.get((net as usize).checked_sub(1)?).and_then(|(k, _)| it.java(k)))
@@ -1142,7 +1149,7 @@ impl Player {
                             self.java.click(state, click);
                         }
                         // The clicks did it on Java: nothing more to set there.
-                        println!("nethernet {id}: {} clicks for {:?}", clicks.len(), req.actions);
+                        log::info!("nethernet {id}: {} clicks for {:?}", clicks.len(), req.actions);
                         c.send(&[items::stack_response(version, it, &self.inventory, req.id, Some(&applied))]);
                         continue;
                     }
@@ -1161,7 +1168,7 @@ impl Player {
                         self.java.set_creative_slot(-1, Some((d.java, d.count as i32)));
                     }
                 }
-                None => println!("nethernet {id}: refused inventory request {:?}", req.actions),
+                None => log::info!("nethernet {id}: refused inventory request {:?}", req.actions),
             }
             c.send(&[items::stack_response(version, it, &self.inventory, req.id, applied.as_ref())]);
         }
@@ -1221,7 +1228,7 @@ impl Player {
                 } else if self.teleport_tries >= 2 {
                     // The client would not go there: follow it rather than freeze the Java
                     // player (who then picks nothing up and may not build far away).
-                    println!("nethernet {id}: the client did not take the teleport, following it");
+                    log::info!("nethernet {id}: the client did not take the teleport, following it");
                     self.teleport = None;
                     self.java.move_to(feet, a.yaw, a.pitch, true);
                 } else if now.duration_since(sent) > Duration::from_secs(1) {
@@ -1244,7 +1251,7 @@ impl Player {
         }
         let sneak = a.has(input::SNEAKING) || self.leave > 0;
         if a.has(input::SNEAKING) != (self.keys & 0x20 != 0) {
-            println!("nethernet {id}: sneaking {} holding {:?} off hand {:?}", a.has(input::SNEAKING), self.inventory.inv[self.java.held()].map(|s| s.java), self.inventory.offhand.map(|s| s.java));
+            log::info!("nethernet {id}: sneaking {} holding {:?} off hand {:?}", a.has(input::SNEAKING), self.inventory.inv[self.java.held()].map(|s| s.java), self.inventory.offhand.map(|s| s.java));
         }
         // Bedrock raises a shield by sneaking; Java by using it.
         // The offhand first: a shield there is what Bedrock players block with, and the main
@@ -1258,12 +1265,12 @@ impl Player {
         };
         match (a.has(input::SNEAKING) && self.vehicle.is_none(), shield, self.blocking) {
             (true, Some(hand), None) => {
-                println!("nethernet {id}: shield up ({})", if hand == 0 { "main hand" } else { "off hand" });
+                log::info!("nethernet {id}: shield up ({})", if hand == 0 { "main hand" } else { "off hand" });
                 self.java.use_item(hand, a.yaw, a.pitch);
                 self.blocking = Some(hand);
             }
             (false, _, Some(_)) | (_, None, Some(_)) => {
-                println!("nethernet {id}: shield down");
+                log::info!("nethernet {id}: shield down");
                 self.java.release_use();
                 self.blocking = None;
             }
@@ -1300,11 +1307,11 @@ impl Player {
         }
         for (bit, what) in [(input::START_SWIMMING, "starts swimming"), (input::STOP_SWIMMING, "stops swimming"), (input::START_CRAWLING, "starts crawling"), (input::STOP_CRAWLING, "stops crawling")] {
             if a.has(bit) {
-                println!("nethernet {id}: the client {what}");
+                log::info!("nethernet {id}: the client {what}");
             }
         }
         if (flags, flags_2) != self.own_flags {
-            println!("nethernet {id}: own flags {flags:#x} / {flags_2:#x} (runtime {})", self.runtime_id);
+            log::info!("nethernet {id}: own flags {flags:#x} / {flags_2:#x} (runtime {})", self.runtime_id);
             self.own_flags = (flags, flags_2);
             c.send(&[world::set_entity_flags_2(self.runtime_id, flags, flags_2, a.tick)]);
         }
@@ -1333,12 +1340,12 @@ impl Player {
             }
             match u.action {
                 0 => {
-                    println!("nethernet {id}: places on {:?} face {} at {:?} with {:?}", u.pos, u.face, u.click, self.inventory.inv[self.java.held()].map(|s| s.java));
+                    log::info!("nethernet {id}: places on {:?} face {} at {:?} with {:?}", u.pos, u.face, u.click, self.inventory.inv[self.java.held()].map(|s| s.java));
                     self.last_click = u.pos;
                     self.java.use_item_on(u.pos, u.face, u.click);
                 }
                 1 => {
-                    println!("nethernet {id}: uses {:?} (slot {})", self.inventory.inv[self.java.held()].map(|s| s.java), self.java.held());
+                    log::info!("nethernet {id}: uses {:?} (slot {})", self.inventory.inv[self.java.held()].map(|s| s.java), self.java.held());
                     // A click on nothing: eat, put armour on, draw a bow, throw.
                     if !self.shield_in_hand() {
                         self.java.use_item(0, a.yaw, a.pitch);
@@ -1347,7 +1354,7 @@ impl Player {
                 // The block is broken: StartGame leaves block breaking client-authoritative, so
                 // the end of a survival break comes here (not as BLOCK_PREDICT_DESTROY).
                 2 => {
-                    println!("nethernet {id}: breaks {:?} face {} (survival {})", u.pos, u.face, !self.creative);
+                    log::info!("nethernet {id}: breaks {:?} face {} (survival {})", u.pos, u.face, !self.creative);
                     let face = u.face.clamp(0, 5);
                     if self.creative || self.breaking != Some(u.pos) {
                         self.java.player_action(0, u.pos, face);
@@ -1364,12 +1371,12 @@ impl Player {
         let on_ground = self.on_ground(&a);
         self.ticks += 1;
         if self.ticks % 200 == 1 {
-            println!("nethernet {id}: ground check: collision {}, dy {:.4}, last dy {:.4}, collisions seen {}", a.has(input::VERTICAL_COLLISION), a.delta[1], self.last_dy, self.collisions);
+            log::info!("nethernet {id}: ground check: collision {}, dy {:.4}, last dy {:.4}, collisions seen {}", a.has(input::VERTICAL_COLLISION), a.delta[1], self.last_dy, self.collisions);
         }
         self.last_dy = a.delta[1];
         for (kind, pos, face) in a.block_actions {
             if ![action::CONTINUE_BREAK, action::BLOCK_CONTINUE_DESTROY].contains(&kind) {
-                println!("nethernet {id}: block action {kind} at {pos:?} face {face}, on ground {on_ground}");
+                log::info!("nethernet {id}: block action {kind} at {pos:?} face {face}, on ground {on_ground}");
             }
             let face = face.clamp(0, 5) as u8;
             match kind {
@@ -1446,7 +1453,7 @@ fn load_identity(dir: &Path) -> ServerIdentity {
     }
     let id = ServerIdentity::generate();
     if let Err(e) = std::fs::write(path, id.secret_bytes()) {
-        eprintln!("cannot keep the identity in {}: {e}", path.display());
+        log::warn!("cannot keep the identity in {}: {e}", path.display());
     }
     id
 }
@@ -1458,8 +1465,8 @@ pub fn fetch_jwks() -> Option<crate::mojang::Jwks> {
     let out = std::process::Command::new("curl").args(["-sf", "-m", "15", crate::mojang::JWKS_URL]).output();
     let jwks = out.ok().filter(|o| o.status.success()).and_then(|o| crate::mojang::Jwks::parse(&String::from_utf8_lossy(&o.stdout)).ok());
     match &jwks {
-        Some(k) => println!("Mojang token keys: {} loaded, offers are verified", k.len()),
-        None => println!("Mojang token keys could not be fetched: offers are NOT verified"),
+        Some(k) => log::info!("Mojang token keys: {} loaded, offers are verified", k.len()),
+        None => log::info!("Mojang token keys could not be fetched: offers are NOT verified"),
     }
     jwks
 }

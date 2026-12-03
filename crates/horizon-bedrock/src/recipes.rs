@@ -255,11 +255,11 @@ pub fn global() -> &'static [Recipe] {
         let (dir, _) = crate::java_data();
         match load(&dir) {
             Ok(r) => {
-                println!("recipes: {} from {}", r.len(), dir.display());
+                log::info!("recipes: {} from {}", r.len(), dir.display());
                 r
             }
             Err(e) => {
-                println!("recipes: none ({}: {e})", dir.display());
+                log::info!("recipes: none ({}: {e})", dir.display());
                 Vec::new()
             }
         }

@@ -339,8 +339,8 @@ impl NetherNetServer {
                 other => {
                     if p.open {
                         match other {
-                            Err(e) => eprintln!("[nethernet] peer {id} closed: {e}"),
-                            _ => eprintln!("[nethernet] peer {id} closed: {why}, {} segments still queued", p.queued.len()),
+                            Err(e) => log::warn!("[nethernet] peer {id} closed: {e}"),
+                            _ => log::warn!("[nethernet] peer {id} closed: {why}, {} segments still queued", p.queued.len()),
                         }
                         events.push(NetEvent::Closed(id));
                     }
@@ -465,9 +465,9 @@ impl NetherNetServer {
             match c.stream.read(&mut chunk) {
                 Ok(0) => {
                     if self.trace && !c.buf.is_empty() {
-                        eprintln!("[nethernet] {} closed with {} unparsed bytes: {:?}", c.peer, c.buf.len(), String::from_utf8_lossy(&c.buf[..c.buf.len().min(200)]));
+                        log::warn!("[nethernet] {} closed with {} unparsed bytes: {:?}", c.peer, c.buf.len(), String::from_utf8_lossy(&c.buf[..c.buf.len().min(200)]));
                     } else if self.trace {
-                        eprintln!("[nethernet] {} closed the connection", c.peer);
+                        log::warn!("[nethernet] {} closed the connection", c.peer);
                     }
                     return false;
                 }
@@ -485,7 +485,7 @@ impl NetherNetServer {
         // The client tries TLS first and falls back to plain HTTP when the connection closes.
         if c.buf.first() == Some(&0x16) {
             if self.trace {
-                eprintln!("[nethernet] {} opened with TLS ({} bytes): refused, plain HTTP expected next", c.peer, c.buf.len());
+                log::warn!("[nethernet] {} opened with TLS ({} bytes): refused, plain HTTP expected next", c.peer, c.buf.len());
             }
             return false;
         }
@@ -495,7 +495,7 @@ impl NetherNetServer {
             && (c.buf.first() == Some(&0xfe) || (c.buf.len() >= 2 && c.buf[1] == 0 && c.buf[0] < 0x80))
         {
             if self.trace {
-                eprintln!("[nethernet] {} is a Java client: forwarded to {backend}", c.peer);
+                log::warn!("[nethernet] {} is a Java client: forwarded to {backend}", c.peer);
             }
             if let Ok(stream) = c.stream.try_clone() {
                 forward_java(stream, std::mem::take(&mut c.buf), backend);
@@ -505,12 +505,12 @@ impl NetherNetServer {
         while let Some((request, used)) = parse_request(&c.buf) {
             if self.trace {
                 let head = String::from_utf8_lossy(&c.buf[..used - request.body.len()]);
-                eprintln!("[nethernet] {} request:\n{}", c.peer, head.trim_end());
+                log::warn!("[nethernet] {} request:\n{}", c.peer, head.trim_end());
             }
             c.buf.drain(..used);
             let response = self.respond(&request, c.peer, c.local);
             if self.trace {
-                eprintln!("[nethernet] {} {} {} -> {}", c.peer, request.method, request.path, response.lines().next().unwrap_or(""));
+                log::warn!("[nethernet] {} {} {} -> {}", c.peer, request.method, request.path, response.lines().next().unwrap_or(""));
             }
             c.out.extend_from_slice(response.as_bytes());
             if request.close {
@@ -553,12 +553,12 @@ impl NetherNetServer {
         let offer_text = String::from_utf8_lossy(&r.body).to_string();
         if self.trace {
             let who = offer_identity(&offer_text).map(|w| (w.name, w.xuid));
-            eprintln!("[nethernet] offer from {peer} (network id {network_id}): {who:?}");
+            log::warn!("[nethernet] offer from {peer} (network id {network_id}): {who:?}");
         }
         let Some(mut who) = offer_identity(&offer_text).filter(|w| w.fingerprints_signed && w.key.is_some()) else {
             // As Cloudburst: an offer must carry an identity whose key signed its fingerprints.
             if self.trace {
-                eprintln!("[nethernet] {peer}: offer without a signed identity, refused");
+                log::warn!("[nethernet] {peer}: offer without a signed identity, refused");
             }
             return http(403, "text/plain", "");
         };
@@ -568,7 +568,7 @@ impl NetherNetServer {
                 Ok(_) => who.verified = true,
                 Err(e) => {
                     if self.trace {
-                        eprintln!("[nethernet] {peer}: token refused: {e}");
+                        log::warn!("[nethernet] {peer}: token refused: {e}");
                     }
                     return http(403, "text/plain", "");
                 }
@@ -578,7 +578,7 @@ impl NetherNetServer {
             Ok(answer) => http(200, "application/sdp", &answer),
             Err(e) => {
                 if self.trace {
-                    eprintln!("[nethernet] cannot answer {peer}: {e}");
+                    log::warn!("[nethernet] cannot answer {peer}: {e}");
                 }
                 http(400, "text/plain", "")
             }

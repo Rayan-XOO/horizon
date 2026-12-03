@@ -10,7 +10,27 @@ use horizon_bedrock::host::{self, HostConfig, HostStatus};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
+/// The bridge logs through `log`; the probe prints it.
+struct Stdout;
+
+impl log::Log for Stdout {
+    fn enabled(&self, meta: &log::Metadata) -> bool {
+        meta.target().starts_with("horizon")
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            println!("{}", record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+static STDOUT: Stdout = Stdout;
+
 fn main() {
+    if log::set_logger(&STDOUT).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(horizon_bedrock::DEFAULT_PORT);
     let media_port: Option<u16> = std::env::args().nth(2).and_then(|p| p.parse().ok());
     let java = std::env::var("HORIZON_JAVA_SERVER").ok().and_then(|s| {

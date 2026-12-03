@@ -110,6 +110,21 @@ keys the server still runs, but takes offers on their word.
 The codec follows the login's `GameVersion` (`proto::version_for_game`), as Geyser does:
 hotfixes change packets without a new protocol number.
 
+## In the game (Android)
+
+The in-world options (pause menu → the world's options, beside Open to LAN) have **Open to Bedrock**.
+Turning it on also opens the world to LAN: the bridge (`host.rs`, started by `game.rs` through the
+`horizon_hooks::crossplay` hook) joins the LAN port over loopback, one offline Java session per
+Bedrock player. An online-mode world lets each name the bridge admits in once from loopback
+(`crossplay::admit`, checked in `lan/conn.rs`); the Bedrock login has already checked the player.
+The chat then says where Bedrock players join: a `nip.io` name for the device's LAN address
+(Bedrock refuses bare IPs) and port 19132, through Play → Servers → Add Server. Turning LAN off,
+or leaving the world, closes the bridge.
+
+The bridge reads recipes, tags, `registries.json` and the language files from the prepared game
+files (`HORIZON_RESOURCES`), keeps its server key in the game folder (`nethernet-identity.key`), and
+logs to `logs/latest.log` (target `horizon_bedrock`).
+
 ## Trying it
 
 ```

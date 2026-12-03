@@ -153,7 +153,7 @@ impl Conn {
         };
         for (pid, body) in packets {
             if std::env::var_os("HORIZON_BEDROCK_TRACE").is_some() {
-                eprintln!("[bedrock] {:?} packet {pid} ({} bytes)", self.stage, body.len());
+                log::warn!("[bedrock] {:?} packet {pid} ({} bytes)", self.stage, body.len());
             }
             if let Err(e) = self.packet(pid, body, &mut steps) {
                 self.kick("disconnectionScreen.badPacket");
