@@ -11,7 +11,7 @@ use horizon_core::{
     position::BlockPos,
 };
 use horizon_world::{
-    fluid::{FluidState, FluidTemplate},
+    fluid::{FluidKind, FluidState, FluidTemplate},
     fluid_flow::{FluidFlowWorld, flow_at},
 };
 use std::{convert::Infallible, sync::OnceLock};
@@ -207,6 +207,24 @@ pub(super) fn splits_north_east(nw: f32, ne: f32, sw: f32, se: f32) -> bool {
     let (along_nw, along_ne) = ((nw - se).abs(), (ne - sw).abs());
     along_nw < along_ne || along_nw == 0.0
 }
+/// `LiquidBlockRenderer.getHeight` for one neighbour: a fluid of the same
+/// family (source or flowing, `Fluid#isSame`) is fluid and contributes its own
+/// height, or 1.0 when another of the family sits above it; anything else
+/// contributes 0 over a non-solid and -1 over a solid block.
+fn surface_height(kind: FluidKind, fluid: FluidState, above: FluidState, solid: bool) -> f32 {
+    if fluid.kind().same_family(kind) {
+        if above.kind().same_family(kind) {
+            1.0
+        } else {
+            fluid.own_height()
+        }
+    } else if !solid {
+        0.0
+    } else {
+        -1.0
+    }
+}
+
 /// Emits one fluid cell at section-relative `[x, y, z]`.
 /// `(nether, shader_pack_lighting, separate_ao, shader_pack)`: the Nether's face shading, only the
 /// up-face value when a shader pack lights the faces (`Mesher::shader_pack_lighting`), whether to
@@ -272,25 +290,8 @@ pub(super) fn tesselate(
         }
     };
     let height = |step: isize| -> f32 {
-        // `LiquidBlockRenderer.getHeight`: only the neighbour whose fluid *kind*
-        // is `me`'s (Fluid#isSame checks `getType()`) counts as fluid; a
-        // waterlogged block's water is not the same type, so its side height is
-        // its solidity's (-1 solid, 0 otherwise), not 8/9. Reading it as a
-        // full source lifted a water surface to 1.0 beside any waterlogged
-        // block (a sea pickles cluster, a mangrove root), cutting a step into
-        // the water next to it.
         let s = at(step);
-        if s.fluid.kind() == kind {
-            if at(step + UP).fluid.kind() == kind {
-                1.0
-            } else {
-                s.fluid.own_height()
-            }
-        } else if !s.legacy_solid {
-            0.0
-        } else {
-            -1.0
-        }
+        surface_height(kind, s.fluid, at(step + UP).fluid, s.legacy_solid)
     };
     let own = height(0);
     let (mut ne, mut nw, mut se, mut sw) = (1.0f32, 1.0f32, 1.0f32, 1.0f32);
@@ -569,39 +570,40 @@ mod tests {
         }
     }
     #[test]
-    fn a_side_height_reads_only_the_same_fluid_kind_like_vanilla() {
-        // `LiquidBlockRenderer.getHeight`: `fluid.isSame(neighbour)`. `isSame`
-        // compares the fluid type, so a waterlogged block's water (same family
-        // source, different kind) is not the renderer's water. Vanilla counts
-        // it by its solidity: -1 solid, 0 otherwise. Counting the family, as the
-        // mesher did, made a waterlogged block a full 8/9 source and lifted the
-        // water surface beside it (a step in a sea pickles cluster, a mangrove
-        // root). `height_for` is the mesher's rule with the kinds and solidity
-        // it reads from `Info`.
-        let height_for =
-            |kind: FluidKind, neighbour: FluidState, neighbour_solid: bool| -> f32 {
-                if neighbour.kind() == kind {
-                    neighbour.own_height()
-                } else if !neighbour_solid {
-                    0.0
-                } else {
-                    -1.0
-                }
-            };
-        let water = FluidKind::Water;
-        // A plain source is 8/9 everywhere; a waterlogged block is not a source
-        // of the renderer's kind even though it is the same water family.
+    fn a_surface_height_matches_the_source_and_flowing_fluid_of_one_family() {
+        // `LiquidBlockRenderer.getHeight` uses `Fluid#isSame`, and WaterFluid
+        // and LavaFluid override it to match both the source and the flowing
+        // form. A flowing cell beside a source is therefore the same fluid: it
+        // reads its own level, or 1.0 when the family sits above it. Comparing
+        // the exact kind instead dropped that neighbour to 0 (or -1 over a
+        // solid), cutting steps between a pool's source and flowing cells.
+        let flowing = FluidState::new(FluidKind::FlowingWater, 4, false);
+        // The source is the same family, so a source over it means 1.0.
         assert_eq!(
-            height_for(water, FluidState::WATER, true),
-            FluidState::WATER.own_height()
+            surface_height(FluidKind::Water, flowing, FluidState::WATER, false),
+            1.0
         );
-        assert!(water.same_family(FluidState::WATER.kind()));
-        assert_eq!(height_for(water, FluidState::WATER, true), 8.0 / 9.0);
-        // Water over an empty cell (air, a plant) is 0, not -1.
-        assert_eq!(height_for(water, FluidState::EMPTY, false), 0.0);
-        // A solid block that is not water counts by its solidity only: -1 here,
-        // not 8/9 (the waterlogged bug lifted the surface with this value).
-        assert_eq!(height_for(water, FluidState::EMPTY, true), -1.0);
+        // A flowing neighbour with nothing of the family above reads its level.
+        assert_eq!(
+            surface_height(FluidKind::Water, flowing, FluidState::EMPTY, false),
+            flowing.own_height()
+        );
+        // A plain source with air above is its own 8/9 height.
+        assert_eq!(
+            surface_height(FluidKind::Water, FluidState::WATER, FluidState::EMPTY, false),
+            8.0 / 9.0
+        );
+        // A different family is not this fluid: 0 over a non-solid, -1 over a
+        // solid block.
+        let lava = FluidState::new(FluidKind::Lava, 8, false);
+        assert_eq!(
+            surface_height(FluidKind::Water, lava, FluidState::EMPTY, false),
+            0.0
+        );
+        assert_eq!(
+            surface_height(FluidKind::Water, FluidState::EMPTY, FluidState::EMPTY, true),
+            -1.0
+        );
     }
     #[test]
     fn coverage_of_full_and_partial_faces() {
@@ -615,4 +617,3 @@ mod tests {
         assert_eq!(coverage(&slab, Direction::Up), 0.0);
     }
 }
-
