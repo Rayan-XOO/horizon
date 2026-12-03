@@ -2,6 +2,8 @@
 exclude = ["launcher", "crates/horizon-telemetry-server", "crates/horizon-mod-registry", "third_party/wgpu-hal", "third_party/naga", "third_party/libmimalloc-sys"]
 members = [
     "crates/horizon-addresses",
+    # Bedrock players on a Horizon world: RakNet, the Bedrock login and packets (docs/bedrock.md).
+    "crates/horizon-bedrock",
     "crates/horizon-core",
     "crates/horizon-dualsense",
     "crates/horizon-narrator",
@@ -96,6 +98,9 @@ winit = { path = "third_party/winit" }
 # time-macros 0.2.32, whose `Self::Target` in `Deref::deref` is ambiguous from
 # rustc 1.100 (a `Deref` receiver now also matches `Receiver`): third_party/time-macros.
 time-macros = { path = "third_party/time-macros" }
+# dimpl 0.9.0 (DTLS for horizon-bedrock's WebRTC) making its certificate with pure-Rust crypto, so
+# no C library (aws-lc) is built: third_party/dimpl, THIRD_PARTY_NOTICES.md.
+dimpl = { path = "third_party/dimpl" }
 
 # Line tables keep file:line in backtraces; full debug info made every
 # example and test binary hundreds of megabytes and slow to link.

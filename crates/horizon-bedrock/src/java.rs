@@ -1,0 +1,1783 @@
+//! The Java side of the bridge: one connection per Bedrock player to a Java Edition server of
+//! Horizon's version (Horizon's own, an integrated server opened to LAN, vanilla or Paper), in
+//! offline mode, as Geyser does. A thread logs in, goes through configuration as vanilla's client
+//! does, answers keep-alives and pings, and hands the rest to the bridge as [`FromJava`] events.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use horizon_protocol::buf::Reader;
+use horizon_protocol::chunk::Section;
+use horizon_protocol::connection::{ConnReader, ConnWriter, Connection};
+use horizon_protocol::crypto::offline_uuid;
+use horizon_protocol::ids::play::clientbound as cb;
+use horizon_protocol::packets::handshake::{self, Intention};
+use horizon_protocol::packets::login::{self, ServerHello};
+use horizon_protocol::packets::{Empty, configuration, play};
+use horizon_protocol::{PROTOCOL_VERSION, text};
+
+/// Bits of a direct (paletteless) block storage: enough for every Java block state.
+const BLOCK_BITS: u8 = 16;
+
+/// What the Java server told the player, for the bridge to say in Bedrock.
+#[derive(Debug)]
+pub enum FromJava {
+    /// In the world: the first position after Login.
+    Ready { entity_id: i32, game_type: i32, dimension: String, position: [f64; 3], yaw: f32, pitch: f32 },
+    /// A chunk column's sections, bottom first, and each section's biome (Bedrock id).
+    Chunk { x: i32, z: i32, blocks: Vec<Box<[u32; 4096]>>, biomes: Vec<u32> },
+    /// The chunk the player is centred on (SetChunkCacheCenter).
+    Center { x: i32, z: i32 },
+    /// The server moved the player.
+    Teleport { position: [f64; 3], yaw: f32, pitch: f32 },
+    /// What the player may do: Java's flags (invulnerable 1, flying 2, may fly 4, instabuild 8)
+    /// and speeds.
+    Abilities { flags: u8, fly_speed: f32, walk_speed: f32 },
+    /// One block changed: position and Java state id.
+    Block { pos: [i32; 3], state: u32 },
+    /// Another player came into view: Java entity id, profile, feet position and look.
+    PlayerAdded { entity_id: i32, uuid: u128, name: String, position: [f64; 3], yaw: f32, pitch: f32, head_yaw: f32 },
+    /// A player in view moved or turned (absolute: the bridge keeps the sums of Java's deltas).
+    PlayerMoved { entity_id: i32, position: [f64; 3], yaw: f32, pitch: f32, head_yaw: f32, on_ground: bool },
+    /// Any other entity came into view: Java entity id and type id, feet position, look.
+    EntityAdded { entity_id: i32, kind: i32, position: [f64; 3], yaw: f32, pitch: f32, head_yaw: f32 },
+    /// The entities riding `vehicle`, the driver first (empty: nobody).
+    Passengers { vehicle: i32, passengers: Vec<i32> },
+    /// A non-player entity in view moved or turned.
+    EntityMoved { entity_id: i32, position: [f64; 3], yaw: f32, pitch: f32, head_yaw: f32, on_ground: bool },
+    /// A non-player entity left the view.
+    EntityRemoved { entity_id: i32 },
+    /// A dropped item's stack (item entities get theirs in entity data, after AddEntity).
+    ItemEntity { entity_id: i32, item: i32, count: i32, position: [f64; 3] },
+    /// What an entity in view holds and wears: Java equipment slot (0 main hand, 1 offhand,
+    /// 2 feet, 3 legs, 4 chest, 5 head), item id and count.
+    Equipment { entity_id: i32, slots: Vec<(u8, Option<(i32, i32)>)> },
+    /// Health (0 is dead), food and saturation.
+    Health { health: f32, food: i32, saturation: f32 },
+    /// Experience: level and progress to the next (0..1).
+    Experience { level: i32, progress: f32 },
+    /// The server respawned the player (after death, or into another dimension).
+    Respawned { dimension: String, game_type: i32 },
+    /// The time of day, in ticks.
+    Time(i64),
+    /// A player left the view (or the server).
+    PlayerRemoved { entity_id: i32, uuid: u128 },
+    /// Slots of the player's inventory menu (window 0) changed: slot, then item id and count.
+    /// With the menu's state id when the packet had one (clicks must name the latest).
+    Inventory { state: Option<i32>, slots: Vec<(i16, Option<(i32, i32)>)> },
+    /// A container menu opened (menu type in 26.3 registry order).
+    OpenWindow { container: i32, menu: i32 },
+    /// Slots of an open container menu (its own slots, then the player's).
+    Window { container: i32, state: i32, slots: Vec<(i16, Option<(i32, i32)>)> },
+    /// The server closed a container menu.
+    CloseWindow(i32),
+    /// The server changed the player's game mode (0 survival, 1 creative, 2 adventure, 3 spectator).
+    GameMode(u8),
+    /// A player in view swung its arm.
+    Swing(i32),
+    /// An entity's shared flags (crouching, sprinting, swimming ...) and pose changed.
+    Flags { entity_id: i32, shared: u8, pose: i32 },
+    /// Another player started or stopped using an item (eating, drawing a bow, a raised shield).
+    Using { entity_id: i32, using: bool, offhand: bool },
+    /// An entity took damage (the player's own one too).
+    Hurt(i32),
+    /// A living entity died (its death animation).
+    Died(i32),
+    /// A sound: Java sound id (26.3), where, volume and pitch.
+    Sound { sound: i32, position: [f64; 3], volume: f32, pitch: f32 },
+    /// A block was broken by someone: position and the Java state it had.
+    BlockBroken { pos: [i32; 3], state: u32 },
+    /// Someone is breaking a block: progress 0-9, anything else stopped.
+    Breaking { pos: [i32; 3], progress: u8 },
+    /// A chat line, ready to show ("<name> message" for players).
+    Chat(String),
+    /// Text over the hotbar (an overlay message).
+    Tip(String),
+    /// The server selected a hotbar slot.
+    HeldSlot(i32),
+    /// The connection ended, with the reason.
+    Closed(String),
+    /// The server pushed the player (knockback, explosions): blocks per tick.
+    Motion([f64; 3]),
+}
+
+pub struct JavaSession {
+    events: Receiver<FromJava>,
+    writer: Arc<Mutex<Option<ConnWriter>>>,
+    /// When the last move went out: one per tick, as vanilla's client sends them.
+    last_move: Mutex<Option<std::time::Instant>>,
+    /// The feet position the server last knows (our moves and its teleports): relative
+    /// teleports add to it.
+    at: Arc<Mutex<[f64; 3]>>,
+    /// Block-change sequence numbers, which the server acknowledges.
+    sequence: std::sync::atomic::AtomicI32,
+    /// The last use-on-block click, to drop the same click arriving twice.
+    last_use: Mutex<Option<([i32; 3], u8, std::time::Instant)>>,
+    /// The hotbar slot in hand, as last told to the server.
+    held: std::sync::atomic::AtomicI16,
+    last_use_air: Mutex<Option<std::time::Instant>>,
+}
+
+impl JavaSession {
+    /// Starts logging `name` in to `host:port` on a thread of its own.
+    pub fn connect(host: &str, port: u16, name: &str) -> Self {
+        let (tx, events) = mpsc::channel();
+        let writer = Arc::new(Mutex::new(None));
+        let at = Arc::new(Mutex::new([0.0; 3]));
+        let (host, name, w, at2) = (host.to_string(), name.to_string(), writer.clone(), at.clone());
+        thread::spawn(move || {
+            let reason = match join(&host, port, &name) {
+                Ok(c) => {
+                    let (reader, conn_writer) = c.split();
+                    *w.lock().unwrap() = Some(conn_writer);
+                    play_loop(reader, &w, &tx, &at2)
+                }
+                Err(e) => e,
+            };
+            let _ = tx.send(FromJava::Closed(reason));
+        });
+        Self { events, writer, last_move: Mutex::new(None), at, sequence: Default::default(), last_use: Mutex::new(None), held: Default::default(), last_use_air: Mutex::new(None) }
+    }
+
+    /// Everything that arrived since the last call.
+    pub fn poll(&self) -> Vec<FromJava> {
+        self.events.try_iter().collect()
+    }
+
+    /// The player's feet position and look, as vanilla's client sends them: at most once a tick
+    /// (50 ms), each followed by ClientTickEnd. Servers of 1.21.2+ refuse a second position in one
+    /// tick ("invalid player movement"); Bedrock clients can send more. Later moves in the same
+    /// tick are dropped: the next tick carries the newest position.
+    pub fn move_to(&self, feet: [f64; 3], yaw: f32, pitch: f32, on_ground: bool) {
+        if feet.iter().any(|v| !v.is_finite()) || !yaw.is_finite() || !pitch.is_finite() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        {
+            let mut last = self.last_move.lock().unwrap();
+            if last.is_some_and(|t| now.duration_since(t) < Duration::from_millis(50)) {
+                return;
+            }
+            *last = Some(now);
+        }
+        *self.at.lock().unwrap() = feet;
+        self.send(
+            play::Serverbound::MovePlayerPosRot(play::MovePlayerPosRot {
+                x: feet[0],
+                y: feet[1],
+                z: feet[2],
+                yaw,
+                pitch,
+                flags: u8::from(on_ground),
+            })
+            .encode(),
+        );
+        self.send(play::Serverbound::ClientTickEnd(Empty).encode());
+    }
+
+    fn next_sequence(&self) -> i32 {
+        self.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// Breaks a block as vanilla's client starts to (a creative player's break is instant).
+    /// `face`: down, up, north, south, west, east, the same order in both editions.
+    pub fn break_block(&self, pos: [i32; 3], face: u8) {
+        let sequence = self.next_sequence();
+        self.send(play::Serverbound::PlayerAction(play::PlayerAction { action: 0, pos, direction: face, sequence }).encode());
+        self.swing();
+    }
+
+    /// Uses the held item on a block face (placing a block, opening a door...).
+    pub fn use_item_on(&self, pos: [i32; 3], face: u8, cursor: [f32; 3]) {
+        // The same click can come twice (PlayerAuthInput and InventoryTransaction): once only.
+        {
+            let now = std::time::Instant::now();
+            let mut last = self.last_use.lock().unwrap();
+            if last.is_some_and(|(p, f, t)| p == pos && f == face && now.duration_since(t) < Duration::from_millis(150)) {
+                return;
+            }
+            *last = Some((pos, face, now));
+        }
+        let sequence = self.next_sequence();
+        self.send(
+            play::Serverbound::UseItemOn(play::UseItemOn { hand: 0, pos, face: face as i32, cursor, inside: false, world_border: false, sequence })
+                .encode(),
+        );
+        self.swing();
+    }
+
+    /// Where the player looks (riding, when its position is the vehicle's).
+    pub fn rotate(&self, yaw: f32, pitch: f32, on_ground: bool) {
+        if yaw.is_finite() && pitch.is_finite() {
+            self.send(play::Serverbound::MovePlayerRot(play::MovePlayerRot { yaw, pitch, flags: u8::from(on_ground) }).encode());
+        }
+    }
+
+    /// Where the player, driving, moved its vehicle.
+    pub fn move_vehicle(&self, position: [f64; 3], yaw: f32, pitch: f32, on_ground: bool) {
+        if position.iter().any(|v| !v.is_finite()) || !yaw.is_finite() || !pitch.is_finite() {
+            return;
+        }
+        self.send(play::Serverbound::MoveVehicle(play::MoveVehicleRequest { position, yaw, pitch, on_ground }).encode());
+    }
+
+    /// The boat's paddles the driver works.
+    pub fn paddle(&self, left: bool, right: bool) {
+        self.send(play::Serverbound::PaddleBoat(play::PaddleBoat { left, right }).encode());
+    }
+
+    /// Attacks entity `id` (a left click on it).
+    pub fn attack(&self, id: i32) {
+        self.send(play::Serverbound::Attack(play::Attack { id }).encode());
+        self.swing();
+    }
+
+    /// Uses the main hand on entity `id` (a right click: trading, riding, shearing...).
+    pub fn interact(&self, id: i32, location: [f64; 3]) {
+        self.send(play::Serverbound::Interact(play::Interact { id, hand: 0, location, secondary: false }).encode());
+        self.swing();
+    }
+
+    /// The hotbar slot in hand (0..9).
+    /// A PlayerAction of 26.3: 0 start destroy, 2 abort, 3 stop destroy (finished).
+    pub fn player_action(&self, action: i32, pos: [i32; 3], face: u8) {
+        let sequence = self.next_sequence();
+        self.send(play::Serverbound::PlayerAction(play::PlayerAction { action, pos, direction: face, sequence }).encode());
+    }
+
+    /// Held keys: jump 16, shift 32, sprint 64.
+    pub fn input(&self, flags: u8) {
+        self.send(play::Serverbound::PlayerInput(play::PlayerInput { flags }).encode());
+    }
+
+    /// PlayerCommand: 1 start sprinting, 2 stop sprinting.
+    pub fn command(&self, entity_id: i32, action: i32) {
+        self.send(play::Serverbound::PlayerCommand(play::PlayerCommand { id: entity_id, action, data: 0 }).encode());
+    }
+
+    /// Asks to respawn after death (ClientCommand PERFORM_RESPAWN).
+    pub fn respawn(&self) {
+        self.send(play::Serverbound::ClientCommand(play::ClientCommand { action: 0 }).encode());
+    }
+
+    /// A chat message, or a command when it starts with '/'. Unsigned: the bridge's players
+    /// have no Mojang chat keys (offline servers take that).
+    pub fn chat(&self, message: &str) {
+        let message: String = message.chars().filter(|c| !c.is_control() && *c != '\u{a7}').take(256).collect();
+        if let Some(command) = message.strip_prefix('/') {
+            self.send(play::Serverbound::ChatCommand(play::ChatCommand { command: command.to_string() }).encode());
+            return;
+        }
+        let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        self.send(
+            play::Serverbound::Chat(play::Chat {
+                message,
+                timestamp,
+                salt: 0,
+                signature: None,
+                last_seen: play::LastSeenUpdate { offset: 0, acknowledged: [0; 3], checksum: 0 },
+            })
+            .encode(),
+        );
+    }
+
+    /// The player started or stopped flying (creative double jump).
+    pub fn fly(&self, flying: bool) {
+        self.send(play::Serverbound::PlayerAbilities(play::PlayerAbilitiesRequest { flags: if flying { 2 } else { 0 } }).encode());
+    }
+
+    /// The end of one client tick. Since 1.21.2 the server ticks a player (damage cooldown,
+    /// hunger, effects ...) only when its client says a tick ended.
+    pub fn tick_end(&self) {
+        self.send(play::Serverbound::ClientTickEnd(horizon_protocol::packets::Empty).encode());
+    }
+
+    /// A click on the player's inventory menu (window 0), with the stacks it should leave.
+    pub fn click(&self, state: i32, c: &crate::items::JavaClick) {
+        use horizon_protocol::item::Hashed;
+        let hashed = |s: Option<(i32, i32)>| s.map(|(item, count)| Hashed { item, count, added: Vec::new(), removed: Vec::new() });
+        self.send(
+            play::Serverbound::ContainerClick(play::ContainerClick {
+                container: c.container,
+                state,
+                slot: c.slot,
+                button: c.button,
+                input: c.input,
+                changed: c.changed.iter().map(|&(slot, s)| (slot, hashed(s))).collect(),
+                carried: hashed(c.carried),
+            })
+            .encode(),
+        );
+    }
+
+    /// The inventory screen closed: the server puts back what the cursor held.
+    pub fn close_inventory(&self, container: i32) {
+        self.send(play::Serverbound::ContainerClose(play::ContainerClose { container }).encode());
+    }
+
+    /// A creative player's slot change (window 0 slot; -1 drops the stack).
+    pub fn set_creative_slot(&self, slot: i16, item: Option<(i32, i32)>) {
+        let item = item.map(|(id, count)| horizon_protocol::item::Stack::new(id, count));
+        self.send(play::Serverbound::SetCreativeModeSlot(play::SetCreativeModeSlot { slot, item }).encode());
+    }
+
+    /// The hotbar slot in hand.
+    pub fn held(&self) -> usize {
+        self.held.load(std::sync::atomic::Ordering::Relaxed).clamp(0, 8) as usize
+    }
+
+    /// The server moved the hand to `slot` itself.
+    pub fn set_held(&self, slot: i16) {
+        self.held.store(slot, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Uses the item in `hand` (0 main, 1 off) on nothing: eating, putting armour on, a bow,
+    /// a shield, throwing.
+    pub fn use_item(&self, hand: i32, yaw: f32, pitch: f32) {
+        // The same click can come twice (PlayerAuthInput and InventoryTransaction): once only.
+        {
+            let now = std::time::Instant::now();
+            let mut last = self.last_use_air.lock().unwrap();
+            if last.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100)) {
+                return;
+            }
+            *last = Some(now);
+        }
+        let sequence = self.next_sequence();
+        self.send(play::Serverbound::UseItem(play::UseItem { hand, sequence, yaw, pitch }).encode());
+    }
+
+    /// Stops using the item (lowers a shield, shoots a bow).
+    pub fn release_use(&self) {
+        self.player_action(6, [0, 0, 0], 0);
+    }
+
+    pub fn hold(&self, slot: i16) {
+        self.held.store(slot, std::sync::atomic::Ordering::Relaxed);
+        self.send(play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot }).encode());
+    }
+
+    pub fn swing(&self) {
+        self.send(play::Serverbound::SwingHand(play::SwingHand { hand: 0 }).encode());
+    }
+
+    fn send(&self, body: Vec<u8>) {
+        if let Some(w) = self.writer.lock().unwrap().as_mut() {
+            let _ = w.send(&body);
+        }
+    }
+}
+
+impl Drop for JavaSession {
+    fn drop(&mut self) {
+        // Dropping the writer closes the socket; the thread then ends on its next read.
+        self.writer.lock().unwrap().take();
+    }
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Login and configuration, as horizon-bots and vanilla's client do them.
+fn join(host: &str, port: u16, name: &str) -> Result<Connection, String> {
+    let mut c = Connection::connect(host, port, Duration::from_secs(10)).map_err(err)?;
+    c.send(&handshake::Serverbound::Intention(Intention { protocol: PROTOCOL_VERSION, host: host.into(), port, intent: handshake::LOGIN }).encode())
+        .map_err(err)?;
+    c.send(&login::Serverbound::Hello(ServerHello { name: name.into(), uuid: offline_uuid(name) }).encode()).map_err(err)?;
+    loop {
+        let (id, body) = c.recv().map_err(err)?;
+        match login::Clientbound::decode(id, &body).map_err(err)? {
+            login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+            login::Clientbound::LoginFinished(_) => {
+                c.send(&login::Serverbound::LoginAcknowledged(Empty).encode()).map_err(err)?;
+                break;
+            }
+            login::Clientbound::Disconnect(p) => return Err(format!("refused: {}", p.reason_json)),
+            login::Clientbound::Hello(_) => return Err("the Java server is in online mode; the bridge needs online-mode=false".into()),
+            login::Clientbound::CustomQuery(p) => c
+                .send(&login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer { transaction: p.transaction, payload: None }).encode())
+                .map_err(err)?,
+            login::Clientbound::CookieRequest(p) => {
+                c.send(&login::Serverbound::CookieResponse(login::CookieResponse { key: p.key, payload: None }).encode()).map_err(err)?
+            }
+            login::Clientbound::Unknown(..) => {}
+        }
+    }
+    c.send(&configuration::Serverbound::ClientInformation(configuration::ClientInformation::new(8)).encode()).map_err(err)?;
+    loop {
+        let (id, body) = c.recv().map_err(err)?;
+        let reply = match configuration::Clientbound::decode(id, &body).map_err(err)? {
+            configuration::Clientbound::SelectKnownPacks(p) => configuration::Serverbound::SelectKnownPacks(p),
+            configuration::Clientbound::KeepAlive(p) => configuration::Serverbound::KeepAlive(p),
+            configuration::Clientbound::Ping(p) => configuration::Serverbound::Pong(p),
+            configuration::Clientbound::CodeOfConduct(_) => configuration::Serverbound::AcceptCodeOfConduct(Empty),
+            configuration::Clientbound::CookieRequest(p) => {
+                configuration::Serverbound::CookieResponse(configuration::CookieResponse { key: p.key, payload: None })
+            }
+            configuration::Clientbound::RegistryData(p) if p.registry == "minecraft:worldgen/biome" => {
+                *BIOMES.lock().unwrap() = Some(p.entries.iter().map(|e| e.id.clone()).collect());
+                continue;
+            }
+            configuration::Clientbound::Disconnect(p) => {
+                return Err(format!("disconnected during configuration: {}", text::plain(&p.reason, language())));
+            }
+            configuration::Clientbound::FinishConfiguration(_) => {
+                c.send(&configuration::Serverbound::FinishConfiguration(Empty).encode()).map_err(err)?;
+                return Ok(c);
+            }
+            _ => continue,
+        };
+        c.send(&reply.encode()).map_err(err)?;
+    }
+}
+
+/// The biome registry the last configuration sent, by Java id: its names in order.
+static BIOMES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// Java biome name → Bedrock biome id, from GeyserMC/mappings (MIT).
+fn bedrock_biomes() -> &'static HashMap<String, u32> {
+    static MAP: std::sync::OnceLock<HashMap<String, u32>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| {
+        let json: serde_json::Value = serde_json::from_slice(include_bytes!("../data/biomes.json")).unwrap_or_default();
+        json.as_object()
+            .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.get("bedrock_id")?.as_u64()? as u32))).collect())
+            .unwrap_or_default()
+    })
+}
+
+fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx: &Sender<FromJava>, shared_at: &Mutex<[f64; 3]>) -> String {
+    let send = |body: Vec<u8>| -> bool {
+        match writer.lock().unwrap().as_mut() {
+            Some(w) => w.send(&body).is_ok(),
+            None => false,
+        }
+    };
+    let biome_bits = {
+        let n = BIOMES.lock().unwrap().as_ref().map_or(64, |b| b.len().max(1));
+        (usize::BITS - (n - 1).leading_zeros()) as u8
+    };
+    let biome_ids: Vec<u32> = {
+        let names = BIOMES.lock().unwrap().clone().unwrap_or_default();
+        names.iter().map(|n| bedrock_biomes().get(n).copied().unwrap_or(1)).collect()
+    };
+    let mut login: Option<play::Login> = None;
+    // Other players: names from the player list, then each player entity in view.
+    let mut names: HashMap<u128, String> = HashMap::new();
+    let mut others: HashMap<i32, Other> = HashMap::new();
+    let mut ready = false;
+    // After Login and each Respawn the first position ends the loading screen: PlayerLoaded
+    // tells the server, which until then keeps mobs off the player and ignores its actions.
+    let mut loading = true;
+    let mut sections = 24usize;
+    loop {
+        let (id, body) = match reader.recv() {
+            Ok(p) => p,
+            Err(e) => return format!("Java connection ended: {e}"),
+        };
+        if std::env::var_os("HORIZON_JAVA_TRACE").is_some() && ![cb::LEVEL_CHUNK_WITH_LIGHT, cb::KEEP_ALIVE].contains(&id) {
+            eprintln!("java packet {id} ({} bytes)", body.len());
+        }
+        let mut r = Reader::new(&body);
+        let ok = match id {
+            cb::KEEP_ALIVE => r.i64().map(|v| send(play::Serverbound::KeepAlive(configuration::KeepAlive { id: v }).encode())).unwrap_or(true),
+            cb::PING => r.i32().map(|v| send(play::Serverbound::Pong(configuration::Ping { id: v }).encode())).unwrap_or(true),
+            cb::LOGIN | cb::RESPAWN => {
+                match play::Clientbound::decode(id, &body) {
+                    Ok(play::Clientbound::Login(p)) => {
+                        sections = section_count(&p.spawn.dimension);
+                        login = Some(p);
+                    }
+                    Ok(play::Clientbound::Respawn(p)) => {
+                        loading = true;
+                        sections = section_count(&p.spawn.dimension);
+                        let _ = tx.send(FromJava::Respawned { dimension: p.spawn.dimension.clone(), game_type: p.spawn.game_type });
+                    }
+                    _ => {}
+                }
+                true
+            }
+            cb::SET_ENTITY_MOTION => {
+                if let Ok(play::Clientbound::SetEntityMotion(p)) = play::Clientbound::decode(id, &body)
+                    && login.as_ref().is_some_and(|l| l.player_id == p.id)
+                {
+                    let _ = tx.send(FromJava::Motion(p.velocity));
+                }
+                true
+            }
+            cb::SET_HEALTH => {
+                if let Ok(play::Clientbound::SetHealth(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Health { health: p.health, food: p.food, saturation: p.saturation });
+                }
+                true
+            }
+            cb::SET_EXPERIENCE => {
+                if let Ok(play::Clientbound::SetExperience(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Experience { level: p.level, progress: p.progress });
+                }
+                true
+            }
+            cb::CHUNK_BATCH_FINISHED => send(play::Serverbound::ChunkBatchReceived(play::ChunkBatchReceived { chunks_per_tick: 25.0 }).encode()),
+            cb::LEVEL_CHUNK_WITH_LIGHT => {
+                match play::Clientbound::decode(id, &body) {
+                    Ok(play::Clientbound::LevelChunkWithLight(p)) => match p.chunk.sections(sections, BLOCK_BITS, biome_bits) {
+                        Ok(java) => {
+                            let blocks = java.iter().map(bedrock_order).collect();
+                            let biomes = java.iter().map(|s| biome_ids.get(s.biomes.get(0) as usize).copied().unwrap_or(1)).collect();
+                            let _ = tx.send(FromJava::Chunk { x: p.x, z: p.z, blocks, biomes });
+                        }
+                        Err(e) => eprintln!("[java] chunk {} {}: sections: {e}", p.x, p.z),
+                    },
+                    Ok(_) => {}
+                    Err(e) => eprintln!("[java] chunk packet: {e}"),
+                }
+                true
+            }
+            cb::SET_CHUNK_CACHE_CENTER => {
+                if let Ok(play::Clientbound::SetChunkCacheCenter(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Center { x: p.x, z: p.z });
+                }
+                true
+            }
+            cb::PLAYER_ABILITIES => {
+                if let Ok(play::Clientbound::PlayerAbilities(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Abilities { flags: p.flags as u8, fly_speed: p.flying_speed, walk_speed: p.walking_speed });
+                }
+                true
+            }
+            cb::GAME_EVENT => {
+                if let Ok(play::Clientbound::GameEvent(p)) = play::Clientbound::decode(id, &body)
+                    && p.event == 3
+                {
+                    let _ = tx.send(FromJava::GameMode(p.param as u8));
+                }
+                true
+            }
+            cb::OPEN_SCREEN => {
+                if let Ok(play::Clientbound::OpenScreen(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::OpenWindow { container: p.container, menu: p.menu });
+                }
+                true
+            }
+            cb::CONTAINER_CLOSE => {
+                if let Ok(play::Clientbound::ContainerClose(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::CloseWindow(p.container));
+                }
+                true
+            }
+            cb::SOUND => {
+                if let Ok(play::Clientbound::Sound(p)) = play::Clientbound::decode(id, &body)
+                    && p.sound.0 >= 0
+                {
+                    let position = [p.x as f64 / 8.0, p.y as f64 / 8.0, p.z as f64 / 8.0];
+                    let _ = tx.send(FromJava::Sound { sound: p.sound.0, position, volume: p.volume, pitch: p.pitch });
+                }
+                true
+            }
+            cb::SOUND_ENTITY => {
+                if let Ok(play::Clientbound::SoundEntity(p)) = play::Clientbound::decode(id, &body)
+                    && p.sound.0 >= 0
+                    && let Some(o) = others.get(&p.id)
+                {
+                    let _ = tx.send(FromJava::Sound { sound: p.sound.0, position: o.position, volume: p.volume, pitch: p.pitch });
+                }
+                true
+            }
+            cb::LEVEL_EVENT => {
+                if let Ok(play::Clientbound::LevelEvent(p)) = play::Clientbound::decode(id, &body)
+                    && p.kind == 2001
+                {
+                    let _ = tx.send(FromJava::BlockBroken { pos: p.pos, state: p.data as u32 });
+                }
+                true
+            }
+            cb::BLOCK_DESTRUCTION => {
+                if let Ok(play::Clientbound::BlockDestruction(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Breaking { pos: p.pos, progress: p.progress });
+                }
+                true
+            }
+            cb::ENTITY_EVENT => {
+                if let Ok(play::Clientbound::EntityEvent(p)) = play::Clientbound::decode(id, &body)
+                    && p.event == 3
+                {
+                    let _ = tx.send(FromJava::Died(p.id));
+                }
+                true
+            }
+            cb::DAMAGE_EVENT => {
+                if let Ok(play::Clientbound::DamageEvent(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Hurt(p.id));
+                }
+                true
+            }
+            // 26.x swings with their own packet (hand, kind, duration); Animate keeps the rest.
+            cb::SWING_ANIMATION => {
+                if let Ok(play::Clientbound::SwingAnimation(p)) = play::Clientbound::decode(id, &body)
+                    && others.contains_key(&p.id)
+                {
+                    let _ = tx.send(FromJava::Swing(p.id));
+                }
+                true
+            }
+            cb::ANIMATE => {
+                if let Ok(play::Clientbound::Animate(p)) = play::Clientbound::decode(id, &body)
+                    && p.action == 0
+                    && others.contains_key(&p.id)
+                {
+                    let _ = tx.send(FromJava::Swing(p.id));
+                }
+                true
+            }
+            cb::SYSTEM_CHAT => {
+                if let Ok(play::Clientbound::SystemChat(p)) = play::Clientbound::decode(id, &body) {
+                    let line = text::plain(&p.content, language());
+                    let _ = tx.send(if p.overlay { FromJava::Tip(line) } else { FromJava::Chat(line) });
+                }
+                true
+            }
+            cb::PLAYER_CHAT => {
+                if let Ok(play::Clientbound::PlayerChat(p)) = play::Clientbound::decode(id, &body) {
+                    let name = text::plain(&p.chat_type.name, language());
+                    let content = p.unsigned_content.as_ref().map(|t| text::plain(t, language())).unwrap_or(p.content);
+                    let _ = tx.send(FromJava::Chat(format!("<{name}> {content}")));
+                }
+                true
+            }
+            cb::DISGUISED_CHAT => {
+                if let Ok(play::Clientbound::DisguisedChat(p)) = play::Clientbound::decode(id, &body) {
+                    let name = text::plain(&p.chat_type.name, language());
+                    let _ = tx.send(FromJava::Chat(format!("<{name}> {}", text::plain(&p.message, language()))));
+                }
+                true
+            }
+            cb::CONTAINER_SET_CONTENT => {
+                if let Ok(play::Clientbound::ContainerSetContent(p)) = play::Clientbound::decode(id, &body) {
+                    let slots = p.items.iter().enumerate().map(|(i, s)| (i as i16, s.as_ref().map(|s| (s.item, s.count)))).collect();
+                    let _ = tx.send(if p.container == 0 { FromJava::Inventory { state: Some(p.state), slots } } else { FromJava::Window { container: p.container, state: p.state, slots } });
+                }
+                true
+            }
+            cb::CONTAINER_SET_SLOT => {
+                // Container -1 is the cursor, which the bridge keeps itself.
+                if let Ok(play::Clientbound::ContainerSetSlot(p)) = play::Clientbound::decode(id, &body)
+                    && p.container >= 0
+                {
+                    let slots = vec![(p.slot, p.item.as_ref().map(|s| (s.item, s.count)))];
+                    let _ = tx.send(if p.container == 0 { FromJava::Inventory { state: Some(p.state), slots } } else { FromJava::Window { container: p.container, state: p.state, slots } });
+                }
+                true
+            }
+            cb::SET_PLAYER_INVENTORY => {
+                // Inventory indices: hotbar 0-8, main 9-35, armour 36 (feet) to 39 (head), offhand 40.
+                if let Ok(play::Clientbound::SetPlayerInventory(p)) = play::Clientbound::decode(id, &body) {
+                    let slot = match p.slot {
+                        0..=8 => Some(36 + p.slot),
+                        9..=35 => Some(p.slot),
+                        36..=39 => Some(8 - (p.slot - 36)),
+                        40 => Some(45),
+                        _ => None,
+                    };
+                    if let Some(slot) = slot {
+                        let _ = tx.send(FromJava::Inventory { state: None, slots: vec![(slot as i16, p.item.as_ref().map(|s| (s.item, s.count)))] });
+                    }
+                }
+                true
+            }
+            cb::SET_HELD_SLOT => {
+                if let Ok(play::Clientbound::SetHeldSlot(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::HeldSlot(p.slot));
+                }
+                true
+            }
+            cb::PLAYER_INFO_UPDATE => {
+                if let Ok(play::Clientbound::PlayerInfoUpdate(p)) = play::Clientbound::decode(id, &body) {
+                    for e in p.entries {
+                        if let Some(name) = e.name {
+                            names.insert(e.uuid, name);
+                        }
+                    }
+                }
+                true
+            }
+            cb::ADD_ENTITY => {
+                if let Ok(play::Clientbound::AddEntity(p)) = play::Clientbound::decode(id, &body) {
+                    let name = names.get(&p.uuid).cloned();
+                    let player = name.is_some() || p.kind == PLAYER_TYPE;
+                    let o = Other { uuid: p.uuid, player, position: p.position, yaw: angle(p.yaw), pitch: angle(p.pitch), head_yaw: angle(p.head_yaw), shared: 0, pose: 0 };
+                    let _ = tx.send(match name {
+                        Some(name) if player => FromJava::PlayerAdded {
+                            entity_id: p.id,
+                            uuid: p.uuid,
+                            name,
+                            position: o.position,
+                            yaw: o.yaw,
+                            pitch: o.pitch,
+                            head_yaw: o.head_yaw,
+                        },
+                        _ => FromJava::EntityAdded {
+                            entity_id: p.id,
+                            kind: p.kind,
+                            position: o.position,
+                            yaw: o.yaw,
+                            pitch: o.pitch,
+                            head_yaw: o.head_yaw,
+                        },
+                    });
+                    others.insert(p.id, o);
+                }
+                true
+            }
+            cb::SET_EQUIPMENT => {
+                if let Ok(play::Clientbound::SetEquipment(p)) = play::Clientbound::decode(id, &body)
+                    && others.contains_key(&p.id)
+                {
+                    let slots = p.slots.iter().map(|(slot, s)| (*slot, s.as_ref().map(|s| (s.item, s.count)))).collect();
+                    let _ = tx.send(FromJava::Equipment { entity_id: p.id, slots });
+                }
+                true
+            }
+            cb::SET_TIME => {
+                if let Ok(play::Clientbound::SetTime(p)) = play::Clientbound::decode(id, &body)
+                    && let Some(clock) = p.clocks.first()
+                {
+                    let _ = tx.send(FromJava::Time(clock.total_ticks));
+                }
+                true
+            }
+            cb::SET_ENTITY_DATA => {
+                if let Ok(play::Clientbound::SetEntityData(p)) = play::Clientbound::decode(id, &body)
+                    && let Some(o) = others.get_mut(&p.id)
+                {
+                    let (mut shared, mut pose) = (None, None);
+                    for (index, _, value) in &p.values {
+                        match (index, value) {
+                            (0, horizon_protocol::entity_data::Value::Byte(b)) => shared = Some(*b as u8),
+                            (6, horizon_protocol::entity_data::Value::Id(i)) => pose = Some(*i),
+                            _ => {}
+                        }
+                    }
+                    for (index, _, value) in p.values.iter().filter(|_| o.player) {
+                        if let (8, horizon_protocol::entity_data::Value::Byte(b)) = (index, value) {
+                            let _ = tx.send(FromJava::Using { entity_id: p.id, using: b & 1 != 0, offhand: b & 2 != 0 });
+                        }
+                    }
+                    if shared.is_some() || pose.is_some() {
+                        o.shared = shared.unwrap_or(o.shared);
+                        o.pose = pose.unwrap_or(o.pose);
+                        let _ = tx.send(FromJava::Flags { entity_id: p.id, shared: o.shared, pose: o.pose });
+                    }
+                    for (index, _, value) in p.values.iter().filter(|_| !o.player) {
+                        if let (8, horizon_protocol::entity_data::Value::Item(Some(stack))) = (index, value) {
+                            let _ = tx.send(FromJava::ItemEntity { entity_id: p.id, item: stack.item, count: stack.count, position: o.position });
+                        }
+                    }
+                }
+                true
+            }
+            cb::MOVE_ENTITY_POS | cb::MOVE_ENTITY_POS_ROT | cb::MOVE_ENTITY_ROT => {
+                let m = match play::Clientbound::decode(id, &body) {
+                    Ok(play::Clientbound::MoveEntityPos(play::MoveEntityPos(m)))
+                    | Ok(play::Clientbound::MoveEntityPosRot(play::MoveEntityPosRot(m)))
+                    | Ok(play::Clientbound::MoveEntityRot(play::MoveEntityRot(m))) => Some(m),
+                    _ => None,
+                };
+                if let Some(m) = m
+                    && let Some(o) = others.get_mut(&m.id)
+                {
+                    if let Some(d) = &m.delta {
+                        let d = delta_sum(d);
+                        for i in 0..3 {
+                            o.position[i] += d[i] as f64 / 4096.0;
+                        }
+                    }
+                    if let Some((yaw, pitch)) = m.rotation {
+                        o.yaw = angle(yaw);
+                        o.pitch = angle(pitch);
+                    }
+                    let _ = tx.send(o.moved(m.id, m.on_ground));
+                }
+                true
+            }
+            cb::ENTITY_POSITION_SYNC => {
+                if let Ok(play::Clientbound::EntityPositionSync(p)) = play::Clientbound::decode(id, &body)
+                    && let Some(o) = others.get_mut(&p.id)
+                {
+                    o.position = p.path.end();
+                    o.yaw = p.yaw;
+                    o.pitch = p.pitch;
+                    let _ = tx.send(o.moved(p.id, p.on_ground));
+                }
+                true
+            }
+            cb::TELEPORT_ENTITY => {
+                if let Ok(play::Clientbound::TeleportEntity(p)) = play::Clientbound::decode(id, &body)
+                    && let Some(o) = others.get_mut(&p.id)
+                {
+                    for i in 0..3 {
+                        o.position[i] = if p.relatives & (1 << i) != 0 { o.position[i] + p.position[i] } else { p.position[i] };
+                    }
+                    o.yaw = if p.relatives & 8 != 0 { o.yaw + p.yaw } else { p.yaw };
+                    o.pitch = if p.relatives & 16 != 0 { o.pitch + p.pitch } else { p.pitch };
+                    let _ = tx.send(o.moved(p.id, p.on_ground));
+                }
+                true
+            }
+            cb::SET_PASSENGERS => {
+                if let Ok(play::Clientbound::SetPassengers(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Passengers { vehicle: p.vehicle, passengers: p.passengers });
+                }
+                true
+            }
+            cb::ROTATE_HEAD => {
+                if let Ok(play::Clientbound::RotateHead(p)) = play::Clientbound::decode(id, &body)
+                    && let Some(o) = others.get_mut(&p.id)
+                {
+                    o.head_yaw = angle(p.head_yaw);
+                    let _ = tx.send(o.moved(p.id, true));
+                }
+                true
+            }
+            cb::REMOVE_ENTITIES => {
+                if let Ok(play::Clientbound::RemoveEntities(p)) = play::Clientbound::decode(id, &body) {
+                    for e in p.ids {
+                        if let Some(o) = others.remove(&e) {
+                            let _ = tx.send(if o.player { FromJava::PlayerRemoved { entity_id: e, uuid: o.uuid } } else { FromJava::EntityRemoved { entity_id: e } });
+                        }
+                    }
+                }
+                true
+            }
+            cb::BLOCK_UPDATE => {
+                if let Ok(play::Clientbound::BlockUpdate(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Block { pos: p.pos, state: p.state as u32 });
+                }
+                true
+            }
+            cb::SECTION_BLOCKS_UPDATE => {
+                if let Ok(play::Clientbound::SectionBlocksUpdate(p)) = play::Clientbound::decode(id, &body) {
+                    // Each change: state << 12 | x << 8 | z << 4 | y, within the section.
+                    for c in p.changes {
+                        let (local, state) = ((c & 0xfff) as i32, (c >> 12) as u32);
+                        let pos = [p.section[0] * 16 + (local >> 8), p.section[1] * 16 + (local & 15), p.section[2] * 16 + ((local >> 4) & 15)];
+                        let _ = tx.send(FromJava::Block { pos, state });
+                    }
+                }
+                true
+            }
+            cb::PLAYER_POSITION => match play::Clientbound::decode(id, &body) {
+                Ok(play::Clientbound::PlayerPosition(p)) => {
+                    // Relative flags: X 1, Y 2, Z 4, from where the server last knew the player:
+                    // its own last teleport and every move since.
+                    let at: [f64; 3] = {
+                        let mut known = shared_at.lock().unwrap();
+                        let base = *known;
+                        *known = std::array::from_fn(|i| if p.relatives & (1 << i) != 0 { base[i] + p.position[i] } else { p.position[i] });
+                        *known
+                    };
+                    let accepted = send(
+                        play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
+                            id: p.teleport,
+                            x: at[0],
+                            y: at[1],
+                            z: at[2],
+                            yaw: p.yaw,
+                            pitch: p.pitch,
+                        })
+                        .encode(),
+                    );
+                    let event = match (&login, ready) {
+                        (Some(l), false) => {
+                            ready = true;
+                            FromJava::Ready {
+                                entity_id: l.player_id,
+                                game_type: l.spawn.game_type,
+                                dimension: l.spawn.dimension.clone(),
+                                position: at,
+                                yaw: p.yaw,
+                                pitch: p.pitch,
+                            }
+                        }
+                        _ => FromJava::Teleport { position: at, yaw: p.yaw, pitch: p.pitch },
+                    };
+                    let _ = tx.send(event);
+                    if std::mem::take(&mut loading) {
+                        send(play::Serverbound::PlayerLoaded(horizon_protocol::packets::Empty).encode());
+                    }
+                    accepted
+                }
+                _ => true,
+            },
+            cb::DISCONNECT => {
+                let reason = match play::Clientbound::decode(id, &body) {
+                    Ok(play::Clientbound::Disconnect(p)) => text::plain(&p.reason, language()),
+                    _ => "disconnected".into(),
+                };
+                return reason;
+            }
+            cb::START_CONFIGURATION => return "the Java server sent the player back to configuration".into(),
+            _ => true,
+        };
+        if !ok {
+            return "the Java connection closed".into();
+        }
+    }
+}
+
+/// A player entity in view, as the bridge tracks it from Java's deltas.
+struct Other {
+    uuid: u128,
+    player: bool,
+    /// Last shared flags (data 0) and pose (data 6).
+    shared: u8,
+    pose: i32,
+    position: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    head_yaw: f32,
+}
+
+impl Other {
+    fn moved(&self, entity_id: i32, on_ground: bool) -> FromJava {
+        let (position, yaw, pitch, head_yaw) = (self.position, self.yaw, self.pitch, self.head_yaw);
+        if self.player {
+            FromJava::PlayerMoved { entity_id, position, yaw, pitch, head_yaw, on_ground }
+        } else {
+            FromJava::EntityMoved { entity_id, position, yaw, pitch, head_yaw, on_ground }
+        }
+    }
+}
+
+/// `minecraft:player` in Java 26.3's entity type registry.
+const PLAYER_TYPE: i32 = 159;
+
+/// A Java byte angle (256 steps a turn) in degrees.
+/// The language Java's translated texts are shown in: the vanilla files under
+/// `HORIZON_JAVA_DATA/lang` (`HORIZON_BEDROCK_LANG`, default ru_ru, over en_us).
+fn language() -> &'static text::Language {
+    static LANG: std::sync::OnceLock<text::Language> = std::sync::OnceLock::new();
+    LANG.get_or_init(|| {
+        let (dir, wanted) = crate::java_data();
+        let mut out = text::Language::new();
+        for name in ["en_us".to_owned(), wanted] {
+            // A java-data folder (`lang/`) or a prepared game folder (`assets/minecraft/lang/`).
+            let file = format!("{name}.json");
+            let text = std::fs::read_to_string(dir.join("lang").join(&file)).or_else(|_| std::fs::read_to_string(dir.join("assets/minecraft/lang").join(&file)));
+            if let Ok(s) = text
+                && let Ok(map) = serde_json::from_str::<std::collections::HashMap<String, String>>(&s)
+            {
+                out.extend(map);
+            }
+        }
+        println!("language: {} texts", out.len());
+        out
+    })
+}
+
+fn angle(b: i8) -> f32 {
+    b as f32 * 360.0 / 256.0
+}
+
+/// A move's whole delta in 1/4096 blocks: a stepped one is the sum of its steps.
+fn delta_sum(d: &play::VecDelta) -> [i32; 3] {
+    match d {
+        play::VecDelta::Linear(v) => v.map(i32::from),
+        play::VecDelta::Stepped(steps) => steps.iter().fold([0; 3], |a, (v, _)| [a[0] + v[0] as i32, a[1] + v[1] as i32, a[2] + v[2] as i32]),
+    }
+}
+
+/// Sections per column: the overworld spans Y -64..320, the nether and the end 0..256.
+fn section_count(dimension: &str) -> usize {
+    if dimension == "minecraft:overworld" { 24 } else { 16 }
+}
+
+/// A Java section's states (index y << 8 | z << 4 | x) in Bedrock's order (x << 8 | z << 4 | y),
+/// still Java state ids.
+fn bedrock_order(s: &Section) -> Box<[u32; 4096]> {
+    let mut out = Box::new([0u32; 4096]);
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                out[(x << 8) | (z << 4) | y] = s.states.get((y << 8) | (z << 4) | x) as u32;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_protocol::chunk::{Paletted, Strategy};
+
+    #[test]
+    fn sections_turn_into_bedrock_order() {
+        let mut values = vec![0i32; 4096];
+        values[(3 << 8) | (2 << 4) | 1] = 9; // y 3, z 2, x 1 in Java's order
+        let s = Section {
+            non_empty: 1,
+            fluids: 0,
+            states: Paletted::from_values(&values, Strategy::Blocks, BLOCK_BITS),
+            biomes: Paletted::from_values(&[0; 64], Strategy::Biomes, 6),
+        };
+        let b = bedrock_order(&s);
+        assert_eq!(b[(1 << 8) | (2 << 4) | 3], 9);
+        assert_eq!(b.iter().filter(|&&v| v == 9).count(), 1);
+    }
+
+    /// Against a real server: `HORIZON_JAVA_SERVER=host:port cargo test -p horizon-bedrock
+    /// joins_a_java_server -- --ignored` (offline mode).
+    #[test]
+    #[ignore]
+    fn joins_a_java_server() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let s = JavaSession::connect(host, port.parse().unwrap(), ".bridge_test");
+        let (mut ready, mut chunks, mut solid) = (false, 0, 0usize);
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < end && chunks < 289 {
+            for ev in s.poll() {
+                match ev {
+                    FromJava::Ready { position, game_type, .. } => {
+                        println!("ready at {position:?}, game type {game_type}");
+                        ready = true;
+                    }
+                    FromJava::Chunk { blocks, .. } => {
+                        chunks += 1;
+                        solid += blocks.iter().map(|b| b.iter().filter(|&&v| v != 0).count()).sum::<usize>();
+                    }
+                    FromJava::Closed(reason) => panic!("closed: {reason}"),
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        println!("{chunks} chunks, {solid} non-air blocks");
+        assert!(ready && chunks >= 200 && solid > 0);
+    }
+
+    /// A chat message from one session reaches another.
+    #[test]
+    #[ignore]
+    fn chat_reaches_others() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let port: u16 = port.parse().unwrap();
+        let a = JavaSession::connect(host, port, "bridge_chat_a");
+        let b = JavaSession::connect(host, port, "bridge_chat_b");
+        thread::sleep(Duration::from_secs(4));
+        a.poll();
+        b.poll();
+        a.chat("hello from the bridge");
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let mut got = None;
+        while std::time::Instant::now() < end && got.is_none() {
+            for ev in b.poll() {
+                match ev {
+                    FromJava::Chat(line) if line.contains("hello from the bridge") => got = Some(line),
+                    FromJava::Chat(line) => println!("chat (other): {line}"),
+                    FromJava::Closed(r) => panic!("{r}"),
+                    _ => {}
+                }
+            }
+            for ev in a.poll() {
+                if let FromJava::Closed(r) = ev {
+                    panic!("sender closed: {r}");
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        println!("chat: {got:?}");
+        assert!(got.is_some());
+    }
+
+    /// Survival-style clicks planned by the bridge move items on the server.
+    #[test]
+    #[ignore]
+    fn clicks_move_items() {
+        use crate::items::{Inventory, Place, ReqAction, ReqSlot, Request, slot_type};
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let port: u16 = port.parse().unwrap();
+        let collect = |s: &JavaSession, inv: &mut Inventory, state: &mut i32, secs: u64| {
+            let end = std::time::Instant::now() + Duration::from_secs(secs);
+            while std::time::Instant::now() < end {
+                for ev in s.poll() {
+                    match ev {
+                        FromJava::Inventory { state: st, slots } => {
+                            if let Some(st) = st {
+                                *state = st;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = Place::from_java_slot(slot) {
+                                    inv.set_from_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let a = JavaSession::connect(host, port, "bridge_click");
+        let (mut inv, mut state) = (Inventory::default(), 0);
+        collect(&a, &mut inv, &mut state, 4);
+        a.set_creative_slot(36, Some((1, 10)));
+        a.set_creative_slot(9, None);
+        collect(&a, &mut inv, &mut state, 1);
+        inv.set_from_java(Place::Inv(0), Some((1, 10)));
+        inv.set_from_java(Place::Inv(9), None);
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 3, from: s(slot_type::HOTBAR, 0), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 3, from: s(slot_type::CURSOR, 0), to: s(slot_type::INVENTORY, 9) }] };
+        let (_, clicks) = inv.survival(&req).unwrap();
+        for c in &clicks {
+            a.click(state, c);
+        }
+        collect(&a, &mut inv, &mut state, 1);
+        drop(a);
+        thread::sleep(Duration::from_secs(2));
+        let b = JavaSession::connect(host, port, "bridge_click");
+        let mut after = Inventory::default();
+        collect(&b, &mut after, &mut state, 4);
+        let count = |p| after.get(p).map(|s| s.count);
+        println!("slot 36: {:?}, slot 9: {:?}", count(Place::Inv(0)), count(Place::Inv(9)));
+        assert_eq!((count(Place::Inv(0)), count(Place::Inv(9))), (Some(7), Some(3)));
+        b.set_creative_slot(36, None);
+        b.set_creative_slot(9, None);
+        thread::sleep(Duration::from_millis(500));
+    }
+
+    /// A chest placed and used opens a 27-slot menu, and a click plan moves an item into it.
+    #[test]
+    #[ignore]
+    fn chest_opens_and_takes_items() {
+        use crate::items::{Inventory, Place, ReqAction, ReqSlot, Request, Window, slot_type, window_for_menu};
+        const CHEST: i32 = 404;
+        const STONE: i32 = 1;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_chest");
+        let mut inv = Inventory::default();
+        let mut feet = None;
+        let mut opened = None;
+        let pump = |a: &JavaSession, inv: &mut Inventory, secs: u64, feet: &mut Option<[f64; 3]>, opened: &mut Option<(i32, i32)>| {
+            let end = std::time::Instant::now() + Duration::from_secs(secs);
+            while std::time::Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => *feet = Some(position),
+                        FromJava::OpenWindow { container, menu } => {
+                            println!("menu {menu} opened as window {container}");
+                            *opened = Some((container, menu));
+                            let (kind, layout) = window_for_menu(menu).expect("a chest menu");
+                            inv.window = Some(Window { java_id: container, bedrock_id: container as u8, kind, layout, slots: vec![None; 27], state: 0 });
+                        }
+                        FromJava::Window { container, state, slots } => {
+                            if let Some(w) = inv.window.as_mut() {
+                                w.state = state;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = inv.from_java(container, slot) {
+                                    inv.set_from_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Inventory { slots, .. } => {
+                            for (slot, item) in slots {
+                                if let Some(p) = Place::from_java_slot(slot) {
+                                    inv.set_from_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Block { pos, state } => println!("block {pos:?} -> {state}"),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        pump(&a, &mut inv, 4, &mut feet, &mut opened);
+        println!("feet {feet:?}");
+        let f = feet.expect("a position");
+        let below = [f[0].floor() as i32 + 2, f[1].floor() as i32 - 1, f[2].floor() as i32];
+        let chest = [below[0], below[1] + 1, below[2]];
+        a.set_creative_slot(36, Some((CHEST, 1)));
+        a.set_creative_slot(37, Some((STONE, 7)));
+        a.hold(0);
+        pump(&a, &mut inv, 1, &mut feet, &mut opened);
+        a.use_item_on(below, 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut inv, 1, &mut feet, &mut opened);
+        a.use_item_on(chest, 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut inv, 2, &mut feet, &mut opened);
+        let (container, menu) = opened.expect("the chest opened");
+        assert_eq!(menu, 2);
+        println!("chest window {container}, hotbar 1 holds {:?}", inv.get(Place::Inv(1)));
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 7, from: s(slot_type::HOTBAR, 1), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 7, from: s(slot_type::CURSOR, 0), to: s(slot_type::LEVEL_ENTITY, 0) }] };
+        let (_, clicks) = inv.survival(&req).unwrap();
+        let state = inv.window.as_ref().unwrap().state;
+        for c in &clicks {
+            a.click(state, c);
+        }
+        a.close_inventory(container);
+        inv.window = None;
+        pump(&a, &mut inv, 1, &mut feet, &mut opened);
+        // Open again: the stone must be in the chest's first slot.
+        opened = None;
+        a.use_item_on(chest, 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut inv, 2, &mut feet, &mut opened);
+        let got = inv.get(Place::Win(0)).map(|s| (s.java, s.count));
+        println!("chest slot 0 after reopening: {got:?}");
+        a.close_inventory(opened.unwrap().0);
+        a.player_action(0, chest, 1); // creative: breaks the chest again
+        a.player_action(0, [chest[0], chest[1] + 1, chest[2]], 1); // and one an earlier run left
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(got, Some((STONE, 7)));
+    }
+
+    /// A log in the inventory grid and a click on the result give four planks, using the
+    /// recipe network id the bridge sends Bedrock.
+    #[test]
+    #[ignore]
+    fn crafts_planks() {
+        use crate::items::{Inventory, Place, ReqAction, ReqSlot, Request, slot_type};
+        const LOG: i32 = 163;
+        const PLANKS: i32 = 63;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let recipes = crate::recipes::global();
+        let net = recipes.iter().find(|r| r.output.0 == PLANKS && r.inputs == vec![Some(LOG)]).expect("oak planks from an oak log").net;
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_craft");
+        let mut inv = Inventory::default();
+        let mut state = 0;
+        let pump = |a: &JavaSession, inv: &mut Inventory, state: &mut i32, secs: u64| {
+            let end = std::time::Instant::now() + Duration::from_secs(secs);
+            while std::time::Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Inventory { state: st, slots } => {
+                            if let Some(st) = st {
+                                *state = st;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = inv.from_java(0, slot) {
+                                    inv.set_from_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        pump(&a, &mut inv, &mut state, 4);
+        a.set_creative_slot(36, Some((LOG, 1)));
+        a.set_creative_slot(37, None);
+        pump(&a, &mut inv, &mut state, 1);
+        inv.set_from_java(Place::Inv(0), Some((LOG, 1))); // the server does not echo creative sets
+        inv.set_from_java(Place::Inv(1), None);
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 1, from: s(slot_type::HOTBAR, 0), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 1, from: s(slot_type::CURSOR, 0), to: s(slot_type::CRAFTING_INPUT, 28) }] };
+        for c in &inv.survival(&req).unwrap().1 {
+            a.click(state, c);
+        }
+        pump(&a, &mut inv, &mut state, 1);
+        println!("grid 0: {:?}", inv.get(Place::Grid(0)));
+        let req = Request { id: 2, actions: vec![ReqAction::CraftRecipe { net, times: 1 }, ReqAction::Consume { count: 1, from: s(slot_type::CRAFTING_INPUT, 28) }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 1) }] };
+        let (_, clicks) = inv.survival_crafting(&req, &|n| crate::recipes::output(recipes, n)).unwrap();
+        for c in &clicks {
+            a.click(state, c);
+        }
+        pump(&a, &mut inv, &mut state, 2);
+        let got = inv.get(Place::Inv(1)).map(|s| (s.java, s.count));
+        println!("hotbar 1 after crafting: {got:?}, grid 0: {:?}", inv.get(Place::Grid(0)));
+        a.set_creative_slot(37, None);
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(got, Some((PLANKS, 4)));
+    }
+
+    /// Another player's arm swing and sneaking reach the bridge.
+    #[test]
+    #[ignore]
+    fn swings_arrive() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let port: u16 = port.parse().unwrap();
+        let a = JavaSession::connect(host, port, "bridge_swing_a");
+        thread::sleep(Duration::from_secs(2));
+        let mut at = [0.0; 3];
+        for ev in a.poll() {
+            if let FromJava::Ready { position, .. } = ev {
+                at = position;
+            }
+        }
+        let b = JavaSession::connect(host, port, "bridge_swing_b");
+        for i in 0..120 {
+            a.move_to([at[0] + (i % 2) as f64 * 0.1, at[1], at[2]], 0.0, 0.0, true);
+            b.move_to([at[0] + 2.0 + (i % 2) as f64 * 0.1, at[1], at[2]], 0.0, 0.0, true);
+            a.tick_end();
+            b.tick_end();
+            thread::sleep(Duration::from_millis(50));
+        }
+        for ev in b.poll() {
+            if let FromJava::PlayerAdded { ref name, entity_id, .. } = ev {
+                println!("ev added {name} {entity_id}");
+            }
+            if let FromJava::Ready { entity_id, .. } = ev {
+                println!("ev b is {entity_id}");
+            }
+        }
+        for i in 0..20 {
+            if i % 5 == 0 {
+                a.swing();
+            }
+            a.input(32); // shift
+            a.tick_end();
+            b.tick_end();
+            thread::sleep(Duration::from_millis(50));
+        }
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        let (mut swings, mut flags) = (0, Vec::new());
+        while std::time::Instant::now() < end {
+            for ev in b.poll() {
+                match ev {
+                    FromJava::Swing(_) => swings += 1,
+                    FromJava::Flags { shared, pose, .. } => flags.push((shared, pose)),
+                    FromJava::Chunk { .. } | FromJava::Block { .. } | FromJava::Time(_) => {}
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        println!("seen {swings} swings, flags {flags:?}");
+        assert!(swings > 0);
+    }
+
+    /// A block placed with UseItemOn comes back to the placer as a block update.
+    #[test]
+    #[ignore]
+    fn placing_echoes() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_place");
+        let mut at = None;
+        for _ in 0..100 {
+            for ev in a.poll() {
+                if let FromJava::Ready { position, .. } = ev {
+                    at = Some(position);
+                }
+            }
+            if at.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let at = at.expect("ready");
+        println!("at {at:?}");
+        for _ in 0..40 {
+            a.move_to(at, 0.0, 0.0, true);
+            a.tick_end();
+            a.poll();
+            thread::sleep(Duration::from_millis(50));
+        }
+        a.set_creative_slot(36, Some((1, 1)));
+        a.hold(0);
+        let below = [at[0].floor() as i32 + 1, at[1].floor() as i32 - 1, at[2].floor() as i32];
+        a.use_item_on(below, 1, [0.5, 1.0, 0.5]);
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        let mut seen = Vec::new();
+        while std::time::Instant::now() < end {
+            a.tick_end();
+            for ev in a.poll() {
+                if let FromJava::Block { pos, state } = ev {
+                    println!("block {pos:?} = {state}");
+                    seen.push(pos);
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(seen.contains(&[below[0], below[1] + 1, below[2]]));
+    }
+
+    /// Attacking a mob in view hurts it.
+    #[test]
+    #[ignore]
+    fn attacks_hurt() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_hit");
+        let mut at = None;
+        let mut mobs: HashMap<i32, [f64; 3]> = HashMap::new();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < end {
+            for ev in a.poll() {
+                match ev {
+                    FromJava::Ready { position, .. } => at = Some(position),
+                    FromJava::EntityAdded { entity_id, kind, position, .. } if kind != PLAYER_TYPE => {
+                        mobs.insert(entity_id, position);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(p) = at {
+                a.move_to(p, 0.0, 0.0, true);
+            }
+            a.tick_end();
+            thread::sleep(Duration::from_millis(50));
+        }
+        let mut at = at.expect("ready");
+        // Fly (creative) to the nearest mob, half a block a tick, and keep its position fresh.
+        if let Some((&id, _)) = mobs.iter().min_by(|a, b| {
+            let d = |p: &[f64; 3]| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f64>();
+            d(a.1).total_cmp(&d(b.1))
+        }) {
+            a.fly(true);
+            for _ in 0..400 {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::EntityMoved { entity_id, position, .. } | FromJava::EntityAdded { entity_id, position, .. } => {
+                            mobs.insert(entity_id, position);
+                        }
+                        FromJava::Teleport { position, .. } => at = position,
+                        _ => {}
+                    }
+                }
+                let goal = mobs[&id];
+                let goal = [goal[0] + 1.5, goal[1] + 0.5, goal[2]];
+                let d = (0..3).map(|i| goal[i] - at[i]).collect::<Vec<_>>();
+                let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if len < 0.3 {
+                    break;
+                }
+                let step = (0.5 / len).min(1.0);
+                at = [at[0] + d[0] * step, at[1] + d[1] * step, at[2] + d[2] * step];
+                a.move_to(at, 0.0, 0.0, false);
+                a.tick_end();
+                thread::sleep(Duration::from_millis(50));
+            }
+            println!("walked to {at:?}, mob {id} at {:?}", mobs[&id]);
+        }
+        let near = mobs.iter().map(|(id, p)| (*id, (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f64>())).filter(|(_, d)| *d < 9.0).min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((target, _)) = near else {
+            println!("hit: no mob within 3 blocks of {at:?} ({} in view)", mobs.len());
+            return;
+        };
+        a.attack(target);
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        let mut hurt = false;
+        while std::time::Instant::now() < end {
+            a.tick_end();
+            for ev in a.poll() {
+                if matches!(ev, FromJava::Hurt(id) if id == target) {
+                    hurt = true;
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        println!("hit {target}: hurt {hurt}");
+        assert!(hurt);
+    }
+
+    /// Using armour on nothing puts it on.
+    #[test]
+    #[ignore]
+    fn armor_on_use() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_armor");
+        let mut at = None;
+        for _ in 0..80 {
+            for ev in a.poll() {
+                if let FromJava::Ready { position, .. } = ev {
+                    at = Some(position);
+                }
+            }
+            if let Some(p) = at {
+                a.move_to(p, 0.0, 0.0, true);
+            }
+            a.tick_end();
+            thread::sleep(Duration::from_millis(50));
+        }
+        a.set_creative_slot(6, None);
+        a.set_creative_slot(36, Some((1081, 1)));
+        a.hold(0);
+        thread::sleep(Duration::from_millis(200));
+        a.use_item(0, 0.0, 0.0);
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        let mut worn = false;
+        while std::time::Instant::now() < end {
+            a.tick_end();
+            for ev in a.poll() {
+                if let FromJava::Inventory { slots, .. } = ev {
+                    for (slot, item) in slots {
+                        if slot == 6 || slot == 36 {
+                            println!("slot {slot} = {item:?}");
+                        }
+                        if slot == 6 && item.is_some_and(|(i, _)| i == 1081) {
+                            worn = true;
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(worn);
+    }
+
+    /// A shield raised (use item, held) is seen by another player as an item in use.
+    #[test]
+    #[ignore]
+    fn shield_raised() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_shield");
+        let b = JavaSession::connect(host, port.parse().unwrap(), "bridge_eyes");
+        let (mut at_a, mut at_b, mut id_a) = (None, None, None);
+        for _ in 0..80 {
+            for ev in a.poll() {
+                if let FromJava::Ready { position, entity_id, .. } = ev {
+                    at_a = Some(position);
+                    id_a = Some(entity_id);
+                }
+            }
+            for ev in b.poll() {
+                if let FromJava::Ready { position, .. } = ev {
+                    at_b = Some(position);
+                }
+            }
+            if let (Some(p), Some(q)) = (at_a, at_b) {
+                a.move_to(p, 0.0, 0.0, true);
+                b.move_to([p[0] + 2.0, p[1], p[2]], 90.0, 0.0, true);
+                let _ = q;
+            }
+            a.tick_end();
+            b.tick_end();
+            thread::sleep(Duration::from_millis(50));
+        }
+        let id_a = id_a.expect("ready");
+        a.set_creative_slot(36, Some((1446, 1)));
+        a.hold(0);
+        thread::sleep(Duration::from_millis(200));
+        a.use_item(0, 0.0, 0.0);
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        let mut seen = Vec::new();
+        while std::time::Instant::now() < end {
+            a.tick_end();
+            b.tick_end();
+            let _ = a.poll();
+            for ev in b.poll() {
+                if let FromJava::Using { entity_id, using, offhand } = ev {
+                    println!("using {entity_id}: {using} offhand {offhand}");
+                    if entity_id == id_a {
+                        seen.push(using);
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(seen.contains(&true), "the raised shield was not seen");
+        seen.clear();
+        a.release_use();
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < end {
+            a.tick_end();
+            b.tick_end();
+            let _ = a.poll();
+            for ev in b.poll() {
+                if let FromJava::Using { entity_id, using, .. } = ev
+                    && entity_id == id_a
+                {
+                    println!("after release: {using}");
+                    seen.push(using);
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(seen.contains(&false), "the shield stayed up after the release");
+    }
+
+    /// A boat placed and clicked carries the player.
+    #[test]
+    #[ignore]
+    fn boat_ride() {
+        const BOAT_ITEM: i32 = 975;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_boat");
+        let (mut at, mut me) = (None, 0);
+        for _ in 0..80 {
+            for ev in a.poll() {
+                if let FromJava::Ready { position, entity_id, .. } = ev {
+                    at = Some(position);
+                    me = entity_id;
+                }
+            }
+            if let Some(p) = at {
+                a.move_to(p, 0.0, 50.0, true);
+            }
+            a.tick_end();
+            thread::sleep(Duration::from_millis(50));
+        }
+        a.set_creative_slot(36, Some((BOAT_ITEM, 1)));
+        a.hold(0);
+        thread::sleep(Duration::from_millis(200));
+        eprintln!("USE NOW");
+        a.use_item(0, 0.0, 50.0);
+        let mut boat = None;
+        let mut riding = false;
+        let end = std::time::Instant::now() + Duration::from_secs(4);
+        while std::time::Instant::now() < end {
+            a.tick_end();
+            for ev in a.poll() {
+                match ev {
+                    FromJava::EntityAdded { entity_id, kind, position, .. } if { println!("added {kind} at {position:?}"); true } && [0, 9, 12, 23, 34, 75, 82, 90, 95, 106, 128].contains(&kind) => {
+                        println!("boat {entity_id} kind {kind}");
+                        if boat.is_none() {
+                            boat = Some(entity_id);
+                            a.interact(entity_id, [0.0, 0.3, 0.0]);
+                        }
+                    }
+                    FromJava::Passengers { vehicle, passengers } => {
+                        println!("ride {vehicle}: {passengers:?} (me {me})");
+                        riding |= passengers.contains(&me);
+                    }
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(riding);
+    }
+
+    /// Prints the abilities the server sends (how often, which flags).
+    #[test]
+    #[ignore]
+    fn abilities_seen() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_abil");
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(8) {
+            for ev in a.poll() {
+                if let FromJava::Abilities { flags, .. } = ev {
+                    println!("abilities at {:?}: flags {flags:#x}", start.elapsed());
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A creative slot set by the bridge is still there when the player comes back.
+    #[test]
+    #[ignore]
+    fn creative_slot_sticks() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let port: u16 = port.parse().unwrap();
+        let wait_inventory = |s: &JavaSession| {
+            let end = std::time::Instant::now() + Duration::from_secs(15);
+            let mut slots = HashMap::new();
+            let mut ready = false;
+            while std::time::Instant::now() < end && !(ready && !slots.is_empty()) {
+                for ev in s.poll() {
+                    match ev {
+                        FromJava::Ready { .. } => ready = true,
+                        FromJava::Inventory { slots: v, .. } => slots.extend(v),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            slots
+        };
+        let a = JavaSession::connect(host, port, "bridge_inv");
+        let before = wait_inventory(&a);
+        println!("slot 36 before: {:?}", before.get(&36));
+        a.set_creative_slot(36, Some((1, 33)));
+        thread::sleep(Duration::from_secs(1));
+        drop(a);
+        thread::sleep(Duration::from_secs(2));
+        let b = JavaSession::connect(host, port, "bridge_inv");
+        let after = wait_inventory(&b);
+        println!("slot 36 after: {:?}", after.get(&36));
+        assert_eq!(after.get(&36), Some(&Some((1, 33))));
+        b.set_creative_slot(36, None);
+        thread::sleep(Duration::from_millis(500));
+    }
+
+    /// Two sessions on a real server: the first sees the second come, move and go.
+    #[test]
+    #[ignore]
+    fn sees_another_player() {
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let port: u16 = port.parse().unwrap();
+        let a = JavaSession::connect(host, port, "bridge_a");
+        thread::sleep(Duration::from_secs(2));
+        let b = JavaSession::connect(host, port, "bridge_b");
+        let mut spawn = None;
+        let (mut saw, mut moved, mut removed) = (false, false, false);
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let mut step = 0;
+        while std::time::Instant::now() < end && !removed {
+            for ev in b.poll() {
+                if let FromJava::Ready { position, .. } = ev {
+                    spawn = Some(position);
+                }
+            }
+            if let Some(p) = spawn {
+                step += 1;
+                b.move_to([p[0] + (step as f64 * 0.1).min(3.0), p[1], p[2]], 0.0, 0.0, true);
+            }
+            if step == 60 {
+                spawn = None;
+            }
+            for ev in a.poll() {
+                match ev {
+                    FromJava::PlayerAdded { name, .. } => {
+                        println!("saw {name}");
+                        saw = true;
+                    }
+                    FromJava::PlayerMoved { position, .. } if saw && !moved => {
+                        println!("moved to {position:?}");
+                        moved = true;
+                    }
+                    FromJava::PlayerRemoved { .. } => {
+                        println!("removed");
+                        removed = true;
+                    }
+                    FromJava::Closed(r) => panic!("{r}"),
+                    _ => {}
+                }
+            }
+            if moved && step > 60 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(saw && moved);
+        drop(b);
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < end && !removed {
+            removed = a.poll().into_iter().any(|e| matches!(e, FromJava::PlayerRemoved { .. }));
+            thread::sleep(Duration::from_millis(50));
+        }
+        println!("removed: {removed}");
+        assert!(removed);
+    }
+
+    #[test]
+    fn every_mapped_biome_has_an_id() {
+        assert!(bedrock_biomes().len() > 60);
+        assert_eq!(bedrock_biomes().get("minecraft:plains"), Some(&1));
+    }
+}

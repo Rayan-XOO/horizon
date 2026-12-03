@@ -65,6 +65,8 @@ fn android_main(app: AndroidApp) {
         let _ = std::fs::create_dir_all(home.join(dir));
     }
     logging::init(&home, "Render thread");
+    // Before the game reads its hooks: the in-world options offer "Open to Bedrock".
+    horizon_bedrock::game::register();
     log::info!("Horizon {} (Android) home {}", crash::version(), home.display());
     crash::install(home.clone(), "client");
     if let Some(internal) = app.internal_data_path() {

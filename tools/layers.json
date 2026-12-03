@@ -13,6 +13,7 @@
   ],
   "crates": {
     "horizon-assets": "engine",
+    "horizon-bedrock": "platform",
     "horizon-bench": "engine",
     "horizon-client": "engine",
     "horizon-client-core": "engine",

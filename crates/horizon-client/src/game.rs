@@ -11214,6 +11214,8 @@ impl Game<'_> {
                     self.heal_hold_latches();
                     // For the hooks above the engine (the "I'm playing" ping): said when it changes.
                     horizon_hooks::engine::published(self.is_published());
+                    // Bedrock players are LAN guests: a world no longer open lets them go.
+                    horizon_hooks::crossplay::engine::published(self.is_published());
                     self.report_activity();
                     let steps = self.clock.advance(elapsed);
                     for _ in 0..steps {

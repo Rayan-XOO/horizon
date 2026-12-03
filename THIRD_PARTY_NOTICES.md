@@ -99,6 +99,28 @@ bundles (Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen), both under
 (`LICENSE.txt` and `c_src/mimalloc/v3/LICENSE` in that folder). It holds only the v3 sources. One
 change: `mi_popcount` in `include/mimalloc/bits.h` uses mimalloc's portable bit count on MSVC
 x86/x64 instead of the POPCNT instruction, which CPUs before Nehalem lack (#7264).
+## GeyserMC data
+
+`crates/horizon-bedrock/data` holds Bedrock registries from [Geyser](https://github.com/GeyserMC/Geyser)
+(`core/src/main/resources/bedrock`) by GeyserMC, under the MIT license: the block palettes, the
+runtime item states (gzipped here) and the vanilla item components for 1.26.40, 1.26.50 and
+1.26.60. The bridge reads them to name blocks and items the way each Bedrock version does.
+From [GeyserMC/mappings](https://github.com/GeyserMC/mappings), also MIT: `biomes.json`, and
+`java_blocks.json.gz`, the Java 26.3 to Bedrock block table of `blocks.nbt` with each state's
+Java name filled in, `creative_items.26_*.json.gz` (Geyser's creative menus), `java_items.json.gz`
+(GeyserMC/mappings `items.json` in Java 26.3 item-registry order), `java_sounds.json` (its
+`sounds.json` by Java 26.3 sound id: the Bedrock sound name, or `!` and a level sound event), `skin_geometry.json` (Geyser's `bedrock/geometries/geo.json`,
+minified), and the fallbacks of Geyser's `WildernessBoundConverter` for older Bedrock
+versions.
+
+## dimpl
+
+`third_party/dimpl` is [dimpl](https://github.com/algesten/dimpl) 0.9.0 by Martin Algesten, the
+DTLS that horizon-bedrock's WebRTC (str0m) runs on. Its `rcgen` feature no longer pulls in rcgen
+and aws-lc-rs: `src/certificate.rs` writes the self-signed certificate itself with p256 and sha2,
+so no C library is built for Bedrock crossplay. It is licensed under MIT or Apache-2.0; both
+licenses are in that folder (`LICENSE-MIT.txt`, `LICENSE-APACHE.txt`).
+
 ## winit
 
 `third_party/winit` is [winit](https://github.com/rust-windowing/winit) 0.30.13 by the winit

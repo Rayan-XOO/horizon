@@ -19,6 +19,7 @@
 
 pub mod hud;
 pub mod lang;
+pub mod crossplay;
 pub mod pages;
 pub mod perf;
 pub mod players;

@@ -1,0 +1,1335 @@
+//! Items between Java 26.3 and Bedrock: the item table (GeyserMC/mappings `items.json`, MIT,
+//! keyed by Java's item registry order), the creative menu (Geyser's `creative_items`), the
+//! player's inventory as the bridge keeps it, and the inventory packets of 26.40–26.70.
+//!
+//! Bedrock 26.x is server-authoritative for inventories: every move in the inventory screen is
+//! an ItemStackRequest the server must answer, or the client puts the items back. The bridge
+//! answers for a creative player (whose Java client would send SetCreativeModeSlot for each
+//! changed slot, which the bridge does in its place).
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use base64::Engine;
+
+use crate::io::{Reader, Res, Short, Writer};
+use crate::nbt::{self, Tag};
+use crate::palette::{self, Registry};
+use crate::proto::{self, Version};
+
+pub const INVENTORY_CONTENT: u32 = 49;
+pub const INVENTORY_SLOT: u32 = 50;
+pub const MOB_EQUIPMENT: u32 = 31;
+pub const PLAYER_HOTBAR: u32 = 48;
+pub const INTERACT: u32 = 33;
+pub const CONTAINER_OPEN: u32 = 46;
+pub const CONTAINER_CLOSE: u32 = 47;
+pub const CREATIVE_CONTENT: u32 = 145;
+pub const ITEM_STACK_REQUEST: u32 = 147;
+pub const ITEM_STACK_RESPONSE: u32 = 148;
+
+/// Bedrock container ids.
+pub mod container {
+    pub const INVENTORY: u32 = 0;
+    pub const OFFHAND: u32 = 119;
+    pub const ARMOR: u32 = 120;
+    pub const UI: u32 = 124;
+}
+
+/// ContainerSlotType ids (since 1.19.30's shift) that a player inventory request names.
+pub mod slot_type {
+    pub const ARMOR: u8 = 6;
+    pub const HOTBAR_AND_INVENTORY: u8 = 12;
+    pub const HOTBAR: u8 = 28;
+    pub const INVENTORY: u8 = 29;
+    pub const OFFHAND: u8 = 34;
+    pub const CURSOR: u8 = 59;
+    pub const LEVEL_ENTITY: u8 = 7;
+    pub const FURNACE_FUEL: u8 = 24;
+    pub const FURNACE_INGREDIENT: u8 = 25;
+    pub const FURNACE_RESULT: u8 = 26;
+    pub const SHULKER_BOX: u8 = 30;
+    pub const BLAST_FURNACE_INGREDIENT: u8 = 45;
+    pub const SMOKER_INGREDIENT: u8 = 46;
+    pub const BARREL: u8 = 58;
+    pub const CRAFTING_INPUT: u8 = 13;
+    pub const CREATED_OUTPUT: u8 = 60;
+}
+
+/// One Bedrock item kind: runtime id, damage (aux), block network id for block items, and NBT
+/// (little-endian, as Geyser keeps it) for the few creative items that carry some.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Kind {
+    pub id: i16,
+    pub damage: u32,
+    pub block: u32,
+    pub nbt: Option<Vec<u8>>,
+}
+
+pub struct Items {
+    /// By Java item id (26.3).
+    java: Vec<Option<Kind>>,
+    to_java: HashMap<(i16, u32), i32>,
+    to_java_any: HashMap<i16, i32>,
+    /// The creative menu: item and group, in order (creative net id = index + 1).
+    pub creative: Vec<(Kind, u32)>,
+    /// Category (1 construction, 2 nature, 3 equipment, 4 items), name, icon.
+    pub groups: Vec<(u8, String, Kind)>,
+    shield: i16,
+}
+
+static JAVA_ITEMS: &[u8] = include_bytes!("../data/java_items.json.gz");
+static CREATIVE: [&[u8]; 3] = [
+    include_bytes!("../data/creative_items.26_40.json.gz"),
+    include_bytes!("../data/creative_items.26_50.json.gz"),
+    include_bytes!("../data/creative_items.26_60.json.gz"),
+];
+static LOADED: [OnceLock<Items>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+
+pub fn for_version(v: Version) -> &'static Items {
+    let i = palette::data_set(v);
+    LOADED[i].get_or_init(|| Items::load(palette::for_version(v), CREATIVE[i]).expect("bundled item data loads"))
+}
+
+fn block_of(r: &Registry, b64: Option<&str>) -> u32 {
+    let Some(b64) = b64 else { return 0 };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else { return 0 };
+    match nbt::read_le(&bytes).ok().and_then(|t| t.get("network_id").cloned()) {
+        Some(Tag::Int(v)) => v as u32,
+        _ => {
+            let _ = r;
+            0
+        }
+    }
+}
+
+impl Items {
+    fn load(r: &Registry, creative: &[u8]) -> Result<Self, &'static str> {
+        let ids: HashMap<&str, i16> = r.items.iter().map(|i| (i.name.as_str(), i.id)).collect();
+        let parse = |data: &[u8]| -> Result<serde_json::Value, &'static str> {
+            serde_json::from_slice(&nbt::gunzip(data)?).map_err(|_| "item data is not JSON")
+        };
+        let kind = |v: &serde_json::Value| -> Option<Kind> {
+            let id = *ids.get(v["id"].as_str()?)?;
+            let nbt = v["nbt_b64"].as_str().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
+            Some(Kind { id, damage: v["damage"].as_u64().unwrap_or(0) as u32, block: block_of(r, v["block_state_b64"].as_str()), nbt })
+        };
+        let c = parse(creative)?;
+        let groups = c["groups"]
+            .as_array()
+            .ok_or("no creative groups")?
+            .iter()
+            .map(|g| {
+                let category = match g["category"].as_str() {
+                    Some("construction") => 1,
+                    Some("nature") => 2,
+                    Some("equipment") => 3,
+                    _ => 4,
+                };
+                (category, g["name"].as_str().unwrap_or("").to_string(), kind(&g["icon"]).unwrap_or_default())
+            })
+            .collect();
+        let creative: Vec<(Kind, u32)> =
+            c["items"].as_array().ok_or("no creative items")?.iter().filter_map(|i| Some((kind(i)?, i["groupId"].as_u64()? as u32))).collect();
+        let mut blocks: HashMap<(i16, u32), u32> = HashMap::new();
+        for (k, _) in &creative {
+            if k.block != 0 {
+                blocks.entry((k.id, k.damage)).or_insert(k.block);
+            }
+        }
+        let rows = parse(JAVA_ITEMS)?;
+        let mut java = Vec::new();
+        let mut to_java = HashMap::new();
+        let mut to_java_any = HashMap::new();
+        for (java_id, row) in rows.as_array().ok_or("no Java items")?.iter().enumerate() {
+            let k = row[0].as_str().and_then(|name| ids.get(name)).map(|&id| {
+                let damage = row[1].as_u64().unwrap_or(0) as u32;
+                let block = blocks.get(&(id, damage)).copied().unwrap_or_else(|| match row[2].as_i64() {
+                    Some(s) if s >= 0 => r.java_block(s as u32),
+                    _ => 0,
+                });
+                Kind { id, damage, block, nbt: None }
+            });
+            if let Some(k) = &k
+                && java_id != 0
+            {
+                to_java.entry((k.id, k.damage)).or_insert(java_id as i32);
+                to_java_any.entry(k.id).or_insert(java_id as i32);
+            }
+            java.push(k);
+        }
+        Ok(Self { java, to_java, to_java_any, creative, groups, shield: ids.get("minecraft:shield").copied().unwrap_or(i16::MIN) })
+    }
+
+    /// The Bedrock kind of a Java item, if Bedrock has one.
+    pub fn bedrock(&self, java_item: i32) -> Option<&Kind> {
+        self.java.get(java_item as usize)?.as_ref().filter(|k| k.id != 0)
+    }
+
+    /// The Java item for a Bedrock kind (exact damage first, then any of that id).
+    pub fn java(&self, k: &Kind) -> Option<i32> {
+        self.to_java.get(&(k.id, k.damage)).or_else(|| self.to_java_any.get(&k.id)).copied()
+    }
+
+    fn user_data(&self, k: &Kind) -> Vec<u8> {
+        let mut w = Writer::new();
+        match &k.nbt {
+            Some(nbt) => {
+                w.u16_le(0xffff).u8(1).bytes(nbt);
+            }
+            None => {
+                w.u16_le(0);
+            }
+        }
+        w.u32_le(0).u32_le(0); // can place on, can destroy
+        if k.id == self.shield {
+            w.bytes(&[0; 8]); // blocking ticks
+        }
+        w.buf
+    }
+
+    /// A network item stack descriptor (26.x): the form inventories use.
+    pub fn write_stack(&self, w: &mut Writer, item: Option<(&Kind, u16, i32)>) {
+        match item {
+            None => {
+                w.u16_le(0).u16_le(0).var_u32(0).bool(false).var_u32(0).var_u32(0);
+            }
+            Some((k, count, net)) => {
+                w.u16_le(k.id as u16).u16_le(count).var_u32(k.damage);
+                w.bool(net > 0);
+                if net > 0 {
+                    w.var_i32(net);
+                }
+                w.var_u32(k.block).var_bytes(&self.user_data(k));
+            }
+        }
+    }
+
+    /// A network item instance descriptor: the form the creative menu uses.
+    /// An item instance (creative menu, recipe outputs) with a count.
+    pub fn write_instance_count(&self, w: &mut Writer, k: &Kind, count: u16) {
+        if k.id == 0 {
+            w.var_i32(0).u16_le(0).var_u32(0).var_i32(0).var_u32(0);
+            return;
+        }
+        w.var_i32(k.id as i32).u16_le(count).var_u32(k.damage).var_i32(k.block as i32).var_bytes(&self.user_data(k));
+    }
+
+    fn write_instance(&self, w: &mut Writer, k: &Kind) {
+        if k.id == 0 {
+            w.var_i32(0).u16_le(0).var_u32(0).var_i32(0).var_u32(0);
+            return;
+        }
+        w.var_i32(k.id as i32).u16_le(1).var_u32(k.damage).var_i32(k.block as i32).var_bytes(&self.user_data(k));
+    }
+
+    pub fn creative_content(&self) -> Vec<u8> {
+        proto::packet(CREATIVE_CONTENT, |w| {
+            w.var_u32(self.groups.len() as u32);
+            for (category, name, icon) in &self.groups {
+                w.u8(*category).string(name);
+                self.write_instance(w, icon);
+            }
+            w.var_u32(self.creative.len() as u32);
+            for (i, (k, group)) in self.creative.iter().enumerate() {
+                w.var_u32(i as u32 + 1);
+                self.write_instance(w, k);
+                w.var_u32(*group);
+            }
+        })
+    }
+}
+
+/// A stack the bridge keeps: the Java item, its count, and the Bedrock stack network id.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stack {
+    pub java: i32,
+    pub count: u8,
+    pub net: i32,
+}
+
+/// Where a stack sits, in Bedrock's terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// Hotbar 0–8, then the main inventory 9–35.
+    Inv(u8),
+    /// Head, chest, legs, feet.
+    Armor(u8),
+    Offhand,
+    Cursor,
+    /// A slot of the open container (its Java menu index).
+    Win(u8),
+    /// The inventory's 2x2 crafting grid.
+    Grid(u8),
+    /// The crafting result (Java slot 0 of the inventory or crafting menu).
+    Result,
+}
+
+/// Bedrock's UI container slots: the 2x2 grid from 28, the 3x3 one from 32, the result at 50.
+pub const UI_GRID_2X2: u8 = 28;
+pub const UI_GRID_3X3: u8 = 32;
+pub const UI_RESULT: u8 = 50;
+
+/// An open Java container menu, shown as a Bedrock container.
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub java_id: i32,
+    /// Bedrock window id (Java's, which stays in 1..=100).
+    pub bedrock_id: u8,
+    /// Bedrock container type (0 chest, 2 furnace, 6 dispenser, 8 hopper ...).
+    pub kind: u8,
+    /// For each container slot: the Bedrock slot types the client may call it by, and its
+    /// Bedrock slot number.
+    pub layout: Vec<(&'static [u8], u8)>,
+    pub slots: Vec<Option<Stack>>,
+    /// The menu's state id, which clicks must name.
+    pub state: i32,
+}
+
+/// What a Java menu type (vanilla's MenuType order: generic_9x1..9x6 0-5, generic_3x3 6, crafter 7, anvil 8,
+/// beacon 9, blast_furnace 10, brewing 11, crafting 12, enchantment 13, furnace 14, grindstone 15,
+/// hopper 16, lectern 17, loom 18, merchant 19, shulker_box 20, smithing 21, smoker 22 ...) becomes: Bedrock container type and layout.
+pub fn window_for_menu(menu: i32) -> Option<(u8, Vec<(&'static [u8], u8)>)> {
+    use slot_type::*;
+    const CHEST: &[u8] = &[LEVEL_ENTITY, SHULKER_BOX, BARREL];
+    let plain = |kind: u8, n: u8| Some((kind, (0..n).map(|i| (CHEST, i)).collect()));
+    let furnace = |kind: u8, ingredient: &'static [u8]| Some((kind, vec![(ingredient, 0), (&[FURNACE_FUEL][..], 1), (&[FURNACE_RESULT][..], 2)]));
+    match menu {
+        12 => {
+            // crafting: result, then the 3x3 grid, all in Bedrock's UI container
+            let mut layout: Vec<(&'static [u8], u8)> = vec![(&[CREATED_OUTPUT][..], UI_RESULT)];
+            layout.extend((0..9).map(|i| (&[CRAFTING_INPUT][..], UI_GRID_3X3 + i)));
+            Some((1, layout))
+        }
+        2 | 20 => plain(0, 27),      // generic_9x3 (chest, barrel, ender chest), shulker_box
+        6 => plain(6, 9),            // generic_3x3: dispenser, dropper
+        16 => plain(8, 5),           // hopper
+        14 => furnace(2, &[FURNACE_INGREDIENT]),
+        10 => furnace(27, &[BLAST_FURNACE_INGREDIENT, FURNACE_INGREDIENT]),
+        22 => furnace(28, &[SMOKER_INGREDIENT, FURNACE_INGREDIENT]),
+        _ => None,
+    }
+}
+
+impl Place {
+    /// The Java player inventory menu slot (window 0).
+    pub fn java_slot(self) -> Option<i16> {
+        match self {
+            Place::Inv(i @ 0..=8) => Some(36 + i as i16),
+            Place::Inv(i @ 9..=35) => Some(i as i16),
+            Place::Armor(i @ 0..=3) => Some(5 + i as i16),
+            Place::Offhand => Some(45),
+            _ => None,
+        }
+    }
+
+    pub fn from_java_slot(slot: i16) -> Option<Place> {
+        match slot {
+            36..=44 => Some(Place::Inv((slot - 36) as u8)),
+            9..=35 => Some(Place::Inv(slot as u8)),
+            5..=8 => Some(Place::Armor((slot - 5) as u8)),
+            45 => Some(Place::Offhand),
+            _ => None,
+        }
+    }
+
+    /// The container and slot an InventorySlot packet names.
+    fn container_slot(self) -> (u32, u32) {
+        match self {
+            Place::Inv(i) => (container::INVENTORY, i as u32),
+            Place::Armor(i) => (container::ARMOR, i as u32),
+            Place::Offhand => (container::OFFHAND, 0),
+            Place::Cursor => (container::UI, 0),
+            Place::Win(i) => (0, i as u32), // replaced by the window's id
+            Place::Grid(i) => (container::UI, (UI_GRID_2X2 + i) as u32),
+            Place::Result => (container::UI, UI_RESULT as u32),
+        }
+    }
+
+    fn from_request(slot_type: u8, slot: u8) -> Option<Place> {
+        match slot_type {
+            slot_type::HOTBAR | slot_type::INVENTORY | slot_type::HOTBAR_AND_INVENTORY if slot < 36 => Some(Place::Inv(slot)),
+            slot_type::ARMOR if slot < 4 => Some(Place::Armor(slot)),
+            slot_type::OFFHAND => Some(Place::Offhand),
+            slot_type::CURSOR => Some(Place::Cursor),
+            _ => None,
+        }
+    }
+}
+
+/// The player's inventory, as the bridge last told the client.
+#[derive(Clone)]
+pub struct Inventory {
+    pub inv: [Option<Stack>; 36],
+    pub armor: [Option<Stack>; 4],
+    pub offhand: Option<Stack>,
+    pub cursor: Option<Stack>,
+    next_net: i32,
+    pub window: Option<Window>,
+    pub grid: [Option<Stack>; 4],
+}
+
+impl Default for Inventory {
+    fn default() -> Self {
+        Self { inv: [None; 36], armor: [None; 4], offhand: None, cursor: None, next_net: 0, window: None, grid: [None; 4] }
+    }
+}
+
+/// One slot of an ItemStackRequest: slot type, slot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReqSlot {
+    pub slot_type: u8,
+    pub slot: u8,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReqAction {
+    Take { count: u8, from: ReqSlot, to: ReqSlot },
+    Place { count: u8, from: ReqSlot, to: ReqSlot },
+    Swap { a: ReqSlot, b: ReqSlot },
+    Drop { count: u8, from: ReqSlot },
+    Destroy { count: u8, from: ReqSlot },
+    CraftCreative { net: u32, count: u8 },
+    CraftResults,
+    /// Craft a recipe (by network id) this many times.
+    CraftRecipe { net: u32, times: u8 },
+    /// Ingredients used up by a craft.
+    Consume { count: u8, from: ReqSlot },
+    /// One the bridge does not do: the request is refused.
+    Other(u32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    pub id: i32,
+    pub actions: Vec<ReqAction>,
+}
+
+impl Request {
+    /// Whether this request crafts or touches a crafting grid (which only clicks can do).
+    pub fn crafts(&self) -> bool {
+        self.actions.iter().any(|a| match a {
+            ReqAction::CraftRecipe { .. } | ReqAction::Consume { .. } => true,
+            ReqAction::Take { from, to, .. } | ReqAction::Place { from, to, .. } => from.slot_type == slot_type::CRAFTING_INPUT || to.slot_type == slot_type::CRAFTING_INPUT,
+            ReqAction::Swap { a, b } => a.slot_type == slot_type::CRAFTING_INPUT || b.slot_type == slot_type::CRAFTING_INPUT,
+            _ => false,
+        })
+    }
+}
+
+/// What a request changed: the places, and the Java slots to set (slot, stack) or drop.
+#[derive(Default, Debug)]
+pub struct Applied {
+    pub places: Vec<Place>,
+    pub dropped: Vec<Stack>,
+}
+
+/// One click on Java's inventory menu (ContainerClick, window 0), with what the bridge expects
+/// it to leave: the slot's new stack and the cursor's (item, count).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JavaClick {
+    /// Window slot, or -999 outside the window.
+    pub slot: i16,
+    pub button: i8,
+    /// 0 pickup, 4 throw.
+    pub input: i32,
+    pub changed: Vec<(i16, Option<(i32, i32)>)>,
+    pub carried: Option<(i32, i32)>,
+    /// The Java menu clicked (0: the player's inventory).
+    pub container: i32,
+}
+
+/// The most a stack holds, for the bridge's guesses (the server corrects the rest).
+const MAX_STACK: u8 = 64;
+
+impl Inventory {
+    pub fn get(&self, p: Place) -> Option<Stack> {
+        match p {
+            Place::Inv(i) => self.inv.get(i as usize).copied().flatten(),
+            Place::Armor(i) => self.armor.get(i as usize).copied().flatten(),
+            Place::Offhand => self.offhand,
+            Place::Cursor => self.cursor,
+            Place::Win(i) => self.window.as_ref().and_then(|w| w.slots.get(i as usize).copied().flatten()),
+            Place::Grid(i) => self.grid.get(i as usize).copied().flatten(),
+            Place::Result => None,
+        }
+    }
+
+    /// Whether the open screen crafts (the inventory, or a crafting table).
+    fn crafting_window(&self) -> bool {
+        self.window.as_ref().is_none_or(|w| w.kind == 1)
+    }
+
+    /// The crafting grid's places, whichever screen is open.
+    fn grid_places(&self) -> Vec<Place> {
+        match &self.window {
+            None => (0..4).map(Place::Grid).collect(),
+            Some(w) if w.kind == 1 => (1..10).map(Place::Win).collect(),
+            Some(_) => Vec::new(),
+        }
+    }
+
+    /// The menu slot clicks name for `p`: window 0's, or the open container's (its slots,
+    /// then the main inventory, then the hotbar).
+    pub fn java_slot(&self, p: Place) -> Option<i16> {
+        let Some(w) = &self.window else {
+            return match p {
+                Place::Grid(i @ 0..=3) => Some(1 + i as i16),
+                Place::Result => Some(0),
+                _ => p.java_slot(),
+            };
+        };
+        let n = w.slots.len() as i16;
+        match p {
+            Place::Result if w.kind == 1 => Some(0),
+            Place::Win(i) if (i as i16) < n => Some(i as i16),
+            Place::Inv(i @ 0..=8) => Some(n + 27 + i as i16),
+            Place::Inv(i @ 9..=35) => Some(n + i as i16 - 9),
+            _ => None,
+        }
+    }
+
+    /// The place a Java slot of menu `container` is.
+    pub fn from_java(&self, container: i32, slot: i16) -> Option<Place> {
+        if container == 0 {
+            return match slot {
+                1..=4 => Some(Place::Grid((slot - 1) as u8)),
+                _ => Place::from_java_slot(slot),
+            };
+        }
+        let w = self.window.as_ref().filter(|w| w.java_id == container)?;
+        let n = w.slots.len() as i16;
+        match slot {
+            0 if w.kind == 1 => None, // the result: Bedrock works it out itself
+            s if (0..n).contains(&s) => Some(Place::Win(s as u8)),
+            s if (n..n + 27).contains(&s) => Some(Place::Inv((s - n + 9) as u8)),
+            s if (n + 27..n + 36).contains(&s) => Some(Place::Inv((s - n - 27) as u8)),
+            _ => None,
+        }
+    }
+
+    /// The place a request slot names: the player's own, or the open container's.
+    pub fn place(&self, s: ReqSlot) -> Option<Place> {
+        if let Some(w) = &self.window
+            && let Some(i) = w.layout.iter().position(|(types, slot)| types.contains(&s.slot_type) && *slot == s.slot)
+        {
+            return Some(Place::Win(i as u8));
+        }
+        if s.slot_type == slot_type::CRAFTING_INPUT && self.window.is_none() && (UI_GRID_2X2..UI_GRID_2X2 + 4).contains(&s.slot) {
+            return Some(Place::Grid(s.slot - UI_GRID_2X2));
+        }
+        Place::from_request(s.slot_type, s.slot)
+    }
+
+    /// The (slot type, slot) the client calls a place by.
+    fn bedrock_slot(&self, p: Place) -> Option<(u8, u8)> {
+        Some(match p {
+            Place::Inv(i) if i < 9 => (slot_type::HOTBAR, i),
+            Place::Inv(i) => (slot_type::INVENTORY, i),
+            Place::Armor(i) => (slot_type::ARMOR, i),
+            // The client calls the offhand slot 1 of its slot type (Geyser answers so too);
+            // told slot 0, it drops the item from its own inventory.
+            Place::Offhand => (slot_type::OFFHAND, 1),
+            Place::Cursor => (slot_type::CURSOR, 0),
+            Place::Win(i) => {
+                let (types, slot) = self.window.as_ref()?.layout.get(i as usize)?;
+                (types[0], *slot)
+            }
+            Place::Grid(i) => (slot_type::CRAFTING_INPUT, UI_GRID_2X2 + i),
+            Place::Result => (slot_type::CREATED_OUTPUT, UI_RESULT),
+        })
+    }
+
+    fn slot_mut(&mut self, p: Place) -> &mut Option<Stack> {
+        match p {
+            Place::Inv(i) => &mut self.inv[i as usize],
+            Place::Armor(i) => &mut self.armor[i as usize],
+            Place::Offhand => &mut self.offhand,
+            Place::Cursor => &mut self.cursor,
+            Place::Win(i) => &mut self.window.as_mut().expect("a window slot with no window").slots[i as usize],
+            Place::Grid(i) => &mut self.grid[i as usize],
+            Place::Result => unreachable!("the result slot is never stored"),
+        }
+    }
+
+    fn net(&mut self) -> i32 {
+        self.next_net += 1;
+        self.next_net
+    }
+
+    /// Java set a slot. Returns false when nothing changed (no packet needed).
+    pub fn set_from_java(&mut self, p: Place, item: Option<(i32, i32)>) -> bool {
+        let new = item.filter(|&(id, count)| id != 0 && count > 0);
+        let old = self.get(p);
+        if old.map(|s| (s.java, s.count as i32)) == new {
+            return false;
+        }
+        let stack = new.map(|(java, count)| Stack {
+            java,
+            count: count.clamp(1, 255) as u8,
+            net: match old {
+                Some(o) if o.java == java => o.net,
+                _ => self.net(),
+            },
+        });
+        *self.slot_mut(p) = stack;
+        true
+    }
+
+    /// Plays a creative player's request on the inventory. `creative_java` resolves a creative
+    /// net id to its Java item. None: refuse (the client puts everything back).
+    pub fn apply(&mut self, req: &Request, creative_java: impl Fn(u32) -> Option<i32>) -> Option<Applied> {
+        let mut out = Applied::default();
+        let mut created: Option<i32> = None;
+        let touch = |out: &mut Applied, p: Place| {
+            if !out.places.contains(&p) {
+                out.places.push(p);
+            }
+        };
+        for a in &req.actions {
+            match *a {
+                ReqAction::CraftCreative { net, .. } => created = Some(creative_java(net)?),
+                ReqAction::CraftResults => {}
+                ReqAction::Take { count, from, to } | ReqAction::Place { count, from, to } => {
+                    let dst = Place::from_request(to.slot_type, to.slot)?;
+                    let (java, src) = if from.slot_type == slot_type::CREATED_OUTPUT {
+                        (created?, None)
+                    } else {
+                        let src = Place::from_request(from.slot_type, from.slot)?;
+                        let s = self.get(src)?;
+                        if s.count < count {
+                            return None;
+                        }
+                        (s.java, Some(src))
+                    };
+                    match self.get(dst) {
+                        None => {
+                            let net = self.net();
+                            *self.slot_mut(dst) = Some(Stack { java, count, net });
+                        }
+                        Some(d) if d.java == java => self.slot_mut(dst).as_mut()?.count = d.count.saturating_add(count),
+                        Some(_) => return None,
+                    }
+                    touch(&mut out, dst);
+                    if let Some(src) = src {
+                        let s = self.slot_mut(src);
+                        let left = s.map(|s| s.count - count).unwrap_or(0);
+                        if left == 0 {
+                            *s = None;
+                        } else if let Some(s) = s.as_mut() {
+                            s.count = left;
+                        }
+                        touch(&mut out, src);
+                    }
+                }
+                ReqAction::Swap { a, b } => {
+                    let (pa, pb) = (Place::from_request(a.slot_type, a.slot)?, Place::from_request(b.slot_type, b.slot)?);
+                    let (sa, sb) = (self.get(pa), self.get(pb));
+                    *self.slot_mut(pa) = sb;
+                    *self.slot_mut(pb) = sa;
+                    touch(&mut out, pa);
+                    touch(&mut out, pb);
+                }
+                ReqAction::Drop { count, from } | ReqAction::Destroy { count, from } => {
+                    let p = Place::from_request(from.slot_type, from.slot)?;
+                    let s = self.get(p)?;
+                    let count = count.min(s.count);
+                    if matches!(a, ReqAction::Drop { .. }) {
+                        out.dropped.push(Stack { count, ..s });
+                    }
+                    let s = self.slot_mut(p);
+                    if let Some(st) = s.as_mut() {
+                        st.count -= count;
+                        if st.count == 0 {
+                            *s = None;
+                        }
+                    }
+                    touch(&mut out, p);
+                }
+                ReqAction::Other(_) | ReqAction::CraftRecipe { .. } | ReqAction::Consume { .. } => return None,
+            }
+        }
+        Some(out)
+    }
+
+    fn as_item(s: Option<Stack>) -> Option<(i32, i32)> {
+        s.map(|s| (s.java, s.count as i32))
+    }
+
+    /// Java's PICKUP click on `p` (None: outside the window), left or right, played here.
+    fn pickup(&mut self, p: Option<Place>, right: bool, out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
+        if let Some(p) = p {
+            self.java_slot(p)?;
+        }
+        let cursor = self.cursor;
+        match p {
+            None => {
+                let c = cursor?;
+                let n = if right { 1 } else { c.count };
+                out.dropped.push(Stack { count: n, ..c });
+                self.cursor = (c.count > n).then_some(Stack { count: c.count - n, ..c });
+            }
+            Some(p) => {
+                let s = self.get(p);
+                match (s, cursor) {
+                    (Some(s), None) => {
+                        let n = if right { s.count.div_ceil(2) } else { s.count };
+                        let net = self.net();
+                        self.cursor = Some(Stack { count: n, net, ..s });
+                        *self.slot_mut(p) = (s.count > n).then_some(Stack { count: s.count - n, ..s });
+                    }
+                    (None, Some(c)) => {
+                        let n = if right { 1 } else { c.count };
+                        let net = if n == c.count { c.net } else { self.net() };
+                        *self.slot_mut(p) = Some(Stack { count: n, net, ..c });
+                        self.cursor = (c.count > n).then_some(Stack { count: c.count - n, ..c });
+                    }
+                    (Some(s), Some(c)) if s.java == c.java => {
+                        let n = if right { 1 } else { c.count.min(MAX_STACK.saturating_sub(s.count)) };
+                        *self.slot_mut(p) = Some(Stack { count: s.count + n, ..s });
+                        self.cursor = (c.count > n).then_some(Stack { count: c.count - n, ..c });
+                    }
+                    (Some(s), Some(c)) => {
+                        *self.slot_mut(p) = Some(c);
+                        self.cursor = Some(s);
+                    }
+                    (None, None) => return None,
+                }
+                if !out.places.contains(&p) {
+                    out.places.push(p);
+                }
+            }
+        }
+        if !out.places.contains(&Place::Cursor) {
+            out.places.push(Place::Cursor);
+        }
+        let slot = match p {
+            Some(p) => self.java_slot(p)?,
+            None => -999,
+        };
+        let changed = p.map(|p| vec![(slot, Self::as_item(self.get(p)))]).unwrap_or_default();
+        let container = self.window.as_ref().map_or(0, |w| w.java_id);
+        clicks.push(JavaClick { slot, button: i8::from(right), input: 0, changed, carried: Self::as_item(self.cursor), container });
+        Some(())
+    }
+
+    /// Java's THROW click: one item, or the whole stack.
+    fn throw(&mut self, p: Place, all: bool, out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
+        self.java_slot(p)?;
+        let s = self.get(p)?;
+        let n = if all { s.count } else { 1 };
+        out.dropped.push(Stack { count: n, ..s });
+        *self.slot_mut(p) = (s.count > n).then_some(Stack { count: s.count - n, ..s });
+        if !out.places.contains(&p) {
+            out.places.push(p);
+        }
+        let slot = self.java_slot(p)?;
+        let container = self.window.as_ref().map_or(0, |w| w.java_id);
+        clicks.push(JavaClick { slot, button: i8::from(all), input: 4, changed: vec![(slot, Self::as_item(self.get(p)))], carried: Self::as_item(self.cursor), container });
+        Some(())
+    }
+
+    /// Moves `count` from `from` into the cursor (whose item must match, or be empty).
+    fn take_to_cursor(&mut self, from: Place, count: u8, out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
+        let s = self.get(from)?;
+        let c = self.cursor;
+        if count > s.count || c.is_some_and(|c| c.java != s.java) {
+            return None;
+        }
+        let have = c.map_or(0, |c| c.count);
+        if have == 0 && count == s.count {
+            return self.pickup(Some(from), false, out, clicks);
+        }
+        if have == 0 && count == s.count.div_ceil(2) {
+            return self.pickup(Some(from), true, out, clicks);
+        }
+        if have > 0 {
+            if s.count + have > MAX_STACK {
+                return None;
+            }
+            self.pickup(Some(from), false, out, clicks)?; // the cursor joins the slot
+        }
+        self.pickup(Some(from), false, out, clicks)?; // all of it in the cursor
+        for _ in 0..(s.count - count) {
+            self.pickup(Some(from), true, out, clicks)?; // and back, one by one
+        }
+        Some(())
+    }
+
+    /// Moves `count` from the cursor into `to` (empty, or of the same item).
+    fn cursor_to(&mut self, to: Place, count: u8, out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
+        let c = self.cursor?;
+        if count > c.count || self.get(to).is_some_and(|d| d.java != c.java) {
+            return None;
+        }
+        if count == c.count && self.get(to).map_or(0, |d| d.count) + count <= MAX_STACK {
+            return self.pickup(Some(to), false, out, clicks);
+        }
+        for _ in 0..count {
+            self.pickup(Some(to), true, out, clicks)?;
+        }
+        Some(())
+    }
+
+    /// A left click on the crafting result: the output joins the cursor and every filled grid
+    /// cell gives one item.
+    fn craft_click(&mut self, output: (i32, u8), out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
+        let slot = self.java_slot(Place::Result)?;
+        let (item, count) = output;
+        let cursor = match self.cursor {
+            None => Stack { java: item, count, net: self.net() },
+            Some(c) if c.java == item && c.count + count <= MAX_STACK => Stack { count: c.count + count, ..c },
+            Some(_) => return None,
+        };
+        self.cursor = Some(cursor);
+        let mut changed = vec![(slot, None)];
+        for p in self.grid_places() {
+            if let Some(s) = self.get(p) {
+                *self.slot_mut(p) = (s.count > 1).then_some(Stack { count: s.count - 1, ..s });
+                changed.push((self.java_slot(p)?, Self::as_item(self.get(p))));
+                if !out.places.contains(&p) {
+                    out.places.push(p);
+                }
+            }
+        }
+        if !out.places.contains(&Place::Cursor) {
+            out.places.push(Place::Cursor);
+        }
+        let container = self.window.as_ref().map_or(0, |w| w.java_id);
+        clicks.push(JavaClick { slot, button: 0, input: 0, changed, carried: Self::as_item(self.cursor), container });
+        Some(())
+    }
+
+    /// Plays a survival player's request as Java clicks. None: refuse (crafting, the creative
+    /// menu, or moves the bridge cannot make with clicks).
+    pub fn survival(&mut self, req: &Request) -> Option<(Applied, Vec<JavaClick>)> {
+        self.survival_crafting(req, &|_| None)
+    }
+
+    /// As `survival`, with crafting: `recipe` gives a recipe's output (Java item, count).
+    pub fn survival_crafting(&mut self, req: &Request, recipe: &dyn Fn(u32) -> Option<(i32, u8)>) -> Option<(Applied, Vec<JavaClick>)> {
+        let mut out = Applied::default();
+        let mut clicks = Vec::new();
+        let mut crafted: Option<((i32, u8), u8)> = None;
+        let mut quick_moved = false;
+        let place = |inv: &Inventory, s: ReqSlot| inv.place(s);
+        for a in &req.actions {
+            match *a {
+                ReqAction::CraftRecipe { net, times } => {
+                    if !self.crafting_window() {
+                        return None;
+                    }
+                    crafted = Some((recipe(net)?, times.max(1)));
+                }
+                ReqAction::Consume { .. } | ReqAction::CraftResults => {} // Java uses them up itself
+                ReqAction::Take { count, from, to } | ReqAction::Place { count, from, to } if from.slot_type == slot_type::CREATED_OUTPUT => {
+                    let (output, times) = crafted?;
+                    let to = place(self, to)?;
+                    if times == 1 {
+                        if !quick_moved {
+                            self.craft_click(output, &mut out, &mut clicks)?;
+                            quick_moved = true;
+                        }
+                        if to != Place::Cursor {
+                            self.cursor_to(to, count, &mut out, &mut clicks)?;
+                        }
+                    } else {
+                        // Many at once: Java's shift-click on the result crafts all it can into
+                        // the inventory. The client's own placement stands until Java corrects it.
+                        if !quick_moved {
+                            let slot = self.java_slot(Place::Result)?;
+                            for p in self.grid_places() {
+                                if let Some(s) = self.get(p) {
+                                    *self.slot_mut(p) = (s.count > times).then_some(Stack { count: s.count - times, ..s });
+                                    if !out.places.contains(&p) {
+                                        out.places.push(p);
+                                    }
+                                }
+                            }
+                            let container = self.window.as_ref().map_or(0, |w| w.java_id);
+                            clicks.push(JavaClick { slot, button: 0, input: 1, changed: Vec::new(), carried: Self::as_item(self.cursor), container });
+                            quick_moved = true;
+                        }
+                        let have = self.get(to);
+                        let n = have.filter(|h| h.java == output.0).map_or(0, |h| h.count) + count;
+                        let net = match have { Some(h) if h.java == output.0 => h.net, _ => self.net() };
+                        *self.slot_mut(to) = Some(Stack { java: output.0, count: n, net });
+                        if !out.places.contains(&to) {
+                            out.places.push(to);
+                        }
+                    }
+                }
+                ReqAction::Take { count, from, to } | ReqAction::Place { count, from, to } => {
+                    let (from, to) = (place(self, from)?, place(self, to)?);
+                    match (from, to) {
+                        (Place::Cursor, Place::Cursor) => return None,
+                        (from, Place::Cursor) => self.take_to_cursor(from, count, &mut out, &mut clicks)?,
+                        (Place::Cursor, to) => self.cursor_to(to, count, &mut out, &mut clicks)?,
+                        (from, to) => {
+                            // Through the cursor, which must be free.
+                            if self.cursor.is_some() {
+                                return None;
+                            }
+                            self.take_to_cursor(from, count, &mut out, &mut clicks)?;
+                            self.cursor_to(to, count, &mut out, &mut clicks)?;
+                        }
+                    }
+                }
+                ReqAction::Swap { a, b } => {
+                    let (pa, pb) = (place(self, a)?, place(self, b)?);
+                    if pa == Place::Cursor || pb == Place::Cursor || self.cursor.is_some() {
+                        return None;
+                    }
+                    self.pickup(Some(pa), false, &mut out, &mut clicks)?;
+                    self.pickup(Some(pb), false, &mut out, &mut clicks)?;
+                    if self.cursor.is_some() {
+                        self.pickup(Some(pa), false, &mut out, &mut clicks)?;
+                    }
+                }
+                ReqAction::Drop { count, from } => {
+                    let p = place(self, from)?;
+                    let s = self.get(p)?;
+                    let count = count.min(s.count);
+                    if p == Place::Cursor {
+                        if count == s.count {
+                            self.pickup(None, false, &mut out, &mut clicks)?;
+                        } else {
+                            for _ in 0..count {
+                                self.pickup(None, true, &mut out, &mut clicks)?;
+                            }
+                        }
+                    } else if count == s.count {
+                        self.throw(p, true, &mut out, &mut clicks)?;
+                    } else {
+                        for _ in 0..count {
+                            self.throw(p, false, &mut out, &mut clicks)?;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some((out, clicks))
+    }
+
+    /// InventoryContent for the open container, by Bedrock slot number (none for a crafting
+    /// table, whose grid lives in the UI container).
+    pub fn window_content(&self, items: &Items) -> Option<Vec<u8>> {
+        let w = self.window.as_ref().filter(|w| w.kind != 1)?;
+        let n = w.layout.iter().map(|l| l.1 as usize + 1).max().unwrap_or(0);
+        let mut slots = vec![None; n];
+        for (i, (_, slot)) in w.layout.iter().enumerate() {
+            slots[*slot as usize] = w.slots.get(i).copied().flatten();
+        }
+        Some(inventory_content(items, w.bedrock_id as u32, &slots))
+    }
+
+    /// InventoryContent for the main inventory, the armor and the offhand.
+    pub fn contents(&self, items: &Items) -> Vec<Vec<u8>> {
+        let inv: Vec<Option<Stack>> = self.inv.to_vec();
+        let armor: Vec<Option<Stack>> = self.armor.to_vec();
+        vec![
+            inventory_content(items, container::INVENTORY, &inv),
+            inventory_content(items, container::ARMOR, &armor),
+            inventory_content(items, container::OFFHAND, &[self.offhand]),
+        ]
+    }
+
+    /// InventorySlot for one place.
+    pub fn slot_packet(&self, items: &Items, p: Place) -> Vec<u8> {
+        let (c, slot) = match (p, &self.window) {
+            (Place::Win(i), Some(w)) if w.kind == 1 => (container::UI, w.layout.get(i as usize).map_or(i, |l| l.1) as u32),
+            (Place::Win(i), Some(w)) => (w.bedrock_id as u32, w.layout.get(i as usize).map_or(i, |l| l.1) as u32),
+            _ => p.container_slot(),
+        };
+        let s = self.get(p);
+        proto::packet(INVENTORY_SLOT, |w| {
+            w.var_u32(c).var_u32(slot);
+            w.bool(false); // container name
+            w.bool(false); // storage item
+            write_slot(items, w, s);
+        })
+    }
+}
+
+fn write_slot(items: &Items, w: &mut Writer, s: Option<Stack>) {
+    let k = s.and_then(|s| Some((items.bedrock(s.java)?, s)));
+    items.write_stack(w, k.map(|(k, s)| (k, s.count as u16, s.net)));
+}
+
+fn inventory_content(items: &Items, c: u32, slots: &[Option<Stack>]) -> Vec<u8> {
+    proto::packet(INVENTORY_CONTENT, |w| {
+        w.var_u32(c).var_u32(slots.len() as u32);
+        for s in slots {
+            write_slot(items, w, *s);
+        }
+        w.u8(0).bool(false); // container name: ANVIL_INPUT, no dynamic id (as Geyser leaves it)
+        items.write_stack(w, None); // storage item
+    })
+}
+
+fn read_req_slot(r: &mut Reader) -> Res<ReqSlot> {
+    let slot_type = r.u8()?;
+    if r.bool()? {
+        r.u32_le()?; // dynamic container id
+    }
+    let slot = r.u8()?;
+    r.u32_le()?; // stack network id
+    Ok(ReqSlot { slot_type, slot })
+}
+
+/// ItemStackRequest (26.40–26.70): the requests in one packet.
+pub fn read_requests(v: Version, body: &[u8]) -> Res<Vec<Request>> {
+    let mut r = Reader::new(body);
+    let mut out = Vec::new();
+    for _ in 0..r.var_u32()?.min(64) {
+        let (req, whole) = read_request(v, &mut r)?;
+        out.push(req);
+        if !whole {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// One request (in ItemStackRequest, or the one PlayerAuthInput carries since 26.60: moves in
+/// the inventory screen come that way). `false`: an action the bridge cannot read ended it,
+/// and the rest of the packet is lost.
+pub fn read_request(v: Version, r: &mut Reader) -> Res<(Request, bool)> {
+    let (results, non_implemented) = if v.at_least(2225) { (18, 17) } else { (17, 16) };
+    let r = &mut *r;
+    {
+        let id = r.var_i32()?;
+        let mut actions = Vec::new();
+        for _ in 0..r.var_u32()?.min(64) {
+            let kind = r.var_u32()?;
+            r.u8()?; // the type again, as a byte
+            let a = match kind {
+                0 | 1 => {
+                    let count = r.u8()?;
+                    let (from, to) = (read_req_slot(r)?, read_req_slot(r)?);
+                    if kind == 0 { ReqAction::Take { count, from, to } } else { ReqAction::Place { count, from, to } }
+                }
+                2 => ReqAction::Swap { a: read_req_slot(r)?, b: read_req_slot(r)? },
+                3 => {
+                    let count = r.u8()?;
+                    let from = read_req_slot(r)?;
+                    r.bool()?; // randomly
+                    ReqAction::Drop { count, from }
+                }
+                4 | 5 => {
+                    let count = r.u8()?;
+                    let from = read_req_slot(r)?;
+                    if kind == 4 { ReqAction::Destroy { count, from } } else { ReqAction::Consume { count, from } }
+                }
+                10 => ReqAction::CraftRecipe { net: r.var_u32()?, times: r.u8()? },
+                12 => ReqAction::CraftCreative { net: r.var_u32()?, count: r.u8()? },
+                k if k == results => {
+                    for _ in 0..r.var_u32()?.min(64) {
+                        let descriptor = r.var_u32()?;
+                        r.u8()?;
+                        if descriptor != 0 {
+                            r.string()?;
+                            r.var_i32()?;
+                        }
+                        r.u16_le()?;
+                        r.var_u32()?;
+                        r.var_bytes()?;
+                    }
+                    r.u8()?;
+                    ReqAction::CraftResults
+                }
+                k if k == non_implemented => ReqAction::Other(k),
+                // Anything else: the rest of this request cannot be read; refuse it whole.
+                k => {
+                    actions.push(ReqAction::Other(k));
+                    return Ok((Request { id, actions }, false));
+                }
+            };
+            actions.push(a);
+        }
+        for _ in 0..r.var_u32()?.min(64) {
+            r.string()?; // filter strings
+        }
+        r.u32_le()?; // text processing origin
+        Ok((Request { id, actions }, true))
+    }
+}
+
+/// The answer to one request: refused, or done with the new state of the places it changed.
+pub fn stack_response(v: Version, items: &Items, inv: &Inventory, id: i32, applied: Option<&Applied>) -> Vec<u8> {
+    proto::packet(ITEM_STACK_RESPONSE, |w| {
+        w.var_u32(1);
+        w.u8(if applied.is_some() { 0 } else { 1 });
+        w.var_i32(id);
+        let older = !v.at_least(2193);
+        let Some(applied) = applied else {
+            if older {
+                w.bool(true);
+            }
+            w.bool(false);
+            return;
+        };
+        if older {
+            w.bool(true);
+        }
+        // Group the places by the slot type the client calls them.
+        let mut groups: Vec<(u8, Vec<(u8, Option<Stack>)>)> = Vec::new();
+        for &p in &applied.places {
+            let Some((t, slot)) = inv.bedrock_slot(p) else { continue };
+            match groups.iter_mut().find(|g| g.0 == t) {
+                Some(g) => g.1.push((slot, inv.get(p))),
+                None => groups.push((t, vec![(slot, inv.get(p))])),
+            }
+        }
+        w.bool(!groups.is_empty());
+        if groups.is_empty() {
+            return;
+        }
+        w.var_u32(groups.len() as u32);
+        for (t, slots) in groups {
+            w.u8(t).bool(false); // container name, no dynamic id
+            w.var_u32(slots.len() as u32);
+            for (slot, s) in slots {
+                let s = s.filter(|s| items.bedrock(s.java).is_some());
+                w.u8(slot).u8(slot).u8(s.map_or(0, |s| s.count));
+                if older {
+                    w.bool(true);
+                }
+                let net = s.map_or(0, |s| s.net);
+                w.bool(net > 0);
+                if net > 0 {
+                    w.var_i32(net);
+                }
+                w.string(""); // custom name
+                w.bool(false); // filtered custom name
+                w.var_i32(0); // durability correction
+            }
+        }
+    })
+}
+
+/// MobEquipment from the client: the hotbar slot it selected.
+pub fn read_mob_equipment(body: &[u8]) -> Res<u8> {
+    let mut r = Reader::new(body);
+    r.var_u64()?;
+    r.u16_le()?;
+    r.u16_le()?;
+    r.var_u32()?;
+    if r.bool()? {
+        r.var_i32()?;
+    }
+    r.var_u32()?;
+    r.var_bytes()?;
+    let _inventory_slot = r.u8()?;
+    let hotbar = r.u8()?;
+    let container = r.u8()?;
+    if container != 0 {
+        return Err(Short("not the inventory"));
+    }
+    Ok(hotbar)
+}
+
+/// Interact: the action (6 opens the inventory).
+pub fn read_interact(body: &[u8]) -> Res<u8> {
+    Reader::new(body).u8()
+}
+
+/// The entity an Interact is about (its runtime id; 0: none).
+pub fn read_interact_target(body: &[u8]) -> Res<u64> {
+    let mut r = Reader::new(body);
+    r.u8()?;
+    r.var_u64()
+}
+
+/// The inventory screen, which the client opens only when the server says so.
+pub fn open_inventory(at: [i32; 3]) -> Vec<u8> {
+    proto::packet(CONTAINER_OPEN, |w| {
+        w.u8(0).u8(0xff); // window 0, type INVENTORY (-1)
+        w.var_i32(at[0]).var_i32(at[1]).var_i32(at[2]); // y is signed since 1.21.70
+        w.var_i64(-1);
+    })
+}
+
+/// Opens a container screen on the block at `at`.
+pub fn open_container(id: u8, kind: u8, at: [i32; 3]) -> Vec<u8> {
+    proto::packet(CONTAINER_OPEN, |w| {
+        w.u8(id).u8(kind);
+        w.var_i32(at[0]).var_i32(at[1]).var_i32(at[2]);
+        w.var_i64(-1);
+    })
+}
+
+/// The server closed a container.
+pub fn server_close(id: u8, kind: u8) -> Vec<u8> {
+    proto::packet(CONTAINER_CLOSE, |w| {
+        w.u8(id).u8(kind).bool(true);
+    })
+}
+
+/// ContainerClose from the client: its window id.
+pub fn closed_window(body: &[u8]) -> Res<u8> {
+    Reader::new(body).u8()
+}
+
+/// ContainerClose from the client: window id and type, answered with the same.
+pub fn close_container(body: &[u8]) -> Res<Vec<u8>> {
+    let mut r = Reader::new(body);
+    let (id, kind) = (r.u8()?, r.u8()?);
+    Ok(proto::packet(CONTAINER_CLOSE, |w| {
+        w.u8(id).u8(kind).bool(false);
+    }))
+}
+
+pub fn select_hotbar(slot: u8) -> Vec<u8> {
+    proto::packet(PLAYER_HOTBAR, |w| {
+        w.var_u32(slot as u32).u8(0).bool(true);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_load_for_every_version() {
+        for v in proto::VERSIONS {
+            let items = for_version(*v);
+            assert!(items.creative.len() > 1500, "{} creative items", items.creative.len());
+            // Java 1 is stone: a block item with its block.
+            let stone = items.bedrock(1).expect("stone");
+            assert_ne!(stone.block, 0);
+            assert_eq!(items.java(stone), Some(1));
+            let p = items.creative_content();
+            assert!(p.len() > 10_000);
+            // Most creative items come back to a Java item.
+            let back = items.creative.iter().filter(|(k, _)| items.java(k).is_some()).count();
+            assert!(back * 10 > items.creative.len() * 9, "{back} of {}", items.creative.len());
+        }
+    }
+
+    fn slot(t: u8, s: u8) -> ReqSlot {
+        ReqSlot { slot_type: t, slot: s }
+    }
+
+    #[test]
+    fn creative_take_then_place() {
+        let mut inv = Inventory::default();
+        let take = Request {
+            id: 1,
+            actions: vec![
+                ReqAction::CraftCreative { net: 5, count: 1 },
+                ReqAction::CraftResults,
+                ReqAction::Take { count: 64, from: slot(slot_type::CREATED_OUTPUT, 50), to: slot(slot_type::CURSOR, 0) },
+            ],
+        };
+        let a = inv.apply(&take, |n| (n == 5).then_some(1)).unwrap();
+        assert_eq!(a.places, vec![Place::Cursor]);
+        assert_eq!(inv.cursor.map(|s| (s.java, s.count)), Some((1, 64)));
+        let place = Request { id: 2, actions: vec![ReqAction::Place { count: 64, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::HOTBAR, 3) }] };
+        let a = inv.apply(&place, |_| None).unwrap();
+        assert_eq!(a.places, vec![Place::Inv(3), Place::Cursor]);
+        assert!(inv.cursor.is_none());
+        assert_eq!(Place::Inv(3).java_slot(), Some(39));
+        let v = proto::VERSIONS[0];
+        let items = for_version(v);
+        assert!(stack_response(v, items, &inv, 2, Some(&a)).len() > 10);
+        assert!(stack_response(v, items, &inv, 3, None).len() > 2);
+    }
+
+    #[test]
+    fn survival_moves_become_clicks() {
+        let mut inv = Inventory::default();
+        inv.set_from_java(Place::Inv(0), Some((1, 10)));
+        // Take 3 of 10 into the cursor: pick all up, put 7 back one by one.
+        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 3, from: slot(slot_type::HOTBAR, 0), to: slot(slot_type::CURSOR, 0) }] };
+        let (_, clicks) = inv.survival(&req).unwrap();
+        assert_eq!(clicks.len(), 8);
+        assert_eq!(clicks[0], JavaClick { slot: 36, button: 0, input: 0, changed: vec![(36, None)], carried: Some((1, 10)), container: 0 });
+        assert_eq!(inv.cursor.map(|s| s.count), Some(3));
+        assert_eq!(inv.get(Place::Inv(0)).map(|s| s.count), Some(7));
+        // All 3 into an empty main slot: one left click.
+        let req = Request { id: 2, actions: vec![ReqAction::Place { count: 3, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::INVENTORY, 9) }] };
+        let (_, clicks) = inv.survival(&req).unwrap();
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks[0].slot, 9);
+        assert!(inv.cursor.is_none());
+        // Swap hotbar 0 (7 of item 1) and main 9 (now 3 of item 2).
+        inv.set_from_java(Place::Inv(9), Some((2, 3)));
+        let req = Request { id: 3, actions: vec![ReqAction::Swap { a: slot(slot_type::HOTBAR, 0), b: slot(slot_type::INVENTORY, 9) }] };
+        let (_, clicks) = inv.survival(&req).unwrap();
+        assert_eq!(clicks.iter().map(|c| c.slot).collect::<Vec<_>>(), vec![36, 9, 36]);
+        assert_eq!(inv.get(Place::Inv(0)).map(|s| s.count), Some(3));
+        assert_eq!(inv.get(Place::Inv(9)).map(|s| s.count), Some(7));
+        // Creative menu in survival: refused.
+        let req = Request { id: 4, actions: vec![ReqAction::CraftCreative { net: 1, count: 1 }] };
+        assert!(inv.survival(&req).is_none());
+    }
+
+    #[test]
+    fn chest_clicks_use_its_menu() {
+        let mut inv = Inventory::default();
+        inv.set_from_java(Place::Inv(0), Some((1, 5)));
+        let (kind, layout) = window_for_menu(2).unwrap();
+        inv.window = Some(Window { java_id: 3, bedrock_id: 3, kind, layout, slots: vec![None; 27], state: 0 });
+        assert_eq!(inv.java_slot(Place::Inv(0)), Some(54));
+        assert_eq!(inv.java_slot(Place::Inv(9)), Some(27));
+        assert_eq!(inv.from_java(3, 54), Some(Place::Inv(0)));
+        // Hotbar 0 into chest slot 4: pick up, put down.
+        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 5, from: slot(slot_type::HOTBAR, 0), to: slot(slot_type::CURSOR, 0) }, ReqAction::Place { count: 5, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::LEVEL_ENTITY, 4) }] };
+        let (applied, clicks) = inv.survival(&req).unwrap();
+        assert_eq!(clicks.iter().map(|c| (c.container, c.slot)).collect::<Vec<_>>(), vec![(3, 54), (3, 4)]);
+        assert_eq!(inv.get(Place::Win(4)).map(|s| s.count), Some(5));
+        assert!(applied.places.contains(&Place::Win(4)));
+        // Armour is not in a chest menu: refused.
+        let req = Request { id: 2, actions: vec![ReqAction::Take { count: 1, from: slot(slot_type::ARMOR, 0), to: slot(slot_type::CURSOR, 0) }] };
+        assert!(inv.survival(&req).is_none());
+    }
+
+    #[test]
+    fn crafting_in_the_inventory_grid() {
+        let mut inv = Inventory::default();
+        inv.set_from_java(Place::Inv(0), Some((10, 1))); // one log
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        // The log into the grid's first cell.
+        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 1, from: s(slot_type::HOTBAR, 0), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 1, from: s(slot_type::CURSOR, 0), to: s(slot_type::CRAFTING_INPUT, 28) }] };
+        let (_, clicks) = inv.survival(&req).unwrap();
+        assert_eq!(clicks.last().unwrap().slot, 1);
+        assert_eq!(inv.get(Place::Grid(0)).map(|s| s.count), Some(1));
+        // Craft 4 planks into hotbar 0: click the result, then the slot.
+        let req = Request { id: 2, actions: vec![ReqAction::CraftRecipe { net: 7, times: 1 }, ReqAction::CraftResults, ReqAction::Consume { count: 1, from: s(slot_type::CRAFTING_INPUT, 28) }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 0) }] };
+        let (applied, clicks) = inv.survival_crafting(&req, &|net| (net == 7).then_some((20, 4))).unwrap();
+        assert_eq!(clicks.iter().map(|c| c.slot).collect::<Vec<_>>(), vec![0, 36]);
+        assert_eq!(inv.get(Place::Inv(0)).map(|s| (s.java, s.count)), Some((20, 4)));
+        assert!(inv.get(Place::Grid(0)).is_none());
+        assert!(applied.places.contains(&Place::Grid(0)));
+        // An unknown recipe is refused.
+        let req = Request { id: 3, actions: vec![ReqAction::CraftRecipe { net: 99, times: 1 }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::CURSOR, 0) }] };
+        assert!(inv.survival_crafting(&req, &|_| None).is_none());
+    }
+
+    #[test]
+    fn requests_read() {
+        for v in proto::VERSIONS {
+            let mut w = Writer::new();
+            w.var_u32(1).var_i32(-3).var_u32(2);
+            w.var_u32(12).u8(12).var_u32(7).u8(1);
+            w.var_u32(0).u8(0).u8(64);
+            for (t, s) in [(slot_type::CREATED_OUTPUT, 50), (slot_type::HOTBAR, 2)] {
+                w.u8(t).bool(false).u8(s).u32_le(0);
+            }
+            w.var_u32(0).u32_le(u32::MAX);
+            let reqs = read_requests(*v, &w.buf).unwrap();
+            assert_eq!(
+                reqs,
+                vec![Request {
+                    id: -3,
+                    actions: vec![
+                        ReqAction::CraftCreative { net: 7, count: 1 },
+                        ReqAction::Take { count: 64, from: slot(slot_type::CREATED_OUTPUT, 50), to: slot(slot_type::HOTBAR, 2) }
+                    ]
+                }]
+            );
+        }
+    }
+}

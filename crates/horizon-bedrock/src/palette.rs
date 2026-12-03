@@ -1,0 +1,241 @@
+//! Bedrock's block and item registries per game version, from GeyserMC's data (MIT, see
+//! `data/` and THIRD_PARTY_NOTICES.md). Blocks go by their network id, the hash of the state,
+//! which StartGame tells the client to expect: then the palette's order does not matter (it is
+//! not the client's).
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use crate::nbt::{self, Tag};
+use crate::proto::Version;
+
+/// One version's registries.
+pub struct Registry {
+    /// Name, states and network id (the state's hash, which StartGame says ids are).
+    blocks: Vec<(String, Tag, u32)>,
+    by_name: HashMap<String, Vec<u32>>,
+    /// Java block state id (26.3) → this version's network id.
+    java: Vec<u32>,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub name: String,
+    pub id: i16,
+    pub version: i32,
+    pub component_based: bool,
+    /// The item's vanilla components, sent with it in the item registry.
+    pub components: Option<Tag>,
+}
+
+/// Which data set a protocol uses. 1.26.70 has no Geyser palette yet and borrows 1.26.60's.
+pub(crate) fn data_set(v: Version) -> usize {
+    match v.protocol {
+        p if p >= 2225 => 2,
+        p if p >= 2193 => 1,
+        _ => 0,
+    }
+}
+
+static PALETTES: [&[u8]; 3] = [
+    include_bytes!("../data/block_palette.26_40.nbt"),
+    include_bytes!("../data/block_palette.26_50.nbt"),
+    include_bytes!("../data/block_palette.26_60.nbt"),
+];
+static ITEMS: [&[u8]; 3] = [
+    include_bytes!("../data/runtime_item_states.26_40.json.gz"),
+    include_bytes!("../data/runtime_item_states.26_50.json.gz"),
+    include_bytes!("../data/runtime_item_states.26_60.json.gz"),
+];
+static COMPONENTS: [&[u8]; 3] = [
+    include_bytes!("../data/item_components.26_40.nbt"),
+    include_bytes!("../data/item_components.26_50.nbt"),
+    include_bytes!("../data/item_components.26_60.nbt"),
+];
+/// Java 26.3 block states, in state-id order: `[bedrock name, states, fallback?]`, from
+/// GeyserMC/mappings (MIT), written for Bedrock 1.26.60. Older versions lack some states (stair
+/// corners, connections: dropped) and some blocks (the fallback `[name, clear states]`, Geyser's).
+static JAVA_BLOCKS: &[u8] = include_bytes!("../data/java_blocks.json.gz");
+
+/// One bit per Java 26.3 block state: waterlogged (or always in water: kelp, seagrass, bubble
+/// columns). Bedrock keeps that water in a second block layer.
+static JAVA_WATERLOGGED: &[u8] = include_bytes!("../data/java_waterlogged.bin");
+
+pub fn java_waterlogged(java_state: u32) -> bool {
+    JAVA_WATERLOGGED.get(java_state as usize / 8).is_some_and(|b| b & (1 << (java_state % 8)) != 0)
+}
+
+static LOADED: [OnceLock<Registry>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+
+pub fn for_version(v: Version) -> &'static Registry {
+    let i = data_set(v);
+    LOADED[i].get_or_init(|| Registry::load(PALETTES[i], ITEMS[i], COMPONENTS[i]).expect("bundled Bedrock data loads"))
+}
+
+/// A state's value as text, whatever NBT number type the palette used.
+fn canonical(t: &Tag) -> String {
+    match t {
+        Tag::Byte(v) => v.to_string(),
+        Tag::Short(v) => v.to_string(),
+        Tag::Int(v) => v.to_string(),
+        Tag::Long(v) => v.to_string(),
+        Tag::String(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// `name[k=v,...]` with the states sorted by key.
+fn state_key(name: &str, states: impl Iterator<Item = (String, String)>) -> String {
+    let mut pairs: Vec<_> = states.collect();
+    pairs.sort();
+    let mut key = name.to_string();
+    key.push('[');
+    for (k, v) in pairs {
+        key.push_str(&k);
+        key.push('=');
+        key.push_str(&v);
+        key.push(',');
+    }
+    key.push(']');
+    key
+}
+
+impl Registry {
+    fn load(palette: &[u8], items: &[u8], components: &[u8]) -> Result<Self, &'static str> {
+        let components = nbt::read_be(&nbt::gunzip(components)?).map_err(|e| e.0)?;
+        let root = nbt::read_be(&nbt::gunzip(palette)?).map_err(|e| e.0)?;
+        let mut blocks = Vec::new();
+        let mut by_name: HashMap<String, Vec<u32>> = HashMap::new();
+        for b in root.get("blocks").and_then(Tag::as_list).ok_or("palette has no blocks")? {
+            let name = b.get("name").and_then(Tag::as_str).ok_or("block without a name")?.to_string();
+            let states = b.get("states").cloned().unwrap_or(Tag::Compound(Default::default()));
+            let Some(Tag::Int(network_id)) = b.get("network_id") else { return Err("block without a network id") };
+            by_name.entry(name.clone()).or_default().push(blocks.len() as u32);
+            blocks.push((name, states, *network_id as u32));
+        }
+        let json: serde_json::Value = serde_json::from_slice(&nbt::gunzip(items)?).map_err(|_| "items are not JSON")?;
+        let items = json
+            .as_array()
+            .ok_or("items are not a list")?
+            .iter()
+            .filter_map(|i| {
+                Some(Item {
+                    name: i.get("name")?.as_str()?.to_string(),
+                    id: i16::try_from(i.get("id")?.as_i64()?).ok()?,
+                    version: i.get("version").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                    component_based: i.get("componentBased").and_then(|c| c.as_bool()).unwrap_or(false),
+                    components: components.get(i.get("name")?.as_str()?).cloned(),
+                })
+            })
+            .collect();
+        let mut by_state = HashMap::with_capacity(blocks.len());
+        for (name, states, id) in &blocks {
+            let Tag::Compound(states) = states else { continue };
+            let pairs = states.iter().map(|(k, v)| (k.clone(), canonical(v)));
+            by_state.entry(state_key(name, pairs)).or_insert(*id);
+        }
+        let air = by_state.get(&state_key("minecraft:air", std::iter::empty())).copied().unwrap_or(0);
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&nbt::gunzip(JAVA_BLOCKS)?).map_err(|_| "java blocks are not JSON")?;
+        let mut java = Vec::with_capacity(rows.len());
+        for row in &rows {
+            java.push(Self::java_state(row, &blocks, &by_name, &by_state).unwrap_or(air));
+        }
+        Ok(Self { blocks, by_name, java, items })
+    }
+
+    fn java_state(
+        row: &serde_json::Value,
+        blocks: &[(String, Tag, u32)],
+        by_name: &HashMap<String, Vec<u32>>,
+        by_state: &HashMap<String, u32>,
+    ) -> Option<u32> {
+        let mut name = row.get(0)?.as_str()?;
+        let mut states = row.get(1)?.as_object();
+        if !by_name.contains_key(name) {
+            let fallback = row.get(2)?;
+            name = fallback.get(0)?.as_str()?;
+            if fallback.get(1)?.as_bool()? {
+                states = None;
+            }
+        }
+        let first = *by_name.get(name)?.first()?;
+        let Tag::Compound(known) = &blocks[first as usize].1 else { return None };
+        let pairs = states.into_iter().flatten().filter(|(k, _)| known.contains_key(*k)).map(|(k, v)| {
+            let v = match v {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Bool(b) => i64::from(*b).to_string(),
+                other => other.to_string(),
+            };
+            (k.clone(), v)
+        });
+        by_state.get(&state_key(name, pairs)).copied()
+    }
+
+    /// The network id for a Java block state id (air for unknown ids).
+    pub fn java_block(&self, java_state: u32) -> u32 {
+        self.java.get(java_state as usize).copied().unwrap_or_else(|| self.java[0])
+    }
+
+    /// Still water and air: the second layer's two blocks.
+    pub fn water(&self) -> u32 {
+        self.block("minecraft:water", &[("liquid_depth", Tag::Int(0))]).unwrap_or(0)
+    }
+
+    pub fn air(&self) -> u32 {
+        self.java_block(0)
+    }
+
+    pub fn java_state_count(&self) -> usize {
+        self.java.len()
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// The network id (state hash) of `name` with at least the given states (the others as the
+    /// palette has them first).
+    pub fn block(&self, name: &str, states: &[(&str, Tag)]) -> Option<u32> {
+        let i = self.by_name.get(name)?.iter().copied().find(|&i| {
+            let s = &self.blocks[i as usize].1;
+            states.iter().all(|(k, v)| s.get(k) == Some(v))
+        })?;
+        Some(self.blocks[i as usize].2)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto;
+
+    #[test]
+    fn every_java_state_has_its_own_bedrock_block() {
+        for v in proto::VERSIONS {
+            let r = for_version(*v);
+            assert_eq!(r.java_state_count(), 35723);
+            let air = r.block("minecraft:air", &[]).unwrap();
+            assert_eq!(r.java_block(0), air);
+            // Only air, cave air and void air become air.
+            let unresolved = (0..35723u32).filter(|&i| r.java_block(i) == air).count();
+            assert!(unresolved <= 3, "{unresolved} Java states fell back to air on {}", v.name);
+            // Java state 9 is grass_block[snowy=false].
+            assert_ne!(r.water(), 0);
+            assert!(java_waterlogged(r.java_state_count() as u32 - 1) || !java_waterlogged(0));
+            assert_eq!(r.java_block(9), r.block("minecraft:grass_block", &[]).unwrap());
+        }
+    }
+
+    #[test]
+    fn every_version_has_the_basic_blocks_and_items() {
+        for v in proto::VERSIONS {
+            let r = for_version(*v);
+            for b in ["minecraft:air", "minecraft:bedrock", "minecraft:dirt", "minecraft:grass_block"] {
+                assert!(r.block(b, &[]).is_some(), "{} lacks {b}", v.name);
+            }
+            assert!(r.items.len() > 1000, "{} has {} items", v.name, r.items.len());
+        }
+    }
+}

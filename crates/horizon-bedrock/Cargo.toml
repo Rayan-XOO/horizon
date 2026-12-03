@@ -1,0 +1,29 @@
+[package]
+name = "horizon-bedrock"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license = "MIT"
+description = "Bedrock Edition players on a Horizon world: RakNet, the Bedrock login and its encryption (docs/bedrock.md)"
+
+[dependencies]
+horizon-protocol = { path = "../horizon-protocol" }
+p384 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10.9"
+aes = "0.8.4"
+ctr = "0.9"
+base64 = "0.22.1"
+serde_json = "1.0.151"
+miniz_oxide = "0.8"
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
+# The game's "Open to Bedrock" (feature `game`): the crossplay hook and the token keys' fetch.
+horizon-hooks = { path = "../horizon-hooks", optional = true }
+ureq = { version = "2", default-features = false, features = ["tls"], optional = true }
+
+[features]
+game = ["dep:horizon-hooks", "dep:ureq"]
+
+[lints]
+workspace = true
