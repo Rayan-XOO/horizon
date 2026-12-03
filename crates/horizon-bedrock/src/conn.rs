@@ -73,6 +73,12 @@ impl Conn {
         Self { cipher: false, bound_key: Some(offer_key), bound_xuid: verified_xuid, ..Self::new(true) }
     }
 
+    /// A NetherNet connection whose offer named no one (a LAN join without an identity line): the
+    /// login stands on its own, as a RakNet one does.
+    pub fn nethernet_unbound() -> Self {
+        Self { cipher: false, ..Self::new(true) }
+    }
+
     /// Sends game packets as one batch.
     pub fn send(&mut self, packets: &[Vec<u8>]) {
         let mut plain = Writer::new();

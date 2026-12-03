@@ -47,6 +47,7 @@ fn main() {
         jwks: None,
         fetch_jwks: Some(host::fetch_jwks),
         admit: None,
+        lan: std::env::var_os("HORIZON_BEDROCK_LAN").is_some(),
     };
     if let Err(e) = host::run(&cfg, &AtomicBool::new(false), &Mutex::new(HostStatus::default())) {
         eprintln!("cannot listen on port {port}: {e}");

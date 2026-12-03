@@ -37,6 +37,7 @@ impl Bridge for Bedrock {
             jwks: None,
             fetch_jwks: Some(fetch_jwks),
             admit: Some(crossplay::admit),
+            lan: true,
         };
         let running = host::start(cfg);
         let status = running.status();

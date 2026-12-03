@@ -12,6 +12,7 @@ pub mod host;
 pub mod io;
 pub mod items;
 pub mod java;
+pub mod lan;
 pub mod login;
 pub mod mojang;
 pub mod nbt;

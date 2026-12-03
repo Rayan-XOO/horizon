@@ -37,6 +37,8 @@ pub struct HostConfig {
     pub jwks: Option<crate::mojang::Jwks>,
     /// Fetches the token keys on the host's thread once its ports are open, when `jwks` is none.
     pub fetch_jwks: Option<fn() -> Option<crate::mojang::Jwks>>,
+    /// Answer LAN discovery (UDP 7551): the world shows in Bedrock's LAN list.
+    pub lan: bool,
     /// Told each Java name just before its session connects (an online-mode LAN world lets the
     /// name in from loopback: horizon_hooks::crossplay::admit).
     pub admit: Option<fn(&str)>,
@@ -126,6 +128,12 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
     let media: u16 = media_arg.unwrap_or(port + 1);
     let mut nn = NetherNetServer::bind(addr, ([0, 0, 0, 0], media).into(), load_identity(&cfg.dir), status_line)?;
     nn.public_ip = cfg.public_ip;
+    if cfg.lan {
+        match nn.enable_lan() {
+            Ok(()) => log::info!("LAN discovery on UDP {}", crate::lan::PORT),
+            Err(e) => log::warn!("no LAN discovery (UDP {}: {e}); players add the world by address", crate::lan::PORT),
+        }
+    }
     log::info!("NetherNet: signaling on TCP {port}, media on UDP {media}, announced as {:?}", nn.public_ip);
     let backend = cfg.java.clone();
     log::info!("world: {}", backend.as_ref().map_or("flat test world".into(), |(h, p)| format!("Java server {h}:{p}")));
@@ -151,9 +159,13 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                 NetEvent::Connected(id) => {
                     log::info!("nethernet peer {id}: data channel open");
                     let Some(offer) = nn.offer(id) else { continue };
-                    let Some(key) = offer.key else { continue };
                     let xuid = offer.verified.then(|| offer.xuid.clone()).flatten();
-                    conns.insert(id, Conn::nethernet(key, xuid));
+                    // A LAN offer may name no one; then the login stands on its own.
+                    let conn = match offer.key {
+                        Some(key) => Conn::nethernet(key, xuid),
+                        None => Conn::nethernet_unbound(),
+                    };
+                    conns.insert(id, conn);
                 }
                 NetEvent::Message(id, msg) => {
                     let Some(c) = conns.get_mut(&id) else { continue };
@@ -1489,6 +1501,7 @@ mod tests {
             jwks: None,
             fetch_jwks: None,
             admit: None,
+            lan: false,
         };
         let host = start(cfg.clone());
         assert!(host.status().listening, "{:?}", host.status());

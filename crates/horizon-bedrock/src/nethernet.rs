@@ -247,6 +247,13 @@ pub struct NetherNetServer {
     /// A Java Edition server for Java clients that come to the signaling port: the same address
     /// then serves both editions.
     pub java_forward: Option<SocketAddr>,
+    /// LAN discovery on UDP 7551 ([`crate::lan`]), once [`NetherNetServer::enable_lan`] opened it.
+    lan: Option<UdpSocket>,
+    /// This server's network id on the LAN.
+    lan_id: u64,
+    /// LAN joins by connection id: the peer, its answer, and who asked (clients repeat a request
+    /// until it is answered).
+    lan_joins: HashMap<String, (PeerId, String, u64)>,
 }
 
 impl NetherNetServer {
@@ -269,7 +276,24 @@ impl NetherNetServer {
             jwks: None,
             trace: std::env::var_os("HORIZON_BEDROCK_TRACE").is_some(),
             java_forward: None,
+            lan: None,
+            lan_id: u64::from_le_bytes(crypto::random_bytes::<8>()) | 1,
+            lan_joins: HashMap::new(),
         })
+    }
+
+    /// Answers LAN discovery: the world shows in Bedrock's LAN list and is joined from there, with
+    /// no host name and no internet.
+    pub fn enable_lan(&mut self) -> io::Result<()> {
+        self.enable_lan_on(SocketAddr::from(([0, 0, 0, 0], crate::lan::PORT)))
+    }
+
+    fn enable_lan_on(&mut self, addr: SocketAddr) -> io::Result<()> {
+        let sock = UdpSocket::bind(addr)?;
+        sock.set_broadcast(true)?;
+        sock.set_nonblocking(true)?;
+        self.lan = Some(sock);
+        Ok(())
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -302,6 +326,9 @@ impl NetherNetServer {
         self.accept_http(now);
         self.serve_http(now);
         self.receive_udp(now);
+        self.receive_lan();
+        let peers = &self.peers;
+        self.lan_joins.retain(|_, (peer, ..)| peers.contains_key(peer));
         let ids: Vec<PeerId> = self.peers.keys().copied().collect();
         for id in ids {
             let mut p = self.peers.remove(&id).unwrap();
@@ -605,6 +632,130 @@ impl NetherNetServer {
     }
 }
 
+impl NetherNetServer {
+    fn receive_lan(&mut self) {
+        let Some(sock) = self.lan.as_ref() else { return };
+        let mut buf = [0u8; 8192];
+        let mut got = Vec::new();
+        while got.len() < 64 {
+            match sock.recv_from(&mut buf) {
+                Ok((n, from)) => got.push((buf[..n].to_vec(), from)),
+                Err(_) => break,
+            }
+        }
+        for (datagram, from) in got {
+            self.lan_packet(&datagram, from);
+        }
+    }
+
+    fn lan_send(&self, to: SocketAddr, datagram: &[u8]) {
+        if let Some(sock) = &self.lan {
+            let _ = sock.send_to(datagram, to);
+        }
+    }
+
+    fn lan_packet(&mut self, datagram: &[u8], from: SocketAddr) {
+        use crate::lan::{self, Packet};
+        let Some(plain) = lan::open(datagram) else { return };
+        match lan::parse(&plain) {
+            Some(Packet::Request { sender }) if sender != self.lan_id => {
+                let v = proto::newest();
+                let data = lan::ServerData {
+                    server_name: self.status.name.clone(),
+                    level_name: self.status.level.clone(),
+                    protocol: v.protocol,
+                    version: v.name.to_owned(),
+                    game_type: 0,
+                    players: self.status.players,
+                    max_players: self.status.max_players,
+                };
+                for response in lan::responses(self.lan_id, &data) {
+                    self.lan_send(from, &response);
+                }
+            }
+            Some(Packet::Message { sender, recipient, text }) if sender != self.lan_id && (recipient == self.lan_id || recipient == 0) => {
+                let Some((kind, conn, payload)) = lan::split_signal(&text) else { return };
+                match kind {
+                    "CONNECTREQUEST" => self.lan_offer(sender, conn, payload, from),
+                    "CANDIDATEADD" => {
+                        let peer = self.lan_joins.get(conn).map(|j| j.0);
+                        let candidate = Candidate::from_sdp_string(payload.trim().trim_start_matches("a="));
+                        if let (Some(p), Ok(c)) = (peer.and_then(|id| self.peers.get_mut(&id)), candidate) {
+                            p.rtc.add_remote_candidate(c);
+                        }
+                    }
+                    "CONNECTERROR" => {
+                        if let Some((peer, ..)) = self.lan_joins.remove(conn) {
+                            log::warn!("[nethernet] LAN join {conn} failed on the client");
+                            self.close(peer);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A LAN join's offer: answered as an HTTP one is, through messages.
+    fn lan_offer(&mut self, sender: u64, conn: &str, sdp: &str, from: SocketAddr) {
+        if let Some((_, answer, _)) = self.lan_joins.get(conn) {
+            // The client repeats its request until the answer arrives.
+            let answer = answer.clone();
+            self.lan_answer(sender, conn, &answer, from);
+            return;
+        }
+        if self.peers.len() >= MAX_PEERS {
+            return;
+        }
+        // An identity line, when there is one, must hold as over HTTP; a LAN offer may have none,
+        // and then the Bedrock login stands on its own.
+        let mut who = OfferIdentity::default();
+        if sdp.contains("a=identity:") {
+            let Some(w) = offer_identity(sdp).filter(|w| w.fingerprints_signed && w.key.is_some()) else {
+                log::warn!("[nethernet] LAN offer from {from} with a broken identity, refused");
+                return;
+            };
+            who = w;
+            if let Some(jwks) = &self.jwks {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                match crate::mojang::verify_token(&who.token, jwks, now) {
+                    Ok(_) => who.verified = true,
+                    Err(e) => {
+                        log::warn!("[nethernet] LAN offer from {from}: token refused: {e}");
+                        return;
+                    }
+                }
+            }
+        }
+        let local = local_towards(from).unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
+        match self.answer(sdp, local, who) {
+            Ok(answer) => {
+                let peer = self.next_peer - 1;
+                log::info!("[nethernet] LAN join {conn} from {from}: peer {peer}");
+                self.lan_joins.insert(conn.to_owned(), (peer, answer.clone(), sender));
+                self.lan_answer(sender, conn, &answer, from);
+            }
+            Err(e) => log::warn!("[nethernet] cannot answer the LAN offer from {from}: {e}"),
+        }
+    }
+
+    /// The answer, then its candidates trickled, as Cloudburst's discovery signaling sends them.
+    fn lan_answer(&self, recipient: u64, conn: &str, answer: &str, to: SocketAddr) {
+        self.lan_send(to, &crate::lan::message(self.lan_id, recipient, &format!("CONNECTRESPONSE {conn} {answer}")));
+        for line in answer.lines().filter_map(|l| l.trim().strip_prefix("a=")).filter(|l| l.starts_with("candidate:")) {
+            self.lan_send(to, &crate::lan::message(self.lan_id, recipient, &format!("CANDIDATEADD {conn} {line}")));
+        }
+    }
+}
+
+/// This device's address on the route to `peer` (no packet is sent).
+fn local_towards(peer: SocketAddr) -> Option<SocketAddr> {
+    let sock = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).ok()?;
+    sock.connect(peer).ok()?;
+    sock.local_addr().ok()
+}
+
 fn unmap(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
@@ -851,5 +1002,96 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(client_got.unwrap(), [&[0u8][..], b"pong"].concat());
+    }
+
+    #[test]
+    fn a_lan_client_finds_the_world_and_joins_without_http() {
+        use crate::lan::{self, Packet};
+        use str0m::change::SdpAnswer;
+        let status = Status { name: "Мир".into(), level: "Horizon".into(), players: 0, max_players: 8 };
+        let mut server = NetherNetServer::bind("127.0.0.1:0".parse().unwrap(), "127.0.0.1:0".parse().unwrap(), ServerIdentity::generate(), status).unwrap();
+        server.enable_lan_on("127.0.0.1:0".parse().unwrap()).unwrap();
+        let lan_addr = server.lan.as_ref().unwrap().local_addr().unwrap();
+        let disc = UdpSocket::bind("127.0.0.1:0").unwrap();
+        disc.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        let me = 0x1234_5678_u64;
+        let recv = |server: &mut NetherNetServer| -> Vec<Packet> {
+            let mut out = Vec::new();
+            for _ in 0..20 {
+                server.poll(Instant::now());
+                let mut b = [0u8; 8192];
+                while let Ok((n, _)) = disc.recv_from(&mut b) {
+                    out.extend(lan::open(&b[..n]).and_then(|p| lan::parse(&p)));
+                }
+            }
+            out
+        };
+
+        let mut req = Vec::new();
+        req.extend_from_slice(&lan::REQUEST.to_le_bytes());
+        req.extend_from_slice(&me.to_le_bytes());
+        req.extend_from_slice(&[0; 8]);
+        disc.send_to(&lan::seal(&req), lan_addr).unwrap();
+        let found = recv(&mut server);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let world = match found[0] {
+            Packet::Response { sender } => sender,
+            ref p => panic!("{p:?}"),
+        };
+
+        let provider = std::sync::Arc::new(str0m::crypto::from_feature_flags());
+        let mut client = RtcConfig::new().set_crypto_provider(provider).build(Instant::now());
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_nonblocking(true).unwrap();
+        let caddr = sock.local_addr().unwrap();
+        let mut api = client.sdp_api();
+        api.add_channel(RELIABLE_CHANNEL.into());
+        let (offer, pending) = api.apply().unwrap();
+        // No identity line and no candidate in the offer: the candidate is trickled after it.
+        let request = lan::message(me, world, &format!("CONNECTREQUEST 99 {}", offer.to_sdp_string()));
+        disc.send_to(&request, lan_addr).unwrap();
+        let candidate = Candidate::host(caddr, "udp").unwrap();
+        disc.send_to(&lan::message(me, world, &format!("CANDIDATEADD 99 {}", candidate.to_sdp_string())), lan_addr).unwrap();
+        // The client repeats its request: the same answer again, no second peer.
+        disc.send_to(&request, lan_addr).unwrap();
+        let signals: Vec<String> = recv(&mut server)
+            .into_iter()
+            .filter_map(|p| match p {
+                Packet::Message { sender, recipient, text } if sender == world && recipient == me => Some(text),
+                _ => None,
+            })
+            .collect();
+        let answers: Vec<&String> = signals.iter().filter(|s| s.starts_with("CONNECTRESPONSE 99 ")).collect();
+        assert_eq!(answers.len(), 2, "{signals:?}");
+        assert_eq!(answers[0], answers[1]);
+        assert!(signals.iter().any(|s| s.starts_with("CANDIDATEADD 99 candidate:")), "{signals:?}");
+        assert_eq!(server.peers.len(), 1);
+        let answer = answers[0].trim_start_matches("CONNECTRESPONSE 99 ");
+        client.add_local_candidate(candidate);
+        client.sdp_api().accept_answer(pending, SdpAnswer::from_sdp_string(answer).unwrap()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut connected = false;
+        while !connected {
+            assert!(Instant::now() < deadline, "the LAN join never opened its channel");
+            let now = Instant::now();
+            connected |= server.poll(now).iter().any(|e| matches!(e, NetEvent::Connected(_)));
+            client.handle_input(Input::Timeout(now)).unwrap();
+            loop {
+                match client.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Transmit(t) => {
+                        sock.send_to(&t.contents, t.destination).unwrap();
+                    }
+                    Output::Event(_) => {}
+                }
+            }
+            let mut b = [0u8; 2048];
+            while let Ok((n, source)) = sock.recv_from(&mut b) {
+                let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: caddr, contents: b[..n].try_into().unwrap() });
+                client.handle_input(input).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 }
