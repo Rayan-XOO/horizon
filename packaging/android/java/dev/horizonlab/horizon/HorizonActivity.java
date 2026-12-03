@@ -44,6 +44,9 @@ public class HorizonActivity extends NativeActivity {
 
     private TextSink sink;
     private volatile boolean quitting;
+    /** Held while the game is on screen: many phones drop Wi-Fi broadcasts and multicast without it,
+     * and Bedrock's LAN discovery (UDP 7551) and LAN world listings come that way. */
+    private android.net.wifi.WifiManager.MulticastLock lanLock;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -171,6 +174,28 @@ public class HorizonActivity extends NativeActivity {
         applyCutout(this);
         renewAccount();
         hideSystemBars();
+        holdLanLock(true);
+    }
+
+    @Override
+    protected void onPause() {
+        holdLanLock(false);
+        super.onPause();
+    }
+
+    private void holdLanLock(boolean hold) {
+        try {
+            if (lanLock == null) {
+                android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager)
+                        getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifi == null) return;
+                lanLock = wifi.createMulticastLock("horizon-lan");
+                lanLock.setReferenceCounted(false);
+            }
+            if (hold) lanLock.acquire(); else lanLock.release();
+        } catch (RuntimeException e) {
+            // No Wi-Fi service or permission: LAN worlds are then added by address.
+        }
     }
 
     /** 0 short edges, 1 never (letterbox past the camera), 2 always. */
