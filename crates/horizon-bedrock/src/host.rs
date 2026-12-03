@@ -1470,3 +1470,37 @@ pub fn fetch_jwks() -> Option<crate::mojang::Jwks> {
     }
     jwks
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_opens_its_ports_and_stops_promptly() {
+        let dir = std::env::temp_dir().join(format!("horizon-bedrock-host-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = HostConfig {
+            port: 39_132,
+            media_port: None,
+            name: "test".into(),
+            public_ip: None,
+            java: None,
+            dir: dir.clone(),
+            jwks: None,
+            fetch_jwks: None,
+            admit: None,
+        };
+        let host = start(cfg.clone());
+        assert!(host.status().listening, "{:?}", host.status());
+        assert!(dir.join("nethernet-identity.key").is_file());
+        // A second host on the same ports says why it could not open.
+        let second = start(cfg);
+        let status = second.status();
+        assert!(!status.listening && status.error.is_some(), "{status:?}");
+        second.stop();
+        let t = Instant::now();
+        host.stop();
+        assert!(t.elapsed() < Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
