@@ -1300,7 +1300,7 @@ impl Player {
                 flags |= bit;
             }
         }
-        for (on, bit) in [(self.blocking.is_some(), world::flag::BLOCKING_2 | world::flag::TRANSITION_BLOCKING_2), (self.crawling, world::flag::CRAWLING_2)] {
+        for (on, bit) in [(self.blocking.is_some(), world::flag::BLOCKING_2), (self.crawling, world::flag::CRAWLING_2)] {
             if on {
                 flags_2 |= bit;
             }

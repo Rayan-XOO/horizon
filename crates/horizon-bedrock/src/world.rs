@@ -922,7 +922,7 @@ pub mod flag {
     /// Flags 64 and up live in FLAGS_2 (data 91): this is bit 72 - 64 of that one. A raised
     /// shield (71 before the shift at protocol 560).
     pub const BLOCKING_2: i64 = 1 << (72 - 64);
-    /// The shield being raised (73): set with BLOCKING for the own player's raise.
+    /// The shield on its way up (73). Not sent for the own player: Geyser sends BLOCKING alone.
     pub const TRANSITION_BLOCKING_2: i64 = 1 << (73 - 64);
     /// Crawling (flag 114, FLAGS_2).
     pub const CRAWLING_2: i64 = 1 << (114 - 64);
