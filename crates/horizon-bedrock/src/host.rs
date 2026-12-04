@@ -4,6 +4,7 @@
 //! "Open to Bedrock" both use it.
 
 use std::collections::HashMap;
+use horizon_protocol::packets::play;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -450,6 +451,12 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         for (uuid, name) in &p.listed {
                             c.send(&[listed_entry(version, *uuid, name)]);
                         }
+                        let groups: Vec<u128> = p.waypoints.keys().copied().collect();
+                        for group in groups {
+                            if let Some(packet) = p.waypoint(group, world::locator_action::ADD, 63) {
+                                c.send(&[packet]);
+                            }
+                        }
                         // Gravity, collision, climbing: without them the client floats as if flying.
                         c.send(&[world::set_entity_flags_2(p.runtime_id, world::flag::BASE, 0, p.tick)]);
                         // Bedrock moves very fast (and widens the view) until it is told its speed.
@@ -800,6 +807,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                     }
                     FromJava::PlayerAdded { entity_id, uuid, name, position, yaw, pitch, head_yaw } => {
+                        p.player_ids.insert(uuid, entity_id);
                         if p.started {
                             log::info!("nethernet {id}: {name} in view");
                             c.send(&[world::player_list_add(version, uuid, entity_id as i64, &name)]);
@@ -908,6 +916,15 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                     }
                     FromJava::PlayerRemoved { entity_id, uuid } => {
+                        p.player_ids.remove(&uuid);
+                        // Its waypoint stops following the entity (Geyser re-tracks it).
+                        if p.started && p.waypoints.contains_key(&uuid) {
+                            for (action, flags) in [(world::locator_action::REMOVE, 0), (world::locator_action::ADD, 63)] {
+                                if let Some(packet) = p.waypoint(uuid, action, flags) {
+                                    c.send(&[packet]);
+                                }
+                            }
+                        }
                         p.players.remove(&entity_id);
                         p.gear.remove(&entity_id);
                         if p.started {
@@ -915,6 +932,31 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             // Out of view is not off the server: the list keeps them (Geyser).
                             if !p.listed.contains_key(&uuid) {
                                 c.send(&[world::player_list_remove(uuid)]);
+                            }
+                        }
+                    }
+                    FromJava::Waypoint { op, id: group, color, target } => {
+                        use horizon_protocol::packets::play::waypoint_operation as wop;
+                        let known = p.waypoints.contains_key(&group);
+                        if op == wop::UNTRACK || (op == wop::TRACK && known) || matches!(target, play::WaypointTarget::Empty) {
+                            if known && p.started
+                                && let Some(packet) = p.waypoint(group, world::locator_action::REMOVE, 0)
+                            {
+                                c.send(&[packet]);
+                            }
+                            p.waypoints.remove(&group);
+                        }
+                        if op != wop::UNTRACK && !matches!(target, play::WaypointTarget::Empty) {
+                            let fresh = !p.waypoints.contains_key(&group);
+                            let kept = p.waypoints.get(&group).map(|w| w.1);
+                            let color = color.map(|c| c as u32 & 0xff_ffff).or(kept.map(|c| c & 0xff_ffff)).unwrap_or_else(|| java_uuid_hash(group) & 0xff_ffff);
+                            let sent = p.waypoints.get(&group).and_then(|w| w.2);
+                            p.waypoints.insert(group, (target, 0xff00_0000 | color, sent));
+                            if p.started {
+                                let (action, flags) = if fresh { (world::locator_action::ADD, 63) } else { (world::locator_action::UPDATE, 1 | 4 | 8) };
+                                if let Some(packet) = p.waypoint(group, action, flags) {
+                                    c.send(&[packet]);
+                                }
                             }
                         }
                     }
@@ -1001,6 +1043,12 @@ const EYE_HEIGHT: f64 = 1.62;
 /// 300.7f widened is 300.70001220703125, which puts the side of a player standing against a
 /// wall 0.00001 inside it, and Java sends the player back for "moving wrongly". The height is
 /// trimmed to five places (Geyser's DECIMAL_FORMAT): 66.62 - 1.62 lands a hair off the block.
+/// java.util.UUID.hashCode: a waypoint's colour when Java gives none (as Geyser takes it).
+fn java_uuid_hash(u: u128) -> u32 {
+    let hilo = ((u >> 64) as u64) ^ (u as u64);
+    (((hilo >> 32) as u32) ^ (hilo as u32)) & 0xffff_ffff
+}
+
 /// A player-list entry for someone on the server: an entity id no entity has (they may not be
 /// in view); AddPlayer's own entry, with the real one, replaces it when they come into view.
 fn listed_entry(version: proto::Version, uuid: u128, name: &str) -> Vec<u8> {
@@ -1050,6 +1098,11 @@ struct Player {
     mined: Option<[i32; 3]>,
     /// The players on the Java server's list (Tab), shown in the client's player list.
     listed: HashMap<u128, String>,
+    /// Locator-bar waypoints from Java (players far and near): what they point at, their colour,
+    /// and where the client was last told.
+    waypoints: HashMap<u128, (play::WaypointTarget, u32, Option<[f32; 3]>)>,
+    /// Players in view by UUID: their entity, for waypoints that follow them.
+    player_ids: HashMap<u128, i32>,
     /// Another block the client says it digs, and in how many packets running: the dig moves
     /// there only when the client keeps at it without the current one.
     switch_to: Option<([i32; 3], u8)>,
@@ -1177,6 +1230,8 @@ impl Player {
             teleport_tries: 0,
             mined: None,
             listed: Default::default(),
+            waypoints: Default::default(),
+            player_ids: Default::default(),
             switch_to: None,
             unconfirmed: Vec::new(),
             inventory: items::Inventory::default(),
@@ -1539,10 +1594,65 @@ impl Player {
                 _ => {}
             }
         }
+        if self.ticks % 10 == 0 && !self.waypoints.is_empty() {
+            self.tick_waypoints(c);
+        }
         // One PlayerAuthInput is one Bedrock tick: Java's player ticks with it, after its move
         // and actions, as the Java client ends its tick (it was sent first, and a second time
         // behind each move: two client ticks for every one).
         self.java.tick_end();
+    }
+
+    /// The LocatorBar packet for waypoint `group`: where it points from here (a chunk at the
+    /// player's height, an angle far off along it), the vanilla dot for its distance (Geyser's
+    /// VanillaWaypoint: near 128, far 332), and the entity it follows if in view.
+    fn waypoint(&mut self, group: u128, action: u8, flags: u32) -> Option<Vec<u8>> {
+        let feet = self.feet;
+        let entity = self.player_ids.get(&group).map(|&e| i64::from(e));
+        let w = self.waypoints.get_mut(&group)?;
+        let position = match w.0 {
+            play::WaypointTarget::Empty => return None,
+            play::WaypointTarget::Block(b) => [b[0] as f32, b[1] as f32, b[2] as f32],
+            play::WaypointTarget::Chunk(c) => [c[0] as f32 * 16.0 + 8.0, feet[1] as f32, c[1] as f32 * 16.0 + 8.0],
+            play::WaypointTarget::Azimuth(a) => {
+                let far = i32::MAX as f64;
+                [(feet[0] - f64::from(a).sin() * far) as f32, feet[1] as f32, (feet[2] + f64::from(a).cos() * far) as f32]
+            }
+        };
+        let d = ((f64::from(position[0]) - feet[0]).powi(2) + (f64::from(position[1]) - feet[1]).powi(2) + (f64::from(position[2]) - feet[2]).powi(2)).sqrt();
+        let (texture, size) = if d < 128.0 {
+            ("textures/ui/locator_bar_dot_0", [1.0, 1.0])
+        } else if d >= 332.0 {
+            ("textures/ui/locator_bar_dot_3", [0.2, 0.2])
+        } else if (d - 128.0) / (332.0 - 128.0) < 0.5 {
+            ("textures/ui/locator_bar_dot_1", [1.0, 1.0])
+        } else {
+            ("textures/ui/locator_bar_dot_2", [0.6, 0.6])
+        };
+        w.2 = Some(position);
+        let wp = world::LocatorWaypoint { flags, position, dimension: self.dimension, texture, size, color: w.1, entity };
+        Some(world::locator_bar(group, &wp, action))
+    }
+
+    /// Waypoints that hang on the player's own place (a chunk's, an angle's) or changed size
+    /// with the distance: told again once they moved more than a block (Geyser's TickingWaypoint).
+    fn tick_waypoints(&mut self, c: &mut Conn) {
+        let groups: Vec<u128> = self.waypoints.iter().filter(|(_, w)| !matches!(w.0, play::WaypointTarget::Block(_))).map(|(g, _)| *g).collect();
+        for group in groups {
+            let before = self.waypoints.get(&group).and_then(|w| w.2);
+            if let Some(packet) = self.waypoint(group, world::locator_action::UPDATE, 1 | 4 | 8) {
+                let after = self.waypoints.get(&group).and_then(|w| w.2);
+                let moved = match (before, after) {
+                    (Some(b), Some(a)) => (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>() > 1.0,
+                    _ => true,
+                };
+                if moved {
+                    c.send(&[packet]);
+                } else if let Some(w) = self.waypoints.get_mut(&group) {
+                    w.2 = before;
+                }
+            }
+        }
     }
 
     /// Tells the client which chunks to keep: around the Java server's view centre.
@@ -1591,6 +1701,13 @@ pub fn fetch_jwks() -> Option<crate::mojang::Jwks> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_waypoint_without_a_colour_takes_the_uuids_hash_as_java_does() {
+        // new UUID(1, 2).hashCode() == 3; new UUID(0x1_0000_0000, 0).hashCode() == 1.
+        assert_eq!(super::java_uuid_hash((1 << 64) | 2), 3);
+        assert_eq!(super::java_uuid_hash(0x1_0000_0000 << 64), 1);
+    }
+
     #[test]
     fn feet_are_read_as_geyser_reads_them() {
         // Against a wall at x = 301: widened bit for bit, the side would be inside it.

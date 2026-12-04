@@ -868,6 +868,58 @@ pub fn player_list_add(v: Version, uuid_: u128, entity_id: i64, name: &str) -> V
     })
 }
 
+pub const LOCATOR_BAR: u32 = 341;
+
+/// One locator-bar waypoint, as LocatorBarPacket (v975 layout, 26.x) carries it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocatorWaypoint {
+    /// WaypointUpdateFlags: what changed (1 position, 2 visible, 4 texture, 8 size, 16 colour,
+    /// 32 position authority); 63 for a new one, 0 to take it away.
+    pub flags: u32,
+    pub position: [f32; 3],
+    pub dimension: i32,
+    pub texture: &'static str,
+    pub size: [f32; 2],
+    /// ARGB.
+    pub color: u32,
+    /// The entity it follows (the client then places it itself), if in view.
+    pub entity: Option<i64>,
+}
+
+pub mod locator_action {
+    pub const ADD: u8 = 1;
+    pub const REMOVE: u8 = 2;
+    pub const UPDATE: u8 = 3;
+}
+
+/// LocatorBar with one waypoint of the group `group` (a player's UUID).
+pub fn locator_bar(group: u128, wp: &LocatorWaypoint, action: u8) -> Vec<u8> {
+    proto::packet(LOCATOR_BAR, |w| {
+        w.var_u32(1);
+        uuid(w, group);
+        w.u32_le(wp.flags);
+        w.bool(true).bool(true); // visible
+        w.bool(true);
+        for c in wp.position {
+            w.f32_le(c);
+        }
+        w.var_i32(wp.dimension);
+        w.bool(true).string(wp.texture);
+        w.bool(true).f32_le(wp.size[0]).f32_le(wp.size[1]);
+        w.bool(true).u32_le(wp.color);
+        w.bool(true).bool(wp.entity.is_some());
+        match wp.entity {
+            Some(id) => {
+                w.bool(true).var_i64(id);
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+        w.u8(action);
+    })
+}
+
 pub fn player_list_remove(uuid_: u128) -> Vec<u8> {
     proto::packet(PLAYER_LIST, |w| {
         w.var_u32(1);
@@ -1473,6 +1525,35 @@ mod tests {
             let req = a.stack_request.unwrap();
             assert_eq!(req.actions, vec![crate::items::ReqAction::MineBlock { hotbar: 2, durability: 58 }]);
         }
+    }
+
+    /// LocatorBar as Cloudburst's LocatorBarSerializer_v975 reads it (26.x).
+    #[test]
+    fn locator_bar_is_laid_out_as_the_client_reads_it() {
+        let wp = LocatorWaypoint { flags: 63, position: [10.0, 64.0, -5.0], dimension: 0, texture: "textures/ui/locator_bar_dot_0", size: [1.0, 1.0], color: 0xff12_3456, entity: Some(7) };
+        let p = locator_bar(0x0102, &wp, locator_action::ADD);
+        let mut r = Reader::new(&p);
+        assert_eq!(r.var_u32().unwrap(), LOCATOR_BAR);
+        assert_eq!(r.var_u32().unwrap(), 1);
+        for _ in 0..16 {
+            r.u8().unwrap();
+        }
+        assert_eq!(r.u32_le().unwrap(), 63);
+        assert!(r.bool().unwrap() && r.bool().unwrap());
+        assert!(r.bool().unwrap());
+        assert_eq!([r.f32_le().unwrap(), r.f32_le().unwrap(), r.f32_le().unwrap()], [10.0, 64.0, -5.0]);
+        assert_eq!(r.var_i32().unwrap(), 0);
+        assert!(r.bool().unwrap());
+        assert_eq!(r.string().unwrap(), "textures/ui/locator_bar_dot_0");
+        assert!(r.bool().unwrap());
+        assert_eq!([r.f32_le().unwrap(), r.f32_le().unwrap()], [1.0, 1.0]);
+        assert!(r.bool().unwrap());
+        assert_eq!(r.u32_le().unwrap(), 0xff12_3456);
+        assert!(r.bool().unwrap() && r.bool().unwrap());
+        assert!(r.bool().unwrap());
+        assert_eq!(r.var_i64().unwrap(), 7);
+        assert_eq!(r.u8().unwrap(), locator_action::ADD);
+        assert!(r.u8().is_err(), "nothing after the action");
     }
 
     #[test]

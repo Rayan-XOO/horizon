@@ -69,6 +69,8 @@ pub enum FromJava {
     Listed { uuid: u128, name: String },
     /// Off the player list: left the server.
     Unlisted(u128),
+    /// ClientboundTrackedWaypointPacket: a locator-bar waypoint (a player's, by UUID).
+    Waypoint { op: i32, id: u128, color: Option<i32>, target: play::WaypointTarget },
     /// Slots of the player's inventory menu (window 0) changed: slot, then item id and count.
     /// With the menu's state id when the packet had one (clicks must name the latest).
     Inventory { state: Option<i32>, slots: Vec<(i16, Option<(i32, i32)>)> },
@@ -713,6 +715,17 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                             let _ = tx.send(FromJava::Unlisted(e.uuid));
                         }
                     }
+                }
+                true
+            }
+            cb::WAYPOINT => {
+                if let Ok(play::Clientbound::TrackedWaypoint(p)) = play::Clientbound::decode(id, &body) {
+                    let id = match p.id {
+                        play::WaypointId::Uuid(u) => u,
+                        // A named one: a stable id from its name.
+                        play::WaypointId::Name(s) => s.bytes().fold(0xcbf2_9ce4_8422_2325_u128, |h, b| (h ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)),
+                    };
+                    let _ = tx.send(FromJava::Waypoint { op: p.operation, id, color: p.color, target: p.target });
                 }
                 true
             }
