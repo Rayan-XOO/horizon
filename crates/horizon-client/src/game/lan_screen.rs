@@ -46,6 +46,8 @@ pub(super) struct WorldOptions {
     initial: Snapshot,
     /// ScrollableLayout's scroll amount.
     scroll: f32,
+    /// A finger (or held button) dragging the list, from a press off the widgets: where it was.
+    drag: Option<f32>,
     view: View,
     /// InWorldGameRulesScreen, while it is open.
     pub(super) rules: Option<RulesScreen>,
@@ -685,6 +687,7 @@ impl Game<'_> {
             difficulty_locked: state.difficulty_locked,
             locked: state.difficulty_locked || state.hardcore,
             scroll: 0.0,
+            drag: None,
             view: View::Options,
             rules: None,
             focused_button: None,
@@ -1160,6 +1163,17 @@ impl Game<'_> {
     /// list follows it (AbstractSelectionList.mouseDragged).
     pub(super) fn world_options_drag(&mut self) {
         let h = self.gui_size().1;
+        // Touch has no wheel: dragging the list scrolls it (with "Open to Bedrock" the options
+        // no longer fit a phone's screen).
+        if let Some(o) = self.world_options.as_mut()
+            && o.view == View::Options
+            && let Some(last) = o.drag
+        {
+            let y = self.cursor.1;
+            o.scroll = (o.scroll - (y - last)).clamp(0.0, o.scroll_limit(h));
+            o.drag = Some(y);
+            return;
+        }
         if let Some(o) = self.world_options.as_mut()
             && o.view == View::GameRules
             && let Some(rules) = o.rules.as_mut()
@@ -1170,6 +1184,9 @@ impl Game<'_> {
 
     /// The button came up: a held scrollbar lets go (onRelease).
     pub(super) fn world_options_release(&mut self) {
+        if let Some(o) = self.world_options.as_mut() {
+            o.drag = None;
+        }
         if let Some(o) = self.world_options.as_mut()
             && let Some(rules) = o.rules.as_mut()
         {
@@ -1254,6 +1271,8 @@ impl Game<'_> {
             o.focused_button = Some(b);
             self.audio.play_button_click();
         }
+        // A press off every widget starts dragging the list.
+        o.drag = (hit.is_none() && inside && !o.port.focused).then_some(self.cursor.1);
         match hit {
             Some(Button::DefaultMode) => o.default_mode = (o.default_mode + 1) % 4,
             Some(Button::PersonalMode) => o.personal_mode = (o.personal_mode + 1) % 4,
@@ -1889,6 +1908,7 @@ mod tests {
             difficulty_locked: false,
             locked: hardcore,
             scroll: 0.0,
+            drag: None,
             view: View::Options,
             rules: None,
             focused_button: None,
