@@ -65,6 +65,10 @@ pub enum FromJava {
     Time(i64),
     /// A player left the view (or the server).
     PlayerRemoved { entity_id: i32, uuid: u128 },
+    /// Someone on the server's player list (Tab), in view or not.
+    Listed { uuid: u128, name: String },
+    /// Off the player list: left the server.
+    Unlisted(u128),
     /// Slots of the player's inventory menu (window 0) changed: slot, then item id and count.
     /// With the menu's state id when the packet had one (clicks must name the latest).
     Inventory { state: Option<i32>, slots: Vec<(i16, Option<(i32, i32)>)> },
@@ -133,7 +137,7 @@ impl JavaSession {
                 Ok(c) => {
                     let (reader, conn_writer) = c.split();
                     *w.lock().unwrap() = Some(conn_writer);
-                    play_loop(reader, &w, &tx, &at2)
+                    play_loop(reader, &w, &tx, &at2, &name)
                 }
                 Err(e) => e,
             };
@@ -155,14 +159,11 @@ impl JavaSession {
         if feet.iter().any(|v| !v.is_finite()) || !yaw.is_finite() || !pitch.is_finite() {
             return;
         }
-        let now = std::time::Instant::now();
-        {
-            let mut last = self.last_move.lock().unwrap();
-            if last.is_some_and(|t| now.duration_since(t) < Duration::from_millis(50)) {
-                return;
-            }
-            *last = Some(now);
-        }
+        // One PlayerAuthInput is one client tick: every move goes, as the Java client sends one
+        // a tick (dropping those that came within 50 ms of another lost steps to the network's
+        // jitter, the landing on a block among them). The tick's end is the caller's
+        // (`tick_end`), once a tick, after the move.
+        *self.last_move.lock().unwrap() = Some(std::time::Instant::now());
         *self.at.lock().unwrap() = feet;
         self.send(
             play::Serverbound::MovePlayerPosRot(play::MovePlayerPosRot {
@@ -175,7 +176,12 @@ impl JavaSession {
             })
             .encode(),
         );
-        self.send(play::Serverbound::ClientTickEnd(Empty).encode());
+    }
+
+    /// A move and the end of its tick: one Java client tick.
+    pub fn step(&self, feet: [f64; 3], yaw: f32, pitch: f32, on_ground: bool) {
+        self.move_to(feet, yaw, pitch, on_ground);
+        self.tick_end();
     }
 
     fn next_sequence(&self) -> i32 {
@@ -449,7 +455,7 @@ fn bedrock_biomes() -> &'static HashMap<String, u32> {
     })
 }
 
-fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx: &Sender<FromJava>, shared_at: &Mutex<[f64; 3]>) -> String {
+fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx: &Sender<FromJava>, shared_at: &Mutex<[f64; 3]>, own_name: &str) -> String {
     let send = |body: Vec<u8>| -> bool {
         match writer.lock().unwrap().as_mut() {
             Some(w) => w.send(&body).is_ok(),
@@ -697,8 +703,24 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                 if let Ok(play::Clientbound::PlayerInfoUpdate(p)) = play::Clientbound::decode(id, &body) {
                     for e in p.entries {
                         if let Some(name) = e.name {
+                            // The player list, as Geyser keeps it: everyone on the server, not only
+                            // those in view (the bridge's own player is the client's own entry).
+                            if name != own_name && e.listed != Some(false) {
+                                let _ = tx.send(FromJava::Listed { uuid: e.uuid, name: name.clone() });
+                            }
                             names.insert(e.uuid, name);
+                        } else if e.listed == Some(false) {
+                            let _ = tx.send(FromJava::Unlisted(e.uuid));
                         }
+                    }
+                }
+                true
+            }
+            cb::PLAYER_INFO_REMOVE => {
+                if let Ok(play::Clientbound::PlayerInfoRemove(p)) = play::Clientbound::decode(id, &body) {
+                    for uuid in p.uuids {
+                        names.remove(&uuid);
+                        let _ = tx.send(FromJava::Unlisted(uuid));
                     }
                 }
                 true
@@ -1321,8 +1343,8 @@ mod tests {
         }
         let b = JavaSession::connect(host, port, "bridge_swing_b");
         for i in 0..120 {
-            a.move_to([at[0] + (i % 2) as f64 * 0.1, at[1], at[2]], 0.0, 0.0, true);
-            b.move_to([at[0] + 2.0 + (i % 2) as f64 * 0.1, at[1], at[2]], 0.0, 0.0, true);
+            a.step([at[0] + (i % 2) as f64 * 0.1, at[1], at[2]], 0.0, 0.0, true);
+            b.step([at[0] + 2.0 + (i % 2) as f64 * 0.1, at[1], at[2]], 0.0, 0.0, true);
             a.tick_end();
             b.tick_end();
             thread::sleep(Duration::from_millis(50));
@@ -1383,7 +1405,7 @@ mod tests {
         let at = at.expect("ready");
         println!("at {at:?}");
         for _ in 0..40 {
-            a.move_to(at, 0.0, 0.0, true);
+            a.step(at, 0.0, 0.0, true);
             a.tick_end();
             a.poll();
             thread::sleep(Duration::from_millis(50));
@@ -1428,7 +1450,7 @@ mod tests {
                 }
             }
             if let Some(p) = at {
-                a.move_to(p, 0.0, 0.0, true);
+                a.step(p, 0.0, 0.0, true);
             }
             a.tick_end();
             thread::sleep(Duration::from_millis(50));
@@ -1459,7 +1481,7 @@ mod tests {
                 }
                 let step = (0.5 / len).min(1.0);
                 at = [at[0] + d[0] * step, at[1] + d[1] * step, at[2] + d[2] * step];
-                a.move_to(at, 0.0, 0.0, false);
+                a.step(at, 0.0, 0.0, false);
                 a.tick_end();
                 thread::sleep(Duration::from_millis(50));
             }
@@ -1501,7 +1523,7 @@ mod tests {
                 }
             }
             if let Some(p) = at {
-                a.move_to(p, 0.0, 0.0, true);
+                a.step(p, 0.0, 0.0, true);
             }
             a.tick_end();
             thread::sleep(Duration::from_millis(50));
@@ -1554,8 +1576,8 @@ mod tests {
                 }
             }
             if let (Some(p), Some(q)) = (at_a, at_b) {
-                a.move_to(p, 0.0, 0.0, true);
-                b.move_to([p[0] + 2.0, p[1], p[2]], 90.0, 0.0, true);
+                a.step(p, 0.0, 0.0, true);
+                b.step([p[0] + 2.0, p[1], p[2]], 90.0, 0.0, true);
                 let _ = q;
             }
             a.tick_end();
@@ -1621,7 +1643,7 @@ mod tests {
                 }
             }
             if let Some(p) = at {
-                a.move_to(p, 0.0, 50.0, true);
+                a.step(p, 0.0, 50.0, true);
             }
             a.tick_end();
             thread::sleep(Duration::from_millis(50));
@@ -1736,7 +1758,7 @@ mod tests {
             }
             if let Some(p) = spawn {
                 step += 1;
-                b.move_to([p[0] + (step as f64 * 0.1).min(3.0), p[1], p[2]], 0.0, 0.0, true);
+                b.step([p[0] + (step as f64 * 0.1).min(3.0), p[1], p[2]], 0.0, 0.0, true);
             }
             if step == 60 {
                 spawn = None;

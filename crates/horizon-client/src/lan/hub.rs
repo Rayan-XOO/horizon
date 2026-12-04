@@ -4631,8 +4631,9 @@ impl Hub {
             return (true, true, stands);
         }
         // isEntityCollidingWithAnythingNew: a block the old box did not
-        // already touch.
-        let shrink = f64::from(1.0E-5_f32);
+        // already touch. A Bedrock client moves in floats: touching a wall, its side can be a
+        // float's step inside it (Geyser pushes such players out by that much); so much is let go.
+        let shrink = if bridged { 1.0E-3 } else { f64::from(1.0E-5_f32) };
         let shrink = Vec3::new(shrink, shrink, shrink);
         let Ok(old_shape) = VoxelShape::from_box(old.deflate(shrink)) else {
             return (fail, false, stands);

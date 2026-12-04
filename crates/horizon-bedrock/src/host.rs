@@ -446,6 +446,10 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                         p.started = true;
                         p.spawned_at = Some(Instant::now());
+                        // Who is on the server, before the client could be told.
+                        for (uuid, name) in &p.listed {
+                            c.send(&[listed_entry(version, *uuid, name)]);
+                        }
                         // Gravity, collision, climbing: without them the client floats as if flying.
                         c.send(&[world::set_entity_flags_2(p.runtime_id, world::flag::BASE, 0, p.tick)]);
                         // Bedrock moves very fast (and widens the view) until it is told its speed.
@@ -907,7 +911,21 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         p.players.remove(&entity_id);
                         p.gear.remove(&entity_id);
                         if p.started {
-                            c.send(&[world::remove_entity(entity_id as i64), world::player_list_remove(uuid)]);
+                            c.send(&[world::remove_entity(entity_id as i64)]);
+                            // Out of view is not off the server: the list keeps them (Geyser).
+                            if !p.listed.contains_key(&uuid) {
+                                c.send(&[world::player_list_remove(uuid)]);
+                            }
+                        }
+                    }
+                    FromJava::Listed { uuid, name } => {
+                        if p.listed.insert(uuid, name.clone()).is_none() && p.started {
+                            c.send(&[listed_entry(version, uuid, &name)]);
+                        }
+                    }
+                    FromJava::Unlisted(uuid) => {
+                        if p.listed.remove(&uuid).is_some() && p.started {
+                            c.send(&[world::player_list_remove(uuid)]);
                         }
                     }
                     FromJava::Block { pos, state } => {
@@ -978,6 +996,23 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
 /// Bedrock reports the player's eyes; Java its feet.
 const EYE_HEIGHT: f64 = 1.62;
 
+/// The Java feet of a Bedrock player's eyes, as Geyser takes them (CollisionManager
+/// .adjustBedrockPosition): each float read by its shortest decimal, not widened bit for bit.
+/// 300.7f widened is 300.70001220703125, which puts the side of a player standing against a
+/// wall 0.00001 inside it, and Java sends the player back for "moving wrongly". The height is
+/// trimmed to five places (Geyser's DECIMAL_FORMAT): 66.62 - 1.62 lands a hair off the block.
+/// A player-list entry for someone on the server: an entity id no entity has (they may not be
+/// in view); AddPlayer's own entry, with the real one, replaces it when they come into view.
+fn listed_entry(version: proto::Version, uuid: u128, name: &str) -> Vec<u8> {
+    world::player_list_add(version, uuid, (1 << 40) + i64::from(uuid as u32), name)
+}
+
+fn java_feet(eyes: [f32; 3]) -> [f64; 3] {
+    let exact = |v: f32| -> f64 { format!("{v}").parse().unwrap_or(f64::from(v)) };
+    let y = exact(eyes[1]) - EYE_HEIGHT;
+    [exact(eyes[0]), (y * 100_000.0).round() / 100_000.0, exact(eyes[2])]
+}
+
 fn feet32(feet: [f64; 3]) -> [f32; 3] {
     [feet[0] as f32, feet[1] as f32, feet[2] as f32]
 }
@@ -1013,6 +1048,8 @@ struct Player {
     /// The block whose break was just sent (Geyser's lastMinedPosition): the same break comes
     /// again as BLOCK_PREDICT_DESTROY behind an item use, and must not start a dig on the air.
     mined: Option<[i32; 3]>,
+    /// The players on the Java server's list (Tab), shown in the client's player list.
+    listed: HashMap<u128, String>,
     /// Another block the client says it digs, and in how many packets running: the dig moves
     /// there only when the client keeps at it without the current one.
     switch_to: Option<([i32; 3], u8)>,
@@ -1139,6 +1176,7 @@ impl Player {
             teleport: None,
             teleport_tries: 0,
             mined: None,
+            listed: Default::default(),
             switch_to: None,
             unconfirmed: Vec::new(),
             inventory: items::Inventory::default(),
@@ -1230,10 +1268,8 @@ impl Player {
             self.stack_requests(&id, c, version, vec![req]);
         }
         use world::{action, input};
-        // One PlayerAuthInput is one Bedrock tick: Java's player ticks with it.
-        self.java.tick_end();
         self.look = (a.yaw, a.pitch);
-        let feet = [a.eyes[0] as f64, a.eyes[1] as f64 - EYE_HEIGHT, a.eyes[2] as f64];
+        let feet = java_feet(a.eyes);
         if let Some(vehicle) = self.vehicle {
             // Driving: the client moved the boat; Java takes it as the vehicle's move.
             if let (Some(rot), true) = (a.vehicle_rotation, a.has(input::IN_CLIENT_PREDICTED_VEHICLE)) {
@@ -1503,6 +1539,10 @@ impl Player {
                 _ => {}
             }
         }
+        // One PlayerAuthInput is one Bedrock tick: Java's player ticks with it, after its move
+        // and actions, as the Java client ends its tick (it was sent first, and a second time
+        // behind each move: two client ticks for every one).
+        self.java.tick_end();
     }
 
     /// Tells the client which chunks to keep: around the Java server's view centre.
@@ -1551,6 +1591,15 @@ pub fn fetch_jwks() -> Option<crate::mojang::Jwks> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn feet_are_read_as_geyser_reads_them() {
+        // Against a wall at x = 301: widened bit for bit, the side would be inside it.
+        assert!(f64::from(300.7_f32) + 0.3 > 301.0);
+        let feet = super::java_feet([300.7, 66.62, -12.3]);
+        assert_eq!(feet, [300.7, 65.0, -12.3]);
+        assert!(feet[0] + 0.3 <= 301.0);
+    }
+
     use super::*;
 
     #[test]
