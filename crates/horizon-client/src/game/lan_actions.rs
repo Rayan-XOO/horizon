@@ -2124,14 +2124,18 @@ impl Game<'_> {
                 0 => {
                     host.hub.ack(conn, a.sequence);
                     if spectator {
+                        host.hub.bridged_note(conn, &format!("dig at {:?}: spectator", a.pos));
                         return;
                     }
                     if !host.hub.guests[gi].may_reach_block(a.pos) {
+                        let at = host.hub.guests[gi].position;
+                        host.hub.bridged_note(conn, &format!("dig at {:?}: too far from {at:.1?}", a.pos));
                         return;
                     }
                     // ServerPlayerGameMode.handleBlockBreakAction: no dig starts
                     // under spawn protection (the ack puts the block back).
                     if self.under_spawn_protection(host, gi, a.pos) {
+                        host.hub.bridged_note(conn, &format!("dig at {:?}: spawn protection", a.pos));
                         self.spawn_protection_message(host, conn, a.pos);
                         return;
                     }
@@ -2141,6 +2145,7 @@ impl Game<'_> {
                         .border
                         .contains(f64::from(a.pos[0]), f64::from(a.pos[2]))
                     {
+                        host.hub.bridged_note(conn, &format!("dig at {:?}: outside the world border", a.pos));
                         return;
                     }
                     let face = direction(i32::from(a.direction));
@@ -2154,6 +2159,7 @@ impl Game<'_> {
                         canceled
                     });
                     if canceled == Some(true) {
+                        host.hub.bridged_note(conn, &format!("dig at {:?}: canceled by a mod", a.pos));
                         return;
                     }
                     // A restricted START must not replace a previously admitted dig
@@ -2162,6 +2168,7 @@ impl Game<'_> {
                         !g.creative && g.block_action_restricted(a.pos)
                     }) == Some(true)
                     {
+                        host.hub.bridged_note(conn, &format!("dig at {:?}: may not build here (adventure?)", a.pos));
                         return;
                     }
                     let play = host.play.entry(conn).or_default();
@@ -2223,6 +2230,8 @@ impl Game<'_> {
                 3 => {
                     host.hub.ack(conn, a.sequence);
                     if !host.hub.guests[gi].may_reach_block(a.pos) {
+                        let at = host.hub.guests[gi].position;
+                        host.hub.bridged_note(conn, &format!("break at {:?}: too far from {at:.1?}", a.pos));
                         // Too far (handleBlockBreakAction's "too far"): the ack has the client
                         // undo its prediction, and only the dig drops — `destroy_pos` and the
                         // ticks since its START stay, so a STOP for the same block after the
@@ -2231,6 +2240,11 @@ impl Game<'_> {
                         return;
                     }
                     self.guest_stop_digging(host, conn, a.pos);
+                    let left = self.world.block(a.pos[0], a.pos[1], a.pos[2]);
+                    if !self.res.facts().is_air(left) {
+                        let name = self.res.facts().get(left).name.to_string();
+                        host.hub.bridged_note(conn, &format!("break at {:?}: {name} stayed", a.pos));
+                    }
                 }
                 2 => {
                     host.hub.ack(conn, a.sequence);

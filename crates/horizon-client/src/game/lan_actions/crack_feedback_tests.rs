@@ -263,3 +263,99 @@ fn crack_packets_follow_start_clock_and_strict_observer_radius() {
     drop(game);
     std::fs::remove_dir_all(scratch).unwrap();
 }
+
+/// A Bedrock player (in through the crossplay bridge) digs on Bedrock's times: its STOP breaks the
+/// block and wears the tool, even well before Java's count would be done.
+#[test]
+#[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+fn a_bridged_players_stop_breaks_the_block() {
+    let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+    let settings = Settings::default();
+    let loaded = load_resources(
+        root.clone(),
+        None,
+        &root,
+        &settings,
+        std::time::Instant::now(),
+        false,
+        true,
+        &Progress::new(),
+        &mut |_, _| unreachable!(),
+    )
+    .unwrap();
+    let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+    options.resources = root.clone();
+    options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
+    let mut game = Game::new(
+        &loaded.resources,
+        loaded.pack,
+        loaded.gui.unwrap(),
+        options,
+        settings,
+        Audio::silent(&root),
+        None,
+    )
+    .unwrap();
+    let scratch =
+        std::env::temp_dir().join(format!("horizon-bridge-dig-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    game.world_root = scratch.clone();
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+    let pos = [0, 100, 0];
+    let stone = BlockStateId(
+        game.res
+            .facts()
+            .states
+            .iter()
+            .position(|f| &*f.name == "minecraft:stone")
+            .unwrap() as u32,
+    );
+    game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
+    game.lan_host(
+        super::super::lan::LanSettings {
+            port: 0,
+            guest_commands: true,
+            force_game_mode: false,
+        },
+        NetConfig {
+            listen: false,
+            announce: false,
+            ..NetConfig::loopback(0, "crack-test".into(), 6)
+        },
+        HubConfig {
+            default_game_mode: 0,
+            guest_commands: true,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            dimension: "minecraft:overworld".into(),
+            allow_flight: false,
+            seed: 0,
+            max_players: 6,
+            integrated: false,
+            levels: Default::default(),
+        },
+    )
+    .unwrap();
+    let mut host = game.lan.take().unwrap();
+    horizon_hooks::crossplay::admit("Crack1");
+    assert!(horizon_hooks::crossplay::engine::take_admitted("Crack1"));
+    let (mut guest, _rx) = observer(1, [0.5, 101.0, 0.5], "minecraft:overworld");
+    guest.inventory[0] = Some(ItemStack::new("minecraft:wooden_pickaxe", 1));
+    assert!(guest.bridged());
+    host.hub.guests.push(guest);
+    let action = |action| {
+        S::PlayerAction(play::PlayerAction { action, pos, direction: 1, sequence: 1 })
+    };
+    host.hub.ticks = 100;
+    game.lan_guest_packet(&mut host, 1, action(0));
+    host.hub.ticks = 102;
+    game.lan_guest_packet(&mut host, 1, action(3));
+    let state = game.world.block(pos[0], pos[1], pos[2]);
+    let name = game.res.facts().get(state).name.to_string();
+    eprintln!("after STOP: {name}, tool {:?}", host.hub.guests[0].inventory[0]);
+    assert_eq!(name, "minecraft:air");
+}

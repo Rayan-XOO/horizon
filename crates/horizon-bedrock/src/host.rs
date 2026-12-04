@@ -906,6 +906,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                     }
                     FromJava::Block { pos, state } => {
+                        p.unconfirmed.retain(|(q, _)| *q != pos);
                         if p.started {
                             for packet in world::java_block_update(r, pos, state) {
                                 c.send(&[packet]);
@@ -1004,6 +1005,11 @@ struct Player {
     spectator: bool,
     /// The block being broken, as Java was told.
     breaking: Option<[i32; 3]>,
+    /// The block whose break was just sent (Geyser's lastMinedPosition): the same break comes
+    /// again as BLOCK_PREDICT_DESTROY behind an item use, and must not start a dig on the air.
+    mined: Option<[i32; 3]>,
+    /// Breaks sent to Java with no block change back yet: when sent (diagnostics).
+    unconfirmed: Vec<([i32; 3], Instant)>,
     /// The keys last sent to Java (PlayerInput flags).
     keys: u8,
     /// The client's last tick (PlayerAuthInput): what data about the player itself is dated.
@@ -1124,6 +1130,8 @@ impl Player {
             entity_kinds: Default::default(),
             teleport: None,
             teleport_tries: 0,
+            mined: None,
+            unconfirmed: Vec::new(),
             inventory: items::Inventory::default(),
             window_state: 0,
             cracks: HashMap::new(),
@@ -1365,6 +1373,7 @@ impl Player {
                 }
                 // The block is broken: StartGame leaves block breaking client-authoritative, so
                 // the end of a survival break comes here (not as BLOCK_PREDICT_DESTROY).
+                2 if self.mined == Some(u.pos) => {}
                 2 => {
                     log::info!("nethernet {id}: breaks {:?} face {} (survival {})", u.pos, u.face, !self.creative);
                     let face = u.face.clamp(0, 5);
@@ -1375,10 +1384,19 @@ impl Player {
                         self.java.player_action(3, u.pos, face);
                     }
                     self.breaking = None;
+                    self.mined = Some(u.pos);
+                    self.unconfirmed.push((u.pos, now));
                     self.java.swing();
                 }
                 _ => {}
             }
+        }
+        // A break Java never answered with a block change: say so in the player's chat, so a
+        // screenshot shows where digging goes wrong (temporary diagnostics).
+        if let Some(i) = self.unconfirmed.iter().position(|(_, at)| now.duration_since(*at) > Duration::from_millis(1500)) {
+            let (pos, _) = self.unconfirmed.swap_remove(i);
+            log::warn!("nethernet {id}: Java never broke {pos:?}");
+            c.send(&[world::text(&format!("[bridge] the server did not break {} {} {}", pos[0], pos[1], pos[2]), false)]);
         }
         let on_ground = self.on_ground(&a);
         self.ticks += 1;
@@ -1393,6 +1411,7 @@ impl Player {
             let face = face.clamp(0, 5) as u8;
             match kind {
                 action::START_BREAK | action::CREATIVE_DESTROY_BLOCK => {
+                    self.mined = None;
                     if let Some(old) = self.breaking.take().filter(|o| *o != pos) {
                         self.java.player_action(2, old, face);
                     }
@@ -1416,7 +1435,12 @@ impl Player {
                 // BLOCK_PREDICT_DESTROY, as Geyser reads it. Taking STOP_BREAK as a break started
                 // a new one at the origin and threw away the progress on the real block.
                 action::STOP_BREAK => {}
+                action::BLOCK_PREDICT_DESTROY if self.mined == Some(pos) => {
+                    self.mined = None;
+                }
                 action::BLOCK_PREDICT_DESTROY => {
+                    log::info!("nethernet {id}: predicts the break of {pos:?} (digging {:?})", self.breaking);
+                    self.unconfirmed.push((pos, now));
                     if self.creative {
                         if self.breaking != Some(pos) {
                             self.java.player_action(0, pos, face);

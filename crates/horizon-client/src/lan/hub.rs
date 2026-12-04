@@ -1045,6 +1045,22 @@ impl Hub {
             g.sender.send(body.clone());
         }
     }
+    /// Crossplay digging diagnostics (temporary, while Bedrock digging is being fixed): why a
+    /// bridged player's action did nothing, in the log and in that player's chat.
+    pub fn bridged_note(&self, conn: u32, line: &str) {
+        let Some(g) = self.guest(conn).filter(|g| g.bridged()) else {
+            return;
+        };
+        log::warn!("crossplay {}: {line}", g.name);
+        let text = crate::text::Text::literal(format!("[Horizon] {line}")).with_color(crate::text::RED);
+        g.sender.send(
+            C::SystemChat(play::SystemChat {
+                content: super::data::component_nbt(&text.component()),
+                overlay: false,
+            })
+            .encode(),
+        );
+    }
     /// PlayerList.broadcastSystemMessage.
     pub fn system_message(&self, content: Tag) {
         self.broadcast(&C::SystemChat(play::SystemChat {
@@ -3938,8 +3954,11 @@ impl Hub {
                 // hasClientLoaded: these handlers ignore the player's actions until
                 // the client says the level around it is loaded (or 60 ticks pass),
                 // and while it is dead.
-                S::PlayerAction(_)
-                | S::UseItemOn(_)
+                S::PlayerAction(p) if !self.guests[i].client_loaded() => {
+                    let why = if self.guests[i].dead { "dead on the server" } else { "level not loaded yet" };
+                    self.bridged_note(conn, &format!("action {} at {:?} ignored: {why}", p.action, p.pos));
+                }
+                S::UseItemOn(_)
                 | S::UseItem(_)
                 | S::Attack(_)
                 | S::Interact(_)
