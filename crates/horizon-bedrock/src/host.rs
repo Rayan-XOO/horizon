@@ -784,6 +784,11 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         if p.started && std::mem::take(&mut p.respawning) {
                             // Back from death: the client waits for the server's Respawn first.
                             c.send(&[world::respawn(eyes(position))]);
+                            // The client emptied its inventory when it died. With keepInventory
+                            // Java keeps it and sends nothing new, so the bridge's copy goes again.
+                            for packet in p.inventory.contents(items::for_version(version)) {
+                                c.send(&[packet]);
+                            }
                         }
                         if p.started {
                             let eyes = [position[0] as f32, (position[1] + EYE_HEIGHT) as f32, position[2] as f32];
@@ -1008,6 +1013,9 @@ struct Player {
     /// The block whose break was just sent (Geyser's lastMinedPosition): the same break comes
     /// again as BLOCK_PREDICT_DESTROY behind an item use, and must not start a dig on the air.
     mined: Option<[i32; 3]>,
+    /// Another block the client says it digs, and in how many packets running: the dig moves
+    /// there only when the client keeps at it without the current one.
+    switch_to: Option<([i32; 3], u8)>,
     /// Breaks sent to Java with no block change back yet: when sent (diagnostics).
     unconfirmed: Vec<([i32; 3], Instant)>,
     /// The keys last sent to Java (PlayerInput flags).
@@ -1131,6 +1139,7 @@ impl Player {
             teleport: None,
             teleport_tries: 0,
             mined: None,
+            switch_to: None,
             unconfirmed: Vec::new(),
             inventory: items::Inventory::default(),
             window_state: 0,
@@ -1404,6 +1413,15 @@ impl Player {
             log::info!("nethernet {id}: ground check: collision {}, dy {:.4}, last dy {:.4}, collisions seen {}", a.has(input::VERTICAL_COLLISION), a.delta[1], self.last_dy, self.collisions);
         }
         self.last_dy = a.delta[1];
+        // The blocks this packet goes on digging: the client names a neighbour with the block it
+        // digs (seen on 26.x, every tick), and taking each as a new dig aborted the real one at
+        // once, so Java never got far enough to break anything.
+        let continued: Vec<[i32; 3]> = a
+            .block_actions
+            .iter()
+            .filter(|(k, _, _)| [action::CONTINUE_BREAK, action::BLOCK_CONTINUE_DESTROY].contains(k))
+            .map(|&(_, p, _)| p)
+            .collect();
         for (kind, pos, face) in a.block_actions {
             if ![action::CONTINUE_BREAK, action::BLOCK_CONTINUE_DESTROY].contains(&kind) {
                 log::info!("nethernet {id}: block action {kind} at {pos:?} face {face}, on ground {on_ground}");
@@ -1413,18 +1431,36 @@ impl Player {
                 action::START_BREAK | action::CREATIVE_DESTROY_BLOCK => {
                     self.mined = None;
                     if let Some(old) = self.breaking.take().filter(|o| *o != pos) {
-                        self.java.player_action(2, old, face); log::warn!("nethernet {id}: dig {old:?} aborted by action {kind} at {pos:?}"); c.send(&[world::text(&format!("[bridge] dig {:?} aborted: action {kind} at {pos:?}", old), false)]);
+                        self.java.player_action(2, old, face); log::info!("nethernet {id}: dig {old:?} aborted by action {kind} at {pos:?}");
                     }
                     self.java.player_action(0, pos, face);
                     self.java.swing();
                     self.breaking = Some(pos);
                 }
                 action::BLOCK_CONTINUE_DESTROY | action::CONTINUE_BREAK => {
-                    if self.breaking != Some(pos) {
+                    let held = match self.breaking {
+                        Some(b) if b == pos => {
+                            self.switch_to = None;
+                            true
+                        }
+                        // The neighbour named next to the block being dug.
+                        Some(b) if continued.contains(&b) => true,
+                        // Another block, packet after packet: the aim moved.
+                        Some(_) => {
+                            let n = match self.switch_to {
+                                Some((q, n)) if q == pos => n + 1,
+                                _ => 1,
+                            };
+                            self.switch_to = (n < 3).then_some((pos, n));
+                            n < 3
+                        }
+                        None => false,
+                    };
+                    if !held {
                         if let Some(old) = self.breaking.take()
                             && !self.creative
                         {
-                            self.java.player_action(2, old, face); log::warn!("nethernet {id}: dig {old:?} aborted by action {kind} at {pos:?}"); c.send(&[world::text(&format!("[bridge] dig {:?} aborted: action {kind} at {pos:?}", old), false)]);
+                            self.java.player_action(2, old, face); log::info!("nethernet {id}: dig {old:?} aborted by action {kind} at {pos:?}");
                         }
                         self.java.player_action(0, pos, face);
                         self.breaking = Some(pos);
@@ -1454,8 +1490,9 @@ impl Player {
                     self.breaking = None;
                 }
                 action::ABORT_BREAK => {
+                    self.switch_to = None;
                     if let Some(old) = self.breaking.take() {
-                        self.java.player_action(2, old, face); log::warn!("nethernet {id}: dig {old:?} aborted by action {kind} at {pos:?}"); c.send(&[world::text(&format!("[bridge] dig {:?} aborted: action {kind} at {pos:?}", old), false)]);
+                        self.java.player_action(2, old, face); log::info!("nethernet {id}: dig {old:?} aborted by action {kind} at {pos:?}");
                     }
                 }
                 _ => {}
