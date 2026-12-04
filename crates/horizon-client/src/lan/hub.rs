@@ -4603,6 +4603,11 @@ impl Hub {
             });
         // Entity.move: verticalCollisionBelow, the player "stands on something".
         let stands = done.is_some_and(|done| movement.y < 0.0 && done.y != movement.y);
+        // A Bedrock player's own collisions differ from Java's (pointed dripstone, walls, beds):
+        // sending them back for it would pull them out of places their client lets them stand.
+        if g.bridged() {
+            return (false, false, stands);
+        }
         if fail && scene.unobstructed(old).unwrap_or(true) {
             return (true, true, stands);
         }

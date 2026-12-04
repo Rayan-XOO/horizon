@@ -70,6 +70,9 @@ const ADMIT_FOR: Duration = Duration::from_secs(30);
 
 static ADMITTED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 
+/// The names whose sessions the bridge brought in, until it closes.
+static BRIDGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// The bridge: `name`'s session connects over loopback in a moment; let it in offline once.
 pub fn admit(name: &str) {
     let mut list = ADMITTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -95,6 +98,7 @@ pub mod engine {
 
     /// Closes the bridge, if it is open.
     pub fn close() {
+        BRIDGED.lock().unwrap_or_else(|e| e.into_inner()).clear();
         if OPENED.swap(false, Ordering::Relaxed)
             && let Some(bridge) = bridge()
         {
@@ -124,10 +128,22 @@ pub mod engine {
         match list.iter().position(|(n, _)| n == name) {
             Some(i) => {
                 list.swap_remove(i);
+                let mut bridged = BRIDGED.lock().unwrap_or_else(|e| e.into_inner());
+                if !bridged.iter().any(|n| n == name) {
+                    bridged.push(name.to_owned());
+                }
                 true
             }
             None => false,
         }
+    }
+
+    /// Whether `name` came in through the bridge (and it is still open). The other edition's
+    /// client runs its own digging times and collisions, which differ from Java's (pointed
+    /// dripstone, a Bedrock mining speed): the server takes the bridge's word for those instead
+    /// of sending the player back or keeping a dug block.
+    pub fn is_bridged(name: &str) -> bool {
+        BRIDGED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|n| n == name)
     }
 }
 
@@ -141,5 +157,6 @@ mod tests {
         assert!(!engine::take_admitted("Other"));
         assert!(engine::take_admitted("Steve_Phone"));
         assert!(!engine::take_admitted("Steve_Phone"));
+        assert!(engine::is_bridged("Steve_Phone") && !engine::is_bridged("Other"));
     }
 }

@@ -471,6 +471,12 @@ pub fn find(guests: &[Guest], conn: u32) -> Option<usize> {
 }
 
 impl Guest {
+    /// A crossplay bridge's player (horizon_hooks::crossplay): in from loopback under a name the
+    /// bridge vouched for. Its digging and collisions are the other edition's.
+    pub fn bridged(&self) -> bool {
+        self.address.ip().is_loopback() && horizon_hooks::crossplay::engine::is_bridged(&self.name)
+    }
+
     pub fn new(j: Joined, entity_id: i32, position: [f64; 3], view_distance: i32) -> Self {
         Self {
             conn: j.conn,

@@ -5497,10 +5497,13 @@ impl Game<'_> {
         let per_tick = self
             .as_guest(host, conn, |g| g.destroy_progress(pos))
             .unwrap_or(0.0);
+        // A Bedrock player digs on Bedrock's times (another tool speed, no airborne penalty the
+        // server could check): the bridge's word that it is done breaks the block.
+        let bridged = host.hub.guests.iter().any(|g| g.conn == conn && g.bridged());
         let decision = {
             let play = host.play.entry(conn).or_default();
             play.dig_ended();
-            stop_dig(play, pos, air, ticks, per_tick)
+            if bridged && !air { StopDig::Break } else { stop_dig(play, pos, air, ticks, per_tick) }
         };
         match decision {
             StopDig::Other => {}
