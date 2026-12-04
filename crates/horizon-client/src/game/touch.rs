@@ -38,11 +38,15 @@ use std::{collections::HashMap, time::Instant};
 use winit::{
     dpi::PhysicalPosition,
     keyboard::KeyCode,
-    event::{DeviceId, ElementState, MouseButton, Touch, TouchPhase, WindowEvent},
+    event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent},
 };
 
 /// Held this long without moving, a look finger breaks blocks.
 const HOLD_MS: u128 = 280;
+/// On a list screen, a finger moved further than this (GUI pixels) drags or scrolls, not taps.
+const SWIPE_PX: f64 = 6.0;
+/// A finger drawn this far (GUI pixels) scrolls a list one wheel notch (a list row's half).
+const SCROLL_PX: f64 = 12.0;
 /// Moved further than this (GUI pixels), a look finger is no tap or hold.
 const SLOP: f64 = 4.0;
 /// 0.4.3 starts on the D-pad layout: a new file, the old one stays untouched.
@@ -137,6 +141,10 @@ enum Finger {
     Custom(usize),
     /// Took over a hotbar slot or the keyboard; nothing until it lifts.
     Done,
+    /// On a list screen, down where it started and not yet a tap, a drag or a scroll.
+    Pending([f64; 2]),
+    /// Scrolling a list: the finger's last height, and the part of a notch not sent yet.
+    Scroll(f64, f64),
 }
 
 /// Every control there is.
@@ -636,6 +644,12 @@ impl TouchLayout {
 /// The player's own buttons, kept apart from the layout presets.
 const BUTTONS_FILE: &str = "touch_buttons.json";
 
+/// When the layout and the buttons were last written.
+fn layout_stamp() -> (Option<std::time::SystemTime>, Option<std::time::SystemTime>) {
+    let at = |f: &str| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+    (at(LAYOUT_FILE), at(BUTTONS_FILE))
+}
+
 /// A button the player added: a key (`R`, `key.keyboard.r`) or a chat command
 /// (`/orbital give`), with its label and place.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -788,9 +802,10 @@ const EDIT_ACTIONS: [(EditAction, &str); 9] = [
     (EditAction::Save, "Save"),
 ];
 
-/// In-game gear menu: pick a default layout or change opacity. No edit, no reset.
+/// In-game gear menu: pick a default layout, change opacity, or open the layout editor.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum QuickAction {
+    Editor,
     Joystick,
     Dpad,
     Pvp,
@@ -835,6 +850,10 @@ pub(super) struct Touches {
     editing: bool,
     /// The gear's quick menu (layout pick + opacity) is open.
     quick_menu: bool,
+    /// When the layout files were last looked at, and their times then: what the layout
+    /// editor (the launcher's, opened from the game) saves is taken at once.
+    files_checked: Instant,
+    files_stamp: (Option<std::time::SystemTime>, Option<std::time::SystemTime>),
     selected: Option<Id>,
     /// The editor changed a control since it opened (saving makes it Custom).
     dirty: bool,
@@ -876,6 +895,8 @@ impl Default for Touches {
             pressing: None,
             editing: false,
             quick_menu: false,
+            files_checked: Instant::now(),
+            files_stamp: layout_stamp(),
             selected: None,
             dirty: false,
             press_at: [0.0; 2],
@@ -1073,6 +1094,7 @@ impl Gui {
             (QuickAction::Pvp, "PvP"),
             (QuickAction::FadeDown, "Opacity-"),
             (QuickAction::FadeUp, "Opacity+"),
+            (QuickAction::Editor, "Editor"),
             (QuickAction::Close, "Close"),
         ];
         let bw = 72.0f32;
@@ -1394,6 +1416,40 @@ impl Game<'_> {
         Some((Gui { w: batch.width, h: batch.height }, batch.scale))
     }
 
+    /// Screens that are lists (options, video settings, world options, chat, stats, friends,
+    /// the title screen's): a finger drawn up or down scrolls them. Inventories keep dragging
+    /// items.
+    fn touch_swipe_scrolls(&self) -> bool {
+        use super::Screen;
+        self.player.is_none()
+            || matches!(
+                self.screen,
+                Screen::Options
+                    | Screen::Paused
+                    | Screen::Chat
+                    | Screen::Stats
+                    | Screen::WorldOptions
+                    | Screen::Friends
+                    | Screen::Social
+                    | Screen::ServerLinks
+                    | Screen::DebugOptions
+            )
+    }
+
+    /// A scrolling finger now at height `y`: whole wheel notches for what it moved, the content
+    /// following the finger (down the screen scrolls up).
+    fn touch_scroll(&mut self, id: u64, device_id: DeviceId, y: f64, scale: f32, send: &dyn Fn(&mut Self, WindowEvent)) {
+        let Some(Finger::Scroll(last, rest)) = self.touch.fingers.get(&id).copied() else {
+            return;
+        };
+        let lines = rest + (y - last) / (SCROLL_PX * f64::from(scale));
+        let whole = lines.trunc();
+        if whole != 0.0 {
+            send(self, WindowEvent::MouseWheel { device_id, delta: MouseScrollDelta::LineDelta(0.0, whole as f32), phase: TouchPhase::Moved });
+        }
+        self.touch.fingers.insert(id, Finger::Scroll(y, lines - whole));
+    }
+
     fn touch_controls_shown(&self) -> bool {
         cfg!(target_os = "android") && self.player.is_some() && !self.pad_in_menu() && !self.touch.hardware
     }
@@ -1645,7 +1701,7 @@ impl Game<'_> {
         }
         if t.quick_menu {
             let title = format!(
-                "Layout  |  opacity {:.0}%  |  edit in the launcher",
+                "Layout  |  opacity {:.0}%  |  Editor: move and add buttons",
                 layout.opacity * 100.0
             );
             let y = (gui.h * 0.18).floor() - 12.0;
@@ -1672,6 +1728,20 @@ impl Game<'_> {
     /// let go, a finger held still starts breaking, the soft keyboard follows
     /// text focus and its text goes to the focused field.
     pub(super) fn touch_frame(&mut self) {
+        if cfg!(target_os = "android")
+            && self.touch.fingers.is_empty()
+            && self.touch.files_checked.elapsed().as_millis() >= 1000
+        {
+            self.touch.files_checked = Instant::now();
+            let stamp = layout_stamp();
+            if stamp != self.touch.files_stamp {
+                self.touch.files_stamp = stamp;
+                self.touch.layout = TouchLayout::load();
+                self.touch.buttons = load_buttons();
+                self.touch.selected = None;
+                self.touch.selected_button = None;
+            }
+        }
         for i in 0..2 {
             if self.touch.trigger_release[i] > 0 {
                 self.touch.trigger_release[i] -= 1;
@@ -1804,6 +1874,13 @@ impl Game<'_> {
                 self.touch.layout.save();
             }
             QuickAction::Close => self.touch.quick_menu = false,
+            // The launcher's editor over the game; its Done comes back here, and the layout
+            // it saved is taken on the next check (touch_frame).
+            QuickAction::Editor => {
+                self.touch.quick_menu = false;
+                #[cfg(target_os = "android")]
+                super::android_ime::open_layout_editor();
+            }
         }
     }
 
@@ -2061,10 +2138,16 @@ impl Game<'_> {
                     self.touch_back();
                     Finger::Done
                 } else if !self.touch_controls_shown()
-                    && self.touch.fingers.values().any(|f| matches!(f, Finger::Pointer))
+                    && self.touch.fingers.values().any(|f| matches!(f, Finger::Pointer | Finger::Pending(_) | Finger::Scroll(..)))
                 {
                     // One finger is the mouse; a second one would click twice.
                     Finger::Done
+                } else if !self.touch_controls_shown() && self.touch_swipe_scrolls() {
+                    // A list screen: pressed only once it is clear what the finger does. A tap
+                    // clicks where it lifts, a drag sideways holds the mouse (sliders), a drag up
+                    // or down scrolls the list, the same on every screen with a list.
+                    send(self, cursor(device_id, pos));
+                    Finger::Pending(pos)
                 } else if !self.touch_controls_shown() {
                     send(self, cursor(device_id, pos));
                     // Whether the tap lands inside a text field's box, among what the last
@@ -2142,6 +2225,23 @@ impl Game<'_> {
             }
             TouchPhase::Moved => match self.touch.fingers.get(&id).copied() {
                 Some(Finger::Pointer) => send(self, cursor(device_id, pos)),
+                Some(Finger::Pending(start)) => {
+                    let (dx, dy) = (pos[0] - start[0], pos[1] - start[1]);
+                    if dx.hypot(dy) > SWIPE_PX * f64::from(scale) {
+                        if dy.abs() > dx.abs() {
+                            self.touch.fingers.insert(id, Finger::Scroll(start[1], 0.0));
+                            self.touch_scroll(id, device_id, pos[1], scale, &send);
+                        } else {
+                            // Sideways (a slider): the mouse goes down where the finger did.
+                            self.touch.ime_tap_field = self.touch_tap_on_field();
+                            send(self, click(device_id, ElementState::Pressed));
+                            self.touch.ime_retap = true;
+                            send(self, cursor(device_id, pos));
+                            self.touch.fingers.insert(id, Finger::Pointer);
+                        }
+                    }
+                }
+                Some(Finger::Scroll(..)) => self.touch_scroll(id, device_id, pos[1], scale, &send),
                 Some(Finger::Stick) => self.touch_stick(&gui, p),
                 Some(Finger::Dpad) => self.touch_dpad(&gui, p, false),
                 Some(Finger::DragCustom(i, off)) => {
@@ -2195,6 +2295,15 @@ impl Game<'_> {
                 _ => {}
             },
             TouchPhase::Ended | TouchPhase::Cancelled => match self.touch.fingers.remove(&id) {
+                Some(Finger::Pending(_)) if touch.phase == TouchPhase::Ended => {
+                    // A tap: pressed and let go where it lifted.
+                    send(self, cursor(device_id, pos));
+                    self.touch.ime_tap_field = self.touch_tap_on_field();
+                    send(self, click(device_id, ElementState::Pressed));
+                    self.touch.ime_retap = true;
+                    send(self, click(device_id, ElementState::Released));
+                }
+                Some(Finger::Pending(_) | Finger::Scroll(..)) => {}
                 Some(Finger::Pointer) => {
                     // A cancelled touch (a system gesture took it) lets go off screen: no click.
                     let at = if touch.phase == TouchPhase::Cancelled { [-1.0, -1.0] } else { pos };

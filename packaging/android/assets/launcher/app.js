@@ -766,6 +766,7 @@ window.HorizonUI = {
     toast(t('Вход не выполнен: ', 'Sign-in failed: ') + error);
   },
   back() {
+    if (window.closeLayoutStudio && window.closeLayoutStudio()) return;
     if (pickerOpen()) return closePicker();
     const order = ['home', 'profile', 'settings', 'skins', 'mods', 'versions', 'news', 'controls'];
     if (currentPage === 'controls') return go('settings');
@@ -773,7 +774,13 @@ window.HorizonUI = {
     if (window.history.length > 1) window.history.back();
   },
   notify: s => toast(s),
-  go: p => go(p)
+  go: p => {
+    if (p === 'studio' && window.openLayoutStudio) {
+      go('controls');
+      return window.openLayoutStudio(true);
+    }
+    go(p);
+  }
 };
 
 function refresh() { fire('refresh'); }
@@ -2217,7 +2224,13 @@ body.studio-on{overflow:hidden}
   open.id = 'studioOpen';
   open.textContent = t('Открыть редактор раскладки', 'Open the layout editor');
   manager.after(open);
+  // Opened from the game (its gear menu): closing it goes back into the game.
+  let fromGame = false;
   const setOpen = on => {
+    if (!on && fromGame) {
+      fromGame = false;
+      setTimeout(startGame, 0);
+    }
     studio.hidden = !on;
     document.body.classList.toggle('studio-on', on);
     if (on) { showMore(false); fitStudio(); renderTouch(); syncName(); }
@@ -2232,6 +2245,7 @@ body.studio-on{overflow:hidden}
   done.onclick = () => { if ($('touchSave')) $('touchSave').click(); setOpen(false); };
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !studio.hidden && !$('touchAddDialog').open) setOpen(false); });
   window.closeLayoutStudio = () => { if (studio.hidden) return false; setOpen(false); return true; };
+  window.openLayoutStudio = game => { fromGame = !!game; setOpen(true); };
 
   // Joystick mode and zone (the game: fixed, floating under the finger, or following it).
   const fields = inspector.querySelector('.editor-fields');

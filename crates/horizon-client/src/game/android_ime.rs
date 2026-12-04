@@ -108,6 +108,11 @@ pub fn open_game_folder(dir: &std::path::Path) {
     }
 }
 
+/// The launcher's layout editor over the game (`HorizonActivity.openLayoutEditor`).
+pub(super) fn open_layout_editor() {
+    call("openLayoutEditor");
+}
+
 fn call(method: &str) {
     let Some(app) = super::ANDROID_APP.get() else {
         return;

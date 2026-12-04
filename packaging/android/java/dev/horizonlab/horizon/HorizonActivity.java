@@ -235,6 +235,17 @@ public class HorizonActivity extends NativeActivity {
         }
     }
 
+    /**
+     * Called from the game thread: the launcher's layout editor over the game, no need to leave
+     * it; the editor's Done brings the game back, which takes the saved layout at once.
+     */
+    public void openLayoutEditor() {
+        android.content.Intent i = new android.content.Intent(this, LauncherActivity.class);
+        i.putExtra("page", "studio");
+        i.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        startActivity(i);
+    }
+
     /** Called from the game thread: the launcher's profile page (name, skin, account). */
     public void openProfile() {
         android.content.Intent i = new android.content.Intent(this, LauncherActivity.class);

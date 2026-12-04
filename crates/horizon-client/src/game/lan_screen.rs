@@ -365,13 +365,6 @@ impl WorldOptions {
                 )
             }
             Button::Bedrock => {
-                let key = "menu.multiplayerOptions.lan";
-                cycle(
-                    labelled(key, on_off(self.lan)),
-                    labelled(key, on_off(!self.lan)),
-                )
-            }
-            Button::Bedrock => {
                 let key = "horizon.crossplay.bedrock";
                 let on = self.bedrock && self.lan;
                 cycle(labelled(key, on_off(on)), labelled(key, on_off(!on)))
