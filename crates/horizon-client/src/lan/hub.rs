@@ -2526,6 +2526,18 @@ impl Hub {
         // blocks settle on the server's states.
         for g in self.guests.iter().filter(|g| self.here(g)) {
             let sequence = g.ack_up_to.replace(-1);
+            // A bridge's player: the server's states of the blocks its client changed in the
+            // actions acknowledged now, and of those it walked into.
+            g.resync.borrow_mut().retain(|&(pos @ [x, y, z], s)| {
+                if s != i32::MIN && s > sequence {
+                    return true;
+                }
+                g.send(&C::BlockUpdate(play::BlockUpdate {
+                    pos,
+                    state: ctx.world.block(x, y, z).0 as i32,
+                }));
+                false
+            });
             if sequence >= 0 {
                 g.send(&C::BlockChangedAck(play::BlockChangedAck { sequence }));
             }
@@ -3950,6 +3962,29 @@ impl Hub {
             if acted {
                 self.guests[i].last_action_tick = self.ticks;
             }
+            // A Bedrock player's client breaks and places blocks ahead of the server. Geyser puts
+            // them back to the server's states when the server acknowledges the action
+            // (WorldCache.endPredictionsUpTo); the bridge keeps no world, so the host sends the
+            // states with the acknowledgement: no hole stays where the server kept the block.
+            if matches!(packet, S::PlayerAction(_) | S::UseItemOn(_)) && self.guests[i].bridged() {
+                let mut pending = self.guests[i].resync.borrow_mut();
+                match &packet {
+                    S::PlayerAction(p) if p.action == 3 => pending.push((p.pos, p.sequence)),
+                    S::UseItemOn(p) => {
+                        let o = match p.face {
+                            0 => [0, -1, 0],
+                            1 => [0, 1, 0],
+                            2 => [0, 0, -1],
+                            3 => [0, 0, 1],
+                            4 => [-1, 0, 0],
+                            _ => [1, 0, 0],
+                        };
+                        pending.push((p.pos, p.sequence));
+                        pending.push(([p.pos[0] + o[0], p.pos[1] + o[1], p.pos[2] + o[2]], p.sequence));
+                    }
+                    _ => {}
+                }
+            }
             match packet {
                 // hasClientLoaded: these handlers ignore the player's actions until
                 // the client says the level around it is loaded (or 60 ticks pass),
@@ -4350,7 +4385,9 @@ impl Hub {
             }
         }
         let start = g.position;
-        let (wrongly, refused, stands) = self.collide(i, to, ctx);
+        let (wrongly, refused, stands, corrected) = self.collide(i, to, ctx);
+        // A Bedrock player a little inside a block: put back against it, as Geyser does.
+        let to = corrected.unwrap_or(to);
         if wrongly {
             let line = format!("{} moved wrongly!", self.guests[i].name);
             events.push(HostEvent::Warn(line));
@@ -4572,14 +4609,14 @@ impl Hub {
     /// The collision part of handlePlayerPositionChange: whether the move
     /// counts as moved wrongly (logged), and whether it is refused (the
     /// player is sent back where they were).
-    fn collide(&self, i: usize, to: [f64; 3], ctx: &TickCtx) -> (bool, bool, bool) {
+    fn collide(&self, i: usize, to: [f64; 3], ctx: &TickCtx) -> (bool, bool, bool, Option<[f64; 3]>) {
         let g = &self.guests[i];
         // noPhysics (spectators) and sleepers move freely.
         let Some(binding) = ctx.collision else {
-            return (false, false, false);
+            return (false, false, false, None);
         };
         if g.spectator() || g.sleeping {
-            return (false, false, false);
+            return (false, false, false, None);
         }
         // getBoundingBox: the box of the body's pose (swimming and crawling
         // are 0.6 tall), so a swimmer under a ceiling isn't sent back.
@@ -4628,7 +4665,7 @@ impl Hub {
         let bridged = g.bridged();
         let fail = fail && !bridged;
         if fail && scene.unobstructed(old).unwrap_or(true) {
-            return (true, true, stands);
+            return (true, true, stands, None);
         }
         // isEntityCollidingWithAnythingNew: a block the old box did not
         // already touch. A Bedrock client moves in floats: touching a wall, its side can be a
@@ -4636,28 +4673,64 @@ impl Hub {
         let shrink = if bridged { 1.0E-3 } else { f64::from(1.0E-5_f32) };
         let shrink = Vec3::new(shrink, shrink, shrink);
         let Ok(old_shape) = VoxelShape::from_box(old.deflate(shrink)) else {
-            return (fail, false, stands);
+            return (fail, false, stands, None);
         };
         let context = CollisionContext::position(g.position[1]).with_descending(g.sneaking);
-        let Ok(scan) =
-            BlockCollisionScan::new(&mut scene, context, new.deflate(shrink), false, 1 << 20)
-        else {
-            return (fail, false, stands);
-        };
-        for hit in scan {
-            let Ok(hit) = hit else { break };
-            if bridged && !whole_block(&hit.shape) {
-                continue;
+        let (mut new, mut corrected) = (new, None);
+        // A bridge's player found a little inside a block it did not touch before is put back
+        // against it (twice at most: a corner), and only sent back when it is deeper in.
+        for attempt in 0..3 {
+            let Ok(scan) =
+                BlockCollisionScan::new(&mut scene, context, new.deflate(shrink), false, 1 << 20)
+            else {
+                return (fail, false, stands, None);
+            };
+            let mut entered = None;
+            for hit in scan {
+                let Ok(hit) = hit else { break };
+                if bridged && !whole_block(&hit.shape) {
+                    continue;
+                }
+                if !hit
+                    .shape
+                    .join_is_not_empty(&old_shape, ShapeOp::AND)
+                    .unwrap_or(true)
+                {
+                    entered = Some(hit);
+                    break;
+                }
             }
-            if !hit
-                .shape
-                .join_is_not_empty(&old_shape, ShapeOp::AND)
-                .unwrap_or(true)
-            {
-                return (fail, true, stands);
+            let Some(hit) = entered else {
+                return (fail, false, stands, corrected);
+            };
+            if !bridged {
+                return (fail, true, stands, None);
             }
+            let back = (attempt < 2)
+                .then(|| hit.shape.bounds())
+                .flatten()
+                .and_then(|block| push_back(old.deflate(shrink), new, block, BRIDGED_PUSH));
+            let Some(back) = back else {
+                // Its client may not have this block (a break it predicted that the server kept):
+                // it is sent with the next tick, and the player back from it.
+                let pos = [hit.position.x, hit.position.y, hit.position.z];
+                let mut pending = g.resync.borrow_mut();
+                if !pending.iter().any(|&(p, _)| p == pos) {
+                    pending.push((pos, i32::MIN));
+                }
+                drop(pending);
+                if self.ticks.saturating_sub(g.teleport_tick) > 20 {
+                    let block = ctx.world.block(pos[0], pos[1], pos[2]).0;
+                    let line = format!("sent back: inside block {} {} {} (state {block})", pos[0], pos[1], pos[2]);
+                    self.bridged_note(g.conn, &line);
+                }
+                return (fail, true, stands, None);
+            };
+            new = new.move_by(back);
+            let feet = new.bottom_center();
+            corrected = Some([feet.x, feet.y, feet.z]);
         }
-        (fail, false, stands)
+        (fail, true, stands, None)
     }
 
     /// Acknowledge a block interaction (ClientboundBlockChangedAckPacket).
@@ -5315,9 +5388,49 @@ mod tests;
 
 /// A collision shape that is one whole block (stone, dirt), as a Bedrock player's collisions are
 /// held to (`collide`).
+/// How far inside a block a bridge's player is put back against it rather than sent back.
+const BRIDGED_PUSH: f64 = 0.1;
+
+/// The move that takes `new` out of `block` the way `old` came in (a side `old` was clear of),
+/// the shortest such, if no longer than `limit`.
+fn push_back(old: Aabb, new: Aabb, block: Aabb, limit: f64) -> Option<Vec3> {
+    let mut best: Option<(f64, Axis)> = None;
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        let d = if old.max(axis) <= block.min(axis) {
+            block.min(axis) - new.max(axis)
+        } else if old.min(axis) >= block.max(axis) {
+            block.max(axis) - new.min(axis)
+        } else {
+            continue;
+        };
+        if d.abs() <= limit && best.is_none_or(|(b, _)| d.abs() < b.abs()) {
+            best = Some((d, axis));
+        }
+    }
+    best.map(|(d, axis)| match axis {
+        Axis::X => Vec3::new(d, 0.0, 0.0),
+        Axis::Y => Vec3::new(0.0, d, 0.0),
+        Axis::Z => Vec3::new(0.0, 0.0, d),
+    })
+}
+
 fn whole_block(shape: &VoxelShape) -> bool {
     let [a, b, c] = [Axis::X, Axis::Y, Axis::Z].map(|axis| shape.max(axis) - shape.min(axis));
     shape.boxes().len() == 1 && a >= 1.0 - 1e-6 && b >= 1.0 - 1e-6 && c >= 1.0 - 1e-6
+}
+
+#[test]
+fn a_bedrock_player_a_little_inside_a_block_is_put_back_against_it() {
+    let block = Aabb::new(Vec3::new(10.0, 64.0, 0.0), Vec3::new(11.0, 65.0, 1.0));
+    let body = |x: f64, y: f64| Aabb::new(Vec3::new(x - 0.3, y, 0.2), Vec3::new(x + 0.3, y + 1.8, 0.8));
+    // Walking east into the side: back to x = 9.7, the side against the block.
+    let back = push_back(body(9.6, 64.0), body(9.75, 64.0), block, BRIDGED_PUSH).unwrap();
+    assert!((back.x + 0.05).abs() < 1e-9 && back.y == 0.0 && back.z == 0.0, "{back:?}");
+    // Landing on it a little low: up onto its top.
+    let back = push_back(body(10.5, 65.2), body(10.5, 64.97), block, BRIDGED_PUSH).unwrap();
+    assert!((back.y - 0.03).abs() < 1e-9 && back.x == 0.0, "{back:?}");
+    // Deep inside (a block its client does not have): not put back, sent back.
+    assert!(push_back(body(9.6, 64.0), body(10.2, 64.0), block, BRIDGED_PUSH).is_none());
 }
 
 #[test]

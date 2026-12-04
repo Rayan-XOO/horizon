@@ -359,3 +359,125 @@ fn a_bridged_players_stop_breaks_the_block() {
     eprintln!("after STOP: {name}, tool {:?}", host.hub.guests[0].inventory[0]);
     assert_eq!(name, "minecraft:air");
 }
+
+#[test]
+#[ignore = "needs prepared resources in HORIZON_TEST_RESOURCES"]
+fn a_bridged_players_refused_break_is_put_back_on_their_client() {
+    let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+    let settings = Settings::default();
+    let loaded = load_resources(
+        root.clone(),
+        None,
+        &root,
+        &settings,
+        std::time::Instant::now(),
+        false,
+        true,
+        &Progress::new(),
+        &mut |_, _| unreachable!(),
+    )
+    .unwrap();
+    let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+    options.resources = root.clone();
+    options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
+    let mut game = Game::new(
+        &loaded.resources,
+        loaded.pack,
+        loaded.gui.unwrap(),
+        options,
+        settings,
+        Audio::silent(&root),
+        None,
+    )
+    .unwrap();
+    let scratch =
+        std::env::temp_dir().join(format!("horizon-bridge-ghost-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    game.world_root = scratch.clone();
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+    let pos = [0, 100, 0];
+    let stone = BlockStateId(
+        game.res
+            .facts()
+            .states
+            .iter()
+            .position(|f| &*f.name == "minecraft:stone")
+            .unwrap() as u32,
+    );
+    game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
+    game.lan_host(
+        super::super::lan::LanSettings {
+            port: 0,
+            guest_commands: true,
+            force_game_mode: false,
+        },
+        NetConfig {
+            listen: false,
+            announce: false,
+            ..NetConfig::loopback(0, "crack-test".into(), 6)
+        },
+        HubConfig {
+            default_game_mode: 0,
+            guest_commands: true,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            dimension: "minecraft:overworld".into(),
+            allow_flight: false,
+            seed: 0,
+            max_players: 6,
+            integrated: false,
+            levels: Default::default(),
+        },
+    )
+    .unwrap();
+    let mut host = game.lan.take().unwrap();
+    horizon_hooks::crossplay::admit("Crack1");
+    assert!(horizon_hooks::crossplay::engine::take_admitted("Crack1"));
+    let (mut guest, rx) = observer(1, [0.5, 101.0, 12.5], "minecraft:overworld");
+    guest.inventory[0] = Some(ItemStack::new("minecraft:wooden_pickaxe", 1));
+    assert!(guest.bridged());
+    // PlayerLoaded came: its actions are handled.
+    guest.load_timeout = 0;
+    host.hub.guests.push(guest);
+    host.hub.ticks = 100;
+    game.lan = Some(host);
+    // Its client took the block away (a predicted break); the server keeps it.
+    game.lan.as_mut().unwrap().hub.guests[0].inbox.push_back((
+        S::PlayerAction(play::PlayerAction { action: 3, pos, direction: 1, sequence: 7 }),
+        0,
+    ));
+    for _ in 0..3 {
+        game.level_pass.first = false;
+        game.level_pass.packets_drained = false;
+        game.tick_lan(false);
+        // What a tick sends is held; production hands it over after the tick.
+        horizon_client::lan::flush_all(game.lan.as_ref().unwrap().hub.guests.iter().map(|g| &g.sender));
+    }
+    let state = game.world.block(pos[0], pos[1], pos[2]);
+    assert_eq!(&*game.res.facts().get(state).name, "minecraft:stone");
+    let mut told = Vec::new();
+    for out in rx.try_iter() {
+        let bodies = match out {
+            Out::Packet(body) => vec![body],
+            Out::Packets(bodies) => bodies,
+            Out::Disconnect(_) => continue,
+        };
+        for body in bodies {
+            let mut reader = horizon_protocol::buf::Reader::new(&body);
+            let id = reader.varint().unwrap();
+            match C::decode(id, reader.rest()) {
+                Ok(C::BlockUpdate(p)) if p.pos == pos => told.push(format!("block {}", p.state)),
+                Ok(C::BlockChangedAck(p)) => told.push(format!("ack {}", p.sequence)),
+                _ => {}
+            }
+        }
+    }
+    eprintln!("told: {told:?}");
+    let block = told.iter().position(|t| *t == format!("block {}", stone.0));
+    let ack = told.iter().position(|t| t == "ack 7");
+    assert!(block.is_some() && ack.is_some() && block < ack, "the stone, then the ack: {told:?}");
+}

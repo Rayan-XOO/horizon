@@ -358,6 +358,10 @@ pub struct Guest {
     pub last_death: Option<(String, [i32; 3])>,
     /// The last action sequence to acknowledge at the next tick (-1: none).
     pub ack_up_to: std::cell::Cell<i32>,
+    /// A crossplay bridge's player: blocks its client changed ahead of the server (a break, a
+    /// placement), with the action's sequence, or `i32::MIN` for a block it walked into. They are
+    /// sent their server states with the acknowledgement (`Hub::tick`).
+    pub resync: std::cell::RefCell<Vec<([i32; 3], i32)>>,
     pub sent_selected: usize,
     /// Packets waiting for the player's next turn, and their bytes on the wire.
     pub inbox: VecDeque<(play::Serverbound, usize)>,
@@ -608,6 +612,7 @@ impl Guest {
             sent_shoulders: [None; 2],
             last_death: None,
             ack_up_to: std::cell::Cell::new(-1),
+            resync: Default::default(),
             sent_selected: 0,
             inbox: VecDeque::new(),
             inbox_bytes: 0,

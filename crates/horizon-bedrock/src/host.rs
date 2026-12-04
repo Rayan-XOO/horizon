@@ -1147,6 +1147,8 @@ struct Player {
     /// A Java teleport the client has not taken yet: where, pitch, yaw, when it was sent.
     teleport: Option<([f64; 3], f32, f32, Instant)>,
     teleport_tries: u8,
+    /// The client marks the tick it took a teleport on (HANDLE_TELEPORT).
+    handles_teleports: bool,
     inventory: items::Inventory,
     /// The state id of Java's inventory menu, which clicks must name.
     window_state: i32,
@@ -1228,6 +1230,7 @@ impl Player {
             entity_kinds: Default::default(),
             teleport: None,
             teleport_tries: 0,
+            handles_teleports: false,
             mined: None,
             listed: Default::default(),
             waypoints: Default::default(),
@@ -1347,8 +1350,15 @@ impl Player {
         } else {
         match self.teleport {
             Some((at, pitch, yaw, sent)) => {
-                let off = (0..3).map(|i| (feet[i] - at[i]).powi(2)).sum::<f64>();
-                if off < 0.5 * 0.5 || a.has(input::HANDLE_TELEPORT) {
+                // Taken: the client says so (HANDLE_TELEPORT, on the tick it moved there). A client
+                // that never says it, within 0.1 of the place (Geyser's TeleportCache). A near place
+                // alone does not do for one that says it: a teleport a step back finds the client
+                // within reach before it took it, and its next steps, from before, would be sent
+                // back again and again.
+                let handled = a.has(input::HANDLE_TELEPORT);
+                self.handles_teleports |= handled;
+                let near = (0..3).all(|i| (feet[i] - at[i]).abs() < 0.1);
+                if handled || (near && !self.handles_teleports) {
                     self.teleport = None;
                 } else if self.teleport_tries >= 2 {
                     // The client would not go there: follow it rather than freeze the Java
