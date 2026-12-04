@@ -265,10 +265,16 @@ public class HorizonActivity extends NativeActivity {
         quitting = true;
         // A crash report (crash-last.txt) stays for the launcher; a clean exit leaves nothing.
         CrashInfo.clean(getApplicationContext());
-        // Only this activity ends: the launcher is underneath in the task and comes back.
+        // Only this activity ends; the launcher, in its own task, comes back.
         runOnUiThread(new Runnable() {
             public void run() {
-                finish();
+                android.content.Intent launcher = new android.content.Intent(HorizonActivity.this, LauncherActivity.class);
+                launcher.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    startActivity(launcher);
+                } catch (Exception ignored) {
+                }
+                finishAndRemoveTask();
             }
         });
         new Thread(new Runnable() {

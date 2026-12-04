@@ -443,11 +443,53 @@ public final class HorizonBridge {
         }
         a.runOnUiThread(new Runnable() {
             public void run() {
-                Intent i = new Intent(a, HorizonActivity.class);
-                i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                a.startActivity(i);
+                startGameWhenFree(0);
             }
         });
+    }
+
+    /**
+     * The game runs in a task of its own (the launcher, singleTask, used to share one with it
+     * and closed it whenever it came up). A game that is closing still has its process for a
+     * moment, saving the world, and the native side can't start twice in one process: a game
+     * started into it hung on a black screen. So it starts once that process is gone, waiting
+     * up to 10 s and then ending it.
+     */
+    private void startGameWhenFree(final int tries) {
+        int pid = closingGamePid();
+        if (pid != 0 && tries < 80) {
+            if (tries == 0) toast(Ui.t("Игра ещё закрывается…", "The game is still closing…"));
+            if (tries == 40) android.os.Process.killProcess(pid);
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                public void run() {
+                    startGameWhenFree(tries + 1);
+                }
+            }, 250);
+            return;
+        }
+        Intent i = new Intent(a, HorizonActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        a.startActivity(i);
+    }
+
+    /** The game's process while it has no game screen (it is ending), else 0. */
+    private int closingGamePid() {
+        android.app.ActivityManager am = (android.app.ActivityManager) a.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+        if (am == null) return 0;
+        try {
+            for (android.app.ActivityManager.AppTask t : am.getAppTasks()) {
+                android.content.ComponentName base = t.getTaskInfo().baseActivity;
+                if (base != null && base.getClassName().endsWith(".HorizonActivity")) return 0;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        List<android.app.ActivityManager.RunningAppProcessInfo> ps = am.getRunningAppProcesses();
+        if (ps == null) return 0;
+        String game = a.getPackageName() + ":game";
+        for (android.app.ActivityManager.RunningAppProcessInfo p : ps) {
+            if (game.equals(p.processName)) return p.pid;
+        }
+        return 0;
     }
 
     private void download() {
