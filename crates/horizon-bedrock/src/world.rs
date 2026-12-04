@@ -1437,6 +1437,44 @@ mod tests {
         }
     }
 
+    /// A break with a tool: the client puts its MINE_BLOCK request (the tool's predicted wear) in
+    /// the same PlayerAuthInput as BLOCK_PREDICT_DESTROY. The break must still be read.
+    #[test]
+    fn a_tool_break_keeps_its_block_action_behind_mine_block() {
+        for (v, newer) in [(2168, false), (2193, true), (2225, true)] {
+            let present = |w: &mut Writer, on: bool| {
+                w.bool(on);
+                if on && !newer {
+                    w.bool(true);
+                }
+            };
+            let mut w = Writer::new();
+            w.f32_le(10.0).f32_le(90.0);
+            w.f32_le(1.0).f32_le(66.62).f32_le(3.0);
+            w.f32_le(0.0).f32_le(0.0).f32_le(90.0);
+            if !newer {
+                w.bool(true);
+            }
+            w.var_u32(1).var_i32(input::PERFORM_BLOCK_ACTIONS as i32);
+            w.var_u32(1).var_u32(0).var_i32(0).f32_le(0.0).f32_le(0.0).var_u64(77);
+            w.f32_le(0.0).f32_le(0.0).f32_le(0.0);
+            present(&mut w, false); // item use
+            present(&mut w, true); // stack request: MINE_BLOCK
+            w.var_i32(-3).var_u32(1).var_u32(9).u8(9).var_i32(2).var_i32(58).u32_le(1234);
+            w.var_u32(0).u32_le(0);
+            present(&mut w, true);
+            w.var_u32(1).var_i32(action::BLOCK_PREDICT_DESTROY).var_i32(5).var_i32(64).var_i32(-7).var_i32(1);
+            present(&mut w, false);
+            present(&mut w, false);
+            w.f32_le(0.0).f32_le(0.0);
+            let version = crate::proto::version(v).unwrap();
+            let a = read_auth_input_full(version, &w.buf).unwrap();
+            assert_eq!(a.block_actions, vec![(action::BLOCK_PREDICT_DESTROY, [5, 64, -7], 1)], "protocol {v}");
+            let req = a.stack_request.unwrap();
+            assert_eq!(req.actions, vec![crate::items::ReqAction::MineBlock { hotbar: 2, durability: 58 }]);
+        }
+    }
+
     #[test]
     fn move_player_has_the_teleport_details_and_the_tick() {
         let p = move_player(5, [1.0, 2.0, 3.0], 0.0, 90.0);

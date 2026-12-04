@@ -20,7 +20,7 @@ use crate::{
     world::World,
 };
 use horizon_core::{
-    geometry::{Aabb, ShapeOp, Vec3, VoxelShape},
+    geometry::{Aabb, Axis, ShapeOp, Vec3, VoxelShape},
     random::LegacyRandom,
 };
 use horizon_protocol::ids::play::clientbound as ids;
@@ -4622,11 +4622,11 @@ impl Hub {
             });
         // Entity.move: verticalCollisionBelow, the player "stands on something".
         let stands = done.is_some_and(|done| movement.y < 0.0 && done.y != movement.y);
-        // A Bedrock player's own collisions differ from Java's (pointed dripstone, walls, beds):
-        // sending them back for it would pull them out of places their client lets them stand.
-        if g.bridged() {
-            return (false, false, stands);
-        }
+        // A Bedrock player's own collisions differ from Java's in the shaped blocks (pointed
+        // dripstone, walls, beds): the move's own collision is not held against them, and only
+        // whole blocks count below, so they are still kept out of dirt and stone.
+        let bridged = g.bridged();
+        let fail = fail && !bridged;
         if fail && scene.unobstructed(old).unwrap_or(true) {
             return (true, true, stands);
         }
@@ -4645,6 +4645,9 @@ impl Hub {
         };
         for hit in scan {
             let Ok(hit) = hit else { break };
+            if bridged && !whole_block(&hit.shape) {
+                continue;
+            }
             if !hit
                 .shape
                 .join_is_not_empty(&old_shape, ShapeOp::AND)
@@ -5308,3 +5311,19 @@ fn equipment_source(g: &Guest, index: usize) -> Option<&ItemStack> {
 #[cfg(test)]
 #[path = "hub_tests.rs"]
 mod tests;
+
+/// A collision shape that is one whole block (stone, dirt), as a Bedrock player's collisions are
+/// held to (`collide`).
+fn whole_block(shape: &VoxelShape) -> bool {
+    let [a, b, c] = [Axis::X, Axis::Y, Axis::Z].map(|axis| shape.max(axis) - shape.min(axis));
+    shape.boxes().len() == 1 && a >= 1.0 - 1e-6 && b >= 1.0 - 1e-6 && c >= 1.0 - 1e-6
+}
+
+#[test]
+fn only_whole_blocks_hold_a_bedrock_player_back() {
+    assert!(whole_block(&VoxelShape::block()));
+    let dripstone = VoxelShape::from_box(Aabb::new(Vec3::new(0.3125, 0.0, 0.3125), Vec3::new(0.6875, 1.0, 0.6875))).unwrap();
+    assert!(!whole_block(&dripstone));
+    let slab = VoxelShape::from_box(Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.5, 1.0))).unwrap();
+    assert!(!whole_block(&slab));
+}

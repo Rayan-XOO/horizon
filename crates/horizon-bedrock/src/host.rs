@@ -1160,6 +1160,11 @@ impl Player {
     fn stack_requests(&mut self, id: impl std::fmt::Display, c: &mut Conn, version: proto::Version, reqs: Vec<items::Request>) {
         let it = items::for_version(version);
         for req in reqs {
+            // A tool's wear from a break: Java wears it itself and sends the slot; acknowledged.
+            if !req.actions.is_empty() && req.actions.iter().all(|a| matches!(a, items::ReqAction::MineBlock { .. })) {
+                c.send(&[items::stack_response(version, it, &self.inventory, req.id, Some(&items::Applied::default()))]);
+                continue;
+            }
             log::info!("nethernet {id}: inventory request {} ({}): {:?}", req.id, if self.creative { "creative" } else { "survival" }, req.actions);
             // In a container everyone clicks, as Java's creative client does too.
             let applied = if self.creative && self.inventory.window.is_none() && !req.crafts() {

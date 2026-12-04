@@ -395,6 +395,10 @@ pub enum ReqAction {
     CraftRecipe { net: u32, times: u8 },
     /// Ingredients used up by a craft.
     Consume { count: u8, from: ReqSlot },
+    /// Server-authoritative block breaking with a tool: the client's word on the durability it
+    /// predicts. It rides in the same PlayerAuthInput as the break itself; Java wears the tool
+    /// on its own, so it is only acknowledged (as Geyser does).
+    MineBlock { hotbar: i32, durability: i32 },
     /// One the bridge does not do: the request is refused.
     Other(u32),
 }
@@ -646,7 +650,7 @@ impl Inventory {
                     }
                     touch(&mut out, p);
                 }
-                ReqAction::Other(_) | ReqAction::CraftRecipe { .. } | ReqAction::Consume { .. } => return None,
+                ReqAction::Other(_) | ReqAction::CraftRecipe { .. } | ReqAction::Consume { .. } | ReqAction::MineBlock { .. } => return None,
             }
         }
         Some(out)
@@ -821,7 +825,7 @@ impl Inventory {
                     }
                     crafted = Some((recipe(net)?, times.max(1)));
                 }
-                ReqAction::Consume { .. } | ReqAction::CraftResults => {} // Java uses them up itself
+                ReqAction::Consume { .. } | ReqAction::CraftResults | ReqAction::MineBlock { .. } => {} // Java uses them up itself
                 ReqAction::Take { count, from, to } | ReqAction::Place { count, from, to } if from.slot_type == slot_type::CREATED_OUTPUT => {
                     let (output, times) = crafted?;
                     let to = place(self, to)?;
@@ -1022,8 +1026,47 @@ pub fn read_request(v: Version, r: &mut Reader) -> Res<(Request, bool)> {
                     let from = read_req_slot(r)?;
                     if kind == 4 { ReqAction::Destroy { count, from } } else { ReqAction::Consume { count, from } }
                 }
+                6 => {
+                    r.u8()?; // CREATE: the result slot
+                    ReqAction::Other(kind)
+                }
+                7 => ReqAction::Other(kind), // LAB_TABLE_COMBINE
+                8 => {
+                    r.var_i32()?; // BEACON_PAYMENT: primary and secondary effects
+                    r.var_i32()?;
+                    ReqAction::Other(kind)
+                }
+                // Before this was read, the whole PlayerAuthInput after it was dropped with it:
+                // the BLOCK_PREDICT_DESTROY of every block dug with a tool never reached Java.
+                9 => {
+                    let hotbar = r.var_i32()?;
+                    let durability = r.var_i32()?;
+                    r.u32_le()?; // stack network id
+                    ReqAction::MineBlock { hotbar, durability }
+                }
                 10 => ReqAction::CraftRecipe { net: r.var_u32()?, times: r.u8()? },
                 12 => ReqAction::CraftCreative { net: r.var_u32()?, count: r.u8()? },
+                13 => {
+                    r.var_u32()?; // CRAFT_RECIPE_OPTIONAL: recipe, filter string index
+                    r.u32_le()?;
+                    ReqAction::Other(kind)
+                }
+                14 => {
+                    r.u32_le()?; // CRAFT_REPAIR_AND_DISENCHANT: recipe, times, cost
+                    r.u8()?;
+                    r.var_i32()?;
+                    ReqAction::Other(kind)
+                }
+                15 => {
+                    r.string()?; // CRAFT_LOOM: pattern, times
+                    r.u8()?;
+                    ReqAction::Other(kind)
+                }
+                16 if v.at_least(2225) => {
+                    r.string()?; // CRAFT_DISC_PRESS
+                    r.u8()?;
+                    ReqAction::Other(kind)
+                }
                 k if k == results => {
                     for _ in 0..r.var_u32()?.min(64) {
                         let descriptor = r.var_u32()?;
