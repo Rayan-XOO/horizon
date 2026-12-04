@@ -969,9 +969,11 @@ impl Gui {
         let x = p[0] - self.hotbar_x();
         (p[1] >= self.h - 23.0 && (0.0..182.0).contains(&x)).then(|| ((x / 20.0) as usize).min(8))
     }
-    /// The close (back) button over menus and containers, top right.
+    /// The close (back) button over menus and containers, top right: the creative screen's X,
+    /// the same size.
     fn close(&self) -> ([f32; 2], f32) {
-        ([self.w - 34.0, 24.0], 10.0)
+        let r = horizon_client::creative::CLOSE_SIZE / 2.0;
+        ([self.w - 34.0, 24.0], r)
     }
     fn close_hit(&self, p: [f32; 2]) -> bool {
         let (c, r) = self.close();
@@ -1536,18 +1538,9 @@ impl Game<'_> {
         let atlas = &self.gui.atlas;
         if self.touch_close_shown() {
             let (c, r) = gui.close();
-            // A Bedrock-style tile: dark rim, gray face, a pixel cross.
+            // The same red X as on the creative screen, on every screen.
             let (x, y, s) = ((c[0] - r).round(), (c[1] - r).round(), (r * 2.0).round());
-            batch.fill(atlas, x - 1.0, y - 1.0, s + 2.0, s + 2.0, rgba(20, 20, 20, 230));
-            batch.fill(atlas, x, y, s, s, rgba(110, 110, 110, 230));
-            batch.fill(atlas, x, y, s, 1.0, rgba(170, 170, 170, 230));
-            batch.fill(atlas, x, y + s - 1.0, s, 1.0, rgba(60, 60, 60, 230));
-            let (cx, cy) = (c[0].round(), c[1].round());
-            for i in -3..=3 {
-                let d = i as f32;
-                batch.fill(atlas, cx + d - 1.0, cy + d - 1.0, 2.0, 2.0, rgba(32, 32, 32, 255));
-                batch.fill(atlas, cx + d - 1.0, cy - d - 1.0, 2.0, 2.0, rgba(32, 32, 32, 255));
-            }
+            batch.sprite_scaled(atlas, "horizon/creative/search_clear", x, y, s, s, u32::MAX);
         }
         if !self.touch_controls_shown() {
             return;

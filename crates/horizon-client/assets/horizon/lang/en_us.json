@@ -581,6 +581,7 @@
   "horizon.splitscreen.profiles.offline_note": "Offline profiles belong to this instance",
   "horizon.splitscreen.profiles.move": "Move where you play",
   "horizon.splitscreen.profiles.move_place": "Move where you play: %s",
+  "horizon.memory.render_distance": "The phone is short of memory: render distance lowered to %s",
   "horizon.crossplay.bedrock": "Open to Bedrock (beta)",
   "horizon.crossplay.bedrock.started": "Beta test, expect bugs. Bedrock players on the same network see the world under Friends, or join at %s, port %s: Play → Servers → Add Server",
   "horizon.crossplay.bedrock.stopped": "The world is no longer open to Bedrock",

@@ -473,7 +473,26 @@ impl Settings {
             );
             crate::graphics::apply_preset(preset, &mut self);
         }
+        // Render distance 24 held 6.6 GB on a 12 GB phone (nubia NX729J) until Android
+        // killed the game: phones with more memory get a cap too.
+        let cap = if kb == 0 {
+            32
+        } else if kb < 13 * 1024 * 1024 {
+            12
+        } else if kb < 17 * 1024 * 1024 {
+            16
+        } else {
+            20
+        };
         if kb == 0 || kb >= 7 * 1024 * 1024 {
+            if self.render_distance > cap {
+                log::info!(
+                    "Horizon: {} MB RAM, render distance {} -> {cap}",
+                    kb / 1024,
+                    self.render_distance
+                );
+                self.render_distance = cap;
+            }
             return self;
         }
         if self.render_distance > 6 {

@@ -367,6 +367,7 @@
   "horizon.splitscreen.profiles.offline_note": "Офлайн-профили принадлежат этому экземпляру",
   "horizon.splitscreen.profiles.move": "Сменить место игры",
   "horizon.splitscreen.profiles.move_place": "Сменить место игры: %s",
+  "horizon.memory.render_distance": "Телефону не хватает памяти: дальность прорисовки снижена до %s",
   "horizon.crossplay.bedrock": "Открыть для сети Bedrock (бета)",
   "horizon.crossplay.bedrock.started": "Бета-тест, возможны баги. Игроки Bedrock видят мир во вкладке «Друзья» в той же сети или заходят по адресу %s, порт %s: Играть → Серверы → Добавить сервер",
   "horizon.crossplay.bedrock.stopped": "Мир больше не открыт для Bedrock",

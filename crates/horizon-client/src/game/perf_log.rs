@@ -108,5 +108,40 @@ impl super::Game<'_> {
             self.streaming.pending(),
             self.settings.render_distance,
         );
+        self.memory_guard();
     }
+
+    /// Android kills a game that holds too much memory without a word (the crash report reads
+    /// "signal 0"). Short of memory, the render distance steps down, 4 chunks a time, to 8.
+    fn memory_guard(&mut self) {
+        let Some((total, available)) = system_memory_mib() else {
+            return;
+        };
+        let held = resident_mib().unwrap_or(0);
+        let short = available * 100 < total * 12 || held * 100 > total * 50;
+        if !short || self.settings.render_distance <= 8 {
+            return;
+        }
+        let to = (self.settings.render_distance - 4).max(8);
+        log::warn!(
+            "Horizon: memory short ({held} MiB held, {available} of {total} MiB free), render distance {} -> {to}",
+            self.settings.render_distance
+        );
+        self.settings.render_distance = to;
+        self.apply_settings();
+        self.system_message(horizon_client::text::Text::translate(
+            "horizon.memory.render_distance",
+            &[horizon_client::text::Text::literal(to.to_string())],
+        ));
+    }
+}
+
+/// The phone's memory and what is free of it, in MiB (`/proc/meminfo`).
+fn system_memory_mib() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = |key: &str| -> Option<u64> {
+        let line = text.lines().find(|l| l.starts_with(key))?;
+        line[key.len()..].split_whitespace().next()?.parse().ok()
+    };
+    Some((kb("MemTotal:")? / 1024, kb("MemAvailable:")? / 1024))
 }
