@@ -26,6 +26,8 @@ use crate::crypto::{self, Jwt};
 use crate::proto;
 
 pub const RELIABLE_CHANNEL: &str = "ReliableDataChannel";
+/// The client's second channel: packets it can lose (LevelSoundEvent), in the same segments.
+pub const UNRELIABLE_CHANNEL: &str = "UnreliableDataChannel";
 /// The largest SCTP message NetherNet sends, its segment byte included.
 const MAX_MESSAGE: usize = 10_000;
 const MAX_SEGMENTS: usize = 256;
@@ -223,6 +225,10 @@ struct Peer {
     reliable: Option<ChannelId>,
     assembly: Vec<u8>,
     expected: Option<u8>,
+    /// The unreliable channel and its own segments in assembly.
+    unreliable: Option<ChannelId>,
+    loose: Vec<u8>,
+    loose_expected: Option<u8>,
     outbox: Vec<Vec<u8>>,
     /// Segments the data channel did not take yet (its buffer was full), in order.
     queued: std::collections::VecDeque<Vec<u8>>,
@@ -349,6 +355,13 @@ impl NetherNetServer {
                                 events.push(NetEvent::Message(id, msg));
                             }
                         }
+                        // The client's sounds come this way: dropped, it played none.
+                        Event::ChannelOpen(cid, label) if label == UNRELIABLE_CHANNEL => p.unreliable = Some(cid),
+                        Event::ChannelData(d) if Some(d.id) == p.unreliable => {
+                            if let Some(msg) = Self::assemble_parts(&mut p.loose, &mut p.loose_expected, &d.data) {
+                                events.push(NetEvent::Message(id, msg));
+                            }
+                        }
                         Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
                             why = "ICE disconnected (no consent checks from the client)";
                             return false;
@@ -379,23 +392,28 @@ impl NetherNetServer {
 
     /// Joins a message's segments: the first byte counts those still to come.
     fn assemble(p: &mut Peer, data: &[u8]) -> Option<Vec<u8>> {
+        Self::assemble_parts(&mut p.assembly, &mut p.expected, data)
+    }
+
+    /// One channel's segments: the first byte counts those still to come.
+    fn assemble_parts(assembly: &mut Vec<u8>, expected: &mut Option<u8>, data: &[u8]) -> Option<Vec<u8>> {
         let (&remaining, body) = data.split_first()?;
-        if p.expected.is_some_and(|e| e != remaining) {
-            p.assembly.clear();
-            p.expected = None;
+        if expected.is_some_and(|e| e != remaining) {
+            assembly.clear();
+            *expected = None;
             return None;
         }
-        if p.assembly.len() + body.len() > MAX_ASSEMBLED {
-            p.assembly.clear();
-            p.expected = None;
+        if assembly.len() + body.len() > MAX_ASSEMBLED {
+            assembly.clear();
+            *expected = None;
             return None;
         }
-        p.assembly.extend_from_slice(body);
+        assembly.extend_from_slice(body);
         if remaining == 0 {
-            p.expected = None;
-            Some(std::mem::take(&mut p.assembly))
+            *expected = None;
+            Some(std::mem::take(assembly))
         } else {
-            p.expected = Some(remaining - 1);
+            *expected = Some(remaining - 1);
             None
         }
     }
@@ -627,7 +645,7 @@ impl NetherNetServer {
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| e.to_string())?;
         let id = self.next_peer;
         self.next_peer += 1;
-        self.peers.insert(id, Peer { rtc, offer: who, host: announced, reliable: None, assembly: Vec::new(), expected: None, outbox: Vec::new(), queued: Default::default(), open: false });
+        self.peers.insert(id, Peer { rtc, offer: who, host: announced, reliable: None, assembly: Vec::new(), expected: None, unreliable: None, loose: Vec::new(), loose_expected: None, outbox: Vec::new(), queued: Default::default(), open: false });
         Ok(self.identity.with_assertion(&answer.to_sdp_string()))
     }
 }
@@ -886,6 +904,9 @@ mod tests {
             reliable: None,
             assembly: Vec::new(),
             expected: None,
+            unreliable: None,
+            loose: Vec::new(),
+            loose_expected: None,
             outbox: Vec::new(),
             queued: Default::default(),
             open: false,

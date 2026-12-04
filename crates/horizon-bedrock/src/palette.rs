@@ -66,6 +66,93 @@ pub fn java_waterlogged(java_state: u32) -> bool {
     JAVA_WATERLOGGED.get(java_state as usize / 8).is_some_and(|b| b & (1 << (java_state % 8)) != 0)
 }
 
+/// What the bridge adds around a Java block state: a piston's arm (Bedrock draws it from a
+/// block entity), or the sound a player's own click on it makes (Java leaves that sound to the
+/// clicker's client; Geyser plays it when the block changes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Special {
+    Piston { extended: bool, sticky: bool },
+    /// A LevelSoundEvent: door.open, trapdoor.close, button.click_on, ...
+    Click(&'static str),
+    /// A lever, now on or off (LevelEvent SOUND_CLICK).
+    Lever(bool),
+}
+
+struct Specials {
+    /// The lowest and highest piston state: the rest of a chunk passes without a lookup.
+    pistons: (u32, u32),
+    by_state: HashMap<u32, Special>,
+}
+
+fn specials() -> &'static Specials {
+    static TABLE: OnceLock<Specials> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let rows: Vec<serde_json::Value> =
+            nbt::gunzip(JAVA_BLOCKS).ok().and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default();
+        let name = |i: usize| rows.get(i).and_then(|r| r.get(0)).and_then(|n| n.as_str()).unwrap_or("");
+        let bit = |i: usize, key: &str| {
+            rows[i].get(1).and_then(|s| s.get(key)).is_some_and(|v| v.as_i64() == Some(1) || v.as_bool() == Some(true))
+        };
+        let mut by_state = HashMap::new();
+        let mut pistons = (u32::MAX, 0);
+        let mut i = 0;
+        while i < rows.len() {
+            let n = name(i);
+            if n == "minecraft:piston" || n == "minecraft:sticky_piston" {
+                // Java's twelve piston states: extended (true first), each in six facings.
+                let run = (i..rows.len()).take_while(|&j| name(j) == n).count();
+                if run == 12 {
+                    for j in 0..12 {
+                        let state = (i + j) as u32;
+                        by_state.insert(state, Special::Piston { extended: j < 6, sticky: n == "minecraft:sticky_piston" });
+                        pistons = (pistons.0.min(state), pistons.1.max(state));
+                    }
+                }
+                i += run.max(1);
+                continue;
+            }
+            let open = bit(i, "open_bit");
+            let special = if n.contains("iron") {
+                None // moved by redstone only: Java plays those to everyone
+            } else if n.ends_with("trapdoor") {
+                Some(Special::Click(if open { "trapdoor.open" } else { "trapdoor.close" }))
+            } else if n.ends_with("_door") {
+                Some(Special::Click(if open { "door.open" } else { "door.close" }))
+            } else if n.ends_with("fence_gate") {
+                Some(Special::Click(if open { "fence_gate.open" } else { "fence_gate.close" }))
+            } else if n.ends_with("_button") {
+                Some(Special::Click(if bit(i, "button_pressed_bit") { "button.click_on" } else { "button.click_off" }))
+            } else if n == "minecraft:lever" {
+                Some(Special::Lever(open))
+            } else {
+                None
+            };
+            if let Some(s) = special {
+                by_state.insert(i as u32, s);
+            }
+            i += 1;
+        }
+        Specials { pistons, by_state }
+    })
+}
+
+/// The bridge's extras for a Java block state (see [`Special`]).
+pub fn java_special(java_state: u32) -> Option<Special> {
+    specials().by_state.get(&java_state).copied()
+}
+
+/// A Java piston state: (extended, sticky).
+pub fn java_piston(java_state: u32) -> Option<(bool, bool)> {
+    let t = specials();
+    if java_state < t.pistons.0 || java_state > t.pistons.1 {
+        return None;
+    }
+    match t.by_state.get(&java_state)? {
+        Special::Piston { extended, sticky } => Some((*extended, *sticky)),
+        _ => None,
+    }
+}
+
 static LOADED: [OnceLock<Registry>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
 
 pub fn for_version(v: Version) -> &'static Registry {
@@ -237,5 +324,29 @@ mod tests {
             }
             assert!(r.items.len() > 1000, "{} has {} items", v.name, r.items.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod special_tests {
+    use super::*;
+
+    #[test]
+    fn pistons_and_clicked_blocks_are_known_by_their_java_states() {
+        // Java 26.3: sticky pistons from 2350, pistons from 2373, extended first.
+        assert_eq!(java_piston(2350), Some((true, true)));
+        assert_eq!(java_piston(2361), Some((false, true)));
+        assert_eq!(java_piston(2373), Some((true, false)));
+        assert_eq!(java_piston(2384), Some((false, false)));
+        assert_eq!(java_piston(2385), None); // the piston's head
+        assert_eq!(java_piston(1), None);
+        assert_eq!(java_special(9168), Some(Special::Click("trapdoor.open")));
+        assert_eq!(java_special(7243), Some(Special::Click("door.open")));
+        assert_eq!(java_special(10380), Some(Special::Click("fence_gate.open")));
+        assert_eq!(java_special(8565), Some(Special::Click("button.click_on")));
+        assert_eq!(java_special(8439), Some(Special::Lever(true)));
+        // Iron doors and trapdoors move by redstone: no click sound of their own.
+        assert_eq!(java_special(8465), None);
+        assert_eq!(java_special(14414), None);
     }
 }

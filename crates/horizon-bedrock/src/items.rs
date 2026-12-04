@@ -76,6 +76,12 @@ pub struct Items {
     /// Category (1 construction, 2 nature, 3 equipment, 4 items), name, icon.
     pub groups: Vec<(u8, String, Kind)>,
     shield: i16,
+    /// Potion, splash and lingering potion: their aux value is the potion.
+    potions: [i16; 3],
+    /// The arrow: tipped ones carry their potion + 1 as aux value.
+    arrow: i16,
+    /// The enchanted book: its enchantments are Java's stored ones.
+    book: i16,
 }
 
 static JAVA_ITEMS: &[u8] = include_bytes!("../data/java_items.json.gz");
@@ -158,7 +164,18 @@ impl Items {
             }
             java.push(k);
         }
-        Ok(Self { java, to_java, to_java_any, creative, groups, shield: ids.get("minecraft:shield").copied().unwrap_or(i16::MIN) })
+        let id_of = |name: &str| ids.get(name).copied().unwrap_or(i16::MIN);
+        Ok(Self {
+            java,
+            to_java,
+            to_java_any,
+            creative,
+            groups,
+            shield: id_of("minecraft:shield"),
+            potions: [id_of("minecraft:potion"), id_of("minecraft:splash_potion"), id_of("minecraft:lingering_potion")],
+            arrow: id_of("minecraft:arrow"),
+            book: id_of("minecraft:enchanted_book"),
+        })
     }
 
     /// The Bedrock kind of a Java item, if Bedrock has one.
@@ -169,6 +186,116 @@ impl Items {
     /// The Java item for a Bedrock kind (exact damage first, then any of that id).
     pub fn java(&self, k: &Kind) -> Option<i32> {
         self.to_java.get(&(k.id, k.damage)).or_else(|| self.to_java_any.get(&k.id)).copied()
+    }
+
+    /// The aux value and NBT a Java stack shows with on Bedrock (Geyser's
+    /// translateComponentsToBedrock): a potion's kind, the wear, enchantments, name and lore.
+    pub fn bedrock_look(&self, k: &Kind, extra: u32) -> (u32, Option<Vec<u8>>) {
+        use horizon_protocol::item::{Component, component};
+        let Some(s) = patch::get(extra) else { return (k.damage, k.nbt.clone()) };
+        let mut aux = k.damage;
+        if let Some(Component::Potion { potion: Some(p), .. }) = s.component(component::POTION_CONTENTS)
+            && let Some(&b) = usize::try_from(*p).ok().and_then(|p| BEDROCK_POTIONS.get(p))
+        {
+            if self.potions.contains(&k.id) {
+                aux = b;
+            } else if k.id == self.arrow {
+                aux = b + 1;
+            }
+        }
+        let mut tag = std::collections::BTreeMap::new();
+        if let Some(Component::Int(d)) = s.component(component::DAMAGE)
+            && *d != 0
+        {
+            tag.insert("Damage".to_string(), Tag::Int(*d));
+        }
+        let mut ench = Vec::new();
+        for c in [component::ENCHANTMENTS, component::STORED_ENCHANTMENTS] {
+            if let Some(Component::Enchantments(list)) = s.component(c) {
+                for &(id, level) in list {
+                    let Some(b) = java_enchantment_name(id).and_then(|n| BEDROCK_ENCHANTMENTS.iter().position(|e| *e == n)) else { continue };
+                    ench.push(Tag::compound([("id", Tag::Short(b as i16)), ("lvl", Tag::Short(level.clamp(0, i16::MAX.into()) as i16))]));
+                }
+            }
+        }
+        if !ench.is_empty() {
+            tag.insert("ench".to_string(), Tag::List(ench));
+        }
+        let mut display = std::collections::BTreeMap::new();
+        let name = crate::java::stack_text(&s, component::CUSTOM_NAME);
+        let name = if name.is_empty() { crate::java::stack_text(&s, component::ITEM_NAME) } else { name };
+        if let Some(name) = name.into_iter().next() {
+            display.insert("Name".to_string(), Tag::String(name));
+        }
+        let lore = crate::java::stack_text(&s, component::LORE);
+        if !lore.is_empty() {
+            display.insert("Lore".to_string(), Tag::List(lore.into_iter().map(Tag::String).collect()));
+        }
+        if !display.is_empty() {
+            tag.insert("display".to_string(), Tag::Compound(display));
+        }
+        // Java gives every item a repair cost of 0; Bedrock's crafting trips on one (Geyser #5220).
+        if let Some(Component::Int(cost)) = s.component(component::REPAIR_COST)
+            && *cost != 0
+        {
+            tag.insert("RepairCost".to_string(), Tag::Int(*cost));
+        }
+        if s.component(component::UNBREAKABLE).is_some() {
+            tag.insert("Unbreakable".to_string(), Tag::Byte(1));
+        }
+        if let Some(Component::Int(rgb)) = s.component(component::DYED_COLOR) {
+            tag.insert("customColor".to_string(), Tag::Int(*rgb));
+        }
+        if tag.is_empty() {
+            return (aux, k.nbt.clone());
+        }
+        (aux, Some(nbt::write_le(&Tag::Compound(tag))))
+    }
+
+    /// The Java item and components of a Bedrock kind (a creative menu entry): a potion's from
+    /// its aux value, an enchanted book's from its NBT.
+    pub fn java_stack_of(&self, k: &Kind) -> Option<(i32, u32)> {
+        use horizon_protocol::item::{Component, Stack as JavaStack, component};
+        let java = self.java(k)?;
+        let mut added = Vec::new();
+        if self.potions.contains(&k.id)
+            && let Some(p) = BEDROCK_POTIONS.iter().position(|&b| b == k.damage)
+        {
+            added.push((component::POTION_CONTENTS, Component::Potion { potion: Some(p as i32), color: None, rest: Vec::new() }));
+        }
+        let tag = k.nbt.as_deref().and_then(|b| nbt::read_le(b).ok());
+        let ench: Vec<(i32, i32)> = tag
+            .as_ref()
+            .and_then(|t| t.get("ench"))
+            .and_then(Tag::as_list)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|e| {
+                let number = |t: &Tag| match t {
+                    Tag::Short(v) => Some(i32::from(*v)),
+                    Tag::Int(v) => Some(*v),
+                    _ => None,
+                };
+                let id = usize::try_from(number(e.get("id")?)?).ok()?;
+                let level = e.get("lvl").and_then(number).unwrap_or(1);
+                Some((java_enchantment_id(BEDROCK_ENCHANTMENTS.get(id)?)?, level))
+            })
+            .collect();
+        if !ench.is_empty() {
+            let kind = if k.id == self.book { component::STORED_ENCHANTMENTS } else { component::ENCHANTMENTS };
+            added.push((kind, Component::Enchantments(ench)));
+        }
+        if added.is_empty() {
+            return Some((java, 0));
+        }
+        Some((java, patch::intern(&JavaStack { added, ..JavaStack::new(java, 1) })))
+    }
+
+    /// A stack descriptor for a Java stack: its kind with the components' look.
+    pub fn write_java(&self, w: &mut Writer, k: &Kind, count: u16, net: i32, extra: u32) {
+        let (damage, nbt) = self.bedrock_look(k, extra);
+        let look = Kind { id: k.id, damage, block: k.block, nbt };
+        self.write_stack(w, Some((&look, count, net)));
     }
 
     fn user_data(&self, k: &Kind) -> Vec<u8> {
@@ -240,12 +367,126 @@ impl Items {
     }
 }
 
-/// A stack the bridge keeps: the Java item, its count, and the Bedrock stack network id.
+/// A stack the bridge keeps: the Java item, its count, the Bedrock stack network id, and its
+/// Java components (a [`patch`] id; 0: the item's defaults).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stack {
     pub java: i32,
     pub count: u8,
     pub net: i32,
+    pub extra: u32,
+}
+
+impl Stack {
+    /// The same item with the same components (Java's isSameItemSameComponents): only those
+    /// stack together.
+    pub fn same_kind(&self, other: &Stack) -> bool {
+        self.java == other.java && self.extra == other.extra
+    }
+}
+
+/// A Java stack as the bridge passes it on: item, count and its components' [`patch`] id.
+pub type JavaItem = (i32, i32, u32);
+
+/// The Java components of the stacks the bridge keeps (wear, enchantments, a potion's contents,
+/// a name), each different set once: a [`Stack`] stays a small value, and two stacks hold the
+/// same components exactly when their ids are equal.
+pub mod patch {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use horizon_protocol::item::Stack as JavaStack;
+
+    #[derive(Default)]
+    struct Table {
+        ids: HashMap<String, u32>,
+        stacks: Vec<Arc<JavaStack>>,
+    }
+
+    static TABLE: Mutex<Option<Table>> = Mutex::new(None);
+    /// More sets than a session meets (every wear of every tool is one): past it, new ones go
+    /// as the item's defaults.
+    const MAX: usize = 1 << 16;
+
+    /// The id of a Java stack's components; 0 when it has none of its own.
+    pub fn intern(s: &JavaStack) -> u32 {
+        if s.added.is_empty() && s.removed.is_empty() {
+            return 0;
+        }
+        let key = format!("{} {:?} {:?}", s.item, s.added, s.removed);
+        let mut table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+        let t = table.get_or_insert_with(Table::default);
+        if let Some(&id) = t.ids.get(&key) {
+            return id;
+        }
+        if t.stacks.len() >= MAX {
+            return 0;
+        }
+        t.stacks.push(Arc::new(JavaStack { count: 1, ..s.clone() }));
+        let id = t.stacks.len() as u32;
+        t.ids.insert(key, id);
+        id
+    }
+
+    /// The components behind an id (None for 0).
+    pub fn get(id: u32) -> Option<Arc<JavaStack>> {
+        let i = (id as usize).checked_sub(1)?;
+        TABLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.stacks.get(i).cloned()
+    }
+
+    /// `item` × `count` with the components of `id`.
+    pub fn stack(item: i32, count: i32, id: u32) -> JavaStack {
+        match get(id) {
+            Some(s) if s.item == item => JavaStack { count, ..(*s).clone() },
+            _ => JavaStack::new(item, count),
+        }
+    }
+}
+
+/// A stack's Java wear (0: none).
+pub fn damage_of(extra: u32) -> i32 {
+    patch::get(extra).map_or(0, |s| s.damage())
+}
+
+/// Bedrock's potion ids (aux values), by Java's `minecraft:potion` registry id (Geyser's Potion).
+const BEDROCK_POTIONS: [u32; 46] =
+    [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 42, 37, 38, 39, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 2, 40, 41, 43, 44, 45, 46];
+
+/// Bedrock's enchantments in its id order (Geyser's BedrockEnchantment). Java numbers them as
+/// its `minecraft:enchantment` registry, which the server sends while configuring.
+const BEDROCK_ENCHANTMENTS: [&str; 42] = [
+    "protection", "fire_protection", "feather_falling", "blast_protection", "projectile_protection", "thorns", "respiration",
+    "depth_strider", "aqua_affinity", "sharpness", "smite", "bane_of_arthropods", "knockback", "fire_aspect", "looting",
+    "efficiency", "silk_touch", "unbreaking", "fortune", "power", "punch", "flame", "infinity", "luck_of_the_sea", "lure",
+    "frost_walker", "mending", "binding_curse", "vanishing_curse", "impaling", "riptide", "loyalty", "channeling", "multishot",
+    "piercing", "quick_charge", "soul_speed", "swift_sneak", "wind_burst", "density", "breach", "lunge",
+];
+
+static JAVA_ENCHANTMENTS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The Java server's enchantment registry, in id order (its configuration sends it).
+pub fn set_java_enchantments(names: Vec<String>) {
+    *JAVA_ENCHANTMENTS.write().unwrap_or_else(|e| e.into_inner()) = names;
+}
+
+/// Java's enchantments in id order, without the namespace: the server's, or vanilla's (its
+/// data pack registers them alphabetically).
+fn java_enchantments() -> Vec<String> {
+    let names = JAVA_ENCHANTMENTS.read().unwrap_or_else(|e| e.into_inner());
+    if !names.is_empty() {
+        return names.iter().map(|n| n.strip_prefix("minecraft:").unwrap_or(n).to_owned()).collect();
+    }
+    let mut vanilla: Vec<String> = BEDROCK_ENCHANTMENTS.iter().chain(&["sweeping_edge"]).map(|s| s.to_string()).collect();
+    vanilla.sort_unstable();
+    vanilla
+}
+
+fn java_enchantment_name(id: i32) -> Option<String> {
+    java_enchantments().into_iter().nth(usize::try_from(id).ok()?)
+}
+
+fn java_enchantment_id(name: &str) -> Option<i32> {
+    java_enchantments().iter().position(|n| n == name).map(|i| i as i32)
 }
 
 /// Where a stack sits, in Bedrock's terms.
@@ -437,8 +678,8 @@ pub struct JavaClick {
     pub button: i8,
     /// 0 pickup, 4 throw.
     pub input: i32,
-    pub changed: Vec<(i16, Option<(i32, i32)>)>,
-    pub carried: Option<(i32, i32)>,
+    pub changed: Vec<(i16, Option<JavaItem>)>,
+    pub carried: Option<JavaItem>,
     /// The Java menu clicked (0: the player's inventory).
     pub container: i32,
 }
@@ -561,20 +802,27 @@ impl Inventory {
         self.next_net
     }
 
-    /// Java set a slot. Returns false when nothing changed (no packet needed).
+    /// Java set a slot to an item without components of its own.
     pub fn set_from_java(&mut self, p: Place, item: Option<(i32, i32)>) -> bool {
-        let new = item.filter(|&(id, count)| id != 0 && count > 0);
+        self.set_java(p, item.map(|(id, count)| (id, count, 0)))
+    }
+
+    /// Java set a slot. Returns false when nothing changed (no packet needed): a new wear or
+    /// enchantment is a change.
+    pub fn set_java(&mut self, p: Place, item: Option<JavaItem>) -> bool {
+        let new = item.filter(|&(id, count, _)| id != 0 && count > 0);
         let old = self.get(p);
-        if old.map(|s| (s.java, s.count as i32)) == new {
+        if old.map(|s| (s.java, s.count as i32, s.extra)) == new {
             return false;
         }
-        let stack = new.map(|(java, count)| Stack {
+        let stack = new.map(|(java, count, extra)| Stack {
             java,
             count: count.clamp(1, 255) as u8,
             net: match old {
                 Some(o) if o.java == java => o.net,
                 _ => self.net(),
             },
+            extra,
         });
         *self.slot_mut(p) = stack;
         true
@@ -582,9 +830,9 @@ impl Inventory {
 
     /// Plays a creative player's request on the inventory. `creative_java` resolves a creative
     /// net id to its Java item. None: refuse (the client puts everything back).
-    pub fn apply(&mut self, req: &Request, creative_java: impl Fn(u32) -> Option<i32>) -> Option<Applied> {
+    pub fn apply(&mut self, req: &Request, creative_java: impl Fn(u32) -> Option<(i32, u32)>) -> Option<Applied> {
         let mut out = Applied::default();
-        let mut created: Option<i32> = None;
+        let mut created: Option<(i32, u32)> = None;
         let touch = |out: &mut Applied, p: Place| {
             if !out.places.contains(&p) {
                 out.places.push(p);
@@ -596,7 +844,7 @@ impl Inventory {
                 ReqAction::CraftResults => {}
                 ReqAction::Take { count, from, to } | ReqAction::Place { count, from, to } => {
                     let dst = Place::from_request(to.slot_type, to.slot)?;
-                    let (java, src) = if from.slot_type == slot_type::CREATED_OUTPUT {
+                    let ((java, extra), src) = if from.slot_type == slot_type::CREATED_OUTPUT {
                         (created?, None)
                     } else {
                         let src = Place::from_request(from.slot_type, from.slot)?;
@@ -604,14 +852,14 @@ impl Inventory {
                         if s.count < count {
                             return None;
                         }
-                        (s.java, Some(src))
+                        ((s.java, s.extra), Some(src))
                     };
                     match self.get(dst) {
                         None => {
                             let net = self.net();
-                            *self.slot_mut(dst) = Some(Stack { java, count, net });
+                            *self.slot_mut(dst) = Some(Stack { java, count, net, extra });
                         }
-                        Some(d) if d.java == java => self.slot_mut(dst).as_mut()?.count = d.count.saturating_add(count),
+                        Some(d) if d.java == java && d.extra == extra => self.slot_mut(dst).as_mut()?.count = d.count.saturating_add(count),
                         Some(_) => return None,
                     }
                     touch(&mut out, dst);
@@ -656,8 +904,8 @@ impl Inventory {
         Some(out)
     }
 
-    fn as_item(s: Option<Stack>) -> Option<(i32, i32)> {
-        s.map(|s| (s.java, s.count as i32))
+    fn as_item(s: Option<Stack>) -> Option<JavaItem> {
+        s.map(|s| (s.java, s.count as i32, s.extra))
     }
 
     /// Java's PICKUP click on `p` (None: outside the window), left or right, played here.
@@ -688,7 +936,7 @@ impl Inventory {
                         *self.slot_mut(p) = Some(Stack { count: n, net, ..c });
                         self.cursor = (c.count > n).then_some(Stack { count: c.count - n, ..c });
                     }
-                    (Some(s), Some(c)) if s.java == c.java => {
+                    (Some(s), Some(c)) if s.same_kind(&c) => {
                         let n = if right { 1 } else { c.count.min(MAX_STACK.saturating_sub(s.count)) };
                         *self.slot_mut(p) = Some(Stack { count: s.count + n, ..s });
                         self.cursor = (c.count > n).then_some(Stack { count: c.count - n, ..c });
@@ -737,7 +985,7 @@ impl Inventory {
     fn take_to_cursor(&mut self, from: Place, count: u8, out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
         let s = self.get(from)?;
         let c = self.cursor;
-        if count > s.count || c.is_some_and(|c| c.java != s.java) {
+        if count > s.count || c.is_some_and(|c| !c.same_kind(&s)) {
             return None;
         }
         let have = c.map_or(0, |c| c.count);
@@ -763,7 +1011,7 @@ impl Inventory {
     /// Moves `count` from the cursor into `to` (empty, or of the same item).
     fn cursor_to(&mut self, to: Place, count: u8, out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
         let c = self.cursor?;
-        if count > c.count || self.get(to).is_some_and(|d| d.java != c.java) {
+        if count > c.count || self.get(to).is_some_and(|d| !d.same_kind(&c)) {
             return None;
         }
         if count == c.count && self.get(to).map_or(0, |d| d.count) + count <= MAX_STACK {
@@ -781,8 +1029,8 @@ impl Inventory {
         let slot = self.java_slot(Place::Result)?;
         let (item, count) = output;
         let cursor = match self.cursor {
-            None => Stack { java: item, count, net: self.net() },
-            Some(c) if c.java == item && c.count + count <= MAX_STACK => Stack { count: c.count + count, ..c },
+            None => Stack { java: item, count, net: self.net(), extra: 0 },
+            Some(c) if c.java == item && c.extra == 0 && c.count + count <= MAX_STACK => Stack { count: c.count + count, ..c },
             Some(_) => return None,
         };
         self.cursor = Some(cursor);
@@ -855,9 +1103,10 @@ impl Inventory {
                             quick_moved = true;
                         }
                         let have = self.get(to);
-                        let n = have.filter(|h| h.java == output.0).map_or(0, |h| h.count) + count;
-                        let net = match have { Some(h) if h.java == output.0 => h.net, _ => self.net() };
-                        *self.slot_mut(to) = Some(Stack { java: output.0, count: n, net });
+                        let have = have.filter(|h| h.java == output.0 && h.extra == 0);
+                        let n = have.map_or(0, |h| h.count) + count;
+                        let net = match have { Some(h) => h.net, _ => self.net() };
+                        *self.slot_mut(to) = Some(Stack { java: output.0, count: n, net, extra: 0 });
                         if !out.places.contains(&to) {
                             out.places.push(to);
                         }
@@ -957,8 +1206,10 @@ impl Inventory {
 }
 
 fn write_slot(items: &Items, w: &mut Writer, s: Option<Stack>) {
-    let k = s.and_then(|s| Some((items.bedrock(s.java)?, s)));
-    items.write_stack(w, k.map(|(k, s)| (k, s.count as u16, s.net)));
+    match s.and_then(|s| Some((items.bedrock(s.java)?, s))) {
+        Some((k, s)) => items.write_java(w, k, s.count as u16, s.net, s.extra),
+        None => items.write_stack(w, None),
+    }
 }
 
 fn inventory_content(items: &Items, c: u32, slots: &[Option<Stack>]) -> Vec<u8> {
@@ -1146,7 +1397,8 @@ pub fn stack_response(v: Version, items: &Items, inv: &Inventory, id: i32, appli
                 }
                 w.string(""); // custom name
                 w.bool(false); // filtered custom name
-                w.var_i32(0); // durability correction
+                // The wear the client should show (Geyser: 0 reads as undamaged).
+                w.var_i32(s.map_or(0, |s| damage_of(s.extra)));
             }
         }
     })
@@ -1266,7 +1518,7 @@ mod tests {
                 ReqAction::Take { count: 64, from: slot(slot_type::CREATED_OUTPUT, 50), to: slot(slot_type::CURSOR, 0) },
             ],
         };
-        let a = inv.apply(&take, |n| (n == 5).then_some(1)).unwrap();
+        let a = inv.apply(&take, |n| (n == 5).then_some((1, 0))).unwrap();
         assert_eq!(a.places, vec![Place::Cursor]);
         assert_eq!(inv.cursor.map(|s| (s.java, s.count)), Some((1, 64)));
         let place = Request { id: 2, actions: vec![ReqAction::Place { count: 64, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::HOTBAR, 3) }] };
@@ -1288,7 +1540,7 @@ mod tests {
         let req = Request { id: 1, actions: vec![ReqAction::Take { count: 3, from: slot(slot_type::HOTBAR, 0), to: slot(slot_type::CURSOR, 0) }] };
         let (_, clicks) = inv.survival(&req).unwrap();
         assert_eq!(clicks.len(), 8);
-        assert_eq!(clicks[0], JavaClick { slot: 36, button: 0, input: 0, changed: vec![(36, None)], carried: Some((1, 10)), container: 0 });
+        assert_eq!(clicks[0], JavaClick { slot: 36, button: 0, input: 0, changed: vec![(36, None)], carried: Some((1, 10, 0)), container: 0 });
         assert_eq!(inv.cursor.map(|s| s.count), Some(3));
         assert_eq!(inv.get(Place::Inv(0)).map(|s| s.count), Some(7));
         // All 3 into an empty main slot: one left click.
@@ -1374,5 +1626,56 @@ mod tests {
                 }]
             );
         }
+    }
+
+    #[test]
+    fn worn_enchanted_tools_and_potions_keep_their_components_both_ways() {
+        use horizon_protocol::item::{Component, Stack as JavaStack, component};
+        let v = proto::VERSIONS[2];
+        let it = for_version(v);
+        let r = palette::for_version(v);
+        let bedrock = |name: &str| r.items.iter().find(|i| i.name == name).unwrap().id;
+        let java = |id: i16| it.java.iter().position(|k| k.as_ref().is_some_and(|k| k.id == id)).unwrap() as i32;
+        let pick = java(bedrock("minecraft:diamond_pickaxe"));
+        let efficiency = java_enchantment_id("efficiency").unwrap();
+        let mut tool = JavaStack::new(pick, 1);
+        tool.added.push((component::DAMAGE, Component::Int(37)));
+        tool.added.push((component::ENCHANTMENTS, Component::Enchantments(vec![(efficiency, 5)])));
+        let extra = patch::intern(&tool);
+        assert_ne!(extra, 0);
+        assert_eq!(patch::intern(&JavaStack { count: 1, ..tool.clone() }), extra, "the same components, the same id");
+        let k = it.bedrock(pick).unwrap();
+        let (aux, nbt) = it.bedrock_look(k, extra);
+        assert_eq!(aux, k.damage);
+        let tag = nbt::read_le(&nbt.unwrap()).unwrap();
+        assert_eq!(tag.get("Damage"), Some(&Tag::Int(37)));
+        let ench = tag.get("ench").and_then(Tag::as_list).unwrap();
+        assert_eq!((ench[0].get("id"), ench[0].get("lvl")), (Some(&Tag::Short(15)), Some(&Tag::Short(5))));
+        assert_eq!(damage_of(extra), 37);
+        // One more wear is news for the client; the same stack again is not.
+        let mut inv = Inventory::default();
+        assert!(inv.set_java(Place::Inv(0), Some((pick, 1, extra))));
+        assert!(!inv.set_java(Place::Inv(0), Some((pick, 1, extra))));
+        let mut worn = tool.clone();
+        worn.added[0] = (component::DAMAGE, Component::Int(38));
+        assert!(inv.set_java(Place::Inv(0), Some((pick, 1, patch::intern(&worn)))));
+        // A potion of swiftness (Java 13) is Bedrock's 14, and the creative menu's 14 is swiftness.
+        let potion = java(bedrock("minecraft:potion"));
+        let mut swift = JavaStack::new(potion, 1);
+        swift.added.push((component::POTION_CONTENTS, Component::Potion { potion: Some(13), color: None, rest: Vec::new() }));
+        assert_eq!(it.bedrock_look(it.bedrock(potion).unwrap(), patch::intern(&swift)).0, 14);
+        let (back, back_extra) = it.java_stack_of(&Kind { id: bedrock("minecraft:potion"), damage: 14, block: 0, nbt: None }).unwrap();
+        assert_eq!(back, potion);
+        assert_eq!(back_extra, patch::intern(&swift));
+        assert_eq!(patch::stack(potion, 3, back_extra).count, 3);
+        // A creative move keeps the potion: the stack moved is the one set on Java.
+        let mut inv = Inventory::default();
+        inv.set_java(Place::Inv(0), Some((potion, 1, back_extra)));
+        let req = Request {
+            id: 1,
+            actions: vec![ReqAction::Take { count: 1, from: ReqSlot { slot_type: slot_type::HOTBAR, slot: 0 }, to: ReqSlot { slot_type: slot_type::HOTBAR, slot: 1 } }],
+        };
+        inv.apply(&req, |_| None).unwrap();
+        assert_eq!(inv.get(Place::Inv(1)).map(|s| (s.java, s.extra)), Some((potion, back_extra)));
     }
 }

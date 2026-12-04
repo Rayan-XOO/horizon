@@ -51,7 +51,7 @@ pub enum FromJava {
     /// A non-player entity left the view.
     EntityRemoved { entity_id: i32 },
     /// A dropped item's stack (item entities get theirs in entity data, after AddEntity).
-    ItemEntity { entity_id: i32, item: i32, count: i32, position: [f64; 3] },
+    ItemEntity { entity_id: i32, item: i32, count: i32, extra: u32, position: [f64; 3] },
     /// What an entity in view holds and wears: Java equipment slot (0 main hand, 1 offhand,
     /// 2 feet, 3 legs, 4 chest, 5 head), item id and count.
     Equipment { entity_id: i32, slots: Vec<(u8, Option<(i32, i32)>)> },
@@ -73,11 +73,11 @@ pub enum FromJava {
     Waypoint { op: i32, id: u128, color: Option<i32>, target: play::WaypointTarget },
     /// Slots of the player's inventory menu (window 0) changed: slot, then item id and count.
     /// With the menu's state id when the packet had one (clicks must name the latest).
-    Inventory { state: Option<i32>, slots: Vec<(i16, Option<(i32, i32)>)> },
+    Inventory { state: Option<i32>, slots: Vec<(i16, Option<crate::items::JavaItem>)> },
     /// A container menu opened (menu type in 26.3 registry order).
     OpenWindow { container: i32, menu: i32 },
     /// Slots of an open container menu (its own slots, then the player's).
-    Window { container: i32, state: i32, slots: Vec<(i16, Option<(i32, i32)>)> },
+    Window { container: i32, state: i32, slots: Vec<(i16, Option<crate::items::JavaItem>)> },
     /// The server closed a container menu.
     CloseWindow(i32),
     /// The server changed the player's game mode (0 survival, 1 creative, 2 adventure, 3 spectator).
@@ -108,7 +108,53 @@ pub enum FromJava {
     Closed(String),
     /// The server pushed the player (knockback, explosions): blocks per tick.
     Motion([f64; 3]),
+    /// The player's own pose as the server has it (3: swimming, or crawling on land).
+    OwnPose(i32),
+    /// An effect on the player: Java effect id (26.3), amplifier, duration in ticks (-1:
+    /// forever) and flags (1 ambient, 2 particles, 4 icon).
+    Effect { effect: i32, amplifier: i32, duration: i32, flags: u8 },
+    /// An effect on the player ended.
+    EffectGone(i32),
+    /// The player's movement speed with every modifier (effects, sprinting, armour).
+    Speed(f32),
+    /// A jukebox at `pos` started a song (its Java name, as `cat`) or stopped (None).
+    Record { pos: [i32; 3], song: Option<String> },
 }
+
+/// The client brand the bridge's sessions announce, so a Horizon host knows them
+/// (horizon_hooks::crossplay::BRIDGE_BRAND says the same).
+pub const BRIDGE_BRAND: &str = "horizon-bedrock";
+
+/// A Java stack as the bridge keeps it: item, count and its components' id.
+fn java_item(s: &horizon_protocol::item::Stack) -> crate::items::JavaItem {
+    (s.item, s.count, crate::items::patch::intern(s))
+}
+
+/// A text component of a Java stack (its name, its lore lines) as plain text.
+pub fn stack_text(s: &horizon_protocol::item::Stack, kind: i32) -> Vec<String> {
+    use horizon_protocol::item::Component;
+    match s.component(kind) {
+        Some(Component::Text(t)) => vec![text::plain(t, language())],
+        Some(Component::Lore(lines)) => lines.iter().map(|l| text::plain(l, language())).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Java's attribute value with its modifiers (AttributeInstance.calculateValue, as Geyser's
+/// AttributeUtils): additions to the base, then multiples of the base, then of the total.
+/// Not the sprinting modifier: Bedrock adds its own sprint boost, it would count twice.
+fn attribute_value(a: &play::AttributeSnapshot) -> f64 {
+    let modifiers: Vec<&play::AttributeModifier> = a.modifiers.iter().filter(|m| m.id != "minecraft:sprinting").collect();
+    let base = a.base + modifiers.iter().filter(|m| m.operation == 0).map(|m| m.amount).sum::<f64>();
+    let mut value = base + modifiers.iter().filter(|m| m.operation == 1).map(|m| base * m.amount).sum::<f64>();
+    for m in modifiers.iter().filter(|m| m.operation == 2) {
+        value *= 1.0 + m.amount;
+    }
+    value
+}
+
+/// `minecraft:movement_speed` in 26.3's attribute registry.
+const MOVEMENT_SPEED: i32 = 26;
 
 pub struct JavaSession {
     events: Receiver<FromJava>,
@@ -306,7 +352,7 @@ impl JavaSession {
     /// A click on the player's inventory menu (window 0), with the stacks it should leave.
     pub fn click(&self, state: i32, c: &crate::items::JavaClick) {
         use horizon_protocol::item::Hashed;
-        let hashed = |s: Option<(i32, i32)>| s.map(|(item, count)| Hashed { item, count, added: Vec::new(), removed: Vec::new() });
+        let hashed = |s: Option<crate::items::JavaItem>| s.map(|(item, count, extra)| Hashed::of(&crate::items::patch::stack(item, count, extra)));
         self.send(
             play::Serverbound::ContainerClick(play::ContainerClick {
                 container: c.container,
@@ -326,9 +372,11 @@ impl JavaSession {
         self.send(play::Serverbound::ContainerClose(play::ContainerClose { container }).encode());
     }
 
-    /// A creative player's slot change (window 0 slot; -1 drops the stack).
-    pub fn set_creative_slot(&self, slot: i16, item: Option<(i32, i32)>) {
-        let item = item.map(|(id, count)| horizon_protocol::item::Stack::new(id, count));
+    /// A creative player's slot change (window 0 slot; -1 drops the stack), with the stack's
+    /// components: a creative client sets whole stacks, and without them a moved potion or
+    /// a worn tool would come back plain.
+    pub fn set_creative_slot(&self, slot: i16, item: Option<crate::items::JavaItem>) {
+        let item = item.map(|(id, count, extra)| crate::items::patch::stack(id, count, extra));
         self.send(play::Serverbound::SetCreativeModeSlot(play::SetCreativeModeSlot { slot, item }).encode());
     }
 
@@ -415,6 +463,10 @@ fn join(host: &str, port: u16, name: &str) -> Result<Connection, String> {
             login::Clientbound::Unknown(..) => {}
         }
     }
+    let mut brand = vec![BRIDGE_BRAND.len() as u8];
+    brand.extend_from_slice(BRIDGE_BRAND.as_bytes());
+    c.send(&configuration::Serverbound::CustomPayload(configuration::CustomPayload { channel: "minecraft:brand".into(), data: brand }).encode())
+        .map_err(err)?;
     c.send(&configuration::Serverbound::ClientInformation(configuration::ClientInformation::new(8)).encode()).map_err(err)?;
     loop {
         let (id, body) = c.recv().map_err(err)?;
@@ -428,6 +480,14 @@ fn join(host: &str, port: u16, name: &str) -> Result<Connection, String> {
             }
             configuration::Clientbound::RegistryData(p) if p.registry == "minecraft:worldgen/biome" => {
                 *BIOMES.lock().unwrap() = Some(p.entries.iter().map(|e| e.id.clone()).collect());
+                continue;
+            }
+            configuration::Clientbound::RegistryData(p) if p.registry == "minecraft:enchantment" => {
+                crate::items::set_java_enchantments(p.entries.iter().map(|e| e.id.clone()).collect());
+                continue;
+            }
+            configuration::Clientbound::RegistryData(p) if p.registry == "minecraft:jukebox_song" => {
+                *SONGS.lock().unwrap() = Some(p.entries.iter().map(|e| e.id.clone()).collect());
                 continue;
             }
             configuration::Clientbound::Disconnect(p) => {
@@ -445,6 +505,24 @@ fn join(host: &str, port: u16, name: &str) -> Result<Connection, String> {
 
 /// The biome registry the last configuration sent, by Java id: its names in order.
 static BIOMES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// The jukebox songs the last configuration sent, in id order.
+static SONGS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// A jukebox song's name (`cat`, `pigstep`): the server's registry, else vanilla's (its data
+/// pack registers them alphabetically).
+fn song_name(id: i32) -> Option<String> {
+    let id = usize::try_from(id).ok()?;
+    if let Some(names) = SONGS.lock().unwrap().as_ref() {
+        let n = names.get(id)?;
+        return Some(n.strip_prefix("minecraft:").unwrap_or(n).to_owned());
+    }
+    const VANILLA: [&str; 21] = [
+        "11", "13", "5", "blocks", "cat", "chirp", "creator", "creator_music_box", "far", "lava_chicken", "mall", "mellohi", "otherside", "pigstep",
+        "precipice", "relic", "stal", "strad", "tears", "wait", "ward",
+    ];
+    VANILLA.get(id).map(|s| s.to_string())
+}
 
 /// Java biome name → Bedrock biome id, from GeyserMC/mappings (MIT).
 fn bedrock_biomes() -> &'static HashMap<String, u32> {
@@ -594,11 +672,47 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                 }
                 true
             }
-            cb::LEVEL_EVENT => {
-                if let Ok(play::Clientbound::LevelEvent(p)) = play::Clientbound::decode(id, &body)
-                    && p.kind == 2001
+            cb::UPDATE_MOB_EFFECT => {
+                if let Ok(play::Clientbound::UpdateMobEffect(p)) = play::Clientbound::decode(id, &body)
+                    && login.as_ref().is_some_and(|l| l.player_id == p.id)
                 {
-                    let _ = tx.send(FromJava::BlockBroken { pos: p.pos, state: p.data as u32 });
+                    let _ = tx.send(FromJava::Effect { effect: p.effect, amplifier: p.amplifier, duration: p.duration, flags: p.flags as u8 });
+                }
+                true
+            }
+            cb::REMOVE_MOB_EFFECT => {
+                if let Ok(play::Clientbound::RemoveMobEffect(p)) = play::Clientbound::decode(id, &body)
+                    && login.as_ref().is_some_and(|l| l.player_id == p.id)
+                {
+                    let _ = tx.send(FromJava::EffectGone(p.effect));
+                }
+                true
+            }
+            cb::UPDATE_ATTRIBUTES => {
+                if let Ok(play::Clientbound::UpdateAttributes(p)) = play::Clientbound::decode(id, &body)
+                    && login.as_ref().is_some_and(|l| l.player_id == p.id)
+                {
+                    for a in p.values.iter().filter(|a| a.attribute == MOVEMENT_SPEED) {
+                        let _ = tx.send(FromJava::Speed(attribute_value(a) as f32));
+                    }
+                }
+                true
+            }
+            cb::LEVEL_EVENT => {
+                if let Ok(play::Clientbound::LevelEvent(p)) = play::Clientbound::decode(id, &body) {
+                    match p.kind {
+                        2001 => {
+                            let _ = tx.send(FromJava::BlockBroken { pos: p.pos, state: p.data as u32 });
+                        }
+                        // A jukebox's song starts (data: the song's id) and stops.
+                        1010 => {
+                            let _ = tx.send(FromJava::Record { pos: p.pos, song: song_name(p.data) });
+                        }
+                        1011 => {
+                            let _ = tx.send(FromJava::Record { pos: p.pos, song: None });
+                        }
+                        _ => {}
+                    }
                 }
                 true
             }
@@ -664,7 +778,7 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
             }
             cb::CONTAINER_SET_CONTENT => {
                 if let Ok(play::Clientbound::ContainerSetContent(p)) = play::Clientbound::decode(id, &body) {
-                    let slots = p.items.iter().enumerate().map(|(i, s)| (i as i16, s.as_ref().map(|s| (s.item, s.count)))).collect();
+                    let slots = p.items.iter().enumerate().map(|(i, s)| (i as i16, s.as_ref().map(java_item))).collect();
                     let _ = tx.send(if p.container == 0 { FromJava::Inventory { state: Some(p.state), slots } } else { FromJava::Window { container: p.container, state: p.state, slots } });
                 }
                 true
@@ -674,7 +788,7 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                 if let Ok(play::Clientbound::ContainerSetSlot(p)) = play::Clientbound::decode(id, &body)
                     && p.container >= 0
                 {
-                    let slots = vec![(p.slot, p.item.as_ref().map(|s| (s.item, s.count)))];
+                    let slots = vec![(p.slot, p.item.as_ref().map(java_item))];
                     let _ = tx.send(if p.container == 0 { FromJava::Inventory { state: Some(p.state), slots } } else { FromJava::Window { container: p.container, state: p.state, slots } });
                 }
                 true
@@ -690,7 +804,7 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                         _ => None,
                     };
                     if let Some(slot) = slot {
-                        let _ = tx.send(FromJava::Inventory { state: None, slots: vec![(slot as i16, p.item.as_ref().map(|s| (s.item, s.count)))] });
+                        let _ = tx.send(FromJava::Inventory { state: None, slots: vec![(slot as i16, p.item.as_ref().map(java_item))] });
                     }
                 }
                 true
@@ -784,7 +898,18 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                 true
             }
             cb::SET_ENTITY_DATA => {
-                if let Ok(play::Clientbound::SetEntityData(p)) = play::Clientbound::decode(id, &body)
+                let decoded = play::Clientbound::decode(id, &body);
+                if let Ok(play::Clientbound::SetEntityData(p)) = &decoded
+                    && login.as_ref().is_some_and(|l| l.player_id == p.id)
+                {
+                    // The player's own pose: the server's word on crawling under a block.
+                    for (index, _, value) in &p.values {
+                        if let (6, horizon_protocol::entity_data::Value::Id(pose)) = (index, value) {
+                            let _ = tx.send(FromJava::OwnPose(*pose));
+                        }
+                    }
+                }
+                if let Ok(play::Clientbound::SetEntityData(p)) = decoded
                     && let Some(o) = others.get_mut(&p.id)
                 {
                     let (mut shared, mut pose) = (None, None);
@@ -807,7 +932,8 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                     }
                     for (index, _, value) in p.values.iter().filter(|_| !o.player) {
                         if let (8, horizon_protocol::entity_data::Value::Item(Some(stack))) = (index, value) {
-                            let _ = tx.send(FromJava::ItemEntity { entity_id: p.id, item: stack.item, count: stack.count, position: o.position });
+                            let extra = crate::items::patch::intern(stack);
+                            let _ = tx.send(FromJava::ItemEntity { entity_id: p.id, item: stack.item, count: stack.count, extra, position: o.position });
                         }
                     }
                 }
@@ -1148,7 +1274,7 @@ mod tests {
                             }
                             for (slot, item) in slots {
                                 if let Some(p) = Place::from_java_slot(slot) {
-                                    inv.set_from_java(p, item);
+                                    inv.set_java(p, item);
                                 }
                             }
                         }
@@ -1162,7 +1288,7 @@ mod tests {
         let a = JavaSession::connect(host, port, "bridge_click");
         let (mut inv, mut state) = (Inventory::default(), 0);
         collect(&a, &mut inv, &mut state, 4);
-        a.set_creative_slot(36, Some((1, 10)));
+        a.set_creative_slot(36, Some((1, 10, 0)));
         a.set_creative_slot(9, None);
         collect(&a, &mut inv, &mut state, 1);
         inv.set_from_java(Place::Inv(0), Some((1, 10)));
@@ -1218,14 +1344,14 @@ mod tests {
                             }
                             for (slot, item) in slots {
                                 if let Some(p) = inv.from_java(container, slot) {
-                                    inv.set_from_java(p, item);
+                                    inv.set_java(p, item);
                                 }
                             }
                         }
                         FromJava::Inventory { slots, .. } => {
                             for (slot, item) in slots {
                                 if let Some(p) = Place::from_java_slot(slot) {
-                                    inv.set_from_java(p, item);
+                                    inv.set_java(p, item);
                                 }
                             }
                         }
@@ -1242,8 +1368,8 @@ mod tests {
         let f = feet.expect("a position");
         let below = [f[0].floor() as i32 + 2, f[1].floor() as i32 - 1, f[2].floor() as i32];
         let chest = [below[0], below[1] + 1, below[2]];
-        a.set_creative_slot(36, Some((CHEST, 1)));
-        a.set_creative_slot(37, Some((STONE, 7)));
+        a.set_creative_slot(36, Some((CHEST, 1, 0)));
+        a.set_creative_slot(37, Some((STONE, 7, 0)));
         a.hold(0);
         pump(&a, &mut inv, 1, &mut feet, &mut opened);
         a.use_item_on(below, 1, [0.5, 1.0, 0.5]);
@@ -1302,7 +1428,7 @@ mod tests {
                             }
                             for (slot, item) in slots {
                                 if let Some(p) = inv.from_java(0, slot) {
-                                    inv.set_from_java(p, item);
+                                    inv.set_java(p, item);
                                 }
                             }
                         }
@@ -1314,7 +1440,7 @@ mod tests {
             }
         };
         pump(&a, &mut inv, &mut state, 4);
-        a.set_creative_slot(36, Some((LOG, 1)));
+        a.set_creative_slot(36, Some((LOG, 1, 0)));
         a.set_creative_slot(37, None);
         pump(&a, &mut inv, &mut state, 1);
         inv.set_from_java(Place::Inv(0), Some((LOG, 1))); // the server does not echo creative sets
@@ -1423,7 +1549,7 @@ mod tests {
             a.poll();
             thread::sleep(Duration::from_millis(50));
         }
-        a.set_creative_slot(36, Some((1, 1)));
+        a.set_creative_slot(36, Some((1, 1, 0)));
         a.hold(0);
         let below = [at[0].floor() as i32 + 1, at[1].floor() as i32 - 1, at[2].floor() as i32];
         a.use_item_on(below, 1, [0.5, 1.0, 0.5]);
@@ -1542,7 +1668,7 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         a.set_creative_slot(6, None);
-        a.set_creative_slot(36, Some((1081, 1)));
+        a.set_creative_slot(36, Some((1081, 1, 0)));
         a.hold(0);
         thread::sleep(Duration::from_millis(200));
         a.use_item(0, 0.0, 0.0);
@@ -1556,7 +1682,7 @@ mod tests {
                         if slot == 6 || slot == 36 {
                             println!("slot {slot} = {item:?}");
                         }
-                        if slot == 6 && item.is_some_and(|(i, _)| i == 1081) {
+                        if slot == 6 && item.is_some_and(|(i, _, _)| i == 1081) {
                             worn = true;
                         }
                     }
@@ -1598,7 +1724,7 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         let id_a = id_a.expect("ready");
-        a.set_creative_slot(36, Some((1446, 1)));
+        a.set_creative_slot(36, Some((1446, 1, 0)));
         a.hold(0);
         thread::sleep(Duration::from_millis(200));
         a.use_item(0, 0.0, 0.0);
@@ -1661,7 +1787,7 @@ mod tests {
             a.tick_end();
             thread::sleep(Duration::from_millis(50));
         }
-        a.set_creative_slot(36, Some((BOAT_ITEM, 1)));
+        a.set_creative_slot(36, Some((BOAT_ITEM, 1, 0)));
         a.hold(0);
         thread::sleep(Duration::from_millis(200));
         eprintln!("USE NOW");
@@ -1737,14 +1863,14 @@ mod tests {
         let a = JavaSession::connect(host, port, "bridge_inv");
         let before = wait_inventory(&a);
         println!("slot 36 before: {:?}", before.get(&36));
-        a.set_creative_slot(36, Some((1, 33)));
+        a.set_creative_slot(36, Some((1, 33, 0)));
         thread::sleep(Duration::from_secs(1));
         drop(a);
         thread::sleep(Duration::from_secs(2));
         let b = JavaSession::connect(host, port, "bridge_inv");
         let after = wait_inventory(&b);
         println!("slot 36 after: {:?}", after.get(&36));
-        assert_eq!(after.get(&36), Some(&Some((1, 33))));
+        assert_eq!(after.get(&36), Some(&Some((1, 33, 0))));
         b.set_creative_slot(36, None);
         thread::sleep(Duration::from_millis(500));
     }

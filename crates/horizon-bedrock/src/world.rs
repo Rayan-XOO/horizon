@@ -1018,6 +1018,10 @@ pub const SET_ENTITY_DATA: u32 = 39;
 pub const LEVEL_EVENT: u32 = 25;
 pub const LEVEL_SOUND_EVENT: u32 = 123;
 pub const PLAY_SOUND: u32 = 86;
+pub const MOB_EFFECT: u32 = 28;
+pub const BLOCK_ENTITY_DATA: u32 = 56;
+pub const UPDATE_SOUND_DATA: u32 = 348;
+pub const RECORD_STARTED: u32 = 352;
 
 /// A Java sound (26.3 id) as Bedrock plays it: PlaySound by name (with Geyser's pitch
 /// adjustment), or a level sound event. None: Bedrock has no such sound.
@@ -1041,20 +1045,154 @@ pub fn java_sound(v: Version, sound: i32, at: [f32; 3], volume: f32, pitch: f32)
 }
 
 pub fn play_sound(v: Version, name: &str, at: [f32; 3], volume: f32, pitch: f32) -> Vec<u8> {
+    play_sound_kept(v, name, at, volume, pitch, None)
+}
+
+/// PlaySound under a server sound handle: the client keeps the sound by it, to stop it later
+/// (a jukebox's record).
+pub fn play_sound_kept(v: Version, name: &str, at: [f32; 3], volume: f32, pitch: f32, handle: Option<i64>) -> Vec<u8> {
     proto::packet(PLAY_SOUND, |w| {
         w.string(name);
         w.var_i32((at[0] * 8.0) as i32).var_i32((at[1] * 8.0) as i32).var_i32((at[2] * 8.0) as i32);
         w.f32_le(volume).f32_le(pitch);
         if v.at_least(2193) {
             w.var_i32(0).bool(false); // loop count, bypass listener range check
-            w.bool(false).bool(false); // server sound handle, playback position
         } else {
-            w.var_u32(0).bool(false); // loop count, server sound handle
+            w.var_u32(0); // loop count
+        }
+        match handle {
+            Some(h) => {
+                w.bool(true).i64_le(h);
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+        if v.at_least(2193) {
+            w.bool(false); // playback position
         }
         if v.at_least(2259) {
             w.bool(false).bool(false); // start delay, attach options
         }
     })
+}
+
+/// A record starts in the jukebox at `pos` (`sound`: record.cat): from 26.50 a kept PlaySound
+/// tied to the jukebox by RecordStarted, before that the record's level sound (as Geyser).
+pub fn start_record(v: Version, sound: &str, pos: [i32; 3], handle: i64) -> Vec<Vec<u8>> {
+    let at = [pos[0] as f32 + 0.5, pos[1] as f32 + 0.5, pos[2] as f32 + 0.5];
+    if !v.at_least(2193) {
+        return vec![level_sound(sound, at, -1)];
+    }
+    vec![
+        play_sound_kept(v, sound, at, 4.0, 1.0, Some(handle)),
+        proto::packet(RECORD_STARTED, |w| {
+            w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]).i64_le(handle);
+        }),
+    ]
+}
+
+/// The record started under `handle` in the jukebox at `pos` stops.
+pub fn stop_record(v: Version, pos: [i32; 3], handle: i64) -> Vec<u8> {
+    if v.at_least(2225) {
+        proto::packet(UPDATE_SOUND_DATA, |w| {
+            w.i64_le(handle).var_u32(0).u8(0); // stop
+        })
+    } else if v.at_least(2193) {
+        proto::packet(UPDATE_SOUND_DATA, |w| {
+            w.i64_le(handle).string("stop");
+        })
+    } else {
+        level_sound("record.null", [pos[0] as f32 + 0.5, pos[1] as f32 + 0.5, pos[2] as f32 + 0.5], -1)
+    }
+}
+
+/// Bedrock's id for a Java (26.3) mob effect, as Geyser's table; None: Bedrock has no such
+/// effect (glowing, luck, bad luck, dolphin's grace).
+pub fn bedrock_effect(java: i32) -> Option<i32> {
+    const IDS: [i32; 40] = [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 0, 24, 0, 0, 27, 26, 0, 28, 29, 30, 31,
+        36, 32, 33, 34, 35, 37,
+    ];
+    IDS.get(usize::try_from(java).ok()?).copied().filter(|&id| id != 0)
+}
+
+/// MobEffect events.
+pub mod effect_event {
+    pub const ADD: u8 = 1;
+    pub const REMOVE: u8 = 3;
+}
+
+/// MobEffect: an effect on the player, dated by the client's own tick.
+#[allow(clippy::too_many_arguments)]
+pub fn mob_effect(runtime_id: u64, event: u8, effect: i32, amplifier: i32, particles: bool, duration: i32, ambient: bool, tick: u64) -> Vec<u8> {
+    proto::packet(MOB_EFFECT, |w| {
+        w.var_u64(runtime_id);
+        w.u8(event).var_i32(effect).var_i32(amplifier).bool(particles).var_i32(duration);
+        w.var_u64(tick);
+        w.bool(ambient);
+    })
+}
+
+/// A piston's arm, still (Geyser's static piston tag): Bedrock draws the arm from this block
+/// entity, so without it an extended piston shows none.
+pub fn piston_arm(pos: [i32; 3], extended: bool, sticky: bool) -> Vec<u8> {
+    use crate::nbt::Tag;
+    let (progress, state) = if extended { (1.0, 2) } else { (0.0, 0) };
+    let tag = Tag::compound([
+        ("id", Tag::String("PistonArm".into())),
+        ("isMovable", Tag::Byte(0)),
+        ("x", Tag::Int(pos[0])),
+        ("y", Tag::Int(pos[1])),
+        ("z", Tag::Int(pos[2])),
+        ("AttachedBlocks", Tag::IntArray(Vec::new())),
+        ("Progress", Tag::Float(progress)),
+        ("LastProgress", Tag::Float(progress)),
+        ("State", Tag::Byte(state)),
+        ("NewState", Tag::Byte(state)),
+        ("Sticky", Tag::Byte(i8::from(sticky))),
+    ]);
+    proto::packet(BLOCK_ENTITY_DATA, |w| {
+        w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]); // y signed since 944
+        crate::nbt::write_network(w, &tag);
+    })
+}
+
+/// Arms for the extended pistons in a Java chunk's sections (as java.rs gives them: bottom up
+/// from the dimension's lowest section, each in Bedrock's x, z, y order).
+pub fn piston_arms(dimension: i32, cx: i32, cz: i32, blocks: &[Box<[u32; 4096]>]) -> Vec<Vec<u8>> {
+    let base = dimension_layout(dimension).0;
+    let mut out = Vec::new();
+    for (s, section) in blocks.iter().enumerate() {
+        for (i, &state) in section.iter().enumerate() {
+            if let Some((true, sticky)) = crate::palette::java_piston(state) {
+                let pos = [cx * 16 + (i >> 8) as i32, (base + s as i32) * 16 + (i & 15) as i32, cz * 16 + ((i >> 4) & 15) as i32];
+                out.push(piston_arm(pos, true, sticky));
+            }
+        }
+    }
+    out
+}
+
+/// The block next to `pos` on `face` (Bedrock's faces: down, up, north, south, west, east).
+pub fn face_offset(pos: [i32; 3], face: u8) -> [i32; 3] {
+    let [x, y, z] = pos;
+    match face {
+        0 => [x, y - 1, z],
+        1 => [x, y + 1, z],
+        2 => [x, y, z - 1],
+        3 => [x, y, z + 1],
+        4 => [x - 1, y, z],
+        5 => [x + 1, y, z],
+        _ => pos,
+    }
+}
+
+/// A PlayerAction's action (Cloudburst's PlayerActionType: 6 stop sleeping, 7 respawn, ...).
+pub fn read_player_action(body: &[u8]) -> Option<i32> {
+    let mut r = Reader::new(body);
+    r.var_u64().ok()?;
+    r.var_i32().ok()
 }
 
 /// Bedrock level events used here.
@@ -1093,6 +1231,21 @@ pub fn set_entity_flags_2(runtime_id: u64, flags: i64, flags_2: i64, tick: u64) 
         w.var_u32(2);
         w.var_u32(0).var_u32(7).u8(7).var_i64(flags); // FLAGS, long
         w.var_u32(91).var_u32(7).u8(7).var_i64(flags_2); // FLAGS_2, long
+        w.var_u32(0).var_u32(0); // properties
+        w.var_u64(tick);
+    })
+}
+
+/// The own player's flags with its box (WIDTH 53, HEIGHT 54: floats): crawling under a
+/// ceiling needs the low box, or the client stands up into the block above.
+pub fn set_own_flags(runtime_id: u64, flags: i64, flags_2: i64, height: f32, tick: u64) -> Vec<u8> {
+    proto::packet(SET_ENTITY_DATA, |w| {
+        w.var_u64(runtime_id);
+        w.var_u32(4);
+        w.var_u32(0).var_u32(7).u8(7).var_i64(flags); // FLAGS, long
+        w.var_u32(91).var_u32(7).u8(7).var_i64(flags_2); // FLAGS_2, long
+        w.var_u32(53).var_u32(3).u8(3).f32_le(0.6); // WIDTH, float
+        w.var_u32(54).var_u32(3).u8(3).f32_le(height); // HEIGHT, float
         w.var_u32(0).var_u32(0); // properties
         w.var_u64(tick);
     })
@@ -1244,7 +1397,20 @@ pub fn read_item_use(v: Version, body: &[u8]) -> Option<ItemUse> {
     let pos = [r.var_i32().ok()?, r.var_i32().ok()?, r.var_i32().ok()?]; // y signed since 944
     let face = r.u8().ok()?;
     let hotbar_slot = r.var_i32().ok()?;
-    Some(ItemUse { action, pos, face, hotbar_slot, click: [0.5; 3] })
+    // Where on the face: after the hand (26.50+), the held item and the player's position.
+    let mut click = || {
+        if v.at_least(2193) {
+            r.u8().ok()?;
+        }
+        skip_item(&mut r).ok()?;
+        for _ in 0..3 {
+            r.f32_le().ok()?;
+        }
+        let c = [r.f32_le().ok()?, r.f32_le().ok()?, r.f32_le().ok()?];
+        Some(c.map(|c| if c <= -0.5 { -0.25 } else if c >= 2.0 { 1.25 } else { c }))
+    };
+    let click = click().unwrap_or([0.5; 3]);
+    Some(ItemUse { action, pos, face, hotbar_slot, click })
 }
 
 /// A click on an entity in an InventoryTransaction: its runtime id, the action (0 interact,

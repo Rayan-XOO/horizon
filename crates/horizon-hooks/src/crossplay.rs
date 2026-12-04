@@ -70,6 +70,9 @@ const ADMIT_FOR: Duration = Duration::from_secs(30);
 
 static ADMITTED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 
+/// The client brand a bridge's Java sessions announce (horizon_bedrock::java::BRIDGE_BRAND).
+pub const BRIDGE_BRAND: &str = "horizon-bedrock";
+
 /// The names whose sessions the bridge brought in, until it closes.
 static BRIDGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 

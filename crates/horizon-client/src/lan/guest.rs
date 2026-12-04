@@ -474,11 +474,20 @@ pub fn find(guests: &[Guest], conn: u32) -> Option<usize> {
     }
 }
 
+/// A bridge running apart from this server (a dedicated test server and a Bedrock bridge in
+/// another container): `HORIZON_BRIDGE_PEER`, its address. A session from there with the bridge's
+/// brand is a bridge's player (a Java player can come through the same address).
+fn bridge_peer() -> Option<std::net::IpAddr> {
+    static PEER: std::sync::OnceLock<Option<std::net::IpAddr>> = std::sync::OnceLock::new();
+    *PEER.get_or_init(|| std::env::var("HORIZON_BRIDGE_PEER").ok()?.trim().parse().ok())
+}
+
 impl Guest {
     /// A crossplay bridge's player (horizon_hooks::crossplay): in from loopback under a name the
     /// bridge vouched for. Its digging and collisions are the other edition's.
     pub fn bridged(&self) -> bool {
-        self.address.ip().is_loopback() && horizon_hooks::crossplay::engine::is_bridged(&self.name)
+        (self.address.ip().is_loopback() && horizon_hooks::crossplay::engine::is_bridged(&self.name))
+            || (bridge_peer().is_some_and(|peer| peer == self.address.ip()) && self.brand == horizon_hooks::crossplay::BRIDGE_BRAND)
     }
 
     pub fn new(j: Joined, entity_id: i32, position: [f64; 3], view_distance: i32) -> Self {

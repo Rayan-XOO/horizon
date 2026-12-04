@@ -172,6 +172,75 @@ impl Be<'_> {
     }
 }
 
+/// Writes `tag` as little-endian NBT (Bedrock's item user data), the root with an empty name.
+pub fn write_le(tag: &Tag) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.u8(tag.id());
+    le_string(&mut w, "");
+    le_payload(&mut w, tag);
+    w.buf
+}
+
+fn le_string(w: &mut Writer, s: &str) {
+    w.u16_le(s.len() as u16);
+    w.bytes(s.as_bytes());
+}
+
+fn le_payload(w: &mut Writer, tag: &Tag) {
+    match tag {
+        Tag::Byte(v) => {
+            w.u8(*v as u8);
+        }
+        Tag::Short(v) => {
+            w.bytes(&v.to_le_bytes());
+        }
+        Tag::Int(v) => {
+            w.bytes(&v.to_le_bytes());
+        }
+        Tag::Long(v) => {
+            w.bytes(&v.to_le_bytes());
+        }
+        Tag::Float(v) => {
+            w.bytes(&v.to_le_bytes());
+        }
+        Tag::Double(v) => {
+            w.bytes(&v.to_le_bytes());
+        }
+        Tag::ByteArray(b) => {
+            w.bytes(&(b.len() as i32).to_le_bytes());
+            w.bytes(b);
+        }
+        Tag::String(s) => le_string(w, s),
+        Tag::List(l) => {
+            w.u8(l.first().map_or(0, Tag::id));
+            w.bytes(&(l.len() as i32).to_le_bytes());
+            for t in l {
+                le_payload(w, t);
+            }
+        }
+        Tag::Compound(m) => {
+            for (k, v) in m {
+                w.u8(v.id());
+                le_string(w, k);
+                le_payload(w, v);
+            }
+            w.u8(0);
+        }
+        Tag::IntArray(a) => {
+            w.bytes(&(a.len() as i32).to_le_bytes());
+            for v in a {
+                w.bytes(&v.to_le_bytes());
+            }
+        }
+        Tag::LongArray(a) => {
+            w.bytes(&(a.len() as i32).to_le_bytes());
+            for v in a {
+                w.bytes(&v.to_le_bytes());
+            }
+        }
+    }
+}
+
 /// Writes `tag` as Bedrock's network NBT, as the root with an empty name.
 pub fn write_network(w: &mut Writer, tag: &Tag) {
     w.u8(tag.id());

@@ -4706,6 +4706,12 @@ impl Hub {
             if !bridged {
                 return (fail, true, stands, None);
             }
+            // A Bedrock player crawls into a gap one block high on its own, and Java's pose
+            // (updatePlayerPose) follows only on the next tick: what the crawling box can do
+            // stands.
+            if attempt == 0 && height > 0.7 && Self::crawl_fits(g, to, &mut scene, context, shrink) {
+                return (fail, false, stands, None);
+            }
             let back = (attempt < 2)
                 .then(|| hit.shape.bounds())
                 .flatten()
@@ -4731,6 +4737,29 @@ impl Hub {
             corrected = Some([feet.x, feet.y, feet.z]);
         }
         (fail, true, stands, None)
+    }
+
+    /// Whether a bridged player's crawling box (Pose.SWIMMING's) goes from where it is to `to`
+    /// without entering a whole block it did not touch before.
+    fn crawl_fits(g: &Guest, to: [f64; 3], scene: &mut SceneCollisions<'_, '_>, context: CollisionContext, shrink: Vec3) -> bool {
+        // The player's scale, from its width (0.6 in every pose but sleeping).
+        let scale = g.dimensions().width / 0.6;
+        let d = crate::pose::Pose::Swimming.dimensions(scale);
+        let (half, height) = (f64::from(d.width) / 2.0, f64::from(d.height));
+        let at = |p: [f64; 3]| Aabb::new(Vec3::new(p[0] - half, p[1], p[2] - half), Vec3::new(p[0] + half, p[1] + height, p[2] + half));
+        let Ok(old) = VoxelShape::from_box(at(g.position).deflate(shrink)) else {
+            return false;
+        };
+        let Ok(scan) = BlockCollisionScan::new(scene, context, at(to).deflate(shrink), false, 1 << 20) else {
+            return false;
+        };
+        for hit in scan {
+            let Ok(hit) = hit else { return false };
+            if whole_block(&hit.shape) && !hit.shape.join_is_not_empty(&old, ShapeOp::AND).unwrap_or(true) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Acknowledge a block interaction (ClientboundBlockChangedAckPacket).

@@ -270,15 +270,15 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                     java.player_action(if all { 4 } else { 5 }, [0, 0, 0], 0);
                                 }
                                 if let Some(u) = world::read_item_use(version, &body) {
+                                    if (0..9).contains(&u.hotbar_slot) {
+                                        players[&id].java.hold(u.hotbar_slot as i16);
+                                    }
                                     if u.action == 0 {
-                                        players.get_mut(&id).unwrap().last_click = u.pos;
+                                        players.get_mut(&id).unwrap().use_on(id, u.pos, u.face, u.click, now);
                                     }
                                     let java = &players[&id].java;
-                                    if (0..9).contains(&u.hotbar_slot) {
-                                        java.hold(u.hotbar_slot as i16);
-                                    }
                                     match u.action {
-                                        0 => java.use_item_on(u.pos, u.face, [0.5, 0.5, 0.5]),
+                                        0 => {}
                                         1 => {
                                             log::info!("nethernet {id}: uses the item in slot {} (transaction)", u.hotbar_slot);
                                             if !players[&id].shield_in_hand() {
@@ -362,6 +362,22 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 match items::read_requests(version, &body) {
                                     Ok(reqs) => players.get_mut(&id).unwrap().stack_requests(id, c, version, reqs),
                                     Err(e) => log::info!("nethernet {id}: unreadable ItemStackRequest: {e}"),
+                                }
+                            }
+                            // The client's own sounds (hits, eating, ...): Bedrock plays them only
+                            // once the server sends them back, as Geyser does.
+                            Step::Packet(world::LEVEL_SOUND_EVENT, body) if players.contains_key(&id) => {
+                                c.send(&[proto::packet(world::LEVEL_SOUND_EVENT, |w| {
+                                    w.bytes(&body);
+                                })]);
+                            }
+                            Step::Packet(world::PLAYER_ACTION, body) if players.contains_key(&id) => {
+                                let p = &players[&id];
+                                match world::read_player_action(&body) {
+                                    // Leave the bed: Java's PlayerCommand STOP_SLEEPING.
+                                    Some(6) => p.java.command(p.entity_id, 0),
+                                    Some(action) => log::info!("nethernet {id}: player action {action}"),
+                                    None => {}
                                 }
                             }
                             Step::Packet(world::PACKET_VIOLATION_WARNING, body) => {
@@ -460,7 +476,13 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         // Gravity, collision, climbing: without them the client floats as if flying.
                         c.send(&[world::set_entity_flags_2(p.runtime_id, world::flag::BASE, 0, p.tick)]);
                         // Bedrock moves very fast (and widens the view) until it is told its speed.
-                        c.send(&[world::update_attributes(p.runtime_id, &[("minecraft:movement", 0.0, 1024.0, 0.1, 0.1)], p.tick)]);
+                        c.send(&[world::update_attributes(p.runtime_id, &[("minecraft:movement", 0.0, 1024.0, p.speed, 0.1)], p.tick)]);
+                        // Effects Java gave before the client could show them.
+                        for (&effect, &(amplifier, duration, flags)) in &p.effects {
+                            if let Some(b) = world::bedrock_effect(effect) {
+                                c.send(&[world::mob_effect(p.runtime_id, world::effect_event::ADD, b, amplifier, flags & 2 != 0, duration, flags & 1 != 0, p.tick)]);
+                            }
+                        }
                         if let Some((flags, fly, walk)) = p.abilities {
                             c.send(&[world::update_abilities(p.runtime_id as i64, flags, fly, walk, p.spectator)]);
                         }
@@ -479,7 +501,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         let mut changed = Vec::new();
                         for (slot, item) in slots {
                             if let Some(place) = Place::from_java_slot(slot)
-                                && p.inventory.set_from_java(place, item)
+                                && p.inventory.set_java(place, item)
                             {
                                 changed.push(place);
                             }
@@ -528,7 +550,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         let mut changed = Vec::new();
                         for (slot, item) in slots {
                             if let Some(place) = p.inventory.from_java(container, slot)
-                                && p.inventory.set_from_java(place, item)
+                                && p.inventory.set_java(place, item)
                             {
                                 changed.push(place);
                             }
@@ -764,10 +786,16 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     }
                     FromJava::Chunk { x, z, blocks, biomes } => {
                         let chunk = world::level_chunk_in(version, p.dimension, x, z, &world::java_sections(r, &blocks), &biomes);
+                        // Extended pistons' arms (block entities), after the chunk they stand in.
+                        let arms = world::piston_arms(p.dimension, x, z, &blocks);
                         if p.radius.is_some() {
                             c.send(&[chunk]);
+                            for arm in arms {
+                                c.send(&[arm]);
+                            }
                         } else {
                             p.pending.push(chunk);
+                            p.pending.extend(arms);
                         }
                     }
                     FromJava::Center { x, z } => {
@@ -789,6 +817,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             p.own_flags = (0, 0);
                             p.swimming = false;
                             p.crawling = false;
+                            p.java_crawl = false;
                             p.blocking = None;
                             c.send(&[world::set_entity_flags_2(p.runtime_id, world::flag::BASE, 0, p.tick)]);
                         }
@@ -839,14 +868,14 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             p.entity_pos.insert(entity_id, position);
                         }
                     }
-                    FromJava::ItemEntity { entity_id, item, count, position } => {
+                    FromJava::ItemEntity { entity_id, item, count, extra, position } => {
                         let it = items::for_version(version);
                         if p.started
                             && !p.entities.contains(&entity_id)
                             && let Some(k) = it.bedrock(item)
                         {
                             let count = count.clamp(1, 255) as u16;
-                            c.send(&[world::add_item_entity(entity_id as u64, feet32(position), |w| it.write_stack(w, Some((k, count, 0))))]);
+                            c.send(&[world::add_item_entity(entity_id as u64, feet32(position), |w| it.write_java(w, k, count, 0, extra))]);
                             p.entities.insert(entity_id);
                         }
                     }
@@ -976,6 +1005,62 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             for packet in world::java_block_update(r, pos, state) {
                                 c.send(&[packet]);
                             }
+                            // Bedrock draws a piston's arm from its block entity.
+                            if let Some((extended, sticky)) = palette::java_piston(state) {
+                                c.send(&[world::piston_arm(pos, extended, sticky)]);
+                            }
+                            p.click_sounds(c, r, pos, state);
+                        }
+                    }
+                    FromJava::OwnPose(pose) => {
+                        // Java's SWIMMING out of water is crawling (a gap one block high): the
+                        // flags follow with the next input, as Geyser takes the pose.
+                        p.java_crawl = pose == 3 && !p.swimming;
+                    }
+                    FromJava::Effect { effect, amplifier, duration, flags } => {
+                        // Java's endless effects (-1) as Bedrock's longest.
+                        let duration = if duration < 0 { i32::MAX } else { duration };
+                        p.effects.insert(effect, (amplifier, duration, flags));
+                        if p.started
+                            && let Some(b) = world::bedrock_effect(effect)
+                        {
+                            c.send(&[world::mob_effect(p.runtime_id, world::effect_event::ADD, b, amplifier, flags & 2 != 0, duration, flags & 1 != 0, p.tick)]);
+                        }
+                    }
+                    FromJava::EffectGone(effect) => {
+                        p.effects.remove(&effect);
+                        if p.started
+                            && let Some(b) = world::bedrock_effect(effect)
+                        {
+                            c.send(&[world::mob_effect(p.runtime_id, world::effect_event::REMOVE, b, 0, false, 0, false, p.tick)]);
+                        }
+                    }
+                    FromJava::Speed(speed) => {
+                        if speed != p.speed {
+                            p.speed = speed;
+                            if p.started {
+                                c.send(&[world::update_attributes(p.runtime_id, &[("minecraft:movement", 0.0, 1024.0, speed, 0.1)], p.tick)]);
+                            }
+                        }
+                    }
+                    FromJava::Record { pos, song } => {
+                        // A song still on there stops first (a disc swapped).
+                        if let Some(handle) = p.records.remove(&pos)
+                            && p.started
+                        {
+                            c.send(&[world::stop_record(version, pos, handle)]);
+                        }
+                        if let Some(song) = song
+                            && p.started
+                        {
+                            p.next_sound += 1;
+                            let handle = p.next_sound;
+                            let song = song.trim_start_matches("minecraft:");
+                            log::info!("nethernet {id}: the jukebox at {pos:?} plays {song}");
+                            for packet in world::start_record(version, &format!("record.{song}"), pos, handle) {
+                                c.send(&[packet]);
+                            }
+                            p.records.insert(pos, handle);
                         }
                     }
                     FromJava::Closed(reason) => {
@@ -1117,6 +1202,15 @@ struct Player {
     own_flags: (i64, i64),
     swimming: bool,
     crawling: bool,
+    /// Java's own pose says crawling (SWIMMING out of water: a gap one block high).
+    java_crawl: bool,
+    /// Java's movement speed (its attribute with modifiers, but sprinting).
+    speed: f32,
+    /// The effects Java has on the player: amplifier, duration, flags.
+    effects: HashMap<i32, (i32, i32, u8)>,
+    /// Jukeboxes playing, by the sound handle their record was started under.
+    records: HashMap<[i32; 3], i64>,
+    next_sound: i64,
     /// Other entities' last Java flags and pose, and the players using an item.
     shared_flags: HashMap<i32, (u8, i32)>,
     using: std::collections::HashSet<i32>,
@@ -1156,6 +1250,12 @@ struct Player {
     cracks: HashMap<[i32; 3], (Instant, u8)>,
     /// The block the player last used, where a container screen opens.
     last_click: [i32; 3],
+    /// The last click on a block that went to Java: where, on which face, when.
+    last_use: Option<([i32; 3], u8, Instant)>,
+    /// A block the player used and where it may have placed one, until Java changes them (or
+    /// a second goes by): their sounds are the client's on Java, so Java sends them no one.
+    interaction: Option<([i32; 3], Instant)>,
+    placing: Option<([i32; 3], Instant)>,
     /// Non-player entities the client was given.
     entities: std::collections::HashSet<i32>,
     /// Dead (health 0) and waiting to respawn; a Java Respawn came and its teleport has not.
@@ -1211,6 +1311,11 @@ impl Player {
             own_flags: (0, 0),
             swimming: false,
             crawling: false,
+            java_crawl: false,
+            speed: 0.1,
+            effects: HashMap::new(),
+            records: HashMap::new(),
+            next_sound: 0,
             shared_flags: Default::default(),
             using: Default::default(),
             mouseover: 0,
@@ -1241,6 +1346,9 @@ impl Player {
             window_state: 0,
             cracks: HashMap::new(),
             last_click: [0; 3],
+            last_use: None,
+            interaction: None,
+            placing: None,
             entities: Default::default(),
             players: Default::default(),
             gear: HashMap::new(),
@@ -1264,7 +1372,7 @@ impl Player {
             log::info!("nethernet {id}: inventory request {} ({}): {:?}", req.id, if self.creative { "creative" } else { "survival" }, req.actions);
             // In a container everyone clicks, as Java's creative client does too.
             let applied = if self.creative && self.inventory.window.is_none() && !req.crafts() {
-                self.inventory.apply(&req, |net| it.creative.get((net as usize).checked_sub(1)?).and_then(|(k, _)| it.java(k)))
+                self.inventory.apply(&req, |net| it.creative.get((net as usize).checked_sub(1)?).and_then(|(k, _)| it.java_stack_of(k)))
             } else {
                 let mut copy = self.inventory.clone();
                 let recipes = crate::recipes::global();
@@ -1291,11 +1399,11 @@ impl Player {
                     for place in &a.places {
                         if let Some(slot) = place.java_slot() {
                             let s = self.inventory.get(*place);
-                            self.java.set_creative_slot(slot, s.map(|s| (s.java, s.count as i32)));
+                            self.java.set_creative_slot(slot, s.map(|s| (s.java, s.count as i32, s.extra)));
                         }
                     }
                     for d in &a.dropped {
-                        self.java.set_creative_slot(-1, Some((d.java, d.count as i32)));
+                        self.java.set_creative_slot(-1, Some((d.java, d.count as i32, d.extra)));
                     }
                 }
                 None => log::info!("nethernet {id}: refused inventory request {:?}", req.actions),
@@ -1318,6 +1426,45 @@ impl Player {
             return true;
         }
         collided && (self.last_dy < 0.0 || a.delta[1] <= 0.0)
+    }
+
+    /// A click on a block (place, open, press) for Java, once: 26.x sends each click both in
+    /// PlayerAuthInput and as an InventoryTransaction, and a held touch repeats it. Like Geyser,
+    /// one goes through per 110 ms on the same block face; twice through, a trapdoor or a door
+    /// opened and shut again at once.
+    fn use_on(&mut self, id: impl std::fmt::Display, pos: [i32; 3], face: u8, click: [f32; 3], now: Instant) {
+        if self.last_use.is_some_and(|(q, f, t)| q == pos && f == face && now.saturating_duration_since(t) < Duration::from_millis(110)) {
+            log::info!("nethernet {id}: the same click on {pos:?} face {face} again: not sent");
+            return;
+        }
+        self.last_use = Some((pos, face, now));
+        self.last_click = pos;
+        self.interaction = Some((pos, now));
+        self.placing = Some((world::face_offset(pos, face), now));
+        self.java.use_item_on(pos, face, click);
+    }
+
+    /// The sounds Java leaves to the clicking player's own client, played when the block
+    /// changes as Geyser does: a door, trapdoor, gate, button or lever used, a block placed.
+    fn click_sounds(&mut self, c: &mut Conn, r: &palette::Registry, pos: [i32; 3], state: u32) {
+        let recent = |t: Instant| t.elapsed() < Duration::from_secs(1);
+        let at = [pos[0] as f32 + 0.5, pos[1] as f32 + 0.5, pos[2] as f32 + 0.5];
+        let block = r.java_block(state);
+        if self.interaction.is_some_and(|(q, t)| q == pos && recent(t)) {
+            self.interaction = None;
+            match palette::java_special(state) {
+                Some(palette::Special::Click(sound)) => c.send(&[world::level_sound(sound, at, block as i32)]),
+                // LevelEvent SOUND_CLICK, its pitch in thousandths.
+                Some(palette::Special::Lever(on)) => {
+                    c.send(&[world::level_event(1000, [pos[0] as f32, pos[1] as f32, pos[2] as f32], if on { 600 } else { 500 })])
+                }
+                _ => {}
+            }
+        }
+        if self.placing.is_some_and(|(q, t)| q == pos && recent(t)) && block != r.air() {
+            self.placing = None;
+            c.send(&[world::level_sound("place", at, block as i32)]);
+        }
     }
 
     fn input(&mut self, id: impl std::fmt::Display, c: &mut Conn, mut a: world::AuthInput, now: Instant) {
@@ -1435,7 +1582,7 @@ impl Player {
                 flags |= bit;
             }
         }
-        for (on, bit) in [(self.blocking.is_some(), world::flag::BLOCKING_2), (self.crawling, world::flag::CRAWLING_2)] {
+        for (on, bit) in [(self.blocking.is_some(), world::flag::BLOCKING_2), (self.crawling || self.java_crawl, world::flag::CRAWLING_2)] {
             if on {
                 flags_2 |= bit;
             }
@@ -1448,7 +1595,11 @@ impl Player {
         if (flags, flags_2) != self.own_flags {
             log::info!("nethernet {id}: own flags {flags:#x} / {flags_2:#x} (runtime {})", self.runtime_id);
             self.own_flags = (flags, flags_2);
-            c.send(&[world::set_entity_flags_2(self.runtime_id, flags, flags_2, a.tick)]);
+            // With the box of the pose (Geyser's dimensions): crawling and swimming 0.6 high,
+            // sneaking 1.5.
+            let low = flags & world::flag::SWIMMING != 0 || flags_2 & world::flag::CRAWLING_2 != 0;
+            let height = if low { 0.6 } else if flags & world::flag::SNEAKING != 0 { 1.5 } else { 1.8 };
+            c.send(&[world::set_own_flags(self.runtime_id, flags, flags_2, height, a.tick)]);
         }
         self.leave = self.leave.saturating_sub(1);
         let keys = (u8::from(a.has(input::JUMPING)) << 4) | (u8::from(sneak) << 5) | (u8::from(a.has(input::SPRINTING)) << 6);
@@ -1476,8 +1627,8 @@ impl Player {
             match u.action {
                 0 => {
                     log::info!("nethernet {id}: places on {:?} face {} at {:?} with {:?}", u.pos, u.face, u.click, self.inventory.inv[self.java.held()].map(|s| s.java));
-                    self.last_click = u.pos;
-                    self.java.use_item_on(u.pos, u.face, u.click);
+                    let (pos, face, click) = (u.pos, u.face, u.click);
+                    self.use_on(&id, pos, face, click, now);
                 }
                 1 => {
                     log::info!("nethernet {id}: uses {:?} (slot {})", self.inventory.inv[self.java.held()].map(|s| s.java), self.java.held());
