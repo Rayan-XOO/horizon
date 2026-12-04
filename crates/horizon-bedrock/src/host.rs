@@ -1413,7 +1413,7 @@ impl Player {
                 action::START_BREAK | action::CREATIVE_DESTROY_BLOCK => {
                     self.mined = None;
                     if let Some(old) = self.breaking.take().filter(|o| *o != pos) {
-                        self.java.player_action(2, old, face);
+                        self.java.player_action(2, old, face); log::warn!("nethernet {id}: dig {old:?} aborted by action {kind} at {pos:?}"); c.send(&[world::text(&format!("[bridge] dig {:?} aborted: action {kind} at {pos:?}", old), false)]);
                     }
                     self.java.player_action(0, pos, face);
                     self.java.swing();
@@ -1424,7 +1424,7 @@ impl Player {
                         if let Some(old) = self.breaking.take()
                             && !self.creative
                         {
-                            self.java.player_action(2, old, face);
+                            self.java.player_action(2, old, face); log::warn!("nethernet {id}: dig {old:?} aborted by action {kind} at {pos:?}"); c.send(&[world::text(&format!("[bridge] dig {:?} aborted: action {kind} at {pos:?}", old), false)]);
                         }
                         self.java.player_action(0, pos, face);
                         self.breaking = Some(pos);
@@ -1455,7 +1455,7 @@ impl Player {
                 }
                 action::ABORT_BREAK => {
                     if let Some(old) = self.breaking.take() {
-                        self.java.player_action(2, old, face);
+                        self.java.player_action(2, old, face); log::warn!("nethernet {id}: dig {old:?} aborted by action {kind} at {pos:?}"); c.send(&[world::text(&format!("[bridge] dig {:?} aborted: action {kind} at {pos:?}", old), false)]);
                     }
                 }
                 _ => {}
