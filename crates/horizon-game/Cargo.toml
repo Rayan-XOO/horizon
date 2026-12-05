@@ -10,6 +10,8 @@ description = "The game as the platform runs it: the engine's entry with the pla
 horizon-client = { path = "../horizon-client" }
 horizon-threads = { path = "../horizon-threads" }
 horizon-mods = { path = "../horizon-mods", default-features = false, features = ["index"] }
+# "Open to Bedrock" in the in-world options, as on Android (docs/bedrock.md).
+horizon-bedrock = { path = "../horizon-bedrock", features = ["game"] }
 
 [lints]
 workspace = true

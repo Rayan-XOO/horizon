@@ -31,5 +31,7 @@ pub const MOD_API_LEVEL: [u8; horizon_mods::api_level::MARK.len()] = horizon_mod
 /// Runs the game with the hooks registered so far, and returns when it ends. Register hooks
 /// (`horizon_platform::hooks::register`) before calling it.
 pub fn main() {
+    // Before the game reads its hooks: the in-world options offer "Open to Bedrock".
+    horizon_bedrock::game::register();
     horizon_client::entry::main();
 }
