@@ -792,6 +792,8 @@ pub fn shared_data_with(
     let modified = biome_modifiers_over_packs(dir, overrides);
     let data = GeneratorData::load_with(dir, registry, modified.as_ref().unwrap_or(overrides))?;
     log::info!("Horizon: worldgen data loaded in {:?}", started.elapsed());
+    // The parse's peak is several times what the data keeps.
+    horizon_threads::release_free_memory();
     for warning in data.warnings() {
         log::warn!("Horizon: data pack worldgen: {warning}");
     }

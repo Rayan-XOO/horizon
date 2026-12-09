@@ -420,6 +420,23 @@ impl Settings {
         let mut settings = if first_run { settings.fit_phone() } else { settings };
         #[cfg(not(target_os = "android"))]
         let _ = first_run;
+        // Phones under LOW_MEMORY_KB (Galaxy S6: 2.7 GB) swapped until Android killed the
+        // game, at 1-7 fps on the way. Once per install they get the light settings, then
+        // what the player picks stays.
+        #[cfg(target_os = "android")]
+        {
+            if let Some(dir) = path.parent() {
+                let marker = dir.join("horizon-low-memory-v1.txt");
+                let kb = mem_total_kb();
+                if kb != 0 && kb < LOW_MEMORY_KB && !marker.exists() {
+                    settings.fit_low_memory(kb);
+                    settings.save(path);
+                    if let Err(e) = fs::write(&marker, "applied\n") {
+                        log::warn!("Horizon: {e} writing {}", marker.display());
+                    }
+                }
+            }
+        }
         // Phones used to default to `afk`, which caps at 30 fps after a minute
         // even while the player is holding a stick if that input was not counted.
         // Move an existing `afk` to `minimized` once; a later choice of `afk` stays.
@@ -458,6 +475,37 @@ impl Settings {
     /// `MobilePerformance` under 4 GiB), so the world renders below the screen's size and
     /// Dynamic Resolution holds the frame rate (BRIEF N: ~34 FPS at full resolution on an
     /// Xclipse 940). A preset the player already picked is left alone.
+    /// A phone under `LOW_MEMORY_KB` (Galaxy S6, 2.7 GB with Android 15): render distance 4
+    /// and the effects that hold memory or redraw every frame off. Measured there: 1-7 fps
+    /// while swapping, then killed; 43-48 fps with these. Values already lower stay.
+    #[cfg(target_os = "android")]
+    fn fit_low_memory(&mut self, kb: u64) {
+        log::info!("Horizon: {} MB RAM, light settings for a low-memory phone", kb / 1024);
+        self.render_distance = self.render_distance.min(4);
+        self.simulation_distance = self.simulation_distance.min(5);
+        self.max_fps = self.max_fps.min(60);
+        let g = &mut self.horizon;
+        g.preset = crate::graphics::Preset::Custom;
+        g.sky = false;
+        g.weather = false;
+        g.animated_textures = false;
+        g.leaf_culling = crate::graphics::LeafCullingMode::SolidAggressive;
+        g.resolution_scale = g.resolution_scale.min(60);
+        let cap = |v: &mut u32, most: u32| {
+            if *v == 0 || *v > most {
+                *v = most;
+            }
+        };
+        // 8 MiB: block layers at 32 px. One 64 px texture (straw_bed) put all 1301 at 64 px,
+        // 21 MiB on the GPU (system memory on a Mali) and as much again on the CPU side.
+        cap(&mut g.texture_budget_mib, 8);
+        cap(&mut g.chunk_updates, 2);
+        cap(&mut g.upload_budget_kib, 1024);
+        if g.workers == 0 || g.workers > 2 {
+            g.workers = 2;
+        }
+    }
+
     #[cfg(target_os = "android")]
     fn fit_phone(mut self) -> Self {
         let kb = mem_total_kb();
@@ -512,6 +560,10 @@ impl Settings {
         self
     }
 }
+
+/// Below this much memory a phone gets `fit_low_memory` (3.5 GiB: 3 GB phones and less).
+#[cfg(target_os = "android")]
+const LOW_MEMORY_KB: u64 = 3584 * 1024;
 
 #[cfg(target_os = "android")]
 fn mem_total_kb() -> u64 {

@@ -119,10 +119,15 @@ impl super::Game<'_> {
         };
         let held = resident_mib().unwrap_or(0);
         let short = available * 100 < total * 12 || held * 100 > total * 50;
-        if !short || self.settings.render_distance <= 8 {
+        if short {
+            horizon_threads::release_free_memory();
+        }
+        // A 3 GB phone may go down to 4 chunks; one with more stops at 8.
+        let floor = if total < 3584 { 4 } else { 8 };
+        if !short || self.settings.render_distance <= floor {
             return;
         }
-        let to = (self.settings.render_distance - 4).max(8);
+        let to = (self.settings.render_distance - 4).max(floor);
         log::warn!(
             "Horizon: memory short ({held} MiB held, {available} of {total} MiB free), render distance {} -> {to}",
             self.settings.render_distance

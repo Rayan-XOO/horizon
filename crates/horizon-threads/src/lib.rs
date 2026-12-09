@@ -768,7 +768,29 @@ fn release() {
     }
 }
 
-#[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_vendor = "apple")))]
+/// Android's heap (scudo) kept what a big load freed: the parse peaks of the worldgen bundle
+/// and the resources stayed with the game, and a 3 GB phone (Galaxy S6) swapped the rest of
+/// it out until Android killed it.
+#[cfg(target_os = "android")]
+fn release() {
+    unsafe extern "C" {
+        fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
+    }
+    // M_PURGE_ALL (-104, Android 14) also empties scudo's caches; older systems know
+    // M_PURGE (-101) only. Both return 1 when done.
+    // SAFETY: mallopt takes two ints and only tunes or purges the heap.
+    unsafe {
+        if mallopt(-104, 0) != 1 {
+            mallopt(-101, 0);
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(target_os = "linux", target_env = "gnu"),
+    target_vendor = "apple",
+    target_os = "android"
+)))]
 fn release() {}
 
 /// The REPARSE_DATA_BUFFER of a mount point naming `name` (UTF-16, `\??\` prefixed). The length
@@ -1142,3 +1164,4 @@ mod adpf {
         unsafe { (s.report)(s.session as *mut libc::c_void, ns) };
     }
 }
+
