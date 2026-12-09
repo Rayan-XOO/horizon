@@ -303,6 +303,10 @@ public class SetupActivity extends Activity
         if (e.contains("No space") || e.contains("ENOSPC")) {
             return Ui.t("Закончилось место на телефоне.", "The phone ran out of space.");
         }
+        if (e.startsWith("Wrong derived pack")) {
+            return Ui.t("horizon-derived.zip от другой версии игры. Удалите его из папки игры (или импортируйте подходящий) и нажмите «Повторить».",
+                    "horizon-derived.zip is for another game version. Delete it from the game folder (or import the right one) and tap Retry.");
+        }
         if (e.startsWith("No derived pack")) {
             return Ui.t("Не найден пакет данных Horizon. Положите horizon-derived.zip в папку игры и нажмите «Повторить».",
                     "The Horizon data pack was not found. Put horizon-derived.zip in the game folder and tap Retry.");

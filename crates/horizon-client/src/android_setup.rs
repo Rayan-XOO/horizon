@@ -444,6 +444,19 @@ fn run(home: &Path, derived: &str) -> Result<(), String> {
     if !resources.join("horizon-resources.json").is_file() || !resources.join("facts.json").is_file() {
         return Err("The derived pack lacks horizon-resources.json or facts.json".into());
     }
+    // A pack made for another release unpacks fine, but the folder is then never "ready" and
+    // the launcher asks to download again, round after round. Say so instead of "done".
+    if !made_for_this_version(&resources) {
+        let _ = fs::remove_file(work.join("derived.zip"));
+        let found = horizon_world::json_file::read::<Value>(&resources.join("horizon-resources.json"))
+            .ok()
+            .and_then(|m| m["data_version"].as_i64())
+            .map_or_else(|| "none".to_string(), |v| v.to_string());
+        return Err(format!(
+            "Wrong derived pack: it is for another game version (data version {found}, this build needs {})",
+            horizon_core::profile::GameProfile::selected().data_version()
+        ));
+    }
     fs::remove_file(resources.join(INCOMPLETE)).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&work);
     stage("done");
