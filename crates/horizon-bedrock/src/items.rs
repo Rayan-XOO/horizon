@@ -1205,6 +1205,26 @@ impl Inventory {
     }
 }
 
+/// Empties Bedrock's UI container (cursor, both crafting grids, result) after a screen closes.
+/// Java hands the grid back to the inventory itself, but the client keeps what it last saw in
+/// the UI slots: the next crafting table or inventory showed those items again, unusable.
+pub fn clear_ui(items: &Items) -> Vec<Vec<u8>> {
+    let slots = std::iter::once(0u8)
+        .chain(UI_GRID_2X2..UI_GRID_2X2 + 4)
+        .chain(UI_GRID_3X3..UI_GRID_3X3 + 9)
+        .chain(std::iter::once(UI_RESULT));
+    slots
+        .map(|slot| {
+            proto::packet(INVENTORY_SLOT, |w| {
+                w.var_u32(container::UI).var_u32(slot as u32);
+                w.bool(false); // container name
+                w.bool(false); // storage item
+                write_slot(items, w, None);
+            })
+        })
+        .collect()
+}
+
 fn write_slot(items: &Items, w: &mut Writer, s: Option<Stack>) {
     match s.and_then(|s| Some((items.bedrock(s.java)?, s))) {
         Some((k, s)) => items.write_java(w, k, s.count as u16, s.net, s.extra),

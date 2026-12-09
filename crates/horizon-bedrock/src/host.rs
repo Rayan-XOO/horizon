@@ -349,6 +349,9 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 }
                                 p.inventory.cursor = None;
                                 p.inventory.grid = [None; 4];
+                                for packet in items::clear_ui(items::for_version(c.version.unwrap())) {
+                                    c.send(&[packet]);
+                                }
                             }
                             Step::Packet(items::MOB_EQUIPMENT, body) if players.contains_key(&id) => {
                                 if let Ok(slot) = items::read_mob_equipment(&body)
@@ -574,6 +577,10 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         if let Some(w) = p.inventory.window.take_if(|w| w.java_id == container) {
                             c.send(&[items::server_close(w.bedrock_id, w.kind)]);
                             p.inventory.cursor = None;
+                            p.inventory.grid = [None; 4];
+                            for packet in items::clear_ui(items::for_version(version)) {
+                                c.send(&[packet]);
+                            }
                         }
                     }
                     FromJava::Health { health, food, saturation } => {
