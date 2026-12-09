@@ -929,7 +929,29 @@ impl Gui {
         if matches!(id, Id::Drop | Id::Inventory) {
             c[0] = self.clear_of_hotbar(c, s.size);
         }
+        if !matches!(id, Id::Dpad | Id::Stick) && s.visible {
+            c[1] = self.clear_of_dpad(layout, c, s.size);
+        }
         (c, s.size)
+    }
+    /// The D-pad is in GUI pixels and the other controls in screen fractions, so on some
+    /// screens a button lands where the forward diagonals show while forward is held (the
+    /// launcher's Classic layout put sprint and sneak there) and they cover it. Lift such a
+    /// button above the pad's whole 3 x 3 footprint.
+    fn clear_of_dpad(&self, layout: &TouchLayout, c: [f32; 2], r: f32) -> f32 {
+        const GAP: f32 = 3.0;
+        let pad = layout.spec(Id::Dpad);
+        if !pad.visible {
+            return c[1];
+        }
+        let centre = [pad.x * self.w, pad.y * self.h];
+        let reach = dpad_cell(pad.size) + pad.size;
+        let apart_x = (c[0] - centre[0]).abs() >= reach + r + GAP;
+        let apart_y = (c[1] - centre[1]).abs() >= reach + r + GAP;
+        if apart_x || apart_y {
+            return c[1];
+        }
+        (centre[1] - reach - r - GAP).max(r)
     }
     /// The hotbar is a fixed 182 GUI pixels wide while the layout is in screen
     /// fractions, so on some screens Drop and Inventory land over slot 1 / 9 and

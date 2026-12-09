@@ -68,6 +68,11 @@ final class TouchLayoutFile {
         JSONObject controls = new JSONObject();
         for (String id : ALL_CONTROLS) controls.put(id, hidden());
         JSONArray items = layout.optJSONArray("items");
+        // A D-pad of separate arrows is one control in the game: its centre is the arrows'
+        // middle, not wherever the last arrow sits (that moved the whole pad onto it).
+        double padX = 0, padY = 0;
+        int arrows = 0;
+        JSONObject padItem = null;
         if (items != null) {
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
@@ -81,12 +86,21 @@ final class TouchLayoutFile {
                 if (action.equals("up") || action.equals("down") || action.equals("left")
                         || action.equals("right") || action.equals("blank")) {
                     // The D-pad is drawn as one control: its arrows and centre are not buttons.
-                    controls.put("dpad", spec(item, 1.0f));
+                    padX += item.optDouble("x", 50.0);
+                    padY += item.optDouble("y", 50.0);
+                    arrows++;
+                    if (padItem == null) padItem = item;
                     continue;
                 }
                 String id = CONTROLS.get(action);
                 if (id != null) controls.put(id, spec(item, 1.0f));
             }
+        }
+        if (padItem != null) {
+            JSONObject middle = new JSONObject(padItem.toString());
+            middle.put("x", padX / arrows);
+            middle.put("y", padY / arrows);
+            controls.put("dpad", spec(middle, 1.0f));
         }
         JSONObject out = new JSONObject();
         out.put("opacity", Math.max(0.1, Math.min(1.0, layout.optDouble("global", 100.0) / 100.0)));

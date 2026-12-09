@@ -509,17 +509,32 @@ impl Settings {
     #[cfg(target_os = "android")]
     fn fit_phone(mut self) -> Self {
         let kb = mem_total_kb();
+        let tier = DeviceTier::detect(kb);
         if self.horizon.preset == crate::graphics::Preset::Custom {
-            let preset = if kb != 0 && kb < 4 * 1024 * 1024 {
-                crate::graphics::Preset::MobilePerformance
-            } else {
-                crate::graphics::Preset::MobileBalanced
+            let preset = match tier {
+                DeviceTier::Low | DeviceTier::Mid => crate::graphics::Preset::MobilePerformance,
+                DeviceTier::High | DeviceTier::Flagship => crate::graphics::Preset::MobileBalanced,
             };
             log::info!(
-                "Horizon: first start on a phone, graphics preset {}",
+                "Horizon: first start on a phone ({tier:?}: {} MB RAM, {} cores, fastest {} MHz), graphics preset {}",
+                kb / 1024,
+                cpu_cores(),
+                fastest_core_mhz(),
                 preset.name()
             );
             crate::graphics::apply_preset(preset, &mut self);
+        }
+        // By the phone's class: what a first start can hold at a steady frame rate.
+        let (distance, workers) = match tier {
+            DeviceTier::Low => (4, 2),
+            DeviceTier::Mid => (6, 2),
+            DeviceTier::High => (8, 3),
+            DeviceTier::Flagship => (12, 4),
+        };
+        self.render_distance = self.render_distance.min(distance);
+        self.simulation_distance = self.simulation_distance.min(distance.max(5));
+        if self.horizon.workers == 0 || self.horizon.workers > workers {
+            self.horizon.workers = workers;
         }
         // Render distance 24 held 6.6 GB on a 12 GB phone (nubia NX729J) until Android
         // killed the game: phones with more memory get a cap too.
@@ -566,6 +581,62 @@ impl Settings {
 const LOW_MEMORY_KB: u64 = 3584 * 1024;
 
 #[cfg(target_os = "android")]
+/// A phone's class for its first start's settings, from its memory and its fastest core.
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceTier {
+    /// Under 3.5 GB (Galaxy S6): the light settings (`fit_low_memory`).
+    Low,
+    /// Under 6 GB, or no core of 2.4 GHz.
+    Mid,
+    /// 6 GB, a 2.4 GHz core and eight cores.
+    High,
+    /// 11 GB and a 2.9 GHz core.
+    Flagship,
+}
+
+#[cfg(target_os = "android")]
+impl DeviceTier {
+    fn detect(kb: u64) -> Self {
+        Self::of(kb, fastest_core_mhz(), cpu_cores())
+    }
+    fn of(kb: u64, mhz: u32, cores: usize) -> Self {
+        const GB: u64 = 1024 * 1024;
+        if kb == 0 {
+            // No /proc/meminfo: guess the middle.
+            return Self::Mid;
+        }
+        if kb < LOW_MEMORY_KB {
+            Self::Low
+        } else if kb < 6 * GB - GB / 2 || (mhz != 0 && mhz < 2400) {
+            Self::Mid
+        } else if kb >= 11 * GB && mhz >= 2900 {
+            Self::Flagship
+        } else if cores >= 8 || mhz == 0 {
+            Self::High
+        } else {
+            Self::Mid
+        }
+    }
+}
+
+/// The fastest core's top clock in MHz (`cpuinfo_max_freq`), 0 when unreadable.
+#[cfg(target_os = "android")]
+fn fastest_core_mhz() -> u32 {
+    (0..32)
+        .filter_map(|i| {
+            fs::read_to_string(format!("/sys/devices/system/cpu/cpu{i}/cpufreq/cpuinfo_max_freq")).ok()
+        })
+        .filter_map(|t| t.trim().parse::<u32>().ok())
+        .max()
+        .map_or(0, |khz| khz / 1000)
+}
+
+#[cfg(target_os = "android")]
+fn cpu_cores() -> usize {
+    std::thread::available_parallelism().map_or(0, |n| n.get())
+}
+
 fn mem_total_kb() -> u64 {
     let Ok(text) = fs::read_to_string("/proc/meminfo") else {
         return 0;

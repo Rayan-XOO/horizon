@@ -163,6 +163,7 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['Настроить кнопки', 'Edit buttons'],
   ['Раскладки сохраняются на устройстве. JSON предназначен для обмена в этом лаунчере; для игры нужен нативный адаптер.', 'Layouts are saved on the device. JSON is for sharing in this launcher; the game uses the selected one.'],
   ['Раскладки управления', 'Control layouts'],
   ['Расположение кнопок ›', 'Button placement ›'],
@@ -395,6 +396,7 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['Настроить кнопки', 'Налаштувати кнопки'],
   ['Раскладки сохраняются на устройстве. JSON предназначен для обмена в этом лаунчере; для игры нужен нативный адаптер.', 'Розкладки зберігаються на пристрої. JSON призначений для обміну в цьому лаунчері; для гри потрібен нативний адаптер.'],
   ['Раскладки управления', 'Розкладки керування'],
   ['Расположение кнопок ›', 'Розташування кнопок ›'],
@@ -957,6 +959,8 @@ if (launchMoveBtns) launchMoveBtns.addEventListener('click', e => {
   paintLaunch();
 });
 $('launchCancel').onclick = () => $('launchDialog').close();
+// The layout editor from the dialog every start shows: players looked for it under Settings.
+$('launchEdit').onclick = () => { $('launchDialog').close(); go('controls'); };
 $('launchGo').onclick = () => {
   const id = $('launchLayout').value;
   if (id && id !== activeProfile.id) selectProfile(id);
@@ -1658,8 +1662,9 @@ function freshTouch(template = 'modern') {
   const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size }, extra);
   const items = [
     item('move', dpad ? 18 : 17, dpad ? 73 : 75, 120, { scale: dpad ? 1.7 : 1.85 }),
-    item('sneak', 31, dpad ? 54 : 55, 120),
-    ...(dpad ? [item('sprint', 7, 50, 120)] : []),
+    // Above the D-pad's forward diagonals, which show while forward is held.
+    item('sneak', 31, dpad ? 40 : 55, 120),
+    ...(dpad ? [item('sprint', 7, 40, 120)] : []),
     item('inventory', 66, 91, 120),
     item('attack', 72, 55, 125),
     item('use', 72, 78, 125),
@@ -1678,7 +1683,8 @@ function freshTouch(template = 'modern') {
   if (template === 'pvp') for (const i of items) if (['attack', 'jump'].includes(i.action)) i.size = Math.max(i.size, 155);
   return {
     preset: dpad ? 'dpad' : 'joystick', aspect: 'wide', global: 100,
-    noPassThrough: true, lookRight: true, stickSprint: !dpad, stickMode: 'fixed', zone: 300, items, template
+    // The joystick appears under the thumb; «Фиксированный» in the editor pins it.
+    noPassThrough: true, lookRight: true, stickSprint: !dpad, stickMode: dpad ? 'fixed' : 'floating', zone: 300, items, template
   };
 }
 function parseTouch(raw) {
