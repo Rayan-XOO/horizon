@@ -163,6 +163,12 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['Как ты играешь?', 'How do you play?'],
+  ['Подберём управление и кнопки. Потом всё можно поменять во вкладке «Управление».', 'We will set the controls and buttons up for you. Change anything later on the Controls tab.'],
+  ['Играю в Bedrock', 'I play Bedrock'],
+  ['Джойстик под пальцем, бег толчком вперёд, кнопки Bedrock', 'A stick under the thumb, push forward to sprint, Bedrock buttons'],
+  ['Играю иногда с телефона', 'I play on a phone now and then'],
+  ['Крестовина и крупные простые кнопки', 'A D-pad and big simple buttons'],
   ['Текстуры кнопок', 'Button textures'],
   ['Выбери набор, нарисуй свой и делись им. Нажми на кнопку, чтобы её перерисовать.', 'Pick a set, draw your own and share it. Tap a button to redraw it.'],
   ['Набор', 'Set'],
@@ -413,6 +419,12 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['Как ты играешь?', 'Як ти граєш?'],
+  ['Подберём управление и кнопки. Потом всё можно поменять во вкладке «Управление».', 'Підберемо керування та кнопки. Потім усе можна змінити у вкладці «Керування».'],
+  ['Играю в Bedrock', 'Граю в Bedrock'],
+  ['Джойстик под пальцем, бег толчком вперёд, кнопки Bedrock', 'Джойстик під пальцем, біг поштовхом уперед, кнопки Bedrock'],
+  ['Играю иногда с телефона', 'Граю іноді з телефона'],
+  ['Крестовина и крупные простые кнопки', 'Хрестовина та великі прості кнопки'],
   ['Текстуры кнопок', 'Текстури кнопок'],
   ['Выбери набор, нарисуй свой и делись им. Нажми на кнопку, чтобы её перерисовать.', 'Обери набір, намалюй свій і ділися ним. Торкнися кнопки, щоб її перемалювати.'],
   ['Набор', 'Набір'],
@@ -948,6 +960,8 @@ $('play').onclick = () => {
     go('home');
     return;
   }
+  // The first start asks how the player plays and sets the controls up for it.
+  if (!L.playerType) { $('playerTypeDialog').showModal(); return; }
   if (L.skipLaunchAsk) return startGame();
   options($('launchLayout'), profiles.map(p => [p.id, p.name]), activeProfile.id);
   $('launchMove').value = touch.preset === 'dpad' ? 'dpad' : 'joystick';
@@ -992,6 +1006,46 @@ if (launchMoveBtns) launchMoveBtns.addEventListener('click', e => {
   paintLaunch();
 });
 $('launchCancel').onclick = () => $('launchDialog').close();
+/** Bedrock players: a floating stick that sprints pushed forward and Bedrock's buttons. Players
+ *  who only now and then play on a phone: the D-pad and bigger buttons. */
+async function setPlayerType(kind) {
+  L.playerType = kind;
+  saveLocal();
+  const bedrock = kind === 'bedrock';
+  const layout = freshTouch(bedrock ? 'modern' : 'classic');
+  if (bedrock) {
+    layout.stickMode = 'floating';
+    layout.stickSprint = true;
+  } else {
+    for (const i of layout.items) if (['jump', 'attack', 'use', 'move'].includes(i.action)) i.size = Math.min(200, Math.round(i.size * 1.15));
+  }
+  const name = bedrock ? 'Bedrock' : t('Простая', 'Simple');
+  let p = profiles.find(q => q.name === name);
+  if (p) p.layout = layout;
+  else if (profiles.length < 40) { p = makeProfile(name, layout); profiles.push(p); }
+  if (p) selectProfile(p.id);
+  skinSets.active = bedrock ? 'bedrock' : 'std';
+  saveSkinSets();
+  renderSkins();
+  try {
+    const images = await imagesOf(skinSets.active);
+    fire('saveTouchSkin', { images });
+    skinCss(images);
+  } catch (e) {
+    // Offline: Horizon's buttons until the set can be downloaded (Controls → Button textures).
+    skinSets.active = 'std';
+    saveSkinSets();
+    renderSkins();
+    toast(t('Кнопки Bedrock скачаются, когда появится интернет: Управление → Текстуры кнопок', 'Bedrock buttons download once online: Controls → Button textures'));
+  }
+}
+document.querySelectorAll('[data-ptype]').forEach(b => {
+  b.onclick = async () => {
+    $('playerTypeDialog').close();
+    await setPlayerType(b.dataset.ptype);
+    $('play').click();
+  };
+});
 // The layout editor from the dialog every start shows: players looked for it under Settings.
 $('launchEdit').onclick = () => { $('launchDialog').close(); go('controls'); };
 $('launchGo').onclick = () => {
