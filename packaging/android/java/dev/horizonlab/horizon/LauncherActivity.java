@@ -144,6 +144,7 @@ public class LauncherActivity extends Activity {
         i.addCategory(Intent.CATEGORY_OPENABLE);
         switch (kind) {
             case "skin":
+            case "buttonImage":
                 i.setType("image/png");
                 break;
             case "layout":

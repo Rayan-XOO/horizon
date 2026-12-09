@@ -286,6 +286,10 @@ pub fn decode_image_bytes(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
 }
 
 /// A PNG in memory as RGBA pixels.
+/// The touch buttons' set the launcher applied, relative to the game folder (the working
+/// directory): one square PNG per control, named as the built-in ones.
+const TOUCH_SKIN_DIR: &str = "touch_skin";
+
 pub fn decode_bytes(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
     decoder.ignore_checksums(true);
@@ -1478,7 +1482,16 @@ impl HudAtlas {
                 ("up", &include_bytes!("touch_icons/controls/up.png")[..]),
                 ("use", &include_bytes!("touch_icons/controls/use.png")[..]),
             ] {
-                let (width, height, rgba) = decode_bytes(png)?;
+                // A button set the launcher applied (`touch_skin/<name>.png` in the game
+                // folder) replaces the built-in texture; a missing or broken file keeps it.
+                let own = std::fs::read(std::path::Path::new(TOUCH_SKIN_DIR).join(format!("{name}.png")))
+                    .ok()
+                    .and_then(|bytes| decode_bytes(&bytes).ok())
+                    .filter(|&(w, h, _)| (8..=256).contains(&w) && w == h);
+                let (width, height, rgba) = match own {
+                    Some(image) => image,
+                    None => decode_bytes(png)?,
+                };
                 images.push((format!("horizon/touch/{name}"), width, height, rgba));
             }
         }

@@ -163,6 +163,23 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['Текстуры кнопок', 'Button textures'],
+  ['Выбери набор, нарисуй свой и делись им. Нажми на кнопку, чтобы её перерисовать.', 'Pick a set, draw your own and share it. Tap a button to redraw it.'],
+  ['Набор', 'Set'],
+  ['+ Свой набор', '+ My own set'],
+  ['↑ Импорт', '↑ Import'],
+  ['↓ Экспорт', '↓ Export'],
+  ['Поделиться', 'Share'],
+  ['Карандаш', 'Pencil'],
+  ['Ластик', 'Eraser'],
+  ['Пипетка', 'Picker'],
+  ['Заливка', 'Fill'],
+  ['Цвет', 'Colour'],
+  ['Отменить', 'Undo'],
+  ['Загрузить PNG', 'Load PNG'],
+  ['Как было', 'Restore'],
+  ['Готово', 'Done'],
+  ['Использовать набор', 'Use this set'],
   ['Настроить кнопки', 'Edit buttons'],
   ['Раскладки сохраняются на устройстве. JSON предназначен для обмена в этом лаунчере; для игры нужен нативный адаптер.', 'Layouts are saved on the device. JSON is for sharing in this launcher; the game uses the selected one.'],
   ['Раскладки управления', 'Control layouts'],
@@ -396,6 +413,22 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['Текстуры кнопок', 'Текстури кнопок'],
+  ['Выбери набор, нарисуй свой и делись им. Нажми на кнопку, чтобы её перерисовать.', 'Обери набір, намалюй свій і ділися ним. Торкнися кнопки, щоб її перемалювати.'],
+  ['Набор', 'Набір'],
+  ['+ Свой набор', '+ Свій набір'],
+  ['↑ Импорт', '↑ Імпорт'],
+  ['↓ Экспорт', '↓ Експорт'],
+  ['Поделиться', 'Поділитися'],
+  ['Карандаш', 'Олівець'],
+  ['Ластик', 'Гумка'],
+  ['Пипетка', 'Піпетка'],
+  ['Заливка', 'Заливка'],
+  ['Цвет', 'Колір'],
+  ['Отменить', 'Скасувати дію'],
+  ['Загрузить PNG', 'Завантажити PNG'],
+  ['Как было', 'Як було'],
+  ['Использовать набор', 'Використати набір'],
   ['Настроить кнопки', 'Налаштувати кнопки'],
   ['Раскладки сохраняются на устройстве. JSON предназначен для обмена в этом лаунчере; для игры нужен нативный адаптер.', 'Розкладки зберігаються на пристрої. JSON призначений для обміну в цьому лаунчері; для гри потрібен нативний адаптер.'],
   ['Раскладки управления', 'Розкладки керування'],
@@ -2534,3 +2567,374 @@ document.addEventListener('keydown', e => {
 $('hpickCancel').onclick = closePicker;
 $('hpickClose').onclick = closePicker;
 $('hpick').addEventListener('click', e => { if (e.target === $('hpick')) closePicker(); });
+
+/* ---- button textures: sets the player picks, draws, and shares ----
+   A set maps a control's texture name to a PNG. The game reads the applied set from
+   `touch_skin/` in its folder (saveTouchSkin); a name the set leaves out keeps Horizon's own.
+   Built in: Horizon's (empty), «Серые» (Horizon's recoloured, made here), and Bedrock's, which
+   is downloaded from Mojang's public samples onto this device when chosen: never shipped. */
+const SKIN_NAMES = ['up', 'down', 'left', 'right', 'sneak', 'jump', 'sprint', 'attack', 'use', 'mine', 'place',
+  'inventory', 'drop', 'chat', 'pause', 'menu', 'gear', 'F1', 'F2', 'F3', 'F5', 'playerlist', 'hotbar',
+  'slotPrev', 'slotNext', 'back', 'blank', 'custom', 'dpad', 'joystick', 'knob', 'joystick-combined'];
+const SKIN_STORE = 'horizon-button-sets';
+const SKIN_PX = 96;
+const SKIN_GRID = 32;
+let skinSets;
+try { skinSets = JSON.parse(localStorage.getItem(SKIN_STORE) || '{"active":"std","sets":[]}'); }
+catch (e) { skinSets = { active: 'std', sets: [] }; }
+if (!Array.isArray(skinSets.sets)) skinSets.sets = [];
+const SKIN_BUILTIN = [
+  { id: 'std', name: () => t('Horizon (стандартные)', 'Horizon (standard)') },
+  { id: 'grey', name: () => t('Серые', 'Grey') },
+  { id: 'bedrock', name: () => t('Bedrock (скачать)', 'Bedrock (download)') }
+];
+let skinEditing = null;
+function saveSkinSets() {
+  try { localStorage.setItem(SKIN_STORE, JSON.stringify(skinSets)); return true; }
+  catch (e) { toast(t('Хранилище переполнено: удалите лишние наборы', 'Storage is full: delete some sets')); return false; }
+}
+function skinSet(id) { return skinSets.sets.find(s => s.id === id); }
+function loadImage(src) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+/** Horizon's own texture of a control, from the editor's sprite styles. */
+function builtinSkin(name) {
+  const probe = document.createElement('span');
+  probe.dataset.sprite = name;
+  probe.style.display = 'none';
+  document.body.append(probe);
+  const bg = getComputedStyle(probe).backgroundImage;
+  probe.remove();
+  const m = /url\("?(data:[^")]+)"?\)/.exec(bg || '');
+  return m ? loadImage(m[1]) : Promise.resolve(null);
+}
+function canvas(size = SKIN_PX) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  g.imageSmoothingEnabled = false;
+  return [c, g];
+}
+/** `img` centred in a 96 px square at the largest whole (or halving) scale that fits. */
+function fitSquare(img, under) {
+  const [c, g] = canvas();
+  if (under) g.drawImage(under, 0, 0, SKIN_PX, SKIN_PX);
+  const side = Math.max(img.width, img.height);
+  let k = side <= SKIN_PX ? Math.floor(SKIN_PX / side) : 1 / Math.ceil(side / SKIN_PX);
+  if (under) k = Math.max(k * 0.6, 1 / Math.ceil(side / SKIN_PX));
+  const w = Math.round(img.width * k), h = Math.round(img.height * k);
+  g.drawImage(img, Math.round((SKIN_PX - w) / 2), Math.round((SKIN_PX - h) / 2), w, h);
+  return c.toDataURL('image/png');
+}
+/** «Серые»: Horizon's tiles lightened to the grey of a stone button, the white icons kept. */
+async function greySet() {
+  const images = {};
+  for (const name of SKIN_NAMES) {
+    const img = await builtinSkin(name);
+    if (!img) continue;
+    const [c, g] = canvas();
+    g.drawImage(img, 0, 0, SKIN_PX, SKIN_PX);
+    const d = g.getImageData(0, 0, SKIN_PX, SKIN_PX);
+    const p = d.data;
+    for (let i = 0; i < p.length; i += 4) {
+      if (!p[i + 3]) continue;
+      const [r, gr, b] = [p[i], p[i + 1], p[i + 2]];
+      if (r > 200 && gr > 200 && b > 200) continue;
+      const v = (r + gr + b) / 3;
+      // Green edges become the button's dark rim; greys move up to stone.
+      const green = gr > r + 30 && gr > b + 30;
+      const out = green ? 40 : Math.min(235, v * 0.75 + 70);
+      p[i] = p[i + 1] = p[i + 2] = out;
+    }
+    g.putImageData(d, 0, 0);
+    images[name] = c.toDataURL('image/png');
+  }
+  return images;
+}
+/** Bedrock's touch textures, fetched from Mojang's bedrock-samples onto this device. */
+const BEDROCK_BASE = 'https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/';
+const BEDROCK_MAP = {
+  up: ['gui/controls/up.png'], down: ['gui/controls/down.png'], left: ['gui/controls/left.png'],
+  right: ['gui/controls/right.png'], jump: ['gui/controls/jump.png'], sneak: ['gui/controls/sneak.png'],
+  attack: ['ui/attack.png'], sprint: ['ui/sprint.png'],
+  pause: ['ui/pause_icon.png', true], gear: ['ui/gear.png', true], menu: ['ui/menu_threebars.png', true],
+  inventory: ['ui/inventory_icon.png', true], chat: ['ui/chat_keyboard.png', true]
+};
+async function bedrockSet() {
+  const under = await loadImage(BEDROCK_BASE + 'gui/controls/large_button.png');
+  const images = {};
+  let got = 0;
+  for (const [name, [path, framed]] of Object.entries(BEDROCK_MAP)) {
+    const img = await loadImage(BEDROCK_BASE + path);
+    if (!img) continue;
+    images[name] = fitSquare(img, framed ? under : null);
+    got++;
+  }
+  if (!got) throw Error(t('нет связи с GitHub', 'GitHub is unreachable'));
+  return images;
+}
+async function imagesOf(id) {
+  if (id === 'std') return {};
+  if (id === 'grey') return greySet();
+  if (id === 'bedrock') {
+    const cached = skinSet('bedrock-cache');
+    if (cached) return cached.images;
+    const images = await bedrockSet();
+    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, images });
+    saveSkinSets();
+    return images;
+  }
+  const set = skinSet(id);
+  return set ? set.images : {};
+}
+/** The editor's preview shows the applied set too. */
+function skinCss(images) {
+  let el = $('skinCss');
+  if (!el) { el = document.createElement('style'); el.id = 'skinCss'; document.head.append(el); }
+  el.textContent = Object.entries(images).map(([n, url]) =>
+    `[data-sprite="${n}"]{background-image:url("${url}")!important}`).join('\n');
+}
+function renderSkins() {
+  const sel = $('skinSet');
+  if (!sel) return;
+  sel.innerHTML = '';
+  const add = (id, name) => { const o = document.createElement('option'); o.value = id; o.textContent = name; sel.append(o); };
+  for (const b of SKIN_BUILTIN) add(b.id, b.name());
+  for (const s of skinSets.sets) if (!s.hidden) add(s.id, s.name);
+  sel.value = skinSets.active;
+  if (sel.value !== skinSets.active) sel.value = skinSets.active = 'std';
+  const own = !!skinSet(skinSets.active) && !skinSet(skinSets.active).hidden;
+  $('skinRename').disabled = $('skinDelete').disabled = !own;
+  renderSkinGrid();
+}
+async function renderSkinGrid() {
+  const grid = $('skinGrid');
+  grid.innerHTML = '';
+  const id = skinSets.active;
+  const own = skinSet(id);
+  const images = id === 'std' || id === 'grey' || id === 'bedrock' ? null : own && own.images;
+  for (const name of SKIN_NAMES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'skin-cell';
+    b.title = name;
+    const icon = document.createElement('span');
+    icon.dataset.sprite = name;
+    if (images && images[name]) icon.style.backgroundImage = `url("${images[name]}")`;
+    b.append(icon);
+    b.onclick = () => editSkin(name);
+    grid.append(b);
+  }
+}
+$('skinSet').onchange = e => { skinSets.active = e.target.value; saveSkinSets(); renderSkins(); };
+async function newSkinSet(from, name) {
+  if (skinSets.sets.filter(s => !s.hidden).length >= 20) { toast(t('Не больше 20 наборов', 'At most 20 sets')); return null; }
+  let images;
+  try { images = Object.assign({}, await imagesOf(from)); }
+  catch (e) { toast(t('Не удалось скачать: ', 'Download failed: ') + e.message); return null; }
+  const set = { id: 'set-' + Date.now().toString(36), name, author: '', images };
+  skinSets.sets.push(set);
+  skinSets.active = set.id;
+  saveSkinSets();
+  renderSkins();
+  return set;
+}
+$('skinNew').onclick = async () => {
+  const name = prompt(t('Название набора', 'Set name'), t('Мои кнопки', 'My buttons'));
+  if (name) await newSkinSet(skinSets.active, name.slice(0, 40));
+};
+$('skinRename').onclick = () => {
+  const set = skinSet(skinSets.active);
+  if (!set) return;
+  const name = prompt(t('Название набора', 'Set name'), set.name);
+  if (name) { set.name = name.slice(0, 40); saveSkinSets(); renderSkins(); }
+};
+$('skinDelete').onclick = () => {
+  const set = skinSet(skinSets.active);
+  if (!set || !confirm(t('Удалить набор «', 'Delete set “') + set.name + '»?')) return;
+  skinSets.sets = skinSets.sets.filter(s => s !== set);
+  skinSets.active = 'std';
+  saveSkinSets();
+  renderSkins();
+};
+$('skinApply').onclick = async () => {
+  $('skinApply').disabled = true;
+  setText('skinStatus', 'Готовлю…', 'Preparing…');
+  try {
+    const images = await imagesOf(skinSets.active);
+    fire('saveTouchSkin', { images });
+    skinCss(images);
+    setText('skinStatus', 'Набор применён — игра покажет его при запуске', 'Set applied; the game shows it when it starts');
+  } catch (e) {
+    setText('skinStatus', 'Не удалось: ' + e.message, 'Failed: ' + e.message);
+  }
+  $('skinApply').disabled = false;
+};
+function packSkinSet(set) { return { format: 'horizon-buttons-v1', name: set.name, author: set.author || '', images: set.images }; }
+$('skinExport').onclick = async () => {
+  const set = skinSet(skinSets.active);
+  if (!set) { toast(t('Сначала создайте свой набор', 'Create a set of your own first')); return; }
+  exportJson(packSkinSet(set), set.name + '.buttons');
+};
+$('skinShare').onclick = async () => {
+  const set = skinSet(skinSets.active);
+  if (!set) { toast(t('Сначала создайте свой набор', 'Create a set of your own first')); return; }
+  const base64 = btoa(unescape(encodeURIComponent(JSON.stringify(packSkinSet(set)))));
+  const r = await nativeCall('shareFile', { name: fileName(set.name) + '.buttons.json', mime: 'application/json', base64 });
+  if (r && r.error && r.error !== 'cancelled') toast(t('Не удалось поделиться', 'Could not share'));
+};
+$('skinImport').onclick = async () => {
+  const r = await nativeCall('pick', { kind: 'layout' });
+  if (!r || !r.text) return;
+  try {
+    const raw = JSON.parse(r.text);
+    if (!raw || raw.format !== 'horizon-buttons-v1' || typeof raw.images !== 'object') throw Error(t('это не набор кнопок Horizon', 'not a Horizon button set'));
+    const images = {};
+    for (const [n, url] of Object.entries(raw.images)) {
+      // Only a PNG as plain base64: the URL goes into the preview's CSS.
+      if (SKIN_NAMES.includes(n) && typeof url === 'string' && url.length < 350000
+          && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(url)) images[n] = url;
+    }
+    const set = { id: 'set-' + Date.now().toString(36), name: String(raw.name || t('Импорт', 'Import')).slice(0, 40), author: String(raw.author || '').slice(0, 40), images };
+    skinSets.sets.push(set);
+    skinSets.active = set.id;
+    saveSkinSets();
+    renderSkins();
+    toast(t('Набор импортирован: ', 'Set imported: ') + set.name);
+  } catch (e) {
+    toast(t('Импорт отклонён: ', 'Import rejected: ') + e.message);
+  }
+};
+
+/* the pixel editor: 32 x 32 cells, saved at 96 px (3 x 3 screen pixels a cell, as Horizon's) */
+let skinTool = 'pen';
+let skinPixels = null;
+let skinUndo = [];
+async function editSkin(name) {
+  let set = skinSet(skinSets.active);
+  if (!set || set.hidden) {
+    if (!confirm(t('Встроенный набор не меняется. Создать свою копию и рисовать в ней?', 'A built-in set stays as it is. Make your own copy to draw in?'))) return;
+    set = await newSkinSet(skinSets.active, t('Мои кнопки', 'My buttons'));
+    if (!set) return;
+  }
+  skinEditing = name;
+  const src = set.images[name] ? await loadImage(set.images[name]) : await builtinSkin(name);
+  const [c, g] = canvas(SKIN_GRID);
+  if (src) g.drawImage(src, 0, 0, SKIN_GRID, SKIN_GRID);
+  skinPixels = g.getImageData(0, 0, SKIN_GRID, SKIN_GRID);
+  skinUndo = [];
+  $('skinEditName').textContent = name;
+  $('skinEditor').hidden = false;
+  drawSkinEditor();
+  $('skinEditor').scrollIntoView({ block: 'nearest' });
+}
+function drawSkinEditor() {
+  const view = $('skinCanvas');
+  const g = view.getContext('2d');
+  g.imageSmoothingEnabled = false;
+  g.clearRect(0, 0, view.width, view.height);
+  const cell = view.width / SKIN_GRID;
+  for (let y = 0; y < SKIN_GRID; y++) for (let x = 0; x < SKIN_GRID; x++) {
+    g.fillStyle = (x + y) % 2 ? '#3a3a3a' : '#2e2e2e';
+    g.fillRect(x * cell, y * cell, cell, cell);
+  }
+  const [c, cg] = canvas(SKIN_GRID);
+  cg.putImageData(skinPixels, 0, 0);
+  g.drawImage(c, 0, 0, view.width, view.height);
+}
+function hexToRgba(hex, a) { const n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255, a]; }
+function skinAt(e) {
+  const view = $('skinCanvas');
+  const r = view.getBoundingClientRect();
+  const x = Math.floor((e.clientX - r.left) / r.width * SKIN_GRID);
+  const y = Math.floor((e.clientY - r.top) / r.height * SKIN_GRID);
+  return x >= 0 && y >= 0 && x < SKIN_GRID && y < SKIN_GRID ? [x, y] : null;
+}
+function skinPaint(x, y) {
+  const p = skinPixels.data, i = (y * SKIN_GRID + x) * 4;
+  if (skinTool === 'pick') {
+    $('skinColor').value = '#' + [p[i], p[i + 1], p[i + 2]].map(v => v.toString(16).padStart(2, '0')).join('');
+    skinTool = 'pen';
+    markSkinTool();
+    return;
+  }
+  const rgba = skinTool === 'erase' ? [0, 0, 0, 0] : hexToRgba($('skinColor').value, 255);
+  if (skinTool === 'fill') {
+    const from = Array.from(p.slice(i, i + 4));
+    if (from.every((v, k) => v === rgba[k])) return;
+    const stack = [[x, y]];
+    while (stack.length) {
+      const [cx, cy] = stack.pop();
+      if (cx < 0 || cy < 0 || cx >= SKIN_GRID || cy >= SKIN_GRID) continue;
+      const j = (cy * SKIN_GRID + cx) * 4;
+      if (![0, 1, 2, 3].every(k => p[j + k] === from[k])) continue;
+      for (let k = 0; k < 4; k++) p[j + k] = rgba[k];
+      stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
+    }
+  } else {
+    for (let k = 0; k < 4; k++) p[i + k] = rgba[k];
+  }
+  drawSkinEditor();
+}
+function markSkinTool() {
+  document.querySelectorAll('[data-skin-tool]').forEach(b => b.classList.toggle('active', b.dataset.skinTool === skinTool));
+}
+document.querySelectorAll('[data-skin-tool]').forEach(b => { b.onclick = () => { skinTool = b.dataset.skinTool; markSkinTool(); }; });
+let skinDrawing = false;
+$('skinCanvas').addEventListener('pointerdown', e => {
+  const at = skinAt(e);
+  if (!at) return;
+  e.preventDefault();
+  skinUndo.push(new ImageData(new Uint8ClampedArray(skinPixels.data), SKIN_GRID, SKIN_GRID));
+  if (skinUndo.length > 30) skinUndo.shift();
+  skinDrawing = skinTool === 'pen' || skinTool === 'erase';
+  $('skinCanvas').setPointerCapture(e.pointerId);
+  skinPaint(at[0], at[1]);
+});
+$('skinCanvas').addEventListener('pointermove', e => {
+  if (!skinDrawing) return;
+  const at = skinAt(e);
+  if (at) skinPaint(at[0], at[1]);
+});
+$('skinCanvas').addEventListener('pointerup', () => { skinDrawing = false; });
+$('skinUndo').onclick = () => { if (skinUndo.length) { skinPixels = skinUndo.pop(); drawSkinEditor(); } };
+$('skinReset').onclick = async () => {
+  const img = await builtinSkin(skinEditing);
+  const [c, g] = canvas(SKIN_GRID);
+  if (img) g.drawImage(img, 0, 0, SKIN_GRID, SKIN_GRID);
+  skinPixels = g.getImageData(0, 0, SKIN_GRID, SKIN_GRID);
+  drawSkinEditor();
+};
+$('skinLoadPng').onclick = async () => {
+  const r = await nativeCall('pick', { kind: 'buttonImage' });
+  if (!r || !r.png) { if (r && r.error && r.error !== 'cancelled') toast(r.error); return; }
+  const img = await loadImage(r.png);
+  if (!img) return;
+  const [c, g] = canvas(SKIN_GRID);
+  g.drawImage(img, 0, 0, SKIN_GRID, SKIN_GRID);
+  skinPixels = g.getImageData(0, 0, SKIN_GRID, SKIN_GRID);
+  drawSkinEditor();
+};
+$('skinDone').onclick = () => {
+  const set = skinSet(skinSets.active);
+  if (set && skinEditing) {
+    const [small, sg] = canvas(SKIN_GRID);
+    sg.putImageData(skinPixels, 0, 0);
+    const [c, g] = canvas();
+    g.drawImage(small, 0, 0, SKIN_PX, SKIN_PX);
+    set.images[skinEditing] = c.toDataURL('image/png');
+    saveSkinSets();
+  }
+  $('skinEditor').hidden = true;
+  skinEditing = null;
+  renderSkinGrid();
+};
+$('skinCancel').onclick = () => { $('skinEditor').hidden = true; skinEditing = null; };
+renderSkins();
+(async () => { if (skinSets.active !== 'std') try { skinCss(await imagesOf(skinSets.active)); } catch (e) { /* offline */ } })();

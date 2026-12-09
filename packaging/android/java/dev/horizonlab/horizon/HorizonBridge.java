@@ -322,6 +322,9 @@ public final class HorizonBridge {
                 case "saveLayout":
                     saveLayout(payload.optString("name", ""), payload.optJSONObject("layout"));
                     break;
+                case "saveTouchSkin":
+                    saveTouchSkin(payload.optJSONObject("images"));
+                    break;
                 case "getPadBinds":
                     if (id != null) a.respond(id, padBinds());
                     return;
@@ -962,6 +965,12 @@ public final class HorizonBridge {
                     result.put("text", readAll(uri, 1 << 20));
                     break;
                 }
+                case "buttonImage": {
+                    byte[] png = readBytes(uri, 1 << 20);
+                    if (png.length < 8 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G') throw new Exception(Ui.t("Нужен PNG.", "A PNG is needed."));
+                    result.put("png", "data:image/png;base64," + android.util.Base64.encodeToString(png, android.util.Base64.NO_WRAP));
+                    break;
+                }
                 case "font": {
                     byte[] bytes = readBytes(uri, 16 << 20);
                     String name = displayName(uri);
@@ -1278,6 +1287,39 @@ public final class HorizonBridge {
             prefs().edit().putString("layoutName", name).apply();
         } catch (Exception e) {
             toast(Ui.t("Не удалось сохранить раскладку: ", "Could not save the layout: ") + e.getMessage());
+        }
+    }
+
+    /** The game folder's button set (`touch_skin/`), read by the game when it starts. */
+    static final String TOUCH_SKIN = "touch_skin";
+
+    /**
+     * Applies a button set: `images` maps a control's texture name (`jump`, `up`, ...) to a PNG
+     * as base64. The folder is emptied first, so the standard set is an empty map.
+     */
+    private void saveTouchSkin(JSONObject images) {
+        File dir = new File(home(), TOUCH_SKIN);
+        try {
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) f.delete();
+            if (images == null || images.length() == 0) return;
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException(dir.getPath());
+            java.util.Iterator<String> names = images.keys();
+            int written = 0;
+            while (names.hasNext() && written < 64) {
+                String name = names.next();
+                if (!name.matches("[A-Za-z0-9_-]{1,32}")) continue;
+                String text = images.optString(name, "");
+                int comma = text.indexOf(',');
+                if (text.startsWith("data:") && comma > 0) text = text.substring(comma + 1);
+                byte[] png = android.util.Base64.decode(text, android.util.Base64.DEFAULT);
+                // A PNG, at most 256 KB: the game checks the size again.
+                if (png.length < 8 || png.length > 256 * 1024 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G') continue;
+                writeFile(new File(dir, name + ".png"), png);
+                written++;
+            }
+        } catch (Exception e) {
+            toast(Ui.t("Не удалось применить текстуры кнопок: ", "Could not apply the button textures: ") + e.getMessage());
         }
     }
 
