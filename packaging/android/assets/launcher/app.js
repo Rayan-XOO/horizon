@@ -3103,11 +3103,11 @@ async function bedrockSet() {
     images.use = interact ? fitSquare(interact, null)
       : fitSquare(icon([[7, 1, 2, 4], [7, 11, 2, 4], [1, 7, 4, 2], [11, 7, 4, 2], [7, 7, 2, 2]]), under, 0.7);
     images.inventory = fitSquare(icon([[1, 6, 4, 4], [6, 6, 4, 4], [11, 6, 4, 4]]), under, 0.7);
-    // The three small buttons at the top centre: emotes (here the «Ещё» menu), chat, menu.
-    // «Ещё» draws the `menu` picture.
-    images.menu = images.more = fitSquare(glyph(['................', '................', '....#######.....', '....#######.....',
-      '....##....####..', '....#.....#..#..', '..####.##.#..#..', '..#..#....####..', '..#..###.###....',
-      '..####.....#....', '.....#.....#....', '.....#..####....', '.....#..#.......', '.....####.......']), under, 0.8);
+    // The three small buttons at the top centre: «Ещё», chat, menu.
+    // «Ещё» draws the `menu` picture: three dots one above another (Horizon has no emotes, so
+    // not Bedrock's emote figure; the «…» by the hotbar is the inventory).
+    images.menu = images.more = fitSquare(glyph(['###', '###', '###', '...', '...', '###', '###', '###',
+      '...', '...', '###', '###', '###']), under, 0.6);
     images.chat = fitSquare(glyph(['................', '................', '................', '...##########...',
       '..##........##..', '..#..........#..', '..#.##.##.##.#..', '..#.##.##.##.#..', '..#..........#..',
       '..##........##..', '...###.######...', '.....###........', '.....##.........']), under, 0.8);
@@ -3123,10 +3123,10 @@ async function imagesOf(id) {
   if (id === 'pcgrey') return pcGreySet();
   if (id === 'bedrock') {
     const cached = skinSet('bedrock-cache');
-    if (cached && cached.v === 8) return cached.images;
+    if (cached && cached.v === 9) return cached.images;
     if (cached) skinSets.sets = skinSets.sets.filter(s => s !== cached);
     const images = await bedrockSet();
-    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 8, images });
+    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 9, images });
     saveSkinSets();
     return images;
   }
