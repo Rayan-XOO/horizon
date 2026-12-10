@@ -277,15 +277,37 @@ public class HorizonActivity extends NativeActivity {
                 finishAndRemoveTask();
             }
         });
-        new Thread(new Runnable() {
+        endProcess(300);
+    }
+
+    /**
+     * Ends this process after {@code delayMs}. System.exit runs the exit handlers, and with the
+     * native threads still about it can hang on a lock for good (seen after swiping the game away
+     * in Recents): the process then stayed, and the launcher waited on "still closing". If it has
+     * not ended 2 s later, it is killed.
+     */
+    private static void endProcess(final long delayMs) {
+        final Thread exit = new Thread(new Runnable() {
             public void run() {
                 try {
-                    Thread.sleep(300);
+                    Thread.sleep(delayMs);
                 } catch (InterruptedException ignored) {
                 }
                 System.exit(0);
             }
-        }, "horizon-quit").start();
+        }, "horizon-quit");
+        exit.start();
+        Thread kill = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    Thread.sleep(delayMs + 2000);
+                } catch (InterruptedException ignored) {
+                }
+                android.os.Process.killProcess(android.os.Process.myPid());
+            }
+        }, "horizon-quit-watchdog");
+        kill.setDaemon(true);
+        kill.start();
     }
 
     @Override
@@ -299,7 +321,7 @@ public class HorizonActivity extends NativeActivity {
             new java.io.File(getFilesDir(), "launch.pending").delete();
             new java.io.File(getFilesDir(), "vulkan-driver.pending").delete();
             CrashInfo.clean(getApplicationContext());
-            System.exit(0);
+            endProcess(0);
         }
     }
 

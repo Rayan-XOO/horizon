@@ -455,14 +455,15 @@ public final class HorizonBridge {
      * The game runs in a task of its own (the launcher, singleTask, used to share one with it
      * and closed it whenever it came up). A game that is closing still has its process for a
      * moment, saving the world, and the native side can't start twice in one process: a game
-     * started into it hung on a black screen. So it starts once that process is gone, waiting
-     * up to 10 s and then ending it.
+     * started into it hung on a black screen. So it starts once that process is gone: it gets
+     * 2 s to end by itself, then it is killed (its exit can hang), and the game starts at most
+     * 5 s after the tap.
      */
     private void startGameWhenFree(final int tries) {
         int pid = closingGamePid();
-        if (pid != 0 && tries < 80) {
+        if (pid != 0 && tries < 20) {
             if (tries == 0) toast(Ui.t("Игра ещё закрывается…", "The game is still closing…"));
-            if (tries == 40) android.os.Process.killProcess(pid);
+            if (tries == 8 || tries == 14) android.os.Process.killProcess(pid);
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
                 public void run() {
                     startGameWhenFree(tries + 1);
