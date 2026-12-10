@@ -1,0 +1,20 @@
+[package]
+name = "sky-plane"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "A flying platform you ride: throttle, modes and a speed panel (prebuilt SDK mod)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+horizon-mod-sdk = { path = "../../crates/horizon-mod-sdk" }
+
+[profile.release]
+strip = true
+panic = "unwind"
+
+# Its own workspace: built with cargo ndk, not with the game.
+[workspace]

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "id": "sky_plane",
+  "version": "0.1.0",
+  "game": "26.3",
+  "horizon": "HORIZON",
+  "mixins": "0000000000000000000000000000000000000000",
+  "binaries": { "aarch64-linux-android": "bin/aarch64-linux-android/libsky_plane.so" }
+}
