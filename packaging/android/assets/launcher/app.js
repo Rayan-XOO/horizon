@@ -163,6 +163,10 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['Новый набор', 'New set'],
+  ['Переименовать набор', 'Rename set'],
+  ['Удалить набор', 'Delete set'],
+  ['Свой набор', 'Your own set'],
   ['Как ты играешь?', 'How do you play?'],
   ['Подберём управление и кнопки. Потом всё можно поменять во вкладке «Управление».', 'We will set the controls and buttons up for you. Change anything later on the Controls tab.'],
   ['Играю в Bedrock', 'I play Bedrock'],
@@ -419,6 +423,10 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['Новый набор', 'Новий набір'],
+  ['Переименовать набор', 'Перейменувати набір'],
+  ['Удалить набор', 'Видалити набір'],
+  ['Свой набор', 'Свій набір'],
   ['Как ты играешь?', 'Як ти граєш?'],
   ['Подберём управление и кнопки. Потом всё можно поменять во вкладке «Управление».', 'Підберемо керування та кнопки. Потім усе можна змінити у вкладці «Керування».'],
   ['Играю в Bedrock', 'Граю в Bedrock'],
@@ -845,7 +853,7 @@ function render() {
   $('sideName').textContent = nick || t('Игрок', 'Player');
   $('topName').textContent = nick || t('Игрок', 'Player');
   if ($('nick') && document.activeElement !== $('nick')) $('nick').value = nick;
-  const v = N.version || '0.4.9.1';
+  const v = N.version || '0.4.9.2';
   const ver = document.querySelector('.sidefoot small');
   if (ver) ver.innerHTML = 'Horizon • ' + v + '<br>' + t('Неофициальный проект', 'Unofficial project');
   renderPlay();
@@ -1652,7 +1660,7 @@ const CHANGES = [
 function renderChangelog() {
   const panel = document.querySelector('#news .panel');
   if (!panel) return;
-  const v = N.version || '0.4.9.1';
+  const v = N.version || '0.4.9.2';
   panel.replaceChildren();
   const tag = document.createElement('span');
   tag.className = 'tag';
@@ -2629,7 +2637,7 @@ $('hpick').addEventListener('click', e => { if (e.target === $('hpick')) closePi
    is downloaded from Mojang's public samples onto this device when chosen: never shipped. */
 const SKIN_NAMES = ['up', 'down', 'left', 'right', 'sneak', 'jump', 'sprint', 'attack', 'use', 'mine', 'place',
   'inventory', 'drop', 'chat', 'pause', 'menu', 'gear', 'F1', 'F2', 'F3', 'F5', 'playerlist', 'hotbar',
-  'slotPrev', 'slotNext', 'back', 'blank', 'custom', 'dpad', 'joystick', 'knob', 'joystick-combined'];
+  'back', 'blank', 'custom', 'dpad', 'joystick', 'knob', 'joystick-combined'];
 const SKIN_STORE = 'horizon-button-sets';
 const SKIN_PX = 96;
 const SKIN_GRID = 32;
@@ -2657,16 +2665,27 @@ function loadImage(src) {
     img.src = src;
   });
 }
-/** Horizon's own texture of a control, from the editor's sprite styles. */
+/** Horizon's own textures, read from the editor's sprite styles (which only match inside
+ *  .touch-button, so a lone element cannot pick them up). */
+let builtinUrls = null;
+function builtinUrl(name) {
+  if (!builtinUrls) {
+    builtinUrls = {};
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try { rules = sheet.cssRules; } catch (e) { continue; }
+      for (const r of rules) {
+        const m = /\[data-sprite="([^"]+)"\]/.exec(r.selectorText || '');
+        const u = m && /url\("?([^")]+)"?\)/.exec(r.style.backgroundImage || '');
+        if (u && !builtinUrls[m[1]] && !/^#skinCss/.test(r.parentStyleSheet.ownerNode.id || '')) builtinUrls[m[1]] = u[1];
+      }
+    }
+  }
+  return builtinUrls[name] || null;
+}
 function builtinSkin(name) {
-  const probe = document.createElement('span');
-  probe.dataset.sprite = name;
-  probe.style.display = 'none';
-  document.body.append(probe);
-  const bg = getComputedStyle(probe).backgroundImage;
-  probe.remove();
-  const m = /url\("?(data:[^")]+)"?\)/.exec(bg || '');
-  return m ? loadImage(m[1]) : Promise.resolve(null);
+  const url = builtinUrl(name);
+  return url ? loadImage(url) : Promise.resolve(null);
 }
 function canvas(size = SKIN_PX) {
   const c = document.createElement('canvas');
@@ -2675,13 +2694,16 @@ function canvas(size = SKIN_PX) {
   g.imageSmoothingEnabled = false;
   return [c, g];
 }
-/** `img` centred in a 96 px square at the largest whole (or halving) scale that fits. */
+/** `img` centred in a 96 px square, inside the margin Horizon's own tiles leave: a full-bleed
+ *  tile ran into its neighbours where the layout packs buttons edge to edge. */
+const SKIN_MARGIN = 10;
 function fitSquare(img, under) {
   const [c, g] = canvas();
-  if (under) g.drawImage(under, 0, 0, SKIN_PX, SKIN_PX);
+  const box = SKIN_PX - 2 * SKIN_MARGIN;
+  if (under) g.drawImage(under, SKIN_MARGIN, SKIN_MARGIN, box, box);
   const side = Math.max(img.width, img.height);
-  let k = side <= SKIN_PX ? Math.floor(SKIN_PX / side) : 1 / Math.ceil(side / SKIN_PX);
-  if (under) k = Math.max(k * 0.6, 1 / Math.ceil(side / SKIN_PX));
+  const room = under ? box * 0.6 : box;
+  const k = side <= room ? Math.floor(room / side) || room / side : room / side;
   const w = Math.round(img.width * k), h = Math.round(img.height * k);
   g.drawImage(img, Math.round((SKIN_PX - w) / 2), Math.round((SKIN_PX - h) / 2), w, h);
   return c.toDataURL('image/png');
@@ -2692,6 +2714,7 @@ async function greySet() {
   for (const name of SKIN_NAMES) {
     const img = await builtinSkin(name);
     if (!img) continue;
+    try {
     const [c, g] = canvas();
     g.drawImage(img, 0, 0, SKIN_PX, SKIN_PX);
     const d = g.getImageData(0, 0, SKIN_PX, SKIN_PX);
@@ -2708,6 +2731,7 @@ async function greySet() {
     }
     g.putImageData(d, 0, 0);
     images[name] = c.toDataURL('image/png');
+    } catch (e) { /* a file the WebView will not let a canvas read: Horizon's own stays */ }
   }
   return images;
 }
@@ -2738,9 +2762,10 @@ async function imagesOf(id) {
   if (id === 'grey') return greySet();
   if (id === 'bedrock') {
     const cached = skinSet('bedrock-cache');
-    if (cached) return cached.images;
+    if (cached && cached.v === 2) return cached.images;
+    if (cached) skinSets.sets = skinSets.sets.filter(s => s !== cached);
     const images = await bedrockSet();
-    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, images });
+    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 2, images });
     saveSkinSets();
     return images;
   }
@@ -2772,15 +2797,20 @@ async function renderSkinGrid() {
   grid.innerHTML = '';
   const id = skinSets.active;
   const own = skinSet(id);
-  const images = id === 'std' || id === 'grey' || id === 'bedrock' ? null : own && own.images;
+  let images = own && !own.hidden ? own.images : null;
+  if (id === 'grey' || (id === 'bedrock' && skinSet('bedrock-cache'))) {
+    try { images = await imagesOf(id); } catch (e) { images = null; }
+    if (skinSets.active !== id) return;
+  }
   for (const name of SKIN_NAMES) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'skin-cell';
     b.title = name;
     const icon = document.createElement('span');
-    icon.dataset.sprite = name;
-    if (images && images[name]) icon.style.backgroundImage = `url("${images[name]}")`;
+    const url = (images && images[name]) || builtinUrl(name);
+    if (url) icon.style.backgroundImage = `url("${url}")`;
+    else icon.textContent = name;
     b.append(icon);
     b.onclick = () => editSkin(name);
     grid.append(b);
@@ -2800,18 +2830,18 @@ async function newSkinSet(from, name) {
   return set;
 }
 $('skinNew').onclick = async () => {
-  const name = prompt(t('Название набора', 'Set name'), t('Мои кнопки', 'My buttons'));
+  const name = await askText(t('Новый набор', 'New set'), t('Название набора', 'Set name'), t('Мои кнопки', 'My buttons'));
   if (name) await newSkinSet(skinSets.active, name.slice(0, 40));
 };
-$('skinRename').onclick = () => {
+$('skinRename').onclick = async () => {
   const set = skinSet(skinSets.active);
   if (!set) return;
-  const name = prompt(t('Название набора', 'Set name'), set.name);
+  const name = await askText(t('Переименовать набор', 'Rename set'), t('Название набора', 'Set name'), set.name);
   if (name) { set.name = name.slice(0, 40); saveSkinSets(); renderSkins(); }
 };
-$('skinDelete').onclick = () => {
+$('skinDelete').onclick = async () => {
   const set = skinSet(skinSets.active);
-  if (!set || !confirm(t('Удалить набор «', 'Delete set “') + set.name + '»?')) return;
+  if (!set || !await askConfirm(t('Удалить набор', 'Delete set'), t('Удалить набор «', 'Delete set “') + set.name + '»?', t('Удалить', 'Delete'))) return;
   skinSets.sets = skinSets.sets.filter(s => s !== set);
   skinSets.active = 'std';
   saveSkinSets();
@@ -2873,7 +2903,7 @@ let skinUndo = [];
 async function editSkin(name) {
   let set = skinSet(skinSets.active);
   if (!set || set.hidden) {
-    if (!confirm(t('Встроенный набор не меняется. Создать свою копию и рисовать в ней?', 'A built-in set stays as it is. Make your own copy to draw in?'))) return;
+    if (!await askConfirm(t('Свой набор', 'Your own set'), t('Встроенный набор не меняется. Создать свою копию и рисовать в ней?', 'A built-in set stays as it is. Make your own copy to draw in?'), t('Создать', 'Create'))) return;
     set = await newSkinSet(skinSets.active, t('Мои кнопки', 'My buttons'));
     if (!set) return;
   }
@@ -2889,7 +2919,7 @@ async function editSkin(name) {
   $('skinEditor').scrollIntoView({ block: 'nearest' });
 }
 function drawSkinEditor() {
-  const view = $('skinCanvas');
+  const view = $('buttonCanvas');
   const g = view.getContext('2d');
   g.imageSmoothingEnabled = false;
   g.clearRect(0, 0, view.width, view.height);
@@ -2904,7 +2934,7 @@ function drawSkinEditor() {
 }
 function hexToRgba(hex, a) { const n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255, a]; }
 function skinAt(e) {
-  const view = $('skinCanvas');
+  const view = $('buttonCanvas');
   const r = view.getBoundingClientRect();
   const x = Math.floor((e.clientX - r.left) / r.width * SKIN_GRID);
   const y = Math.floor((e.clientY - r.top) / r.height * SKIN_GRID);
@@ -2941,22 +2971,22 @@ function markSkinTool() {
 }
 document.querySelectorAll('[data-skin-tool]').forEach(b => { b.onclick = () => { skinTool = b.dataset.skinTool; markSkinTool(); }; });
 let skinDrawing = false;
-$('skinCanvas').addEventListener('pointerdown', e => {
+$('buttonCanvas').addEventListener('pointerdown', e => {
   const at = skinAt(e);
   if (!at) return;
   e.preventDefault();
   skinUndo.push(new ImageData(new Uint8ClampedArray(skinPixels.data), SKIN_GRID, SKIN_GRID));
   if (skinUndo.length > 30) skinUndo.shift();
   skinDrawing = skinTool === 'pen' || skinTool === 'erase';
-  $('skinCanvas').setPointerCapture(e.pointerId);
+  $('buttonCanvas').setPointerCapture(e.pointerId);
   skinPaint(at[0], at[1]);
 });
-$('skinCanvas').addEventListener('pointermove', e => {
+$('buttonCanvas').addEventListener('pointermove', e => {
   if (!skinDrawing) return;
   const at = skinAt(e);
   if (at) skinPaint(at[0], at[1]);
 });
-$('skinCanvas').addEventListener('pointerup', () => { skinDrawing = false; });
+$('buttonCanvas').addEventListener('pointerup', () => { skinDrawing = false; });
 $('skinUndo').onclick = () => { if (skinUndo.length) { skinPixels = skinUndo.pop(); drawSkinEditor(); } };
 $('skinReset').onclick = async () => {
   const img = await builtinSkin(skinEditing);
