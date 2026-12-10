@@ -1860,7 +1860,7 @@ function bedrockTouch() {
 const GONE_ACTIONS = new Set(['slotPrev', 'slotNext']);
 const SAME_ACTION = { place: 'use', mine: 'attack', back: 'pause', hotbar: 'inventory' };
 /** The player's picture of a PC keyboard on the screen: worded keys in two columns at the left
- *  (ESC, Menu, the mouse buttons, Ctrl, Shift, Tab, Enter), a square stick under them, the mouse
+ *  (ESC, Menu, the mouse buttons, Ctrl, Shift, Tab), a square stick under them, the mouse
  *  buttons again at the right over the action cluster, F keys and inventory along the bottom.
  *  Worded keys are custom keys, held while the finger stays. */
 function pcTouch() {
@@ -1870,15 +1870,13 @@ function pcTouch() {
     k('ESC', 'key.keyboard.escape', 5.4, 20), b('more', 13.4, 20, 125),
     k('LMB', 'key.mouse.left', 5.4, 33), k('RMB', 'key.mouse.right', 13.4, 33),
     k('Ctrl', 'key.keyboard.left.control', 5.4, 46), k('Shift', 'key.keyboard.left.shift', 13.4, 46),
-    k('Tab', 'key.keyboard.tab', 5.4, 59), k('Enter', 'key.keyboard.enter', 13.4, 59),
+    k('Tab', 'key.keyboard.tab', 9.4, 59),
     b('move', 9.5, 82, 120, { scale: 1.5 }),
-    b('chat', 45.6, 6, 100), b('pause', 50, 6, 100), b('gear', 54.4, 6, 100),
-    k('LMB', 'key.mouse.left', 87.6, 50), k('RMB', 'key.mouse.right', 95.2, 50),
-    b('attack', 81.5, 66, 135), b('use', 88.4, 66, 135),
-    b('sneak', 81.5, 79, 135), b('sprint', 88.4, 79, 135), b('jump', 95.5, 72, 150),
+    b('chat', 47.8, 6, 100), b('gear', 52.2, 6, 100),
+    k('LMB', 'key.mouse.left', 84, 64), k('RMB', 'key.mouse.right', 91.6, 64),
+    b('jump', 88, 82, 150),
     b('F1', 37, 80, 95), b('F2', 41.6, 80, 95), b('F3', 46.2, 80, 95), b('F5', 50.8, 80, 95),
     b('inventory', 96.3, 92, 120),
-    b('playerlist', 73, 36, 120, { inMore: true }),
     b('drop', 62, 36, 120, { inMore: true })
   ];
   return {
@@ -2034,11 +2032,11 @@ for (const p of profiles) {
   if (kept.length !== items.length) p.layout.items = kept;
 }
 // The worded PC layout (the player's own picture) joins the list once.
-if (L.pcLayout !== 2) {
+if (L.pcLayout !== 4) {
   const old = L.pcLayout && profiles.find(p => p.layout.template === 'pc');
   if (old) old.layout = freshTouch('pc');
   else if (!L.pcLayout && profiles.length < 40) profiles.push(makeProfile(t('ПК (кнопки со словами)', 'PC (worded keys)'), freshTouch('pc')));
-  L.pcLayout = 2;
+  L.pcLayout = 4;
   L.layouts = profiles;
   saveLocal();
 }
