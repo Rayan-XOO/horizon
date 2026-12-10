@@ -1838,7 +1838,7 @@ function freshTouch(template = 'modern') {
  *  attack), a big stick at the left, three small buttons at the top centre, inventory by the
  *  hotbar. Its buttons are see-through. */
 function bedrockTouch() {
-  const b = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size, alpha: 55 }, extra);
+  const b = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size, alpha: action === 'move' ? 55 : 80 }, extra);
   const items = [
     b('move', 17.5, 72, 120, { scale: 2 }),
     b('jump', 92.5, 40, 150),
@@ -1927,6 +1927,8 @@ function parseTouch(raw) {
   };
   ensureChat(layout);
   ensureDrop(layout);
+  // Bedrock's buttons were first made more see-through than Bedrock's own (55 against about 80).
+  if (layout.template === 'bedrock') for (const i of layout.items) if (i.action !== 'move' && i.alpha === 55) i.alpha = 80;
   return layout;
 }
 /** Chat, More and Pause sit in one tight top-right row (equal 5% spacing), Chat just left of More. */
@@ -2825,12 +2827,13 @@ let skinSets;
 try { skinSets = JSON.parse(localStorage.getItem(SKIN_STORE) || '{"active":"std","sets":[]}'); }
 catch (e) { skinSets = { active: 'std', sets: [] }; }
 if (!Array.isArray(skinSets.sets)) skinSets.sets = [];
+// The self-drawn dark set is gone: whoever had it gets Bedrock's own buttons.
+if (skinSets.active === 'dark') skinSets.active = 'bedrock';
 const SKIN_BUILTIN = [
   { id: 'std', name: () => t('Horizon (стандартные)', 'Horizon (standard)') },
   { id: 'grey', name: () => t('Серые', 'Grey') },
-  { id: 'dark', name: () => t('Bedrock (тёмные)', 'Bedrock (dark)') },
   { id: 'pcgrey', name: () => t('ПК (серые, как на картинке)', 'PC (grey, as in the picture)') },
-  { id: 'bedrock', name: () => t('Bedrock классические (скачать)', 'Bedrock classic (download)') }
+  { id: 'bedrock', name: () => t('Bedrock (как в игре)', 'Bedrock (as in the game)') }
 ];
 let skinEditing = null;
 function saveSkinSets() {
@@ -2926,8 +2929,8 @@ const BEDROCK_MAP = {
   pause: ['ui/pause_icon.png', true], gear: ['ui/gear.png', true], menu: ['ui/menu_threebars.png', true],
   chat: ['ui/chat_keyboard.png', true]
 };
-/* «Bedrock (тёмные)»: dark rounded tiles with white icons, the look of Bedrock's newer touch
- * controls, drawn here pixel by pixel (Horizon's own art; nothing is downloaded). */
+/* White icons for the dark tiles of «ПК (серые, как на картинке)», drawn here pixel by pixel
+ * (Horizon's own art; nothing is downloaded). */
 const DARK_ICONS = {
   attack: ['.............##.', '............###.', '...........###..', '..........###...', '.........###....',
     '........###.....', '.......###......', '..#...###.......', '..##.###........', '...####.........',
@@ -3026,18 +3029,8 @@ function pcGreySet() {
   Object.assign(images, squareStick());
   return images;
 }
-function darkSet() {
-  const images = {};
-  for (const [name, rows] of Object.entries(DARK_ICONS)) images[name] = darkIcon(rows, name === 'jump' || name === 'sneak');
-  for (const f of ['F1', 'F2', 'F3', 'F5']) images[f] = darkText(f);
-  images.playerlist = darkText('TAB');
-  images.blank = darkIcon([''], false);
-  images.custom = darkIcon([''], false);
-  Object.assign(images, squareStick());
-  return images;
-}
 /** Bedrock's stick is a light rounded square with a square knob; drawn here (Horizon's own art). */
-function squareStick() {
+function squareStick(bedrock = false) {
   const px = (g, x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
   const rounded = (g, x, y, s, fill, edge, cut) => {
     // A pixel-art rounded square: the corners cut by `cut` pixels, a 3 px rim.
@@ -3055,12 +3048,18 @@ function squareStick() {
     px(g, x + r, y + r + cut, s - 2 * r, s - 2 * r - 2 * cut, fill);
   };
   const [base, bg] = canvas();
+  const [knob, kg] = canvas();
+  if (bedrock) {
+    // As in Bedrock: a see-through light square, the knob a see-through grey square with a dark rim.
+    rounded(bg, 0, 0, SKIN_PX, 'rgba(255,255,255,0.16)', 'rgba(255,255,255,0.30)', 3);
+    rounded(kg, 4, 4, SKIN_PX - 8, 'rgba(230,230,230,0.34)', 'rgba(24,24,24,0.55)', 3);
+  } else {
   rounded(bg, 0, 0, SKIN_PX, 'rgba(225,225,215,0.28)', 'rgba(70,70,66,0.75)', 9);
   rounded(bg, 22, 22, SKIN_PX - 44, 'rgba(0,0,0,0.10)', 'rgba(255,255,255,0.35)', 5);
-  const [knob, kg] = canvas();
   rounded(kg, 4, 4, SKIN_PX - 8, 'rgba(232,232,224,0.85)', 'rgba(60,60,56,0.9)', 12);
   px(kg, 16, 16, SKIN_PX - 32, 4, 'rgba(255,255,255,0.6)');
   px(kg, 16, SKIN_PX - 22, SKIN_PX - 32, 4, 'rgba(0,0,0,0.18)');
+  }
   const [both, cg] = canvas();
   cg.drawImage(base, 0, 0);
   cg.drawImage(knob, 26, 26, SKIN_PX - 52, SKIN_PX - 52);
@@ -3077,7 +3076,7 @@ async function bedrockSet() {
     got++;
   }
   if (!got) throw Error(t('нет связи с GitHub', 'GitHub is unreachable'));
-  Object.assign(images, squareStick());
+  Object.assign(images, squareStick(true));
   // Use and inventory in Bedrock's style: a crosshair and «…», drawn here (16 px pixel art).
   const icon = cells => {
     const [c, g] = canvas(16);
@@ -3085,23 +3084,49 @@ async function bedrockSet() {
     for (const [x, y, w, h] of cells) g.fillRect(x, y, w, h);
     return c;
   };
+  // The same from rows of a 16 px picture ('#' = ink), copied from a phone's Bedrock HUD.
+  // Cut to the ink, so it fills the tile as much as it does in Bedrock.
+  const glyph = rows => {
+    const ink = rows.flatMap((r, y) => [...r].map((ch, x) => ch === '#' ? [x, y] : null).filter(Boolean));
+    const x0 = Math.min(...ink.map(p => p[0])), y0 = Math.min(...ink.map(p => p[1]));
+    const w = Math.max(...ink.map(p => p[0])) - x0 + 1, h = Math.max(...ink.map(p => p[1])) - y0 + 1;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d');
+    g.fillStyle = '#2b2b2b';
+    for (const [x, y] of ink) g.fillRect(x - x0, y - y0, 1, 1);
+    return c;
+  };
   if (under) {
-    images.use = fitSquare(icon([[7, 1, 2, 4], [7, 11, 2, 4], [1, 7, 4, 2], [11, 7, 4, 2], [7, 7, 2, 2]]), under, 0.7);
+    // Use: Bedrock's own crosshair tile when it downloads.
+    const interact = await loadImage(BEDROCK_BASE + 'ui/interact.png');
+    images.use = interact ? fitSquare(interact, null)
+      : fitSquare(icon([[7, 1, 2, 4], [7, 11, 2, 4], [1, 7, 4, 2], [11, 7, 4, 2], [7, 7, 2, 2]]), under, 0.7);
     images.inventory = fitSquare(icon([[1, 6, 4, 4], [6, 6, 4, 4], [11, 6, 4, 4]]), under, 0.7);
+    // The three small buttons at the top centre: emotes (here the «Ещё» menu), chat, menu.
+    // «Ещё» draws the `menu` picture.
+    images.menu = images.more = fitSquare(glyph(['................', '................', '....#######.....', '....#######.....',
+      '....##....####..', '....#.....#..#..', '..####.##.#..#..', '..#..#....####..', '..#..###.###....',
+      '..####.....#....', '.....#.....#....', '.....#..####....', '.....#..#.......', '.....####.......']), under, 0.8);
+    images.chat = fitSquare(glyph(['................', '................', '................', '...##########...',
+      '..##........##..', '..#..........#..', '..#.##.##.##.#..', '..#.##.##.##.#..', '..#..........#..',
+      '..##........##..', '...###.######...', '.....###........', '.....##.........']), under, 0.8);
+    images.pause = fitSquare(glyph(['................', '................', '................', '....########....',
+      '....########....', '................', '....########....', '....########....', '................',
+      '....########....', '....########....']), under, 0.55);
   }
   return images;
 }
 async function imagesOf(id) {
   if (id === 'std') return {};
   if (id === 'grey') return greySet();
-  if (id === 'dark') return darkSet();
   if (id === 'pcgrey') return pcGreySet();
   if (id === 'bedrock') {
     const cached = skinSet('bedrock-cache');
-    if (cached && cached.v === 5) return cached.images;
+    if (cached && cached.v === 8) return cached.images;
     if (cached) skinSets.sets = skinSets.sets.filter(s => s !== cached);
     const images = await bedrockSet();
-    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 5, images });
+    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 8, images });
     saveSkinSets();
     return images;
   }
@@ -3135,7 +3160,7 @@ async function renderSkinGrid() {
   const id = skinSets.active;
   const own = skinSet(id);
   let images = own && !own.hidden ? own.images : null;
-  if (id === 'grey' || id === 'dark' || id === 'pcgrey' || (id === 'bedrock' && skinSet('bedrock-cache'))) {
+  if (id === 'grey' || id === 'pcgrey' || (id === 'bedrock' && skinSet('bedrock-cache'))) {
     try { images = await imagesOf(id); } catch (e) { images = null; }
     if (skinSets.active !== id) return;
   }
@@ -3163,9 +3188,13 @@ if ($('quickLayout')) {
   $('quickLayout').onchange = e => {
     selectProfile(e.target.value);
     toast(t('Раскладка: ', 'Layout: ') + activeProfile.name);
-    // The worded layout goes with its grey keys (from the same picture) unless a set was chosen.
-    if (activeProfile.layout.template === 'pc' && skinSets.active === 'std') {
-      skinSets.active = 'pcgrey';
+    // The worded layout goes with its grey keys (from the same picture) unless a set was chosen;
+    // the Bedrock layout with Bedrock's own buttons, unless the player made a set of their own.
+    const tpl = activeProfile.layout.template;
+    const own = !!skinSet(skinSets.active) && !skinSet(skinSets.active).hidden;
+    const want = tpl === 'pc' && skinSets.active === 'std' ? 'pcgrey' : tpl === 'bedrock' && !own ? 'bedrock' : null;
+    if (want && skinSets.active !== want) {
+      skinSets.active = want;
       saveSkinSets();
       renderSkins();
       if ($('skinApply')) $('skinApply').click();
