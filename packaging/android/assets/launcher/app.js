@@ -163,6 +163,9 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['ЗАГРУЗКА…', 'DOWNLOADING…'],
+  ['ПОВТОРИТЬ', 'RETRY'],
+  ['СКАЧАТЬ', 'DOWNLOAD'],
   ['Новый набор', 'New set'],
   ['Переименовать набор', 'Rename set'],
   ['Удалить набор', 'Delete set'],
@@ -423,6 +426,10 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['ЗАГРУЗКА…', 'ЗАВАНТАЖЕННЯ…'],
+  ['ПОВТОРИТЬ', 'ПОВТОРИТИ'],
+  ['СКАЧАТЬ', 'ЗАВАНТАЖИТИ'],
+  ['ЗАГРУЗКА ', 'ЗАВАНТАЖЕННЯ '],
   ['Новый набор', 'Новий набір'],
   ['Переименовать набор', 'Перейменувати набір'],
   ['Удалить набор', 'Видалити набір'],
@@ -892,6 +899,17 @@ function renderPlay() {
     text.textContent = t('Нажмите «Загрузить», чтобы получить файлы игры.', 'Tap Download to get the game files.');
   }
   $('packName').textContent = N.derived ? 'horizon-derived.zip ✓' : 'horizon-derived.zip';
+  paintPlay();
+}
+/** Play says what it will do: download the game files while they are missing, start otherwise. */
+function paintPlay(permille) {
+  const play = $('play');
+  if (!play) return;
+  if (N.ready) play.textContent = t('ИГРАТЬ', 'PLAY');
+  else if (setupRunning) play.textContent = permille == null ? t('ЗАГРУЗКА…', 'DOWNLOADING…') : t('ЗАГРУЗКА ', 'DOWNLOADING ') + (permille / 10).toFixed(0) + '%';
+  else if (setupError) play.textContent = t('ПОВТОРИТЬ', 'RETRY');
+  else play.textContent = t('СКАЧАТЬ', 'DOWNLOAD');
+  play.classList.toggle('busy', !N.ready && setupRunning);
 }
 let setupRunning = false;
 let setupError = '';
@@ -920,10 +938,12 @@ function onSetup(s) {
     let line = stage + '  ' + (permille / 10) + '%';
     if (s.bytesTotal > 0) line += '  ·  ' + (s.bytes >> 20) + ' / ' + (s.bytesTotal >> 20) + t(' МБ', ' MB');
     $('progressText').textContent = line;
+    paintPlay(permille);
   } else if (s.state === 'error') {
     $('status').textContent = t('Загрузка остановилась', 'The download stopped');
     $('download').textContent = t('Повторить', 'Retry');
     $('progressText').textContent = setupError;
+    paintPlay();
   } else if (s.state === 'done') {
     renderPlay();
   }
@@ -964,8 +984,9 @@ function friendlyError(raw) {
 function startGame() { fire('launch', { version: '26.3', name: N.nick || '' }); }
 $('play').onclick = () => {
   if (!N.ready) {
-    toast(t('Сначала загрузите файлы игры.', 'Download the game files first.'));
-    go('home');
+    // Missing files: Play downloads them right here, the progress shows on it.
+    if (!setupRunning) $('download').click();
+    paintPlay();
     return;
   }
   // The first start asks how the player plays and sets the controls up for it.
@@ -1082,6 +1103,7 @@ $('download').onclick = () => {
     setupError = '';
     $('status').textContent = t('Загрузка', 'Downloading');
     $('download').textContent = t('Загрузка…', 'Downloading…');
+    paintPlay();
   }
 };
 $('packBtn').onclick = async () => {
