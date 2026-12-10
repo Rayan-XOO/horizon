@@ -84,12 +84,17 @@ struct Params {
     reset: u32,
     tan_half_fov: f32,
     level_size: [i32; 2],
-    _pad: [u32; 2],
+    input_scale: [i32; 2],
 }
 
 /// The game vector field pyramid's levels (`LoadInpaintedGameFieldMv`) and the
 /// inpainting pyramid's (`ComputeInpainting`).
 const GAME_LEVELS: u32 = 11;
+/// The render-size passes (dilation, the reconstructed depths, the game vector field,
+/// the disocclusion mask) run at the render size over this. Their scattered atomics
+/// cost an Adreno 830 10 ms a frame at the render size; the vectors are smooth enough
+/// that a field pixel for 2x2 render pixels loses little.
+const FIELD_SCALE: u32 = 2;
 const INPAINTING_LEVELS: u32 = 10;
 
 struct Pipelines {
@@ -376,6 +381,18 @@ impl Interpolation {
         encoder: &mut wgpu::CommandEncoder,
         inputs: &Inputs,
     ) {
+        self.dispatch_timed(device, queue, encoder, inputs, None);
+    }
+
+    /// `dispatch`, each pass timed by `timer` when there is one.
+    pub fn dispatch_timed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        inputs: &Inputs,
+        mut timer: Option<&mut super::timer::StageTimer>,
+    ) {
         let color = inputs.color.texture();
         let mut reset = inputs.reset;
         if self
@@ -395,19 +412,16 @@ impl Interpolation {
             }));
             reset = true;
         }
-        if self
-            .render
-            .as_ref()
-            .is_none_or(|r| r.size != inputs.render_size)
-        {
-            self.render = Some(RenderTargets::new(device, inputs.render_size));
+        let field_size = inputs.render_size.map(|v| v.div_ceil(FIELD_SCALE).max(1));
+        if self.render.as_ref().is_none_or(|r| r.size != field_size) {
+            self.render = Some(RenderTargets::new(device, field_size));
             reset = true;
         }
         let r = self.render.as_ref().expect("made above");
         let previous_texture = self.previous.as_ref().expect("made above");
         let previous = previous_texture.create_view(&Default::default());
         let display = self.display.map(|v| v as i32);
-        let render = inputs.render_size.map(|v| v as i32);
+        let render = field_size.map(|v| v as i32);
         let flow_size = self
             .display
             .map(|v| v.div_ceil(super::optical_flow::BLOCK_SIZE) as i32);
@@ -421,13 +435,13 @@ impl Interpolation {
             ),
             render_size: render,
             display_size: display,
-            jitter: inputs.jitter,
+            jitter: inputs.jitter.map(|j| j / FIELD_SCALE as f32),
             optical_flow_scale: self.display.map(|v| 1.0 / v as f32),
             optical_flow_size: flow_size,
             reset: u32::from(reset),
             tan_half_fov: (0.5 * inputs.fov_y).tan() * render[0] as f32 / render[1].max(1) as f32,
             level_size: [0; 2],
-            _pad: [0; 2],
+            input_scale: [FIELD_SCALE as i32; 2],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&base));
         let level_params = |buffers: &[wgpu::Buffer], sizes: &[[u32; 2]]| {
@@ -581,38 +595,50 @@ impl Interpolation {
             ],
         );
         let groups_for = |size: [u32; 2]| (size[0].div_ceil(8), size[1].div_ceil(8));
-        let (rx, ry) = groups_for(inputs.render_size);
+        let (rx, ry) = groups_for(field_size);
         let (dx, dy) = groups_for(self.display);
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Frame interpolation"),
-            timestamp_writes: None,
-        });
-        let mut run = |pipeline: &wgpu::ComputePipeline, group: &wgpu::BindGroup, (x, y)| {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(x, y, 1);
+        // One pass a dispatch, so `timer` can stamp between them.
+        let mut run = |encoder: &mut wgpu::CommandEncoder,
+                       name: &'static str,
+                       pipeline: &wgpu::ComputePipeline,
+                       group: &wgpu::BindGroup,
+                       (x, y)| {
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Frame interpolation"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(x, y, 1);
+            }
+            if let Some(t) = timer.as_deref_mut() {
+                t.stage(encoder, name);
+            }
         };
-        run(&p.prepare, &prepare, (rx, ry));
-        run(&p.setup, &setup, (1, 1));
+        run(encoder, "fi.prepare", &p.prepare, &prepare, (rx, ry));
+        run(encoder, "fi.setup", &p.setup, &setup, (1, 1));
         if !reset {
-            run(&p.reconstruct_previous_depth, &reconstruct, (rx, ry));
-            run(&p.game_motion_vector_field, &game_field, (rx, ry));
+            run(encoder, "fi.reconstruct_previous_depth", &p.reconstruct_previous_depth, &reconstruct, (rx, ry));
+            run(encoder, "fi.game_motion_vector_field", &p.game_motion_vector_field, &game_field, (rx, ry));
             for (i, (group, size)) in game_pyramid.iter().zip(&r.game_pyramid.sizes).enumerate() {
                 let pipeline = if i == 0 {
                     &p.game_field_pyramid_first
                 } else {
                     &p.game_field_pyramid
                 };
-                run(pipeline, group, groups_for(*size));
+                run(encoder, "fi.game_pyramid", pipeline, group, groups_for(*size));
             }
             run(
+                encoder,
+                "fi.optical_flow_vector_field",
                 &p.optical_flow_vector_field,
                 &flow_field,
                 groups_for(flow_size.map(|v| v as u32)),
             );
-            run(&p.disocclusion_mask, &disocclusion, (rx, ry));
+            run(encoder, "fi.disocclusion_mask", &p.disocclusion_mask, &disocclusion, (rx, ry));
         }
-        run(&p.interpolate, &interpolate, (dx, dy));
+        run(encoder, "fi.interpolate", &p.interpolate, &interpolate, (dx, dy));
         for (i, (group, size)) in inpainting_pyramid
             .iter()
             .zip(&self.inpainting_pyramid.sizes)
@@ -623,10 +649,9 @@ impl Interpolation {
             } else {
                 &p.inpainting_pyramid
             };
-            run(pipeline, group, groups_for(*size));
+            run(encoder, "fi.inpainting_pyramid", pipeline, group, groups_for(*size));
         }
-        run(&p.inpainting, &inpainting, (dx, dy));
-        drop(pass);
+        run(encoder, "fi.inpainting", &p.inpainting, &inpainting, (dx, dy));
         encoder.copy_texture_to_texture(
             color.as_image_copy(),
             previous_texture.as_image_copy(),

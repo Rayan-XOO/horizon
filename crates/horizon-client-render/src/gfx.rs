@@ -6989,12 +6989,15 @@ impl Renderer {
     pub fn frame_generation_share(&self) -> Option<f32> {
         self.frame_gen.made_share
     }
-    /// Frame generation on or off (lightweight rotation-only timewarp).
-    pub fn set_frame_generation(&mut self, on: bool) {
-        if !on {
+    /// Frame generation: off, the light rotation-only timewarp or FSR 3.1's interpolation.
+    pub fn set_frame_generation(&mut self, mode: crate::graphics::FrameGeneration) {
+        let on = mode != crate::graphics::FrameGeneration::Off;
+        let interpolate = mode == crate::graphics::FrameGeneration::Interpolation;
+        if !on || interpolate != self.frame_gen.interpolate {
             self.frame_gen.stop();
         }
         self.frame_gen.on = on;
+        self.frame_gen.interpolate = interpolate;
     }
     /// `upscale`: output pixels per rendered pixel, for TAA to rebuild (1: native).
     /// `sharpness`: how much TAA's upscaled picture is sharpened, 0..=1.
@@ -9481,8 +9484,17 @@ impl Renderer {
         if fg {
             self.frame_gen
                 .halfway_hand(frame.hand, hand_view, &mut self.entity_batch.combined);
-            // Lightweight timewarp reprojects by camera rotation only; object-motion
-            // vectors (the FSR 3.1 path) are not used.
+            // The interpolation moves what moves on its own by its own motion vectors;
+            // timewarp reprojects by camera rotation only and needs none.
+            if self.frame_gen.interpolate {
+                self.frame_gen.track_entities(
+                    &self.device,
+                    &self.entity_atlas,
+                    frame.entities,
+                    frame.entity_motion,
+                    frame.camera,
+                );
+            }
         }
         let all_entities = &self.entity_batch.combined;
         let hand_quads = (frame.hand.len() / 4) as u32;

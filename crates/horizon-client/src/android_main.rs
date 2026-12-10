@@ -57,6 +57,13 @@ fn android_main(app: AndroidApp) {
         {
             std::env::set_var("HORIZON_SPIKES", text.trim());
         }
+        // `framegen-debug.txt` (`generated` or `motion`) turns on HORIZON_FRAMEGEN_DEBUG:
+        // only made frames are shown, to look at frame generation's output on a phone.
+        if let Ok(text) = std::fs::read_to_string(home.join("framegen-debug.txt"))
+            && matches!(text.trim(), "generated" | "motion")
+        {
+            std::env::set_var("HORIZON_FRAMEGEN_DEBUG", text.trim());
+        }
     }
     let _ = std::fs::create_dir_all(app_home.join("..").join("cache"));
     let _ = std::env::set_current_dir(&home);

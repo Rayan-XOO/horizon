@@ -418,26 +418,35 @@ pub enum FrameGeneration {
     Off,
     /// Lightweight async timewarp: reproject the previous frame by camera rotation only.
     Timewarp,
+    /// FSR 3.1's frame interpolation: optical flow, depth, the camera's and entities' own
+    /// motion, a frame halfway between two real ones. For phones with a fast GPU.
+    Interpolation,
 }
 impl FrameGeneration {
-    pub const ALL: [FrameGeneration; 2] = [FrameGeneration::Off, FrameGeneration::Timewarp];
+    pub const ALL: [FrameGeneration; 3] = [
+        FrameGeneration::Off,
+        FrameGeneration::Timewarp,
+        FrameGeneration::Interpolation,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             FrameGeneration::Off => "off",
             FrameGeneration::Timewarp => "timewarp",
+            FrameGeneration::Interpolation => "interpolation",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             FrameGeneration::Off => "Off",
             FrameGeneration::Timewarp => "Timewarp",
+            FrameGeneration::Interpolation => "Interpolation",
         }
     }
     fn parse(s: &str) -> Self {
-        // Old `fsr3.1` files (FidelityFX optical-flow port) map to timewarp: that
-        // path lowered FPS on phones and is no longer offered.
+        // Old `fsr3.1` files map to timewarp, as they did when only timewarp was offered.
         match s {
             "timewarp" | "on" | "fsr3.1" => Self::Timewarp,
+            "interpolation" => Self::Interpolation,
             _ => Self::Off,
         }
     }

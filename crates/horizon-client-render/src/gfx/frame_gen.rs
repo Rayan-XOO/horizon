@@ -1,10 +1,10 @@
-//! Frame generation (a Horizon setting, off by default). The launcher offers a
-//! lightweight async timewarp: real frames at half rate, a made frame that
-//! reprojects the previous world colour by camera rotation only (one fullscreen
-//! pass, no optical flow or motion vectors), and the hand and HUD drawn over it
-//! unwarped. A present thread shows the made frame, then the real one half a
-//! real frame later. The older FSR 3.1 optical-flow port remains in this module
-//! but is not enabled from settings (it lowered FPS on phones).
+//! Frame generation (a Horizon setting, off by default), in two kinds. The light
+//! async timewarp reprojects the previous world colour by camera rotation only (one
+//! fullscreen pass, no optical flow or motion vectors). The interpolation is FSR
+//! 3.1's: optical flow, depth, the camera's and entities' own motion, a frame halfway
+//! between two real ones; it costs more and suits phones with a fast GPU. Either way
+//! the hand is drawn halfway and the HUD over the made frame unmoved, and a present
+//! thread shows the made frame, then the real one half a real frame later.
 //!
 //! The renderer draws into frames of its own while this is on; the present thread
 //! copies each to the swapchain, which it alone acquires and presents.
@@ -12,6 +12,7 @@
 mod interpolation;
 mod motion;
 mod optical_flow;
+mod timer;
 mod timewarp;
 
 use glam::{DMat4, DVec3, Mat4};
@@ -48,6 +49,11 @@ fn debug() -> Option<&'static str> {
 
 pub struct FrameGen {
     pub on: bool,
+    /// FSR 3.1's interpolation instead of the timewarp.
+    pub interpolate: bool,
+    /// The interpolation's passes' GPU time, made on its first frame (`None` inside:
+    /// the GPU can't time inside encoders).
+    timer: Option<Option<timer::StageTimer>>,
     /// The present thread failed to show a frame (or died): until the renderer has
     /// acquired a frame itself, the normal path runs and handles the surface.
     pub paused: bool,
@@ -89,8 +95,18 @@ struct Gpu {
     /// Last real world's colour, sampled by the timewarp pass.
     previous: wgpu::Texture,
     previous_view: wgpu::TextureView,
-    /// The next timewarp has no previous frame.
+    /// The interpolation's passes, made when it is first used at this size.
+    fsr: Option<Fsr>,
+    /// The next made frame has no previous frame.
     reset: bool,
+}
+
+/// FSR 3.1's frame interpolation for one screen size.
+struct Fsr {
+    flow: optical_flow::OpticalFlow,
+    interpolation: interpolation::Interpolation,
+    /// Bindings that copy the interpolation's output (`Post::finish_with`).
+    output_group: wgpu::BindGroup,
 }
 
 /// This frame's camera, for the interpolation.
@@ -112,6 +128,8 @@ impl FrameGen {
     pub fn new() -> Self {
         Self {
             on: false,
+            interpolate: false,
+            timer: None,
             paused: false,
             gpu: None,
             presenter: None,
@@ -293,10 +311,21 @@ impl FrameGen {
                 world,
                 previous,
                 previous_view,
+                fsr: None,
                 reset: true,
             });
         }
-        self.gpu.as_ref().expect("made above").world.clone()
+        let gpu = self.gpu.as_mut().expect("made above");
+        if self.interpolate && gpu.fsr.is_none() {
+            let interpolation = interpolation::Interpolation::new(device, size);
+            gpu.fsr = Some(Fsr {
+                flow: optical_flow::OpticalFlow::new(device, size),
+                output_group: post.bind(device, interpolation.output()),
+                interpolation,
+            });
+            gpu.reset = true;
+        }
+        gpu.world.clone()
     }
 
     /// Copy the world (`world`) onto `screen` for the real frame, and draw the made
@@ -313,6 +342,9 @@ impl FrameGen {
         generated: &wgpu::TextureView,
         camera: &Camera,
     ) -> bool {
+        if self.interpolate {
+            return self.interpolate(device, queue, encoder, post, screen, generated, camera);
+        }
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
         post.finish_with(encoder, screen, &gpu.world_group, None);
         let reset = gpu.reset || camera.reproject.is_none() || self.prior.is_none();
@@ -351,6 +383,90 @@ impl FrameGen {
         );
         gpu.reset = false;
         made
+    }
+
+    /// `generate` with FSR 3.1's interpolation: optical flow over the world, the
+    /// entities' own motion, and the frame halfway between the last real one and this.
+    #[allow(clippy::too_many_arguments)]
+    fn interpolate(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        post: &super::world_post::Post,
+        screen: &wgpu::TextureView,
+        generated: &wgpu::TextureView,
+        camera: &Camera,
+    ) -> bool {
+        let mut timer = self
+            .timer
+            .get_or_insert_with(|| timer::StageTimer::new(device, queue))
+            .as_mut();
+        if let Some(t) = timer.as_deref_mut() {
+            t.begin(encoder);
+        }
+        let stage = |timer: &mut Option<&mut timer::StageTimer>,
+                     encoder: &mut wgpu::CommandEncoder,
+                     name| {
+            if let Some(t) = timer.as_deref_mut() {
+                t.stage(encoder, name);
+            }
+        };
+        let gpu = self.gpu.as_mut().expect("world() ran this frame");
+        let fsr = gpu.fsr.as_mut().expect("world() made it");
+        post.finish_with(encoder, screen, &gpu.world_group, None);
+        stage(&mut timer, encoder, "copy");
+        let reset = gpu.reset || camera.reproject.is_none();
+        let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
+        let object_motion = self
+            .motion
+            .as_mut()
+            .expect("track_entities() ran this frame")
+            .draw(
+                device,
+                queue,
+                encoder,
+                &camera.depth,
+                camera.render_size,
+                camera.jittered,
+                camera.view_proj,
+                reproject * camera.view_proj,
+            );
+        stage(&mut timer, encoder, "motion");
+        fsr.flow
+            .dispatch_timed(device, queue, encoder, &gpu.world, reset, timer.as_deref_mut());
+        fsr.interpolation.dispatch_timed(
+            device,
+            queue,
+            encoder,
+            &interpolation::Inputs {
+                color: &gpu.world,
+                depth: &camera.depth,
+                render_size: camera.render_size,
+                jitter: camera.jitter,
+                reproject,
+                object_motion: &object_motion,
+                near: camera.near,
+                far: camera.far,
+                fov_y: camera.fov_y,
+                reset,
+                flow_vectors: fsr.flow.vectors(),
+                scene_change: fsr.flow.scene_change(),
+            },
+            timer.as_deref_mut(),
+        );
+        gpu.reset = false;
+        if debug() == Some("motion") {
+            post.finish_with(encoder, generated, &post.bind(device, &object_motion), None);
+            return true;
+        }
+        let source = if reset { &gpu.world_group } else { &fsr.output_group };
+        post.finish_with(encoder, generated, source, None);
+        stage(&mut timer, encoder, "output");
+        if let Some(t) = timer {
+            t.end(encoder);
+        }
+        !reset
     }
 
     /// Hand this frame's pair to the present thread, after the frame's submission: the
