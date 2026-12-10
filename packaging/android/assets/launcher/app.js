@@ -163,6 +163,10 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['Настроить', 'Customize'],
+  ['Bedrock (тёмные)', 'Bedrock (dark)'],
+  ['Bedrock классические (скачать)', 'Bedrock classic (download)'],
+  ['Раскладка: ', 'Layout: '],
   ['Сбросить эту раскладку', 'Reset this layout'],
   ['Сбросить все раскладки', 'Reset every layout'],
   ['Показать обучение ещё раз', 'Show the tour again'],
@@ -432,6 +436,10 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['Настроить', 'Налаштувати'],
+  ['Bedrock (тёмные)', 'Bedrock (темні)'],
+  ['Bedrock классические (скачать)', 'Bedrock класичні (завантажити)'],
+  ['Раскладка: ', 'Розкладка: '],
   ['Сбросить эту раскладку', 'Скинути цю розкладку'],
   ['Сбросить все раскладки', 'Скинути всі розкладки'],
   ['Показать обучение ещё раз', 'Показати навчання ще раз'],
@@ -1068,7 +1076,7 @@ async function setPlayerType(kind) {
   if (p) p.layout = layout;
   else if (profiles.length < 40) { p = makeProfile(name, layout); profiles.push(p); }
   if (p) selectProfile(p.id);
-  skinSets.active = bedrock ? 'bedrock' : 'std';
+  skinSets.active = bedrock ? 'dark' : 'std';
   saveSkinSets();
   renderSkins();
   try {
@@ -2116,6 +2124,7 @@ function options(el, list, value) {
 function syncProfiles() {
   const list = profiles.map(p => [p.id, p.name]);
   options($('touchProfile'), list, activeProfile.id);
+  options($('quickLayout'), list, activeProfile.id);
   options($('layout'), list, activeProfile.id);
   if ($('layoutCount')) $('layoutCount').textContent = profiles.length + ' / 40';
   if ($('layoutDelete')) $('layoutDelete').disabled = profiles.length === 1;
@@ -2817,7 +2826,8 @@ if (!Array.isArray(skinSets.sets)) skinSets.sets = [];
 const SKIN_BUILTIN = [
   { id: 'std', name: () => t('Horizon (стандартные)', 'Horizon (standard)') },
   { id: 'grey', name: () => t('Серые', 'Grey') },
-  { id: 'bedrock', name: () => t('Bedrock (скачать)', 'Bedrock (download)') }
+  { id: 'dark', name: () => t('Bedrock (тёмные)', 'Bedrock (dark)') },
+  { id: 'bedrock', name: () => t('Bedrock классические (скачать)', 'Bedrock classic (download)') }
 ];
 let skinEditing = null;
 function saveSkinSets() {
@@ -2913,6 +2923,86 @@ const BEDROCK_MAP = {
   pause: ['ui/pause_icon.png', true], gear: ['ui/gear.png', true], menu: ['ui/menu_threebars.png', true],
   chat: ['ui/chat_keyboard.png', true]
 };
+/* «Bedrock (тёмные)»: dark rounded tiles with white icons, the look of Bedrock's newer touch
+ * controls, drawn here pixel by pixel (Horizon's own art; nothing is downloaded). */
+const DARK_ICONS = {
+  attack: ['.............##.', '............###.', '...........###..', '..........###...', '.........###....',
+    '........###.....', '.......###......', '..#...###.......', '..##.###........', '...####.........',
+    '....##..........', '...####.........', '..##..##........', '.##.............'],
+  use: ['......##........', '...#.##.##......', '...#.##.##.##...', '...#.##.##.##...', '...#.##.##.##...',
+    '...#########.##.', '...############.', '#..############.', '##.###########..', '.#############..',
+    '..###########...', '...#########....', '....#######.....', '....#######.....'],
+  inventory: ['................', '.##############.', '.#............#.', '.#............#.', '.##############.',
+    '.#.....##.....#.', '.#.....##.....#.', '.#............#.', '.#............#.', '.#............#.',
+    '.##############.'],
+  sprint: ['..........##....', '..........##....', '........####....', '.......#.###.#..', '......#..###..#.',
+    '#####....###....', '........##.##...', '.####..##...##..', '......##.....#..', '...........##...'],
+  jump: ['.......##.......', '......####......', '.....######.....', '....########....', '...##########...',
+    '......####......', '......####......', '................', '....##.##.##....', '....##.##.##....',
+    '....##.##.##....', '....##.##.##....'],
+  sneak: ['......##........', '......##........', '....####........', '...#.###........', '....###.###.....',
+    '....##....#.....', '...##.....#.....', '...#......#.....', '...#.....#####..', '...........#....'],
+  chat: ['.############...', '#............#..', '#............#..', '#..##.##.##..#..', '#..##.##.##..#..',
+    '#............#..', '.######..#####..', '.......#.#......', '........##......'],
+  menu: ['..............', '############', '############', '', '############', '############', '',
+    '############', '############'],
+  pause: ['###..###', '###..###', '###..###', '###..###', '###..###', '###..###', '###..###', '###..###'],
+  drop: ['.....####.....', '.....####.....', '.....####.....', '..##########..', '...########...',
+    '....######....', '.....####......', '......##.......', '..............', '.############.', '.############.'],
+  gear: ['......##......', '..##.####.##..', '..##########..', '...###..###...', '.###......###.', '.###......###.',
+    '...###..###...', '..##########..', '..##.####.##..', '......##......'],
+  up: ['......##......', '.....####.....', '....######....', '...########...', '..##########..', '.############.'],
+  down: ['.############.', '..##########..', '...########...', '....######....', '.....####.....', '......##......'],
+  left: ['.....#', '....##', '...###', '..####', '.#####', '######', '######', '.#####', '..####', '...###', '....##', '.....#'],
+  right: ['#.....', '##....', '###...', '####..', '#####.', '######', '######', '#####.', '####..', '###...', '##....', '#.....']
+};
+function darkTile(g, green) {
+  const s = SKIN_PX, m = SKIN_MARGIN, cut = 8;
+  const rect = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
+  const shape = (inset, c) => {
+    const x0 = m + inset, x1 = s - m - inset, y0 = m + inset, y1 = s - m - inset, k = Math.max(1, cut - inset);
+    for (let i = 0; i < k; i++) { rect(x0 + k - i, y0 + i, x1 - x0 - 2 * (k - i), 1, c); rect(x0 + k - i, y1 - 1 - i, x1 - x0 - 2 * (k - i), 1, c); }
+    rect(x0, y0 + k, x1 - x0, y1 - y0 - 2 * k, c);
+  };
+  shape(0, 'rgba(20,21,23,0.92)');
+  shape(3, green ? 'rgba(98,178,62,0.95)' : 'rgba(104,108,114,0.95)');
+  shape(6, green ? 'rgba(38,64,30,0.92)' : 'rgba(50,53,57,0.92)');
+  rect(m + 12, s - m - 9, s - 2 * m - 24, 3, 'rgba(0,0,0,0.25)');
+}
+function darkIcon(rows, green) {
+  const [c, g] = canvas();
+  darkTile(g, green);
+  const w = Math.max(...rows.map(r => r.length)), h = rows.length;
+  const k = Math.floor(Math.min(60 / w, 54 / h)) || 1;
+  const ox = Math.round((SKIN_PX - w * k) / 2), oy = Math.round((SKIN_PX - h * k) / 2);
+  for (const [dx, dy, col] of [[k / 3, k / 3, 'rgba(0,0,0,0.45)'], [0, 0, '#f2f2f2']]) {
+    g.fillStyle = col;
+    rows.forEach((r, y) => { for (let x = 0; x < r.length; x++) if (r[x] === '#') g.fillRect(ox + x * k + dx, oy + y * k + dy, k, k); });
+  }
+  return c.toDataURL('image/png');
+}
+function darkText(text) {
+  const [c, g] = canvas();
+  darkTile(g, false);
+  g.font = 'bold ' + (text.length > 2 ? 24 : 30) + 'px monospace';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillStyle = 'rgba(0,0,0,0.45)';
+  g.fillText(text, SKIN_PX / 2 + 2, SKIN_PX / 2 + 3);
+  g.fillStyle = '#f2f2f2';
+  g.fillText(text, SKIN_PX / 2, SKIN_PX / 2 + 1);
+  return c.toDataURL('image/png');
+}
+function darkSet() {
+  const images = {};
+  for (const [name, rows] of Object.entries(DARK_ICONS)) images[name] = darkIcon(rows, name === 'jump' || name === 'sneak');
+  for (const f of ['F1', 'F2', 'F3', 'F5']) images[f] = darkText(f);
+  images.playerlist = darkText('TAB');
+  images.blank = darkIcon([''], false);
+  images.custom = darkIcon([''], false);
+  Object.assign(images, squareStick());
+  return images;
+}
 /** Bedrock's stick is a light rounded square with a square knob; drawn here (Horizon's own art). */
 function squareStick() {
   const px = (g, x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
@@ -2971,6 +3061,7 @@ async function bedrockSet() {
 async function imagesOf(id) {
   if (id === 'std') return {};
   if (id === 'grey') return greySet();
+  if (id === 'dark') return darkSet();
   if (id === 'bedrock') {
     const cached = skinSet('bedrock-cache');
     if (cached && cached.v === 5) return cached.images;
@@ -2991,6 +3082,7 @@ function skinCss(images) {
     `[data-sprite="${n}"]{background-image:url("${url}")!important}`).join('\n');
 }
 function renderSkins() {
+  if (typeof syncQuickSkin === 'function' && $('quickSkin')) syncQuickSkin();
   const sel = $('skinSet');
   if (!sel) return;
   sel.innerHTML = '';
@@ -3009,7 +3101,7 @@ async function renderSkinGrid() {
   const id = skinSets.active;
   const own = skinSet(id);
   let images = own && !own.hidden ? own.images : null;
-  if (id === 'grey' || (id === 'bedrock' && skinSet('bedrock-cache'))) {
+  if (id === 'grey' || id === 'dark' || (id === 'bedrock' && skinSet('bedrock-cache'))) {
     try { images = await imagesOf(id); } catch (e) { images = null; }
     if (skinSets.active !== id) return;
   }
@@ -3028,6 +3120,22 @@ async function renderSkinGrid() {
   }
 }
 $('skinSet').onchange = e => { skinSets.active = e.target.value; saveSkinSets(); renderSkins(); };
+/** The Play page's own pickers: the layout and the button set, so neither needs the Controls page. */
+function syncQuickSkin() {
+  const list = SKIN_BUILTIN.map(b => [b.id, b.name()]).concat(skinSets.sets.filter(s => !s.hidden).map(s => [s.id, s.name]));
+  options($('quickSkin'), list, skinSets.active);
+}
+if ($('quickLayout')) {
+  $('quickLayout').onchange = e => { selectProfile(e.target.value); toast(t('Раскладка: ', 'Layout: ') + activeProfile.name); };
+  $('quickSkin').onchange = async e => {
+    skinSets.active = e.target.value;
+    saveSkinSets();
+    renderSkins();
+    if ($('skinApply')) $('skinApply').click();
+  };
+  $('quickLayoutEdit').onclick = () => go('controls');
+  syncQuickSkin();
+}
 async function newSkinSet(from, name) {
   if (skinSets.sets.filter(s => !s.hidden).length >= 20) { toast(t('Не больше 20 наборов', 'At most 20 sets')); return null; }
   let images;
