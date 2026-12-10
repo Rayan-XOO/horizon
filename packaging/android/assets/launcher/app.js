@@ -163,6 +163,9 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['Сбросить эту раскладку', 'Reset this layout'],
+  ['Сбросить все раскладки', 'Reset every layout'],
+  ['Показать обучение ещё раз', 'Show the tour again'],
   ['ПК (кнопки со словами)', 'PC (worded keys)'],
   ['Сменить тип игрока (Bedrock / с телефона)', 'Change player type (Bedrock / phone)'],
   ['Готово: раскладка и кнопки выбраны', 'Done: layout and buttons are set'],
@@ -429,6 +432,9 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['Сбросить эту раскладку', 'Скинути цю розкладку'],
+  ['Сбросить все раскладки', 'Скинути всі розкладки'],
+  ['Показать обучение ещё раз', 'Показати навчання ще раз'],
   ['ПК (кнопки со словами)', 'ПК (кнопки зі словами)'],
   ['Сменить тип игрока (Bedrock / с телефона)', 'Змінити тип гравця (Bedrock / з телефона)'],
   ['Готово: раскладка и кнопки выбраны', 'Готово: розкладку й кнопки вибрано'],
@@ -1006,12 +1012,9 @@ $('play').onclick = () => {
   }
   // The first start asks how the player plays and sets the controls up for it.
   if (!L.playerType) { ptypeThenPlay = true; $('playerTypeDialog').showModal(); return; }
-  if (L.skipLaunchAsk) return startGame();
-  options($('launchLayout'), profiles.map(p => [p.id, p.name]), activeProfile.id);
-  $('launchMove').value = touch.preset === 'dpad' ? 'dpad' : 'joystick';
-  $('launchRemember').checked = false;
-  paintLaunch();
-  $('launchDialog').showModal();
+  // The layout is picked on the Controls page; Play just plays it.
+  if (L.appliedLayout !== appliedKey()) applyLayout();
+  startGame();
 };
 $('launchLayout').onchange = () => {
   const p = profiles.find(q => q.id === $('launchLayout').value);
@@ -2036,6 +2039,8 @@ if (L.pcLayout !== 2) {
   if (old) old.layout = freshTouch('pc');
   else if (!L.pcLayout && profiles.length < 40) profiles.push(makeProfile(t('ПК (кнопки со словами)', 'PC (worded keys)'), freshTouch('pc')));
   L.pcLayout = 2;
+  L.layouts = profiles;
+  saveLocal();
 }
 let activeProfile = profiles.find(p => p.id === L.activeLayout) || profiles[0];
 let touch = activeProfile.layout;
@@ -2046,6 +2051,38 @@ let padBinds = {};
 let padLoaded = false;
 const screen = $('touchScreen');
 function currentTouch() { return touch.items.find(x => x.id === selected) || null; }
+/** The game's GUI scale on this screen: Minecraft's rule (the biggest whole scale that still
+ *  leaves 320 x 240), capped by the "GUI scale" setting. */
+function gameGuiScale() {
+  const dpr = window.devicePixelRatio || 1;
+  const sc = window.screen; // `screen` here is the mock-up element
+  const w = Math.max(sc.width, sc.height) * dpr, h = Math.min(sc.width, sc.height) * dpr;
+  const limit = +(settingS && settingS.guiScale) || 0;
+  let s = 1;
+  while ((!limit || s < limit) && w / (s + 1) >= 320 && h / (s + 1) >= 240) s++;
+  return { s, w: Math.ceil(w / s) };
+}
+/** --base for a button so the mock-up shows it as big as the game draws it. The game's size is a
+ *  radius in GUI units: 13 x size (the stick 1.6 times that), kept within 6..44; the mock-up is
+ *  the screen's width, so the button is that diameter over the GUI's width. */
+function gameBase(it) {
+  const k = it.size * it.scale / 100 || 1;
+  const stick = it.action === 'move' && touch.preset !== 'dpad';
+  const r = Math.max(6, Math.min(44, 13 * k * (stick ? 1.6 : 1)));
+  const gui = gameGuiScale();
+  // Pixels of the mock-up itself (container units resolve to nothing in the full-screen editor).
+  const w = screen ? screen.getBoundingClientRect().width : 0;
+  if (!(w > 0)) {
+    // Not laid out yet: draw again on the next frame once it has a width.
+    if (!gameBase.wait) {
+      gameBase.wait = true;
+      requestAnimationFrame(() => { gameBase.wait = false; const b = $('touchScreen'); if (b && b.getBoundingClientRect().width > 0) renderTouch(); });
+    }
+    return 'clamp(18px,7cqw,70px)';
+  }
+  return (2 * r / gui.w * w / k).toFixed(2) + 'px';
+}
+addEventListener('resize', () => { const box = $('touchScreen'); if (box && box.getBoundingClientRect().width > 0) renderTouch(); });
 function itemLabel(i) {
   if (i.action === 'custom') return i.bind || i.icon || t('Своя клавиша', 'Custom key');
   const label = touchLabels[i.action];
@@ -2161,6 +2198,7 @@ function renderTouch() {
     b.setAttribute('aria-label', itemLabel(it));
     b.title = itemLabel(it);
     b.style.setProperty('--size', it.size * it.scale / 100);
+    b.style.setProperty('--base', gameBase(it));
     b.style.setProperty('--alpha', it.alpha * touch.global / 10000);
     b.style.left = it.x + '%';
     b.style.top = it.y + '%';
@@ -2327,11 +2365,32 @@ $('touchPassThrough').onchange = e => change(() => { touch.noPassThrough = !e.ta
 $('touchBind').onchange = e => { if (currentTouch()) change(() => { currentTouch().bind = e.target.value.trim().slice(0, 80); }); };
 $('touchHide').onclick = () => { if (currentTouch()) change(() => { currentTouch().hidden = !currentTouch().hidden; }); };
 $('touchPreview').onclick = () => { preview = !preview; renderTouch(); };
-$('touchReset').onclick = () => {
-  if (!confirm(t('Сбросить только текущую раскладку?', 'Reset only the current layout?'))) return;
-  activeProfile.layout = freshTouch(touch.template);
+async function resetOneLayout() {
+  if (!await askConfirm(t('Сбросить раскладку', 'Reset the layout'),
+    t('Кнопки раскладки «', 'The buttons of «') + activeProfile.name + t('» вернутся на места по умолчанию.', '» go back to their default places.'),
+    t('Сбросить', 'Reset'))) return;
+  activeProfile.layout = freshTouch(touch.template === 'empty' ? 'modern' : touch.template);
   selectProfile(activeProfile.id);
-};
+  toast(t('Раскладка сброшена', 'Layout reset'));
+}
+/** Every layout as on a fresh install: the built-in ones redrawn, the player's own removed. */
+function defaultProfiles() {
+  return [['modern', 'Modern'], ['classic', 'Classic'], ['pvp', 'PvP'], ['bedrock', 'Bedrock'],
+    ['pc', t('ПК (кнопки со словами)', 'PC (worded keys)')]].map(([tpl, name]) => makeProfile(name, freshTouch(tpl)));
+}
+async function resetAllLayouts() {
+  if (!await askConfirm(t('Сбросить все раскладки', 'Reset every layout'),
+    t('Свои раскладки удалятся, стандартные вернутся как после установки. Сохранить свои можно кнопкой «Все раскладки».',
+      'Your own layouts are deleted, the built-in ones come back as after install. "All layouts" saves yours first.'),
+    t('Сбросить все', 'Reset all'))) return;
+  profiles = defaultProfiles();
+  const want = L.playerType === 'bedrock' ? 'bedrock' : L.playerType === 'casual' ? 'classic' : 'modern';
+  selectProfile((profiles.find(p => p.layout.template === want) || profiles[0]).id);
+  toast(t('Все раскладки сброшены', 'Every layout reset'));
+}
+$('touchReset').onclick = resetOneLayout;
+$('layoutResetOne').onclick = resetOneLayout;
+$('layoutResetAll').onclick = resetAllLayouts;
 function addItem(i) {
   if (touch.items.length >= 64) return toast(t('Максимум 64 кнопки', 'At most 64 buttons'));
   touch.items.push(i);
@@ -3176,3 +3235,109 @@ $('skinDone').onclick = () => {
 $('skinCancel').onclick = () => { $('skinEditor').hidden = true; skinEditing = null; };
 renderSkins();
 (async () => { if (skinSets.active !== 'std') try { skinCss(await imagesOf(skinSets.active)); } catch (e) { /* offline */ } })();
+
+/* First launch: a short walk through the launcher. Each step lights one part up and says what it
+ * is; Skip ends it at any step, and Settings can show it again. */
+const TOUR_STEPS = [
+  { title: ['Добро пожаловать в Horizon', 'Welcome to Horizon'],
+    text: ['Покажем за минуту, где что находится. Можно пропустить в любой момент.', 'A one-minute look at where things are. Skip it at any point.'] },
+  { sel: '#play', page: 'home', title: ['Играть', 'Play'],
+    text: ['Главная кнопка. Если файлы игры ещё не скачаны, она скачает их и покажет прогресс. Когда всё готово, запускает игру.', 'The main button. If the game files are not downloaded yet, it downloads them and shows the progress. When everything is ready, it starts the game.'] },
+  { sel: '.launch .version', page: 'home', title: ['Версия', 'Version'],
+    text: ['Какая версия игры запустится. Нажми, чтобы выбрать другую установку.', 'Which game version starts. Tap it to pick another install.'] },
+  { sel: '#home .panel .line', page: 'home', title: ['Файлы игры', 'Game files'],
+    text: ['Загрузка и проверка файлов игры. Обычно сюда заходить не нужно: кнопка «Играть» делает это сама.', 'Downloading and checking the game files. Usually not needed: Play does it for you.'] },
+  { sel: 'nav.tabs [data-go="versions"]', title: ['Установки', 'Installs'],
+    text: ['Версии игры и отдельные папки для них.', 'Game versions and a folder for each.'] },
+  { sel: 'nav.tabs [data-go="mods"]', title: ['Моды', 'Mods'],
+    text: ['Добавляй и включай моды.', 'Add and turn on mods.'] },
+  { sel: 'nav.tabs [data-go="skins"]', title: ['Скины', 'Skins'],
+    text: ['Твой скин: загрузи PNG и посмотри, как он выглядит.', 'Your skin: load a PNG and see how it looks.'] },
+  { sel: 'nav.tabs [data-go="controls"]', title: ['Управление', 'Controls'],
+    text: ['Раскладки кнопок на экране, их текстуры, редактор и геймпад. Здесь же можно сбросить раскладку.', 'On-screen button layouts, their textures, the editor and the gamepad. Layouts are reset here too.'] },
+  { sel: '.sidefoot [data-go="settings"]', title: ['Настройки', 'Settings'],
+    text: ['Графика, язык, папка игры. Обучение можно открыть отсюда снова.', 'Graphics, language, the game folder. This tour can be shown again from here.'] },
+  { sel: '#play', page: 'home', title: ['Всё готово', 'All set'],
+    text: ['Нажми «Играть». При первом запуске спросим, как ты играешь, и подберём кнопки.', 'Tap Play. The first time, we ask how you play and set the buttons up for it.'] }
+];
+let tourAt = -1;
+let tourBox = null;
+function tourShown(el) {
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+}
+function tourPlace() {
+  if (!tourBox || tourAt < 0) return;
+  const step = TOUR_STEPS[tourAt];
+  const hole = tourBox.querySelector('.tour-hole');
+  const card = tourBox.querySelector('.tour-card');
+  const el = step.sel ? document.querySelector(step.sel) : null;
+  const vw = innerWidth, vh = innerHeight, pad = 6;
+  if (el && tourShown(el)) {
+    const r = el.getBoundingClientRect();
+    hole.classList.remove('none');
+    Object.assign(hole.style, { left: r.left - pad + 'px', top: r.top - pad + 'px', width: r.width + 2 * pad + 'px', height: r.height + 2 * pad + 'px' });
+    const cw = card.offsetWidth, ch = card.offsetHeight;
+    // Under the part if it fits, else over it, else beside it; never off screen.
+    let top = r.bottom + pad + 12;
+    if (top + ch > vh - 8) top = r.top - pad - 12 - ch;
+    if (top < 8) top = Math.max(8, Math.min(vh - ch - 8, r.top + r.height / 2 - ch / 2));
+    let left = r.left + r.width / 2 - cw / 2;
+    if (top < r.bottom && top + ch > r.top) left = r.left - cw - 18 > 8 ? r.left - cw - 18 : r.right + 18;
+    card.style.left = Math.max(8, Math.min(vw - cw - 8, left)) + 'px';
+    card.style.top = top + 'px';
+  } else {
+    hole.classList.add('none');
+    card.style.left = (vw - card.offsetWidth) / 2 + 'px';
+    card.style.top = (vh - card.offsetHeight) / 2 + 'px';
+  }
+}
+function tourShow(i) {
+  // A step whose part is not on this screen is passed over in the direction of travel.
+  const dir = i >= tourAt ? 1 : -1;
+  while (i > 0 && i < TOUR_STEPS.length - 1 && TOUR_STEPS[i].sel && !TOUR_STEPS[i].page
+    && !tourShown(document.querySelector(TOUR_STEPS[i].sel))) i += dir;
+  tourAt = i;
+  const step = TOUR_STEPS[i];
+  if (step.page && currentPage !== step.page) go(step.page);
+  const card = tourBox.querySelector('.tour-card');
+  card.querySelector('h3').textContent = tr3(step.title[0], step.title[1]);
+  card.querySelector('p').textContent = tr3(step.text[0], step.text[1]);
+  card.querySelector('small').textContent = (i + 1) + ' / ' + TOUR_STEPS.length;
+  card.querySelector('.tour-back').hidden = i === 0;
+  card.querySelector('.tour-skip').hidden = i === TOUR_STEPS.length - 1;
+  card.querySelector('.tour-next').textContent = i === TOUR_STEPS.length - 1 ? t('Понятно', 'Got it') : i === 0 ? t('Начать', 'Start') : t('Далее', 'Next');
+  const el = step.sel && document.querySelector(step.sel);
+  if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' });
+  requestAnimationFrame(tourPlace);
+  setTimeout(tourPlace, 300);
+}
+function tourEnd() {
+  if (tourBox) tourBox.remove();
+  tourBox = null;
+  tourAt = -1;
+  L.tourDone = true;
+  saveLocal();
+}
+function startTour() {
+  if (tourBox) return;
+  go('home');
+  tourBox = document.createElement('div');
+  tourBox.className = 'tour';
+  tourBox.innerHTML = '<div class="tour-hole none"></div><div class="tour-card" role="dialog" aria-modal="true"><h3></h3><p></p>'
+    + '<div class="tour-foot"><small></small><button type="button" class="tour-skip"></button><button type="button" class="tour-back"></button>'
+    + '<button type="button" class="green tour-next"></button></div></div>';
+  tourBox.querySelector('.tour-skip').textContent = t('Пропустить', 'Skip');
+  tourBox.querySelector('.tour-back').textContent = t('Назад', 'Back');
+  tourBox.querySelector('.tour-skip').onclick = tourEnd;
+  tourBox.querySelector('.tour-back').onclick = () => tourShow(Math.max(0, tourAt - 1));
+  tourBox.querySelector('.tour-next').onclick = () => tourAt >= TOUR_STEPS.length - 1 ? tourEnd() : tourShow(tourAt + 1);
+  document.body.append(tourBox);
+  tourAt = 0;
+  tourShow(0);
+}
+addEventListener('resize', () => requestAnimationFrame(tourPlace));
+document.addEventListener('keydown', e => { if (tourBox && e.key === 'Escape') tourEnd(); });
+if ($('tourAgain')) $('tourAgain').onclick = startTour;
+if (!L.tourDone) setTimeout(() => { if (!L.tourDone) startTour(); }, 700);

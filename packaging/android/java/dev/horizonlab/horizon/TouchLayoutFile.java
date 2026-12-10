@@ -174,7 +174,7 @@ final class TouchLayoutFile {
         b.put("x", clamp(item.optDouble("x", 50.0), 0.0, 100.0) / 100.0);
         b.put("y", clamp(item.optDouble("y", 50.0), 0.0, 100.0) / 100.0);
         double size = item.optDouble("size", 100.0) * item.optDouble("scale", 1.0) / 100.0;
-        b.put("size", clamp(11.0 * size, 5.0, 40.0));
+        b.put("size", clamp(13.0 * size, 6.0, 44.0));
         b.put("label", label.isEmpty() ? "?" : label.substring(0, Math.min(8, label.length())));
         b.put("bind", bind);
         b.put("sprite", spriteFor(action, ""));
