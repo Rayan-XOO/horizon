@@ -427,6 +427,19 @@ fn run_passes(
     passes: &[(String, Pass)],
     frame: &Captured,
 ) {
+    // Each pass reads the frame through a copy of its target. A swapchain that does not offer COPY_SRC (many
+    // Android phones) cannot be copied from, and wgpu treats the copy as a fatal validation error, so the passes
+    // stay off there, as the game's own post effects do (`GameRenderer.applyPostEffects` in gfx.rs).
+    if !surface.color.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            log::warn!(
+                "mod post passes are off: this device's frame cannot be copied (no COPY_SRC on {:?})",
+                surface.color.usage()
+            )
+        });
+        return;
+    }
     drawers.retain(|id, _| passes.iter().any(|(p, _)| p == id));
     for (id, pass) in passes {
         let drawer = drawers.entry(id.clone()).or_insert_with(|| Drawer {

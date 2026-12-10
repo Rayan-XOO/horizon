@@ -247,6 +247,10 @@ impl Game<'_> {
     }
     /// Opens the mods that are on and not open yet.
     fn open_prebuilt_mods(&mut self) {
+        let opening = self.prebuilt.mods.iter().any(|m| m.loaded.is_none() && !m.failed && !m.sdk && self.native_on(&m.id));
+        if opening && let Some(free) = free_tls_keys() {
+            log::info!("Horizon: {free} thread-local keys free before the mods open");
+        }
         let home = Self::options_path().with_file_name(mod_list::DIR);
         for i in 0..self.prebuilt.mods.len() {
             let m = &self.prebuilt.mods[i];
@@ -520,5 +524,32 @@ mod tests {
         );
         assert!(found.is_empty());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// The pthread keys this process can still create (Android has 128 in all), or None where it is not counted. Each
+/// prebuilt mod carries its own Rust std, which takes keys as it first runs, and a process that runs out of them aborts
+/// ("out of TLS keys"); the count is logged so a phone's budget can be read.
+pub(crate) fn free_tls_keys() -> Option<usize> {
+    #[cfg(target_os = "android")]
+    {
+        let mut keys = Vec::new();
+        while keys.len() < 4096 {
+            let mut key: libc::pthread_key_t = 0;
+            // SAFETY: `key` is valid to write, and every key made here is deleted below before anything uses it.
+            if unsafe { libc::pthread_key_create(&mut key, None) } != 0 {
+                break;
+            }
+            keys.push(key);
+        }
+        for key in &keys {
+            // SAFETY: each key was created above and is deleted once.
+            unsafe { libc::pthread_key_delete(*key) };
+        }
+        Some(keys.len())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
     }
 }

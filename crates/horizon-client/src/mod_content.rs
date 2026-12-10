@@ -3019,6 +3019,31 @@ pub fn build(base: &Path, mods: &[ContentMod], out: &Path) -> Result<Vec<String>
                 .collect();
             add(&["by_registry", registry, "ids"], &new);
         }
+        // And the tags the mods bring, which `#tag` arguments check against
+        // (a function testing `if items ... #mod:tag` is refused without it).
+        for (folder, registry) in [
+            ("item", "minecraft:item"),
+            ("block", "minecraft:block"),
+            ("entity_type", "minecraft:entity_type"),
+            ("fluid", "minecraft:fluid"),
+            ("damage_type", "minecraft:damage_type"),
+            ("enchantment", "minecraft:enchantment"),
+        ] {
+            let new: Vec<J> = mods
+                .iter()
+                .flat_map(|m| &m.content.files)
+                .filter_map(|file| {
+                    let (ns, rest) = file.strip_prefix("data/")?.split_once('/')?;
+                    let path = rest
+                        .strip_prefix("tags/")?
+                        .strip_prefix(folder)?
+                        .strip_prefix('/')?
+                        .strip_suffix(".json")?;
+                    Some(J::Str(format!("{ns}:{path}")))
+                })
+                .collect();
+            add(&["by_registry", registry, "tags"], &new);
+        }
         overlay.write("command-registries.json", &serde_json::to_vec(&doc)?)?;
     }
     // A block without its own blockstate looks like its template, so every

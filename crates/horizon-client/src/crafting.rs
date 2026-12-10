@@ -1380,6 +1380,12 @@ fn shrink(pattern: &[Vec<char>]) -> Vec<Vec<char>> {
     while rows.last().is_some_and(|r| r.iter().all(|c| *c == ' ')) {
         rows.pop();
     }
+    // A mod's pattern can have rows of different lengths; vanilla refuses
+    // those, here the short rows are padded so the cut below stays in bounds.
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    for row in &mut rows {
+        row.resize(width, ' ');
+    }
     let left = rows
         .iter()
         .filter_map(|r| r.iter().position(|c| *c != ' '))
@@ -2004,6 +2010,14 @@ mod tests {
     use super::*;
     use crate::banner::BannerLayer;
     use std::fs;
+
+    /// A mod pattern with a short row (`["#", " # ", "  /"]`) is padded, not a panic.
+    #[test]
+    fn shrink_pads_short_rows() {
+        let rows = |p: &[&str]| p.iter().map(|r| r.chars().collect()).collect::<Vec<Vec<char>>>();
+        assert_eq!(shrink(&rows(&["#", " # ", "  /"])), rows(&["#  ", " # ", "  /"]));
+        assert_eq!(shrink(&rows(&["///", " /", "/#/"])), rows(&["///", " / ", "/#/"]));
+    }
 
     /// ItemStackTemplate.apply applies the result patch after the input patch.
     #[test]
