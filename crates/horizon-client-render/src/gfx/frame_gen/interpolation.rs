@@ -91,10 +91,17 @@ struct Params {
 /// inpainting pyramid's (`ComputeInpainting`).
 const GAME_LEVELS: u32 = 11;
 /// The render-size passes (dilation, the reconstructed depths, the game vector field,
-/// the disocclusion mask) run at the render size over this. Their scattered atomics
-/// cost an Adreno 830 10 ms a frame at the render size; the vectors are smooth enough
-/// that a field pixel for 2x2 render pixels loses little.
+/// the disocclusion mask) run at no more than half the display's size on each axis
+/// (`field_scale`). Their scattered atomics cost an Adreno 830 10 ms a frame at the
+/// render size, and render scales over 100% make it more; the vectors are smooth
+/// enough that a field pixel for 2x2 display pixels loses little.
 const FIELD_SCALE: u32 = 2;
+
+/// Render pixels a field pixel covers on each axis: at least `FIELD_SCALE`, more where
+/// the render size is over the display's.
+fn field_scale(render: [u32; 2], display: [u32; 2]) -> [u32; 2] {
+    [0, 1].map(|i| (render[i] * FIELD_SCALE).div_ceil(display[i].max(1)).max(FIELD_SCALE))
+}
 const INPAINTING_LEVELS: u32 = 10;
 
 struct Pipelines {
@@ -412,7 +419,8 @@ impl Interpolation {
             }));
             reset = true;
         }
-        let field_size = inputs.render_size.map(|v| v.div_ceil(FIELD_SCALE).max(1));
+        let scale = field_scale(inputs.render_size, self.display);
+        let field_size = [0, 1].map(|i| inputs.render_size[i].div_ceil(scale[i]).max(1));
         if self.render.as_ref().is_none_or(|r| r.size != field_size) {
             self.render = Some(RenderTargets::new(device, field_size));
             reset = true;
@@ -435,13 +443,13 @@ impl Interpolation {
             ),
             render_size: render,
             display_size: display,
-            jitter: inputs.jitter.map(|j| j / FIELD_SCALE as f32),
+            jitter: [0, 1].map(|i| inputs.jitter[i] / scale[i] as f32),
             optical_flow_scale: self.display.map(|v| 1.0 / v as f32),
             optical_flow_size: flow_size,
             reset: u32::from(reset),
             tan_half_fov: (0.5 * inputs.fov_y).tan() * render[0] as f32 / render[1].max(1) as f32,
             level_size: [0; 2],
-            input_scale: [FIELD_SCALE as i32; 2],
+            input_scale: scale.map(|v| v as i32),
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&base));
         let level_params = |buffers: &[wgpu::Buffer], sizes: &[[u32; 2]]| {
