@@ -214,22 +214,34 @@ impl SkyPlane {
     fn draw(&self, seconds: f32) {
         let a = f64::from((self.since_tick + seconds) * TPS).clamp(0.0, 1.0);
         let at = [0, 1, 2].map(|i| self.prev[i] + (self.cur[i] - self.prev[i]) * a);
-        // Wings across the flight, snapped to the nearest axis (the world's boxes do not turn).
+        // The plane of the player's picture, in whole blocks: a row of three pink wool blocks under the player
+        // across the flight (the wings), one pink block ahead of it and a red one at the nose. Turned to the
+        // nearest of the four directions (the world's boxes do not turn).
         let along_x = self.dir[0].abs() > self.dir[2].abs();
-        let (wx, wz, lx, lz) = if along_x { (0.6, 2.2, 1.4, 0.5) } else { (2.2, 0.6, 0.5, 1.4) };
-        let pink = 0xFFEE8FB0;
-        let edge = 0xFF9C4A68;
-        let b = |dx0: f64, dy0: f64, dz0: f64, dx1: f64, dy1: f64, dz1: f64| {
-            ([at[0] + dx0, at[1] + dy0, at[2] + dz0], [at[0] + dx1, at[1] + dy1, at[2] + dz1])
-        };
-        let boxes = [
-            b(-wx, -0.75, -wz, wx, -0.3, wz),   // wings
-            b(-lx, -0.95, -lz, lx, -0.3, lz),   // body
-            b(-0.3, -0.3, -0.3, 0.3, 0.05, 0.3), // seat
-        ];
-        for (min, max) in boxes {
-            render::world_primitive(WorldShape::FilledBox { min, max, color: pink }, false);
-            render::world_primitive(WorldShape::BoxOutline { min, max, color: edge, width: 1.5 }, false);
+        let ahead = if along_x { self.dir[0].signum() } else { self.dir[2].signum() } as f64;
+        // (along, across) in blocks -> world x and z
+        let place = |along: f64, across: f64| if along_x { (along * ahead, across) } else { (across, along * ahead) };
+        const PINK: (u32, u32, u32) = (0xFFE0829F, 0xFFF08FAF, 0xFFF4A2BD);
+        const RED: (u32, u32, u32) = (0xFF93231E, 0xFFA82C26, 0xFFB73932);
+        let blocks = [(0.0, -1.0, PINK), (0.0, 0.0, PINK), (0.0, 1.0, PINK), (1.0, 0.0, PINK), (2.0, 0.0, RED)];
+        for (along, across, (side, top, fleck)) in blocks {
+            let (cx, cz) = place(along, across);
+            let (x0, z0) = (at[0] + cx - 0.5, at[2] + cz - 0.5);
+            let y1 = at[1] - 0.01;
+            let y0 = y1 - 1.0;
+            render::world_primitive(WorldShape::FilledBox { min: [x0, y0, z0], max: [x0 + 1.0, y1, z0 + 1.0] , color: side }, false);
+            render::world_primitive(
+                WorldShape::FilledBox { min: [x0 - 0.002, y1 - 0.02, z0 - 0.002], max: [x0 + 1.002, y1 + 0.002, z0 + 1.002], color: top },
+                false,
+            );
+            // Wool's lighter flecks on the top, the same for every block.
+            for (fx, fz) in [(2, 3), (11, 1), (6, 9), (13, 12), (1, 13), (9, 6), (4, 15), (14, 4), (7, 0), (10, 14)] {
+                let (fx, fz) = (x0 + f64::from(fx) / 16.0, z0 + f64::from(fz) / 16.0);
+                render::world_primitive(
+                    WorldShape::FilledBox { min: [fx, y1, fz], max: [fx + 0.0625, y1 + 0.004, fz + 0.0625], color: fleck },
+                    false,
+                );
+            }
         }
         // A trail behind at speed.
         if self.speed > 100.0 {
