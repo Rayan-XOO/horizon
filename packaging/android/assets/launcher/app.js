@@ -163,6 +163,8 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['Сменить тип игрока (Bedrock / с телефона)', 'Change player type (Bedrock / phone)'],
+  ['Готово: раскладка и кнопки выбраны', 'Done: layout and buttons are set'],
   ['ЗАГРУЗКА…', 'DOWNLOADING…'],
   ['ПОВТОРИТЬ', 'RETRY'],
   ['СКАЧАТЬ', 'DOWNLOAD'],
@@ -426,6 +428,8 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['Сменить тип игрока (Bedrock / с телефона)', 'Змінити тип гравця (Bedrock / з телефона)'],
+  ['Готово: раскладка и кнопки выбраны', 'Готово: розкладку й кнопки вибрано'],
   ['ЗАГРУЗКА…', 'ЗАВАНТАЖЕННЯ…'],
   ['ПОВТОРИТЬ', 'ПОВТОРИТИ'],
   ['СКАЧАТЬ', 'ЗАВАНТАЖИТИ'],
@@ -971,6 +975,13 @@ function friendlyError(raw) {
   if (noAccess(raw)) return noAccess(raw);
   const e = (raw || '').replace(/https?:\/\/\S+/g, '');
   if (e.includes('No space') || e.includes('ENOSPC')) return t('Закончилось место на телефоне.', 'The phone ran out of space.');
+  // The pack checks come first: their text has "zip" in it and fell under "damaged" or the
+  // catch-all, which hid that the player had a pack for another version.
+  const v = /data version (\w+), this build needs (\d+)/.exec(e);
+  if (e.startsWith('Wrong derived pack')) return t('Пакет horizon-derived.zip сделан для другой версии игры', 'horizon-derived.zip was made for another game version')
+    + (v ? ` (${v[1]} ≠ ${v[2]})` : '') + t('. Удалите его и импортируйте пакет для Horizon ', '. Delete it and import the pack for Horizon ') + (N.version || '0.4.9.2') + '.';
+  if (e.includes('lacks horizon-resources.json')) return t('В horizon-derived.zip не хватает файлов: пакет неполный или не тот. Импортируйте его заново.', 'horizon-derived.zip lacks files: the pack is incomplete or the wrong one. Import it again.');
+  if (e.includes('not the pinned one') || e.startsWith('Mojang lists no')) return t('Mojang поменяла файлы версии 26.3. Обновите Horizon.', 'Mojang changed the 26.3 files. Update Horizon.');
   if (e.startsWith('No derived pack')) return t('Не найден пакет данных Horizon. Импортируйте horizon-derived.zip и нажмите «Загрузить».', 'The Horizon data pack was not found. Import horizon-derived.zip and tap Download.');
   if (e.includes('status code 404') || e.includes('status code 410')) return t('Файл на сервере не найден (404). Обновите Horizon.', 'A file is missing on the server (404). Update Horizon.');
   if (e.includes('status code 403') || e.includes('status code 429')) return t('Сервер не отдал файл. Подождите или смените сеть.', 'The server refused the file. Wait or switch networks.');
@@ -979,7 +990,9 @@ function friendlyError(raw) {
   if (e.includes('zip') || e.includes('Zip') || e.includes('archive')) return t('Пакет данных повреждён. Удалите horizon-derived.zip и повторите.', 'The data pack is damaged. Delete horizon-derived.zip and retry.');
   if (e.includes('SHA-1')) return t('Файл скачался с ошибкой. Нажмите «Повторить».', 'A file arrived damaged. Tap Retry.');
   if (e.includes('Dns') || e.includes('onnect') || e.includes('timed out') || e.includes('Network')) return t('Нет связи с сервером. Проверьте интернет.', 'Could not reach the server. Check the connection.');
-  return t('Что-то пошло не так. Нажмите «Повторить», загрузка продолжится.', 'Something went wrong. Tap Retry; the download continues.');
+  // Unknown: say what failed too, so a screenshot is enough to find it.
+  return t('Что-то пошло не так. Нажмите «Повторить», загрузка продолжится.', 'Something went wrong. Tap Retry; the download continues.')
+    + (e.trim() ? t(' Ошибка: ', ' Error: ') + e.trim().slice(0, 200) : '');
 }
 function startGame() { fire('launch', { version: '26.3', name: N.nick || '' }); }
 $('play').onclick = () => {
@@ -990,7 +1003,7 @@ $('play').onclick = () => {
     return;
   }
   // The first start asks how the player plays and sets the controls up for it.
-  if (!L.playerType) { $('playerTypeDialog').showModal(); return; }
+  if (!L.playerType) { ptypeThenPlay = true; $('playerTypeDialog').showModal(); return; }
   if (L.skipLaunchAsk) return startGame();
   options($('launchLayout'), profiles.map(p => [p.id, p.name]), activeProfile.id);
   $('launchMove').value = touch.preset === 'dpad' ? 'dpad' : 'joystick';
@@ -1041,11 +1054,8 @@ async function setPlayerType(kind) {
   L.playerType = kind;
   saveLocal();
   const bedrock = kind === 'bedrock';
-  const layout = freshTouch(bedrock ? 'modern' : 'classic');
-  if (bedrock) {
-    layout.stickMode = 'floating';
-    layout.stickSprint = true;
-  } else {
+  const layout = freshTouch(bedrock ? 'bedrock' : 'classic');
+  if (!bedrock) {
     for (const i of layout.items) if (['jump', 'attack', 'use', 'move'].includes(i.action)) i.size = Math.min(200, Math.round(i.size * 1.15));
   }
   const name = bedrock ? 'Bedrock' : t('Простая', 'Simple');
@@ -1068,13 +1078,17 @@ async function setPlayerType(kind) {
     toast(t('Кнопки Bedrock скачаются, когда появится интернет: Управление → Текстуры кнопок', 'Bedrock buttons download once online: Controls → Button textures'));
   }
 }
+// From Play the choice goes on to the game; from the Controls page it only sets things up.
+let ptypeThenPlay = false;
 document.querySelectorAll('[data-ptype]').forEach(b => {
   b.onclick = async () => {
     $('playerTypeDialog').close();
     await setPlayerType(b.dataset.ptype);
-    $('play').click();
+    if (ptypeThenPlay) $('play').click();
+    else toast(t('Готово: раскладка и кнопки выбраны', 'Done: layout and buttons are set'));
   };
 });
+$('playerTypeAgain').onclick = () => { ptypeThenPlay = false; $('playerTypeDialog').showModal(); };
 // The layout editor from the dialog every start shows: players looked for it under Settings.
 $('launchEdit').onclick = () => { $('launchDialog').close(); go('controls'); };
 $('launchGo').onclick = () => {
@@ -1775,6 +1789,7 @@ function freshTouch(template = 'modern') {
   if (template === 'empty') {
     return { preset: 'joystick', aspect: 'wide', global: 100, noPassThrough: true, lookRight: true, stickSprint: false, stickMode: 'fixed', zone: 300, items: [], template };
   }
+  if (template === 'bedrock') return bedrockTouch();
   const dpad = template === 'classic';
   const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size }, extra);
   const items = [
@@ -1804,6 +1819,36 @@ function freshTouch(template = 'modern') {
     noPassThrough: true, lookRight: true, stickSprint: !dpad, stickMode: dpad ? 'fixed' : 'floating', zone: 300, items, template
   };
 }
+/** Where Bedrock puts its touch buttons: two columns at the right edge (jump, sneak, use; sprint,
+ *  attack), a big stick at the left, three small buttons at the top centre, inventory by the
+ *  hotbar. Its buttons are see-through. */
+function bedrockTouch() {
+  const b = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size, alpha: 55 }, extra);
+  const items = [
+    b('move', 17.5, 72, 120, { scale: 2 }),
+    b('jump', 92.5, 40, 150),
+    b('sneak', 92.5, 60, 150),
+    b('use', 92.5, 80, 150),
+    b('sprint', 82.5, 50, 150),
+    b('attack', 82.5, 70, 150),
+    b('more', 46.75, 4, 70),
+    b('chat', 50, 4, 70),
+    b('pause', 53.25, 4, 70),
+    b('inventory', 71, 94, 80),
+    b('F1', 62, 22, 120, { inMore: true }),
+    b('F2', 73, 22, 120, { inMore: true }),
+    b('F3', 83, 22, 120, { inMore: true }),
+    b('F5', 94, 22, 120, { inMore: true }),
+    b('playerlist', 73, 36, 120, { inMore: true }),
+    b('gear', 83, 36, 120, { inMore: true }),
+    // Bedrock drops by holding a hotbar slot; here it waits in «Ещё».
+    b('drop', 62, 36, 120, { inMore: true })
+  ];
+  return {
+    preset: 'joystick', aspect: 'wide', global: 100, noPassThrough: true, lookRight: true,
+    stickSprint: true, stickMode: 'floating', zone: 300, items, template: 'bedrock'
+  };
+}
 function parseTouch(raw) {
   if (!raw || !Array.isArray(raw.items) || raw.items.length > 64) throw Error(t('Неверный список кнопок (до 64)', 'Bad button list (up to 64)'));
   const layout = {
@@ -1815,7 +1860,7 @@ function parseTouch(raw) {
     stickSprint: raw.stickSprint === true,
     stickMode: ['floating', 'follow'].includes(raw.stickMode) ? raw.stickMode : 'fixed',
     zone: clamp(raw.zone, 100, 600, 300),
-    template: ['modern', 'classic', 'pvp', 'empty'].includes(raw.template) ? raw.template : 'modern',
+    template: ['modern', 'classic', 'pvp', 'bedrock', 'empty'].includes(raw.template) ? raw.template : 'modern',
     items: raw.items.map(i => {
       if (!i || typeof i !== 'object') throw Error(t('Некорректная кнопка', 'Bad button'));
       const a = i.action || i.id;
@@ -2719,12 +2764,12 @@ function canvas(size = SKIN_PX) {
 /** `img` centred in a 96 px square, inside the margin Horizon's own tiles leave: a full-bleed
  *  tile ran into its neighbours where the layout packs buttons edge to edge. */
 const SKIN_MARGIN = 10;
-function fitSquare(img, under) {
+function fitSquare(img, under, share = 0.6) {
   const [c, g] = canvas();
   const box = SKIN_PX - 2 * SKIN_MARGIN;
   if (under) g.drawImage(under, SKIN_MARGIN, SKIN_MARGIN, box, box);
   const side = Math.max(img.width, img.height);
-  const room = under ? box * 0.6 : box;
+  const room = under ? box * share : box;
   const k = side <= room ? Math.floor(room / side) || room / side : room / side;
   const w = Math.round(img.width * k), h = Math.round(img.height * k);
   g.drawImage(img, Math.round((SKIN_PX - w) / 2), Math.round((SKIN_PX - h) / 2), w, h);
@@ -2764,8 +2809,38 @@ const BEDROCK_MAP = {
   right: ['gui/controls/right.png'], jump: ['gui/controls/jump.png'], sneak: ['gui/controls/sneak.png'],
   attack: ['ui/attack.png'], sprint: ['ui/sprint.png'],
   pause: ['ui/pause_icon.png', true], gear: ['ui/gear.png', true], menu: ['ui/menu_threebars.png', true],
-  inventory: ['ui/inventory_icon.png', true], chat: ['ui/chat_keyboard.png', true]
+  chat: ['ui/chat_keyboard.png', true]
 };
+/** Bedrock's stick is a light rounded square with a square knob; drawn here (Horizon's own art). */
+function squareStick() {
+  const px = (g, x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
+  const rounded = (g, x, y, s, fill, edge, cut) => {
+    // A pixel-art rounded square: the corners cut by `cut` pixels, a 3 px rim.
+    for (let i = 0; i < cut; i++) {
+      px(g, x + cut - i, y + i, s - 2 * (cut - i), 1, edge);
+      px(g, x + cut - i, y + s - 1 - i, s - 2 * (cut - i), 1, edge);
+    }
+    px(g, x, y + cut, s, s - 2 * cut, edge);
+    const r = 3;
+    for (let i = 0; i < cut; i++) {
+      const w = s - 2 * r - 2 * Math.max(0, cut - i - r);
+      px(g, x + (s - w) / 2, y + r + i, w, 1, fill);
+      px(g, x + (s - w) / 2, y + s - 1 - r - i, w, 1, fill);
+    }
+    px(g, x + r, y + r + cut, s - 2 * r, s - 2 * r - 2 * cut, fill);
+  };
+  const [base, bg] = canvas();
+  rounded(bg, 0, 0, SKIN_PX, 'rgba(225,225,215,0.28)', 'rgba(70,70,66,0.75)', 9);
+  rounded(bg, 22, 22, SKIN_PX - 44, 'rgba(0,0,0,0.10)', 'rgba(255,255,255,0.35)', 5);
+  const [knob, kg] = canvas();
+  rounded(kg, 4, 4, SKIN_PX - 8, 'rgba(232,232,224,0.85)', 'rgba(60,60,56,0.9)', 12);
+  px(kg, 16, 16, SKIN_PX - 32, 4, 'rgba(255,255,255,0.6)');
+  px(kg, 16, SKIN_PX - 22, SKIN_PX - 32, 4, 'rgba(0,0,0,0.18)');
+  const [both, cg] = canvas();
+  cg.drawImage(base, 0, 0);
+  cg.drawImage(knob, 26, 26, SKIN_PX - 52, SKIN_PX - 52);
+  return { joystick: base.toDataURL('image/png'), knob: knob.toDataURL('image/png'), 'joystick-combined': both.toDataURL('image/png') };
+}
 async function bedrockSet() {
   const under = await loadImage(BEDROCK_BASE + 'gui/controls/large_button.png');
   const images = {};
@@ -2777,6 +2852,18 @@ async function bedrockSet() {
     got++;
   }
   if (!got) throw Error(t('нет связи с GitHub', 'GitHub is unreachable'));
+  Object.assign(images, squareStick());
+  // Use and inventory in Bedrock's style: a crosshair and «…», drawn here (16 px pixel art).
+  const icon = cells => {
+    const [c, g] = canvas(16);
+    g.fillStyle = '#2b2b2b';
+    for (const [x, y, w, h] of cells) g.fillRect(x, y, w, h);
+    return c;
+  };
+  if (under) {
+    images.use = fitSquare(icon([[7, 1, 2, 4], [7, 11, 2, 4], [1, 7, 4, 2], [11, 7, 4, 2], [7, 7, 2, 2]]), under, 0.7);
+    images.inventory = fitSquare(icon([[1, 6, 4, 4], [6, 6, 4, 4], [11, 6, 4, 4]]), under, 0.7);
+  }
   return images;
 }
 async function imagesOf(id) {
@@ -2784,10 +2871,10 @@ async function imagesOf(id) {
   if (id === 'grey') return greySet();
   if (id === 'bedrock') {
     const cached = skinSet('bedrock-cache');
-    if (cached && cached.v === 2) return cached.images;
+    if (cached && cached.v === 5) return cached.images;
     if (cached) skinSets.sets = skinSets.sets.filter(s => s !== cached);
     const images = await bedrockSet();
-    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 2, images });
+    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 5, images });
     saveSkinSets();
     return images;
   }
