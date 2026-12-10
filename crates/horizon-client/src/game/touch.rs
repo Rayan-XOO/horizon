@@ -659,7 +659,7 @@ pub(super) struct CustomButton {
     size: f32,
     label: String,
     bind: String,
-    /// The launcher's texture for it (`slotPrev`, `hotbar`, `custom`...), drawn instead of the label.
+    /// The launcher's texture for it (`playerlist`, `custom`...), drawn instead of the label.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     sprite: String,
     #[serde(default)]

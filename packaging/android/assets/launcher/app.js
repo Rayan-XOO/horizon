@@ -163,6 +163,7 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['ПК (кнопки со словами)', 'PC (worded keys)'],
   ['Сменить тип игрока (Bedrock / с телефона)', 'Change player type (Bedrock / phone)'],
   ['Готово: раскладка и кнопки выбраны', 'Done: layout and buttons are set'],
   ['ЗАГРУЗКА…', 'DOWNLOADING…'],
@@ -428,6 +429,7 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['ПК (кнопки со словами)', 'ПК (кнопки зі словами)'],
   ['Сменить тип игрока (Bedrock / с телефона)', 'Змінити тип гравця (Bedrock / з телефона)'],
   ['Готово: раскладка и кнопки выбраны', 'Готово: розкладку й кнопки вибрано'],
   ['ЗАГРУЗКА…', 'ЗАВАНТАЖЕННЯ…'],
@@ -1725,11 +1727,10 @@ const touchLabels = {
   move: ['Движение', 'Movement'], up: ['Вперёд', 'Forward'], down: ['Назад', 'Back'],
   left: ['Влево', 'Left'], right: ['Вправо', 'Right'], blank: ['Центр крестовины', 'D-pad centre'],
   jump: ['Прыжок', 'Jump'], sneak: ['Присед', 'Sneak'], sprint: ['Спринт', 'Sprint'],
-  attack: ['Атака', 'Attack'], use: ['Взаимодействие', 'Use'], place: ['Поставить блок', 'Place block'],
-  mine: ['Разрушить блок', 'Break block'], inventory: ['Инвентарь', 'Inventory'], pause: ['Пауза', 'Pause'],
+  attack: ['Атака', 'Attack'], use: ['Взаимодействие', 'Use'],
+  inventory: ['Инвентарь', 'Inventory'], pause: ['Пауза', 'Pause'],
   gear: ['Настройки', 'Settings'], chat: ['Чат', 'Chat'], F5: ['Камера (F5)', 'Camera (F5)'],
-  slotPrev: ['Предыдущий слот', 'Previous slot'], slotNext: ['Следующий слот', 'Next slot'],
-  hotbar: ['Быстрый выбор', 'Quick select'], back: ['Назад / Esc', 'Back / Esc'], menu: ['Меню', 'Menu'],
+  menu: ['Меню', 'Menu'],
   F1: ['Скрыть HUD (F1)', 'Hide HUD (F1)'], F2: ['Скриншот (F2)', 'Screenshot (F2)'],
   F3: ['Отладка (F3)', 'Debug (F3)'], playerlist: ['Список игроков (Tab)', 'Player list (Tab)'],
   drop: ['Выбросить', 'Drop'], more: ['Ещё', 'More'],
@@ -1790,6 +1791,7 @@ function freshTouch(template = 'modern') {
     return { preset: 'joystick', aspect: 'wide', global: 100, noPassThrough: true, lookRight: true, stickSprint: false, stickMode: 'fixed', zone: 300, items: [], template };
   }
   if (template === 'bedrock') return bedrockTouch();
+  if (template === 'pc') return pcTouch();
   const dpad = template === 'classic';
   const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size }, extra);
   const items = [
@@ -1849,8 +1851,44 @@ function bedrockTouch() {
     stickSprint: true, stickMode: 'floating', zone: 300, items, template: 'bedrock'
   };
 }
+/** Buttons that did nothing (the hotbar arrows: PageUp / PageDown are bound to nothing) and ones
+ *  that only repeated another under a second name. A saved or shared layout keeps its buttons:
+ *  the repeats become the control they repeated, the dead ones go. */
+const GONE_ACTIONS = new Set(['slotPrev', 'slotNext']);
+const SAME_ACTION = { place: 'use', mine: 'attack', back: 'pause', hotbar: 'inventory' };
+/** The player's picture of a PC keyboard on the screen: worded keys in two columns at the left
+ *  (ESC, Menu, the mouse buttons, Ctrl, Shift, Tab, Enter), a square stick under them, the mouse
+ *  buttons again at the right over the action cluster, F keys and inventory along the bottom.
+ *  Worded keys are custom keys, held while the finger stays. */
+function pcTouch() {
+  const b = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size }, extra);
+  const k = (label, bind, x, y) => Object.assign(makeItem('custom', x, y, 1, label, bind), { size: 140, camera: bind.startsWith('key.mouse.') });
+  const items = [
+    k('ESC', 'key.keyboard.escape', 5.4, 20), b('more', 13.4, 20, 125),
+    k('LMB', 'key.mouse.left', 5.4, 33), k('RMB', 'key.mouse.right', 13.4, 33),
+    k('Ctrl', 'key.keyboard.left.control', 5.4, 46), k('Shift', 'key.keyboard.left.shift', 13.4, 46),
+    k('Tab', 'key.keyboard.tab', 5.4, 59), k('Enter', 'key.keyboard.enter', 13.4, 59),
+    b('move', 9.5, 82, 120, { scale: 1.5 }),
+    b('chat', 45.6, 6, 100), b('pause', 50, 6, 100), b('gear', 54.4, 6, 100),
+    k('LMB', 'key.mouse.left', 87.6, 50), k('RMB', 'key.mouse.right', 95.2, 50),
+    b('attack', 81.5, 66, 135), b('use', 88.4, 66, 135),
+    b('sneak', 81.5, 79, 135), b('sprint', 88.4, 79, 135), b('jump', 95.5, 72, 150),
+    b('F1', 37, 80, 95), b('F2', 41.6, 80, 95), b('F3', 46.2, 80, 95), b('F5', 50.8, 80, 95),
+    b('inventory', 96.3, 92, 120),
+    b('playerlist', 73, 36, 120, { inMore: true }),
+    b('drop', 62, 36, 120, { inMore: true })
+  ];
+  return {
+    preset: 'joystick', aspect: 'wide', global: 100, noPassThrough: true, lookRight: true,
+    stickSprint: false, stickMode: 'fixed', zone: 300, items, template: 'pc'
+  };
+}
 function parseTouch(raw) {
   if (!raw || !Array.isArray(raw.items) || raw.items.length > 64) throw Error(t('Неверный список кнопок (до 64)', 'Bad button list (up to 64)'));
+  raw = Object.assign({}, raw, {
+    items: raw.items.filter(i => !(i && GONE_ACTIONS.has(i.action || i.id)))
+      .map(i => i && SAME_ACTION[i.action || i.id] ? Object.assign({}, i, { action: SAME_ACTION[i.action || i.id] }) : i)
+  });
   const layout = {
     preset: raw.preset === 'dpad' ? 'dpad' : 'joystick',
     aspect: ['wide', 'normal', 'tablet'].includes(raw.aspect) ? raw.aspect : 'wide',
@@ -1860,7 +1898,7 @@ function parseTouch(raw) {
     stickSprint: raw.stickSprint === true,
     stickMode: ['floating', 'follow'].includes(raw.stickMode) ? raw.stickMode : 'fixed',
     zone: clamp(raw.zone, 100, 600, 300),
-    template: ['modern', 'classic', 'pvp', 'bedrock', 'empty'].includes(raw.template) ? raw.template : 'modern',
+    template: ['modern', 'classic', 'pvp', 'bedrock', 'pc', 'empty'].includes(raw.template) ? raw.template : 'modern',
     items: raw.items.map(i => {
       if (!i || typeof i !== 'object') throw Error(t('Некорректная кнопка', 'Bad button'));
       const a = i.action || i.id;
@@ -1991,6 +2029,13 @@ for (const p of profiles) {
   if (!items) continue;
   const kept = items.filter(i => !DEAD_ACTIONS.has(i && i.action));
   if (kept.length !== items.length) p.layout.items = kept;
+}
+// The worded PC layout (the player's own picture) joins the list once.
+if (L.pcLayout !== 2) {
+  const old = L.pcLayout && profiles.find(p => p.layout.template === 'pc');
+  if (old) old.layout = freshTouch('pc');
+  else if (!L.pcLayout && profiles.length < 40) profiles.push(makeProfile(t('ПК (кнопки со словами)', 'PC (worded keys)'), freshTouch('pc')));
+  L.pcLayout = 2;
 }
 let activeProfile = profiles.find(p => p.id === L.activeLayout) || profiles[0];
 let touch = activeProfile.layout;
@@ -2702,9 +2747,9 @@ $('hpick').addEventListener('click', e => { if (e.target === $('hpick')) closePi
    `touch_skin/` in its folder (saveTouchSkin); a name the set leaves out keeps Horizon's own.
    Built in: Horizon's (empty), «Серые» (Horizon's recoloured, made here), and Bedrock's, which
    is downloaded from Mojang's public samples onto this device when chosen: never shipped. */
-const SKIN_NAMES = ['up', 'down', 'left', 'right', 'sneak', 'jump', 'sprint', 'attack', 'use', 'mine', 'place',
-  'inventory', 'drop', 'chat', 'pause', 'menu', 'gear', 'F1', 'F2', 'F3', 'F5', 'playerlist', 'hotbar',
-  'back', 'blank', 'custom', 'dpad', 'joystick', 'knob', 'joystick-combined'];
+const SKIN_NAMES = ['up', 'down', 'left', 'right', 'sneak', 'jump', 'sprint', 'attack', 'use',
+  'inventory', 'drop', 'chat', 'pause', 'menu', 'gear', 'F1', 'F2', 'F3', 'F5', 'playerlist',
+  'blank', 'custom', 'dpad', 'joystick', 'knob', 'joystick-combined'];
 const SKIN_STORE = 'horizon-button-sets';
 const SKIN_PX = 96;
 const SKIN_GRID = 32;
