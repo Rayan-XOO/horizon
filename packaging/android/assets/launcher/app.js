@@ -163,6 +163,7 @@ const DICT = [
   ['Радиальное меню', 'Radial menu'],
   ['Размер', 'Size'],
   ['Раскладка', 'Layout'],
+  ['ПК (серые, как на картинке)', 'PC (grey, as in the picture)'],
   ['Настроить', 'Customize'],
   ['Bedrock (тёмные)', 'Bedrock (dark)'],
   ['Bedrock классические (скачать)', 'Bedrock classic (download)'],
@@ -436,6 +437,7 @@ const RU2UK = new Map([
   ['Радиальное меню', 'Радіальне меню'],
   ['Размер', 'Розмір'],
   ['Раскладка', 'Розкладка'],
+  ['ПК (серые, как на картинке)', 'ПК (сірі, як на картинці)'],
   ['Настроить', 'Налаштувати'],
   ['Bedrock (тёмные)', 'Bedrock (темні)'],
   ['Bedrock классические (скачать)', 'Bedrock класичні (завантажити)'],
@@ -1076,7 +1078,7 @@ async function setPlayerType(kind) {
   if (p) p.layout = layout;
   else if (profiles.length < 40) { p = makeProfile(name, layout); profiles.push(p); }
   if (p) selectProfile(p.id);
-  skinSets.active = bedrock ? 'dark' : 'std';
+  skinSets.active = bedrock ? 'bedrock' : 'std';
   saveSkinSets();
   renderSkins();
   try {
@@ -2827,6 +2829,7 @@ const SKIN_BUILTIN = [
   { id: 'std', name: () => t('Horizon (стандартные)', 'Horizon (standard)') },
   { id: 'grey', name: () => t('Серые', 'Grey') },
   { id: 'dark', name: () => t('Bedrock (тёмные)', 'Bedrock (dark)') },
+  { id: 'pcgrey', name: () => t('ПК (серые, как на картинке)', 'PC (grey, as in the picture)') },
   { id: 'bedrock', name: () => t('Bedrock классические (скачать)', 'Bedrock classic (download)') }
 ];
 let skinEditing = null;
@@ -2956,7 +2959,7 @@ const DARK_ICONS = {
   left: ['.....#', '....##', '...###', '..####', '.#####', '######', '######', '.#####', '..####', '...###', '....##', '.....#'],
   right: ['#.....', '##....', '###...', '####..', '#####.', '######', '######', '#####.', '####..', '###...', '##....', '#.....']
 };
-function darkTile(g, green) {
+function darkTile(g, green, grey) {
   const s = SKIN_PX, m = SKIN_MARGIN, cut = 8;
   const rect = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
   const shape = (inset, c) => {
@@ -2965,13 +2968,19 @@ function darkTile(g, green) {
     rect(x0, y0 + k, x1 - x0, y1 - y0 - 2 * k, c);
   };
   shape(0, 'rgba(20,21,23,0.92)');
-  shape(3, green ? 'rgba(98,178,62,0.95)' : 'rgba(104,108,114,0.95)');
-  shape(6, green ? 'rgba(38,64,30,0.92)' : 'rgba(50,53,57,0.92)');
+  if (grey) {
+    // The player's picture: a mid-grey key with a lighter rim and a dark lower edge.
+    shape(3, green ? 'rgba(46,160,60,0.97)' : 'rgba(118,118,118,0.96)');
+    shape(5, green ? 'rgba(36,138,48,0.97)' : 'rgba(86,86,86,0.96)');
+  } else {
+    shape(3, green ? 'rgba(98,178,62,0.95)' : 'rgba(104,108,114,0.95)');
+    shape(6, green ? 'rgba(38,64,30,0.92)' : 'rgba(50,53,57,0.92)');
+  }
   rect(m + 12, s - m - 9, s - 2 * m - 24, 3, 'rgba(0,0,0,0.25)');
 }
-function darkIcon(rows, green) {
+function darkIcon(rows, green, grey) {
   const [c, g] = canvas();
-  darkTile(g, green);
+  darkTile(g, green, grey);
   const w = Math.max(...rows.map(r => r.length)), h = rows.length;
   const k = Math.floor(Math.min(60 / w, 54 / h)) || 1;
   const ox = Math.round((SKIN_PX - w * k) / 2), oy = Math.round((SKIN_PX - h * k) / 2);
@@ -2981,10 +2990,10 @@ function darkIcon(rows, green) {
   }
   return c.toDataURL('image/png');
 }
-function darkText(text) {
+function darkText(text, grey) {
   const [c, g] = canvas();
-  darkTile(g, false);
-  g.font = 'bold ' + (text.length > 2 ? 24 : 30) + 'px monospace';
+  darkTile(g, false, grey);
+  g.font = grey ? (text.length > 2 ? 22 : 28) + 'px sans-serif' : 'bold ' + (text.length > 2 ? 24 : 30) + 'px monospace';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillStyle = 'rgba(0,0,0,0.45)';
@@ -2992,6 +3001,30 @@ function darkText(text) {
   g.fillStyle = '#f2f2f2';
   g.fillText(text, SKIN_PX / 2, SKIN_PX / 2 + 1);
   return c.toDataURL('image/png');
+}
+/** The icons that differ in the player's PC picture: a pointing hand, a backpack, a crouching figure. */
+const PC_ICONS = {
+  use: ['.....##.........', '....####........', '....####........', '....#######.....', '....##########..',
+    '.##.###########.', '################', '################', '.###############', '..##############',
+    '...############.', '....###########.', '.....#########..'],
+  inventory: ['.....######.....', '....##....##....', '..############..', '.##############.', '.##############.',
+    '.##..........##.', '.##.########.##.', '.##.##....##.##.', '.##.########.##.', '.##############.',
+    '..############..'],
+  sneak: ['.......###......', '.......###......', '.......###......', '......####......', '.....######.....',
+    '.....##.###.....', '....##..###.....', '........#####...', '........##..##..', '....#########...'],
+  jump: ['.......##.......', '......####......', '.....######.....', '....########....', '...##########...',
+    '......####......', '......####......', '......####......', '................', '...##########...']
+};
+/** «ПК (серые)»: the grey keys of the player's own picture, white icons and words. */
+function pcGreySet() {
+  const images = {};
+  for (const [name, rows] of Object.entries(Object.assign({}, DARK_ICONS, PC_ICONS))) images[name] = darkIcon(rows, false, true);
+  for (const f of ['F1', 'F2', 'F3', 'F5']) images[f] = darkText(f, true);
+  images.playerlist = darkText('Tab', true);
+  images.blank = darkIcon([''], false, true);
+  images.custom = darkIcon([''], false, true);
+  Object.assign(images, squareStick());
+  return images;
 }
 function darkSet() {
   const images = {};
@@ -3062,6 +3095,7 @@ async function imagesOf(id) {
   if (id === 'std') return {};
   if (id === 'grey') return greySet();
   if (id === 'dark') return darkSet();
+  if (id === 'pcgrey') return pcGreySet();
   if (id === 'bedrock') {
     const cached = skinSet('bedrock-cache');
     if (cached && cached.v === 5) return cached.images;
@@ -3101,7 +3135,7 @@ async function renderSkinGrid() {
   const id = skinSets.active;
   const own = skinSet(id);
   let images = own && !own.hidden ? own.images : null;
-  if (id === 'grey' || id === 'dark' || (id === 'bedrock' && skinSet('bedrock-cache'))) {
+  if (id === 'grey' || id === 'dark' || id === 'pcgrey' || (id === 'bedrock' && skinSet('bedrock-cache'))) {
     try { images = await imagesOf(id); } catch (e) { images = null; }
     if (skinSets.active !== id) return;
   }
@@ -3126,7 +3160,17 @@ function syncQuickSkin() {
   options($('quickSkin'), list, skinSets.active);
 }
 if ($('quickLayout')) {
-  $('quickLayout').onchange = e => { selectProfile(e.target.value); toast(t('Раскладка: ', 'Layout: ') + activeProfile.name); };
+  $('quickLayout').onchange = e => {
+    selectProfile(e.target.value);
+    toast(t('Раскладка: ', 'Layout: ') + activeProfile.name);
+    // The worded layout goes with its grey keys (from the same picture) unless a set was chosen.
+    if (activeProfile.layout.template === 'pc' && skinSets.active === 'std') {
+      skinSets.active = 'pcgrey';
+      saveSkinSets();
+      renderSkins();
+      if ($('skinApply')) $('skinApply').click();
+    }
+  };
   $('quickSkin').onchange = async e => {
     skinSets.active = e.target.value;
     saveSkinSets();
