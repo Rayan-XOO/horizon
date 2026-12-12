@@ -398,6 +398,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                     c.send(&[world::remove_entity(trader)]);
                                 }
                                 p.close_lectern(c);
+                                p.restore_fake(c, palette::for_version(c.version.unwrap()));
                                 match p.inventory.window.take() {
                                     Some(w) if w.bedrock_id == closed => p.java.close_inventory(w.java_id),
                                     Some(w) => p.inventory.window = Some(w), // an older screen
@@ -586,6 +587,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     }
                     FromJava::OpenWindow { container, menu, title } => {
                         let it = items::for_version(version);
+                        p.restore_fake(c, r);
                         match items::window_for_menu(menu) {
                             // A lectern: the book opens once Java has sent it (FromJava::Window).
                             Some((kind, layout)) if kind == items::kind::LECTERN && p.started && (1..=100).contains(&container) => {
@@ -600,13 +602,21 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 p.trade_title = title;
                             }
                             Some((kind, layout)) if p.started && (1..=100).contains(&container) => {
+                                let slots = layout.len();
                                 p.inventory.window = Some(items::Window::new(container, kind, layout));
                                 p.inventory.cursor = None;
-                                c.send(&[items::open_container(container as u8, kind, p.last_click)]);
-                                for packet in p.inventory.window_packets(it) {
-                                    c.send(&[packet]);
+                                if let Some(pos) = p.screen_place(c, r, kind, slots) {
+                                    // On a fake block: the screen opens once the client has it.
+                                    p.last_click = pos;
+                                    p.pending_open = Some((Instant::now(), container as u8, kind, pos));
+                                    log::info!("nethernet {id}: Java menu {menu} opens as Bedrock container {kind} on a fake block at {pos:?}");
+                                } else {
+                                    c.send(&[items::open_container(container as u8, kind, p.last_click)]);
+                                    for packet in p.inventory.window_packets(it) {
+                                        c.send(&[packet]);
+                                    }
+                                    log::info!("nethernet {id}: opened Java menu {menu} as Bedrock container {kind} at {:?}", p.last_click);
                                 }
-                                log::info!("nethernet {id}: opened Java menu {menu} as Bedrock container {kind} at {:?}", p.last_click);
                             }
                             _ => {
                                 // A menu Bedrock has no screen for: close it on Java too, so the
@@ -731,6 +741,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                         if p.inventory.window.as_ref().is_some_and(|w| w.java_id == container) {
                             p.close_lectern(c);
+                            p.restore_fake(c, r);
                         }
                         if let Some(w) = p.inventory.window.take_if(|w| w.java_id == container) {
                             c.send(&[items::server_close(w.bedrock_id, w.kind)]);
@@ -788,6 +799,8 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         let dim = world::bedrock_dimension(&dimension);
                         if p.started && dim != p.dimension {
                             p.dimension = dim;
+                            p.blocks.clear();
+                            p.fake.clear();
                             // The client forgets everything it had of the old dimension.
                             p.entities.clear();
                             p.players.clear();
@@ -950,6 +963,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                     }
                     FromJava::Chunk { x, z, blocks, biomes } => {
+                        p.blocks.put(world::dimension_layout(p.dimension).0, x, z, &blocks);
                         let chunk = world::level_chunk_in(version, p.dimension, x, z, &world::java_sections(r, &blocks), &biomes);
                         // Extended pistons' arms and double chests (block entities), after the
                         // chunk they stand in.
@@ -968,6 +982,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     }
                     FromJava::Center { x, z } => {
                         p.center = [x, z];
+                        p.blocks.keep_near([x, z]);
                         if p.radius.is_some() {
                             p.publish(c);
                         }
@@ -1175,7 +1190,9 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     }
                     FromJava::Block { pos, state } => {
                         p.unconfirmed.retain(|(q, _)| *q != pos);
-                        if p.started {
+                        p.blocks.set(pos, state);
+                        // A fake container block stays while its screen is open.
+                        if p.started && !p.fake.contains(&pos) {
                             for packet in world::java_block_update(r, pos, state) {
                                 c.send(&[packet]);
                             }
@@ -1426,6 +1443,12 @@ struct Player {
     book_sent: Option<Instant>,
     /// The lectern being read: where, and whether its book is open on the client.
     lectern: Option<([i32; 3], bool)>,
+    /// The loaded chunks' Java blocks: what a fake container's block stood in for.
+    blocks: crate::blocks::Cache,
+    /// Fake container blocks shown for the open screen, put back when it closes.
+    fake: Vec<[i32; 3]>,
+    /// A screen to open on a fake block once the client has it: when, window, kind, where.
+    pending_open: Option<(Instant, u8, u8, [i32; 3])>,
     paddles: (bool, bool),
     /// Boats in view (Bedrock turns them a quarter), entities' last positions, riders by vehicle.
     boats: std::collections::HashSet<i32>,
@@ -1469,6 +1492,46 @@ impl Player {
     /// not raise it on Java with no release ever following.
     fn shield_in_hand(&self) -> bool {
         self.inventory.inv[self.java.held()].is_some_and(|s| s.java == SHIELD)
+    }
+
+    /// Where a container screen opens: None at the block clicked, when it holds such a screen;
+    /// else on a fake block above the player's head (or below its feet) where nothing with a
+    /// block entity stands, as Geyser does. None too when there is no room for one.
+    fn screen_place(&mut self, c: &mut Conn, r: &palette::Registry, kind: u8, slots: usize) -> Option<[i32; 3]> {
+        let clicked = self.interaction.is_some_and(|(q, t)| q == self.last_click && t.elapsed() < Duration::from_secs(3));
+        let name = self.blocks.get(self.last_click).and_then(palette::java_block_name);
+        if clicked && name.is_none_or(|n| items::screen_fits(kind, n)) {
+            return None;
+        }
+        let block = items::screen_block(kind)?;
+        let double = kind == items::kind::CONTAINER && slots > 27;
+        let [x, y, z] = [self.feet[0].floor() as i32, (self.feet[1] + 1.62).floor() as i32, self.feet[2].floor() as i32];
+        let free = |p: [i32; 3]| self.blocks.get(p).and_then(palette::java_block_name).is_some_and(|n| !palette::keeps_block_entity(n));
+        let pos = [[x, y + 1, z], [x, y - 3, z]].into_iter().find(|&p| free(p) && (!double || free([p[0] + 1, p[1], p[2]])))?;
+        let north = [("minecraft:cardinal_direction", crate::nbt::Tag::String("north".into()))];
+        let id = r.block(block, &north).or_else(|| r.block(block, &[]))?;
+        let other = [pos[0] + 1, pos[1], pos[2]];
+        self.fake = if double { vec![pos, other] } else { vec![pos] };
+        for &at in &self.fake {
+            c.send(&[world::update_block(at, id), world::update_block_layer(at, r.air(), 1)]);
+        }
+        if double {
+            c.send(&[world::chest_entity(pos, 0, 1), world::chest_entity(other, 0, 2)]);
+        } else if kind == items::kind::CONTAINER {
+            c.send(&[world::chest_entity(pos, 0, 0)]);
+        }
+        Some(pos)
+    }
+
+    /// The blocks under fake container blocks, back as Java has them.
+    fn restore_fake(&mut self, c: &mut Conn, r: &palette::Registry) {
+        self.pending_open = None;
+        for pos in std::mem::take(&mut self.fake) {
+            let state = self.blocks.get(pos).unwrap_or(0);
+            for packet in world::java_block_update(r, pos, state) {
+                c.send(&[packet]);
+            }
+        }
     }
 
     /// The lectern's book as Java has it, at Java's page: the client opens it the first time.
@@ -1584,6 +1647,9 @@ impl Player {
             book: None,
             book_sent: None,
             lectern: None,
+            blocks: Default::default(),
+            fake: Vec::new(),
+            pending_open: None,
             paddles: (false, false),
             boats: Default::default(),
             entity_pos: Default::default(),
@@ -1806,6 +1872,19 @@ impl Player {
 
     fn input(&mut self, id: impl std::fmt::Display, c: &mut Conn, mut a: world::AuthInput, now: Instant) {
         self.tick = a.tick;
+        // A screen on a fake block, once the client has had the block a moment (Geyser waits).
+        if let Some((t, window, kind, pos)) = self.pending_open
+            && now.saturating_duration_since(t) >= Duration::from_millis(150)
+            && let Some(version) = c.version
+        {
+            self.pending_open = None;
+            if self.inventory.window.as_ref().is_some_and(|w| w.bedrock_id == window) {
+                c.send(&[items::open_container(window, kind, pos)]);
+                for packet in self.inventory.window_packets(items::for_version(version)) {
+                    c.send(&[packet]);
+                }
+            }
+        }
         if let (Some(req), Some(version)) = (a.stack_request.take(), c.version) {
             self.stack_requests(&id, c, version, vec![req]);
         }

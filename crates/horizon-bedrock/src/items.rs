@@ -39,6 +39,49 @@ pub fn read_crafter_toggle(body: &[u8]) -> Res<(u8, bool)> {
     }
 }
 
+/// The Bedrock block a container screen of this kind opens on when Java opened it with no block
+/// clicked (a command, a plugin's menu, a chest minecart): the bridge puts one there for the
+/// screen, as Geyser does. None: a screen that needs no block (or none the bridge fakes).
+pub fn screen_block(kind: u8) -> Option<&'static str> {
+    Some(match kind {
+        kind::CONTAINER => "minecraft:chest",
+        kind::WORKBENCH => "minecraft:crafting_table",
+        kind::FURNACE => "minecraft:furnace",
+        kind::ENCHANTMENT => "minecraft:enchanting_table",
+        kind::BREWING_STAND => "minecraft:brewing_stand",
+        kind::ANVIL => "minecraft:anvil",
+        kind::DISPENSER => "minecraft:dispenser",
+        kind::HOPPER => "minecraft:hopper",
+        kind::BEACON => "minecraft:beacon",
+        kind::LOOM => "minecraft:loom",
+        kind::GRINDSTONE => "minecraft:grindstone",
+        kind::BLAST_FURNACE => "minecraft:blast_furnace",
+        kind::SMOKER => "minecraft:smoker",
+        kind::STONECUTTER => "minecraft:stonecutter_block",
+        kind::CARTOGRAPHY => "minecraft:cartography_table",
+        kind::SMITHING => "minecraft:smithing_table",
+        kind::CRAFTER => "minecraft:crafter",
+        _ => return None,
+    })
+}
+
+/// Whether a block (Bedrock's name) the player clicked can hold a screen of this kind.
+pub fn screen_fits(kind: u8, name: &str) -> bool {
+    let keys: &[&str] = match kind {
+        kind::CONTAINER => &["chest", "barrel", "shulker"],
+        kind::FURNACE => &[":furnace", ":lit_furnace"],
+        kind::BLAST_FURNACE => &["blast_furnace"],
+        kind::SMOKER => &["smoker"],
+        kind::ANVIL => &["anvil"],
+        kind::DISPENSER => &["dispenser", "dropper"],
+        _ => match screen_block(kind) {
+            Some(block) => return name == block,
+            None => return true,
+        },
+    };
+    keys.iter().any(|k| name.contains(k))
+}
+
 /// A crafter's block entity as BDS sends it (no id or position): the slots disabled (Java's
 /// data 0-8, 1: disabled) and whether it is crafting (data 9), which the screen shows.
 pub fn crafter_entity(pos: [i32; 3], data: &[i32]) -> Vec<u8> {
@@ -315,6 +358,7 @@ pub mod slot_type {
 
 /// Bedrock container types the bridge opens besides chests and furnaces.
 pub mod kind {
+    pub const CONTAINER: u8 = 0;
     pub const WORKBENCH: u8 = 1;
     pub const ENCHANTMENT: u8 = 3;
     pub const FURNACE: u8 = 2;
@@ -322,6 +366,8 @@ pub mod kind {
     pub const ANVIL: u8 = 5;
     pub const BLAST_FURNACE: u8 = 27;
     pub const SMOKER: u8 = 28;
+    pub const DISPENSER: u8 = 6;
+    pub const HOPPER: u8 = 8;
     pub const HORSE: u8 = 12;
     pub const BEACON: u8 = 13;
     pub const TRADE: u8 = 15;
@@ -980,6 +1026,10 @@ pub fn window_for_menu(menu: i32) -> Option<(u8, Vec<(&'static [u8], u8)>)> {
             Some((1, layout))
         }
         2 | 20 => plain(0, 27),      // generic_9x3 (chest, barrel, ender chest), shulker_box
+        0 => plain(0, 9),            // generic_9x1..9x5: menus of plugins and commands, in a
+        1 => plain(0, 18),           // chest (or a double one) the bridge fakes; the slots
+        3 => plain(0, 36),           // past Java's stay empty and refuse items
+        4 => plain(0, 45),
         5 => plain(0, 54),           // generic_9x6: a double chest (the client knows the pair)
         // anvil: input, material and the result the client works out itself, in the UI container
         8 => Some((kind::ANVIL, vec![(&[ANVIL_INPUT][..], 1), (&[ANVIL_MATERIAL][..], 2), (&[ANVIL_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
@@ -2584,6 +2634,33 @@ mod tests {
         let on = crafter_entity([0, 0, 0], &[0; 10]);
         assert_eq!(off.len(), on.len());
         assert_ne!(off, on);
+    }
+
+    /// Every screen the bridge fakes a block for has that block in each palette, the chest
+    /// facing north (the pair runs along x), and a clicked block holds only its own screens.
+    #[test]
+    fn fake_screen_blocks_exist() {
+        let north = [("minecraft:cardinal_direction", Tag::String("north".into()))];
+        for v in [2168, 2193, 2225] {
+            let r = crate::palette::for_version(proto::version(v).unwrap());
+            for kind in 0..40 {
+                if let Some(block) = screen_block(kind) {
+                    assert!(r.block(block, &[]).is_some(), "{block} on {v}");
+                }
+            }
+            assert!(r.block("minecraft:chest", &north).is_some(), "a north chest on {v}");
+        }
+        assert!(screen_fits(kind::CONTAINER, "minecraft:trapped_chest"));
+        assert!(screen_fits(kind::CONTAINER, "minecraft:red_shulker_box"));
+        assert!(!screen_fits(kind::CONTAINER, "minecraft:oak_sign"));
+        assert!(screen_fits(kind::FURNACE, "minecraft:lit_furnace"));
+        assert!(!screen_fits(kind::FURNACE, "minecraft:blast_furnace"));
+        assert!(screen_fits(kind::ANVIL, "minecraft:damaged_anvil"));
+        assert!(screen_fits(kind::WORKBENCH, "minecraft:crafting_table"));
+        assert!(!screen_fits(kind::WORKBENCH, "minecraft:stone"));
+        assert!(crate::palette::keeps_block_entity("minecraft:oak_hanging_sign"));
+        assert!(!crate::palette::keeps_block_entity("minecraft:air"));
+        assert_eq!(crate::palette::java_block_name(0), Some("minecraft:air"));
     }
 
     #[test]

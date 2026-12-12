@@ -166,6 +166,41 @@ fn chests() -> &'static [u8] {
     })
 }
 
+/// The Bedrock block name a Java state becomes.
+pub fn java_block_name(java_state: u32) -> Option<&'static str> {
+    static TABLE: OnceLock<(Vec<String>, Vec<u16>)> = OnceLock::new();
+    let (names, by_state) = TABLE.get_or_init(|| {
+        let rows: Vec<serde_json::Value> =
+            nbt::gunzip(JAVA_BLOCKS).ok().and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default();
+        let mut names: Vec<String> = Vec::new();
+        let mut index: HashMap<String, u16> = HashMap::new();
+        let by_state = rows
+            .iter()
+            .map(|r| {
+                let n = r.get(0).and_then(|n| n.as_str()).unwrap_or("minecraft:air");
+                *index.entry(n.to_owned()).or_insert_with(|| {
+                    names.push(n.to_owned());
+                    names.len() as u16 - 1
+                })
+            })
+            .collect();
+        (names, by_state)
+    });
+    by_state.get(java_state as usize).map(|&i| names[i as usize].as_str())
+}
+
+/// Whether a Bedrock block keeps a block entity (text, items, a pattern...): a fake
+/// container's block does not go there, the bridge could not put it back whole.
+pub fn keeps_block_entity(name: &str) -> bool {
+    const KINDS: [&str; 36] = [
+        "sign", "banner", "chest", "shulker", "barrel", "furnace", "smoker", "hopper", "dispenser", "dropper", "beacon",
+        "bed", "skull", "head", "spawner", "lectern", "campfire", "bee", "brewing", "enchanting", "jukebox", "piston",
+        "conduit", "bell", "command", "structure", "jigsaw", "comparator", "daylight", "sculk", "pot", "crafter", "vault",
+        "bookshelf", "end_", "frame",
+    ];
+    KINDS.iter().any(|k| name.contains(k))
+}
+
 /// A Java lectern state: whether it holds a book. Java numbers its 16 states facing first,
 /// then has_book (true first), then powered.
 pub fn java_lectern(java_state: u32) -> Option<bool> {

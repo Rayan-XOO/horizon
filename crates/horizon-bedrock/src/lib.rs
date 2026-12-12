@@ -3,6 +3,7 @@
 //! login with its Xbox check and encryption, and the packets, for every Bedrock version in
 //! [`proto::VERSIONS`]. What the world looks like to a Bedrock player is the host's part.
 
+pub mod blocks;
 pub mod conn;
 pub mod crypto;
 pub mod gate;
