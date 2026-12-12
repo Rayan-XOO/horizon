@@ -2694,6 +2694,20 @@ mod tests {
         assert_eq!(tag.get("BackText").and_then(|b| b.get("Text")).and_then(Tag::as_str), Some(""));
     }
 
+    /// Boss bars carry the player's id only before 26.50; titles and particles read as written.
+    #[test]
+    fn boss_bars_and_titles_are_laid_out_per_version() {
+        let old = crate::world::boss_event(proto::version(2168).unwrap(), 7, 0, "Boss", 0.5, 2, 1);
+        let new = crate::world::boss_event(proto::version(2193).unwrap(), 7, 0, "Boss", 0.5, 2, 1);
+        assert_eq!(old.len(), new.len() + 1, "the player's id (0, one byte)");
+        let title = crate::world::set_title(2, "Hi", [10, 70, 20]);
+        let mut r = Reader::new(&title);
+        r.var_u32().unwrap();
+        assert_eq!((r.var_i32().unwrap(), r.string().unwrap(), r.var_i32().unwrap()), (2, "Hi".to_string(), 10));
+        let particle = crate::world::spawn_particle(0, [1.0, 2.0, 3.0], "minecraft:large_explosion");
+        assert!(particle.ends_with(&[0]), "no molang variables");
+    }
+
     #[test]
     fn requests_read() {
         for v in proto::VERSIONS {

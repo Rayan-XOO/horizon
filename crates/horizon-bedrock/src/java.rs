@@ -29,6 +29,14 @@ pub enum FromJava {
     Ready { entity_id: i32, game_type: i32, dimension: String, position: [f64; 3], yaw: f32, pitch: f32 },
     /// A chunk column's sections, bottom first, and each section's biome (Bedrock id).
     Chunk { x: i32, z: i32, blocks: Vec<Box<[u32; 4096]>>, biomes: Vec<u32>, signs: Vec<([i32; 3], crate::world::SignText)> },
+    /// A title on the screen: 0 clear, 1 reset, 2 title, 3 subtitle, 4 action bar.
+    Title { kind: i32, text: String },
+    /// The titles' fade in, stay and fade out (ticks).
+    TitleTimes([i32; 3]),
+    /// A boss bar (by Java's id) added, changed or removed.
+    Boss { id: u128, change: BossChange },
+    /// An explosion: its centre, whether it is a big one, the push the player takes, the sound.
+    Explosion { center: [f64; 3], big: bool, knockback: Option<[f64; 3]>, sound: i32 },
     /// A sign's text changed (BlockEntityData).
     Sign { pos: [i32; 3], text: crate::world::SignText },
     /// Java opens the sign editor on a side of a sign.
@@ -145,6 +153,16 @@ fn java_item(s: &horizon_protocol::item::Stack) -> crate::items::JavaItem {
 }
 
 /// A text component of a Java stack (its name, its lore lines) as plain text.
+/// What happened to a boss bar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BossChange {
+    Add { name: String, progress: f32, color: i32, overlay: i32 },
+    Remove,
+    Progress(f32),
+    Name(String),
+    Style { color: i32, overlay: i32 },
+}
+
 /// Java's block entity types for signs (26.3): sign 7, hanging sign 8.
 const SIGN: i32 = 7;
 const HANGING_SIGN: i32 = 8;
@@ -1162,6 +1180,57 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                             let _ = tx.send(if o.player { FromJava::PlayerRemoved { entity_id: e, uuid: o.uuid } } else { FromJava::EntityRemoved { entity_id: e } });
                         }
                     }
+                }
+                true
+            }
+            cb::SET_TITLE_TEXT | cb::SET_SUBTITLE_TEXT | cb::SET_ACTION_BAR_TEXT => {
+                let kind = match id {
+                    cb::SET_TITLE_TEXT => 2,
+                    cb::SET_SUBTITLE_TEXT => 3,
+                    _ => 4,
+                };
+                if let Ok(play::Clientbound::SetTitleText(t) | play::Clientbound::SetSubtitleText(t) | play::Clientbound::SetActionBarText(t)) =
+                    play::Clientbound::decode(id, &body)
+                {
+                    let _ = tx.send(FromJava::Title { kind, text: text::plain(&t.text, language()) });
+                }
+                true
+            }
+            cb::SET_TITLES_ANIMATION => {
+                if let Ok(play::Clientbound::SetTitlesAnimation(t)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::TitleTimes([t.fade_in, t.stay, t.fade_out]));
+                }
+                true
+            }
+            cb::CLEAR_TITLES => {
+                if let Ok(play::Clientbound::ClearTitles(reset)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Title { kind: if reset.value { 1 } else { 0 }, text: String::new() });
+                }
+                true
+            }
+            cb::BOSS_EVENT => {
+                if let Ok(play::Clientbound::BossEvent(b)) = play::Clientbound::decode(id, &body) {
+                    use play::BossAction;
+                    let change = match b.action {
+                        BossAction::Add { name, progress, color, overlay, .. } => {
+                            Some(BossChange::Add { name: text::plain(&name, language()), progress, color, overlay })
+                        }
+                        BossAction::Remove => Some(BossChange::Remove),
+                        BossAction::UpdateProgress { progress } => Some(BossChange::Progress(progress)),
+                        BossAction::UpdateName { name } => Some(BossChange::Name(text::plain(&name, language()))),
+                        BossAction::UpdateStyle { color, overlay } => Some(BossChange::Style { color, overlay }),
+                        BossAction::UpdateProperties { .. } => None,
+                    };
+                    if let Some(change) = change {
+                        let _ = tx.send(FromJava::Boss { id: b.id, change });
+                    }
+                }
+                true
+            }
+            cb::EXPLODE => {
+                if let Ok(play::Clientbound::Explode(e)) = play::Clientbound::decode(id, &body) {
+                    let big = e.radius >= 2.0;
+                    let _ = tx.send(FromJava::Explosion { center: e.center, big, knockback: e.knockback, sound: e.sound.0 });
                 }
                 true
             }
@@ -2500,6 +2569,60 @@ mod tests {
         assert_eq!((text.front.lines[0].as_str(), text.front.color.as_str(), text.front.glowing), ("first", "red", true));
         assert_eq!(opened, Some(([x, y, z], true)));
         assert_eq!(after.front.lines, lines);
+    }
+
+    /// Titles, a boss bar and an explosion's push come to the bridge as it shows them.
+    /// Needs an operator.
+    #[test]
+    #[ignore]
+    fn titles_bosses_and_blasts() {
+        use std::time::Instant;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let mut feet = None;
+        let mut seen: Vec<FromJava> = Vec::new();
+        let mut pump = |a: &JavaSession, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => feet = Some(position),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        e @ (FromJava::Title { .. } | FromJava::TitleTimes(_) | FromJava::Boss { .. } | FromJava::Explosion { .. }) => seen.push(e),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            feet
+        };
+        let f = pump(&a, 4.0).expect("a position");
+        a.chat("/title @s times 5 40 5");
+        a.chat("/title @s subtitle \"sub\"");
+        a.chat("/title @s title \"Big title\"");
+        a.chat("/title @s actionbar \"bar text\"");
+        a.chat("/bossbar add bridge:test \"Bridge boss\"");
+        a.chat("/bossbar set bridge:test players @s");
+        a.chat("/bossbar set bridge:test value 50");
+        a.chat("/gamemode survival");
+        a.chat(&format!("/summon minecraft:tnt {} {} {} {{fuse:1}}", f[0] + 2.0, f[1], f[2]));
+        pump(&a, 2.0);
+        a.chat("/bossbar remove bridge:test");
+        a.chat("/gamemode creative");
+        a.chat("/effect give @s minecraft:instant_health 1 5");
+        pump(&a, 1.0);
+        for e in &seen {
+            println!("{e:?}");
+        }
+        let has = |f: &dyn Fn(&FromJava) -> bool| seen.iter().any(f);
+        assert!(has(&|e| matches!(e, FromJava::Title { kind: 2, text } if text == "Big title")));
+        assert!(has(&|e| matches!(e, FromJava::Title { kind: 3, text } if text == "sub")));
+        assert!(has(&|e| matches!(e, FromJava::Title { kind: 4, text } if text == "bar text")));
+        assert!(has(&|e| matches!(e, FromJava::TitleTimes([5, 40, 5]))));
+        assert!(has(&|e| matches!(e, FromJava::Boss { change: BossChange::Add { name, .. }, .. } if name == "Bridge boss")));
+        assert!(has(&|e| matches!(e, FromJava::Boss { change: BossChange::Remove, .. })));
+        assert!(has(&|e| matches!(e, FromJava::Explosion { knockback: Some(_), .. })));
     }
 
     /// A lectern with a written book: its screen opens with the book, which the bridge shows

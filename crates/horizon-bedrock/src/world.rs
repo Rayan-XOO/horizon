@@ -1310,6 +1310,65 @@ pub fn beacon_entity(pos: [i32; 3], primary: i32, secondary: i32) -> Vec<u8> {
     })
 }
 
+pub const BOSS_EVENT: u32 = 74;
+pub const SET_TITLE: u32 = 88;
+pub const SPAWN_PARTICLE_EFFECT: u32 = 118;
+
+/// SetTitle: 0 clear, 1 reset, 2 title, 3 subtitle, 4 action bar, 5 the times (ticks).
+pub fn set_title(kind: i32, text: &str, times: [i32; 3]) -> Vec<u8> {
+    proto::packet(SET_TITLE, |w| {
+        w.var_i32(kind).string(text);
+        w.var_i32(times[0]).var_i32(times[1]).var_i32(times[2]);
+        w.string("").string(""); // XUID, platform id
+        w.string(""); // filtered text
+    })
+}
+
+/// BossEvent (every field since 1.21.80; the player's id before 26.50): 0 create, 2 remove,
+/// 4 progress, 5 name, 7 style. `boss` is the entity the bar hangs on.
+pub fn boss_event(v: Version, boss: i64, action: u8, title: &str, progress: f32, color: u8, overlay: u8) -> Vec<u8> {
+    proto::packet(BOSS_EVENT, |w| {
+        w.var_i64(boss);
+        if !v.at_least(2193) {
+            w.var_i64(0);
+        }
+        w.u8(action).string(title).string("");
+        w.f32_le(progress).u8(color).u8(overlay);
+    })
+}
+
+/// The entity a boss bar hangs on (Bedrock shows none without one): an invisible creeper of
+/// no size ten blocks under the player, as Geyser adds it.
+pub fn add_boss_holder(v: Version, runtime_id: u64, feet: [f32; 3]) -> Vec<u8> {
+    proto::packet(ADD_ENTITY, |w| {
+        w.var_i64(runtime_id as i64).var_u64(runtime_id).string("minecraft:creeper");
+        w.f32_le(feet[0]).f32_le(feet[1] - 10.0).f32_le(feet[2]);
+        w.f32_le(0.0).f32_le(0.0).f32_le(0.0); // motion
+        w.f32_le(0.0).f32_le(0.0).f32_le(0.0).f32_le(0.0);
+        w.var_u32(0); // attributes
+        w.var_u32(4);
+        w.var_u32(0).var_u32(7).u8(7).var_i64(flag::INVISIBLE | flag::BREATHING); // FLAGS, long
+        w.var_u32(38).var_u32(3).u8(3).f32_le(0.0); // SCALE, float
+        w.var_u32(53).var_u32(3).u8(3).f32_le(0.0); // WIDTH, float
+        w.var_u32(54).var_u32(3).u8(3).f32_le(0.0); // HEIGHT, float
+        w.var_u32(0).var_u32(0); // properties
+        w.var_u32(0); // links
+        if v.at_least(2225) {
+            w.bool(false); // passenger-of-block arguments
+        }
+    })
+}
+
+/// SpawnParticleEffect: one of Bedrock's particles (by identifier) at a point.
+pub fn spawn_particle(dimension: i32, at: [f32; 3], identifier: &str) -> Vec<u8> {
+    proto::packet(SPAWN_PARTICLE_EFFECT, |w| {
+        w.u8(dimension as u8).var_i64(-1);
+        w.f32_le(at[0]).f32_le(at[1]).f32_le(at[2]);
+        w.string(identifier);
+        w.bool(false); // molang variables
+    })
+}
+
 /// One side of a sign as Java has it: its four lines (plain text), dye colour and glow.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SignSide {

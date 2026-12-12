@@ -1201,6 +1201,56 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             c.send(&[world::player_list_remove(uuid)]);
                         }
                     }
+                    FromJava::Title { kind, text } => {
+                        if p.started {
+                            c.send(&[world::set_title(kind, &text, p.title_times)]);
+                        }
+                    }
+                    FromJava::TitleTimes(times) => {
+                        p.title_times = times;
+                        if p.started {
+                            c.send(&[world::set_title(5, "", times)]);
+                        }
+                    }
+                    FromJava::Boss { id: boss, change } => {
+                        if !p.started {
+                            continue;
+                        }
+                        let feet = [p.feet[0] as f32, p.feet[1] as f32, p.feet[2] as f32];
+                        let next = (1u64 << 43) + p.bosses.len() as u64;
+                        // Java's colours in Bedrock's order (white is 7 there; overlay 1, Geyser's).
+                        let colour = |c: i32| if c == 6 { 7 } else { c.clamp(0, 5) as u8 };
+                        let entity = *p.bosses.entry(boss).or_insert(next);
+                        match change {
+                            crate::java::BossChange::Add { name, progress, color, .. } => {
+                                c.send(&[world::add_boss_holder(version, entity, feet)]);
+                                c.send(&[world::boss_event(version, entity as i64, 0, &name, progress, colour(color), 1)]);
+                            }
+                            crate::java::BossChange::Remove => {
+                                c.send(&[world::boss_event(version, entity as i64, 2, "", 0.0, 0, 0)]);
+                                c.send(&[world::remove_entity(entity as i64)]);
+                                p.bosses.remove(&boss);
+                            }
+                            crate::java::BossChange::Progress(progress) => c.send(&[world::boss_event(version, entity as i64, 4, "", progress, 0, 0)]),
+                            crate::java::BossChange::Name(name) => c.send(&[world::boss_event(version, entity as i64, 5, &name, 0.0, 0, 0)]),
+                            crate::java::BossChange::Style { color, .. } => c.send(&[world::boss_event(version, entity as i64, 7, "", 0.0, colour(color), 1)]),
+                        }
+                    }
+                    FromJava::Explosion { center, big, knockback, sound } => {
+                        if !p.started {
+                            continue;
+                        }
+                        let at = [center[0] as f32, center[1] as f32, center[2] as f32];
+                        let particle = if big { "minecraft:huge_explosion_emitter" } else { "minecraft:large_explosion" };
+                        c.send(&[world::spawn_particle(p.dimension, at, particle)]);
+                        if let Some(packet) = world::java_sound(version, sound, at, 4.0, 0.7) {
+                            c.send(&[packet]);
+                        }
+                        // The push the blast gives the player (Geyser adds it to the motion).
+                        if let Some(v) = knockback {
+                            c.send(&[world::set_entity_motion(p.runtime_id, [v[0] as f32, v[1] as f32, v[2] as f32], p.tick)]);
+                        }
+                    }
                     FromJava::Sign { pos, text } => {
                         if p.started {
                             c.send(&[world::sign_entity(pos, &text)]);
@@ -1469,6 +1519,10 @@ struct Player {
     lectern: Option<([i32; 3], bool)>,
     /// The loaded chunks' Java blocks: what a fake container's block stood in for.
     blocks: crate::blocks::Cache,
+    /// The titles' fade in, stay and fade out (ticks), as Java last set them.
+    title_times: [i32; 3],
+    /// Java's boss bars and the entity each hangs on for the client.
+    bosses: HashMap<u128, u64>,
     /// The side of the sign Java opened the editor on.
     sign_front: bool,
     /// Fake container blocks shown for the open screen, put back when it closes.
@@ -1676,6 +1730,8 @@ impl Player {
             blocks: Default::default(),
             fake: Vec::new(),
             sign_front: true,
+            title_times: [10, 70, 20],
+            bosses: HashMap::new(),
             pending_open: None,
             paddles: (false, false),
             boats: Default::default(),
