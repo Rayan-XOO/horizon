@@ -19,6 +19,21 @@ pub const CRAFTING_DATA: u32 = 52;
 /// The most recipes one Java recipe becomes when its slots take several items.
 const MAX_VARIANTS: usize = 64;
 
+/// Where a recipe is made, and what Java needs to know to make it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Station {
+    #[default]
+    Crafting,
+    /// A stonecutter's: the Java recipe's place among the stonecutter recipes (registration
+    /// order). Java's button is its place among those that take the input item.
+    Stonecutter(u16),
+    /// A smithing table's upgrade: template and addition; `inputs` holds the base.
+    Smithing { template: i32, addition: i32 },
+    /// Armour trims: one recipe of item tags the client knows itself (as Geyser sent before
+    /// 1.21.2), with no items of its own.
+    Trim,
+}
+
 /// One crafting recipe, in Java items.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipe {
@@ -31,6 +46,7 @@ pub struct Recipe {
     pub inputs: Vec<Option<i32>>,
     /// Java item and count.
     pub output: (i32, u8),
+    pub station: Station,
 }
 
 /// The recipes of a Java data directory (the one holding `data/minecraft`, or that folder
@@ -61,13 +77,21 @@ pub fn load(dir: &Path) -> Result<Vec<Recipe>, String> {
     let mut files: Vec<_> = std::fs::read_dir(base.join("recipe")).map_err(|e| format!("recipe/: {e}"))?.flatten().map(|e| e.path()).collect();
     files.sort();
     let mut out = Vec::new();
+    // Stonecutter recipes so far: Java lists them in this order (path, then namespace).
+    let mut cut = 0u16;
     for path in files {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
         let id = format!("minecraft:{}", path.file_stem().and_then(|s| s.to_str()).unwrap_or("recipe"));
+        let stonecutting = v["type"] == "minecraft:stonecutting";
         for r in parse(&id, &v, &item_ids, &tags) {
-            out.push(Recipe { net: out.len() as u32 + 1, ..r });
+            if r.station == Station::Trim && out.iter().any(|o: &Recipe| o.station == Station::Trim) {
+                continue; // one is enough: it covers every template
+            }
+            let station = if stonecutting { Station::Stonecutter(cut) } else { r.station.clone() };
+            out.push(Recipe { net: out.len() as u32 + 1, station, ..r });
         }
+        cut += u16::from(stonecutting);
     }
     Ok(out)
 }
@@ -106,6 +130,9 @@ fn ingredient(v: &Value, ids: &HashMap<String, i32>, tags: &HashMap<String, Vec<
 /// One Java recipe as Bedrock-sized recipes: every key (shaped) or ingredient (shapeless) with
 /// several items becomes one recipe per item, up to `MAX_VARIANTS` in all.
 fn parse(id: &str, v: &Value, ids: &HashMap<String, i32>, tags: &HashMap<String, Vec<String>>) -> Vec<Recipe> {
+    if v["type"] == "minecraft:smithing_trim" {
+        return vec![Recipe { net: 0, id: "minecraft:smithing_armor_trim".into(), shape: None, inputs: Vec::new(), output: (0, 1), station: Station::Trim }];
+    }
     let Some(result) = v["result"]["id"].as_str().or_else(|| v["result"]["item"].as_str()).or_else(|| v["result"].as_str()) else { return Vec::new() };
     let Some(&out_item) = ids.get(result) else { return Vec::new() };
     let count = v["result"]["count"].as_u64().unwrap_or(1).clamp(1, 64) as u8;
@@ -154,14 +181,34 @@ fn parse(id: &str, v: &Value, ids: &HashMap<String, i32>, tags: &HashMap<String,
             let layout = (0..choices.len()).map(Some).collect();
             (choices, layout, None)
         }
+        Some("minecraft:stonecutting") => {
+            let items = ingredient(&v["ingredient"], ids, tags);
+            if items.is_empty() {
+                return Vec::new();
+            }
+            (vec![items], vec![Some(0)], None)
+        }
+        // Template, base, addition; made into Station::Smithing below.
+        Some("minecraft:smithing_transform") => {
+            let choices: Vec<Vec<i32>> = ["template", "base", "addition"].iter().map(|k| ingredient(&v[*k], ids, tags)).collect();
+            if choices.iter().any(Vec::is_empty) {
+                return Vec::new();
+            }
+            (choices, vec![Some(0), Some(1), Some(2)], None)
+        }
         _ => return Vec::new(),
     };
+    let smithing = v["type"] == "minecraft:smithing_transform";
     // Every combination, the later parts varying fastest, until MAX_VARIANTS.
     let mut picks = vec![0usize; choices.len()];
     let mut out = Vec::new();
     loop {
-        let inputs = layout.iter().map(|k| k.map(|k| choices[k][picks[k]])).collect();
-        out.push(Recipe { net: 0, id: format!("{id}_{}", out.len()), shape, inputs, output: (out_item, count) });
+        let inputs: Vec<Option<i32>> = layout.iter().map(|k| k.map(|k| choices[k][picks[k]])).collect();
+        let (inputs, station) = match inputs[..] {
+            [Some(template), base, Some(addition)] if smithing => (vec![base], Station::Smithing { template, addition }),
+            _ => (inputs, Station::Crafting),
+        };
+        out.push(Recipe { net: 0, id: format!("{id}_{}", out.len()), shape, inputs, output: (out_item, count), station });
         if out.len() >= MAX_VARIANTS {
             break;
         }
@@ -190,8 +237,37 @@ pub fn crafting_data(recipes: &[Recipe], items: &Items, r: &Registry) -> Vec<u8>
     };
     let mut shaped = Writer::new();
     let mut shapeless = Writer::new();
-    let (mut n_shaped, mut n_shapeless) = (0u32, 0u32);
+    let mut smithing = Writer::new();
+    let mut trims = Writer::new();
+    let (mut n_shaped, mut n_shapeless, mut n_smithing, mut n_trims) = (0u32, 0u32, 0u32, 0u32);
+    let descriptor = |w: &mut Writer, k: &Kind, name: &str| {
+        w.var_u32(1).string("name").string(name).var_i32(k.damage as i32).var_i32(1);
+    };
     'recipes: for rec in recipes {
+        match rec.station {
+            Station::Trim => {
+                // ITEM_TAG descriptors: template, base, addition.
+                trims.string(&rec.id);
+                for tag in ["minecraft:trim_templates", "minecraft:trimmable_armors", "minecraft:trim_materials"] {
+                    trims.var_u32(1).string("item_tag").string(tag).var_i32(32767).var_i32(1);
+                }
+                trims.string("smithing_table").var_u32(rec.net);
+                n_trims += 1;
+                continue;
+            }
+            Station::Smithing { template, addition } => {
+                let (Some(out), Some(t), Some(b), Some(a)) = (kind(rec.output.0), kind(template), rec.inputs.first().copied().flatten().and_then(kind), kind(addition)) else { continue };
+                smithing.string(&rec.id);
+                for (k, name) in [t, b, a] {
+                    descriptor(&mut smithing, k, name);
+                }
+                items.write_instance_count(&mut smithing, out.0, rec.output.1 as u16);
+                smithing.string("smithing_table").var_u32(rec.net);
+                n_smithing += 1;
+                continue;
+            }
+            Station::Crafting | Station::Stonecutter(_) => {}
+        }
         let Some((out, _)) = kind(rec.output.0) else { continue };
         let mut inputs = Vec::with_capacity(rec.inputs.len());
         for i in &rec.inputs {
@@ -214,15 +290,13 @@ pub fn crafting_data(recipes: &[Recipe], items: &Items, r: &Registry) -> Vec<u8>
                 None => {
                     w.var_u32(0).var_i32(32767).var_i32(0); // empty descriptor, no count
                 }
-                Some((k, name)) => {
-                    w.var_u32(1).string("name").string(name).var_i32(k.damage as i32).var_i32(1);
-                }
+                Some((k, name)) => descriptor(w, k, name),
             }
         }
         w.var_u32(1);
         items.write_instance_count(w, out, rec.output.1 as u16);
         w.i64_le(rec.net as i64).i64_le(0x4842_5243_5250_0000); // a stable uuid per recipe
-        w.string("crafting_table");
+        w.string(if matches!(rec.station, Station::Stonecutter(_)) { "stonecutter" } else { "crafting_table" });
         w.var_i32(0); // priority
         if rec.shape.is_some() {
             w.bool(true); // assume symmetry
@@ -238,8 +312,15 @@ pub fn crafting_data(recipes: &[Recipe], items: &Items, r: &Registry) -> Vec<u8>
         w.bytes(&shaped.buf);
         w.var_u32(n_shapeless);
         w.bytes(&shapeless.buf);
-        for _ in 0..9 {
-            w.var_u32(0); // multi, shulker, chemistry, smithing, potion, container mixes, reducers
+        for _ in 0..4 {
+            w.var_u32(0); // multi, shulker, shapeless and shaped chemistry
+        }
+        w.var_u32(n_smithing);
+        w.bytes(&smithing.buf);
+        w.var_u32(n_trims);
+        w.bytes(&trims.buf);
+        for _ in 0..3 {
+            w.var_u32(0); // potion and container mixes, material reducers
         }
         w.bool(true); // clean recipes
     })
@@ -273,7 +354,157 @@ pub fn packet_for(v: Version) -> &'static [u8] {
 
 /// The output (Java item, count) of a recipe by its network id.
 pub fn output(recipes: &[Recipe], net: u32) -> Option<(i32, u8)> {
-    recipes.get((net as usize).checked_sub(1)?).filter(|r| r.net == net).map(|r| r.output)
+    get(recipes, net).map(|r| r.output)
+}
+
+pub fn get(recipes: &[Recipe], net: u32) -> Option<&Recipe> {
+    recipes.get((net as usize).checked_sub(1)?).filter(|r| r.net == net)
+}
+
+/// Java's stonecutter button for a recipe and the item in the input slot: its place among the
+/// stonecutter recipes that take that item (Java's list for the input, in recipe order).
+pub fn stonecutter_button(recipes: &[Recipe], net: u32, input: i32) -> Option<i32> {
+    let Station::Stonecutter(order) = get(recipes, net)?.station else { return None };
+    if get(recipes, net)?.inputs.first() != Some(&Some(input)) {
+        return None;
+    }
+    let mut before: Vec<u16> = recipes
+        .iter()
+        .filter_map(|r| match r.station {
+            Station::Stonecutter(o) if o < order && r.inputs.first() == Some(&Some(input)) => Some(o),
+            _ => None,
+        })
+        .collect();
+    before.dedup();
+    Some(before.len() as i32)
+}
+
+pub const TRIM_DATA: u32 = 302;
+
+/// TrimData for the loaded Java data, built once: none without a trim recipe.
+pub fn trim_packet() -> Option<&'static [u8]> {
+    static PACKET: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    PACKET
+        .get_or_init(|| {
+            if !global().iter().any(|r| r.station == Station::Trim) {
+                return None;
+            }
+            trim_data(&crate::java_data().0)
+        })
+        .as_deref()
+}
+
+/// TrimData: the trim patterns and materials of the Java data (the vanilla ones the client
+/// knows the looks of), which a client needs before it shows a trimmed result.
+pub fn trim_data(dir: &Path) -> Option<Vec<u8>> {
+    let base = if dir.join("data/minecraft").is_dir() { dir.join("data/minecraft") } else { dir.to_path_buf() };
+    let stems = |sub: &str| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(base.join(sub)).into_iter().flatten().flatten().filter_map(|e| e.path().file_stem()?.to_str().map(str::to_owned)).collect();
+        v.sort();
+        v
+    };
+    let patterns = stems("trim_pattern");
+    // Bedrock's colour codes and items for the vanilla materials.
+    const MATERIALS: [(&str, &str, &str); 11] = [
+        ("quartz", "§h", "quartz"),
+        ("iron", "§i", "iron_ingot"),
+        ("netherite", "§j", "netherite_ingot"),
+        ("redstone", "§m", "redstone"),
+        ("copper", "§n", "copper_ingot"),
+        ("gold", "§p", "gold_ingot"),
+        ("emerald", "§q", "emerald"),
+        ("diamond", "§s", "diamond"),
+        ("lapis", "§t", "lapis_lazuli"),
+        ("amethyst", "§u", "amethyst_shard"),
+        ("resin", "§v", "resin_brick"),
+    ];
+    let materials: Vec<_> = stems("trim_material").into_iter().filter_map(|m| MATERIALS.iter().find(|x| x.0 == m)).collect();
+    if patterns.is_empty() || materials.is_empty() {
+        return None;
+    }
+    Some(proto::packet(TRIM_DATA, |w| {
+        w.var_u32(patterns.len() as u32);
+        for p in &patterns {
+            w.string(&format!("minecraft:{p}_armor_trim_smithing_template")).string(p);
+        }
+        w.var_u32(materials.len() as u32);
+        for (id, color, item) in &materials {
+            w.string(id).string(color).string(&format!("minecraft:{item}"));
+        }
+    }))
+}
+
+/// The loom's patterns that need no pattern item, in Java's order (the tag
+/// `#minecraft:no_item_required`): Java's loom buttons, with no pattern item in.
+pub fn loom_patterns() -> &'static [String] {
+    static PATTERNS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        let (dir, _) = crate::java_data();
+        let base = if dir.join("data/minecraft").is_dir() { dir.join("data/minecraft") } else { dir };
+        std::fs::read_to_string(base.join("tags/banner_pattern/no_item_required.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v["values"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()))
+            .unwrap_or_default()
+    })
+}
+
+/// Bedrock's banner pattern ids and Java's (Geyser's BannerPattern table).
+const BANNER_PATTERNS: [(&str, &str); 43] = [
+    ("b", "base"),
+    ("bl", "square_bottom_left"),
+    ("br", "square_bottom_right"),
+    ("tl", "square_top_left"),
+    ("tr", "square_top_right"),
+    ("bs", "stripe_bottom"),
+    ("ts", "stripe_top"),
+    ("ls", "stripe_left"),
+    ("rs", "stripe_right"),
+    ("cs", "stripe_center"),
+    ("ms", "stripe_middle"),
+    ("drs", "stripe_downright"),
+    ("dls", "stripe_downleft"),
+    ("ss", "small_stripes"),
+    ("cr", "cross"),
+    ("sc", "straight_cross"),
+    ("bt", "triangle_bottom"),
+    ("tt", "triangle_top"),
+    ("bts", "triangles_bottom"),
+    ("tts", "triangles_top"),
+    ("ld", "diagonal_left"),
+    ("rd", "diagonal_up_right"),
+    ("lud", "diagonal_up_left"),
+    ("rud", "diagonal_right"),
+    ("mc", "circle"),
+    ("mr", "rhombus"),
+    ("vh", "half_vertical"),
+    ("hh", "half_horizontal"),
+    ("vhr", "half_vertical_right"),
+    ("hhb", "half_horizontal_bottom"),
+    ("bo", "border"),
+    ("cbo", "curly_border"),
+    ("gra", "gradient"),
+    ("gru", "gradient_up"),
+    ("bri", "bricks"),
+    ("glb", "globe"),
+    ("cre", "creeper"),
+    ("sku", "skull"),
+    ("flo", "flower"),
+    ("moj", "mojang"),
+    ("pig", "piglin"),
+    ("flw", "flow"),
+    ("gus", "guster"),
+];
+
+/// Java's loom button for a Bedrock pattern id. With a pattern item in, Java offers that
+/// item's pattern alone: button 0.
+pub fn loom_button(patterns: &[String], bedrock: &str, pattern_item: bool) -> Option<i32> {
+    let (_, java) = BANNER_PATTERNS.iter().find(|(b, _)| *b == bedrock)?;
+    if pattern_item {
+        return Some(0);
+    }
+    let java = format!("minecraft:{java}");
+    patterns.iter().position(|p| *p == java).map(|i| i as i32)
 }
 
 pub fn version_key(v: Version) -> usize {
@@ -321,8 +552,47 @@ mod tests {
         let recipes = load(Path::new(&dir)).unwrap();
         let ver = proto::version(2225).unwrap();
         let packet = crafting_data(&recipes, crate::items::for_version(ver), crate::palette::for_version(ver));
-        println!("{} recipes, CraftingData {} bytes", recipes.len(), packet.len());
+        let cut = recipes.iter().filter(|r| matches!(r.station, Station::Stonecutter(_))).count();
+        let smith = recipes.iter().filter(|r| matches!(r.station, Station::Smithing { .. })).count();
+        let trims = trim_data(Path::new(&dir)).map_or(0, |t| t.len());
+        println!("{} recipes ({cut} stonecutter, {smith} smithing), CraftingData {} bytes, TrimData {trims} bytes", recipes.len(), packet.len());
         assert!(recipes.len() > 1000);
+        assert!(cut > 200 && smith >= 8 && trims > 0);
+        assert_eq!(recipes.iter().filter(|r| r.station == Station::Trim).count(), 1);
+    }
+
+    #[test]
+    fn stonecutter_buttons_count_the_recipes_for_the_input() {
+        let ids: HashMap<String, i32> = [("minecraft:stone", 1), ("minecraft:andesite", 2), ("minecraft:stone_slab", 3), ("minecraft:stone_stairs", 4), ("minecraft:andesite_slab", 5), ("minecraft:netherite_upgrade_smithing_template", 6), ("minecraft:diamond_sword", 7), ("minecraft:netherite_ingot", 8), ("minecraft:netherite_sword", 9)]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        let tags = HashMap::new();
+        let cut = |input: &str, out: &str| serde_json::from_str::<Value>(&format!(r#"{{"type":"minecraft:stonecutting","ingredient":"{input}","result":{{"id":"{out}","count":2}}}}"#)).unwrap();
+        let mut recipes = Vec::new();
+        for (order, (input, out)) in [("minecraft:andesite", "minecraft:andesite_slab"), ("minecraft:stone", "minecraft:stone_slab"), ("minecraft:stone", "minecraft:stone_stairs")].iter().enumerate() {
+            for r in parse("minecraft:c", &cut(input, out), &ids, &tags) {
+                recipes.push(Recipe { net: recipes.len() as u32 + 1, station: Station::Stonecutter(order as u16), ..r });
+            }
+        }
+        assert_eq!(stonecutter_button(&recipes, 1, 2), Some(0));
+        assert_eq!(stonecutter_button(&recipes, 2, 1), Some(0));
+        assert_eq!(stonecutter_button(&recipes, 3, 1), Some(1));
+        assert_eq!(stonecutter_button(&recipes, 3, 2), None, "not this input's");
+        assert_eq!(output(&recipes, 3), Some((4, 2)));
+        let smith: Value = serde_json::from_str(r#"{"type":"minecraft:smithing_transform","template":"minecraft:netherite_upgrade_smithing_template","base":"minecraft:diamond_sword","addition":"minecraft:netherite_ingot","result":{"id":"minecraft:netherite_sword"}}"#).unwrap();
+        let r = parse("minecraft:s", &smith, &ids, &tags);
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].inputs.clone(), r[0].station.clone(), r[0].output), (vec![Some(7)], Station::Smithing { template: 6, addition: 8 }, (9, 1)));
+    }
+
+    #[test]
+    fn loom_buttons_follow_the_tag() {
+        let patterns = vec!["minecraft:square_bottom_left".to_owned(), "minecraft:stripe_bottom".to_owned()];
+        assert_eq!(loom_button(&patterns, "bs", false), Some(1));
+        assert_eq!(loom_button(&patterns, "cre", false), None);
+        assert_eq!(loom_button(&patterns, "cre", true), Some(0));
+        assert_eq!(loom_button(&patterns, "nope", true), None);
     }
 
     #[test]

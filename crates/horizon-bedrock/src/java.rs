@@ -1647,6 +1647,243 @@ mod tests {
         assert!(enchanted.is_some_and(|st| st.extra != 0), "the sword was not enchanted");
     }
 
+    /// The stonecutter, grindstone, smithing table and loom as a Bedrock player works them
+    /// (Java's buttons, then a click on the result), the cartography table and brewing stand
+    /// opening, and the recipe book filling the inventory grid. Needs `HORIZON_JAVA_DATA`.
+    #[test]
+    #[ignore]
+    fn work_blocks_and_recipe_book() {
+        use crate::items::{Inventory, Place, ReqAction, ReqSlot, Request, Window, slot_type, window_for_menu};
+        use crate::recipes::{self, Station};
+        use std::time::Instant;
+        const STONE: i32 = 1;
+        const STONE_SLAB: i32 = 355;
+        const PLANKS: i32 = 63;
+        const CRAFTING_TABLE: i32 = 405;
+        const IRON_SWORD: i32 = 1045;
+        const DIAMOND_SWORD: i32 = 1050;
+        const NETHERITE_SWORD: i32 = 1055;
+        const TEMPLATE: i32 = 1579;
+        const NETHERITE: i32 = 1023;
+        const BANNER: i32 = 1417;
+        const RED_DYE: i32 = 1213;
+        let all = recipes::global();
+        assert!(!all.is_empty(), "no recipes: set HORIZON_JAVA_DATA");
+        struct Seen {
+            inv: Inventory,
+            feet: Option<[f64; 3]>,
+            opened: Option<(i32, i32)>,
+        }
+        let pump = |a: &JavaSession, s: &mut Seen, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => s.feet = Some(position),
+                        FromJava::OpenWindow { container, menu } => {
+                            println!("menu {menu} opened as window {container}");
+                            s.opened = Some((container, menu));
+                            s.inv.window = window_for_menu(menu).map(|(kind, layout)| Window::new(container, kind, layout));
+                        }
+                        FromJava::Window { container, state, slots } => {
+                            if let Some(w) = s.inv.window.as_mut() {
+                                w.state = state;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = s.inv.from_java(container, slot) {
+                                    s.inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Inventory { slots, .. } => {
+                            for (slot, item) in slots {
+                                if let Some(p) = Place::from_java_slot(slot) {
+                                    s.inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Block { pos, state } => println!("block {pos:?} -> {state}"),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let plan = |a: &JavaSession, inv: &mut Inventory, req: Request| {
+            let Some((_, clicks)) = inv.survival_crafting(&req, &|n| recipes::get(all, n)) else {
+                panic!("no click plan for {:?} with hotbar {:?} and window {:?}", req.actions, &inv.inv[..9], inv.window.as_ref().map(|w| &w.slots));
+            };
+            let state = inv.window.as_ref().map_or(0, |w| w.state);
+            for c in &clicks {
+                a.click(state, c);
+            }
+        };
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let cursor = s(slot_type::CURSOR, 0);
+        let moved = |count: u8, from: ReqSlot, to: ReqSlot| Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count, from, to: cursor }, ReqAction::Place { count, from: cursor, to }] };
+        let take = |actions: Vec<ReqAction>, count: u8| {
+            let mut actions = actions;
+            actions.push(ReqAction::CraftResults);
+            actions.push(ReqAction::Take { count, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 8) });
+            Request { filters: Vec::new(), id: 2, actions }
+        };
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_blocks");
+        let mut seen = Seen { inv: Inventory::default(), feet: None, opened: None };
+        pump(&a, &mut seen, 4.0);
+        let f = seen.feet.expect("a position");
+        let (x, y, z) = (f[0].floor() as i32, f[1].floor() as i32, f[2].floor() as i32);
+        let spots = [[x + 2, y, z + 3], [x + 4, y, z + 3], [x - 2, y, z + 3], [x - 4, y, z + 3], [x + 2, y, z - 3], [x - 2, y, z - 3]];
+        let below = |p: [i32; 3]| [p[0], p[1] - 1, p[2]];
+        a.rotate(0.0, 0.0, true);
+        a.hold(0);
+        let give = |a: &JavaSession, s: &mut Seen, hotbar: u8, item: Option<(i32, i32)>| {
+            a.set_creative_slot(36 + hotbar as i16, item.map(|(id, n)| (id, n, 0)));
+            s.inv.set_from_java(Place::Inv(hotbar), item);
+        };
+        for i in 0..9 {
+            give(&a, &mut seen, i, None);
+        }
+        // A fresh stone under each spot.
+        give(&a, &mut seen, 0, Some((STONE, 1)));
+        pump(&a, &mut seen, 0.5);
+        for p in spots {
+            a.player_action(0, p, 1);
+            a.player_action(0, below(p), 1);
+            pump(&a, &mut seen, 0.2);
+            a.use_item_on(below(below(p)), 1, [0.5, 1.0, 0.5]);
+            pump(&a, &mut seen, 0.2);
+        }
+        let open = |a: &JavaSession, s: &mut Seen, block: i32, at: [i32; 3], menu: i32| -> i32 {
+            give(a, s, 0, Some((block, 1)));
+            pump(a, s, 0.5);
+            a.use_item_on(below(at), 1, [0.5, 1.0, 0.5]);
+            pump(a, s, 0.5);
+            s.opened = None;
+            a.use_item_on(at, 1, [0.5, 1.0, 0.5]);
+            pump(a, s, 1.5);
+            let (container, m) = s.opened.unwrap_or_else(|| panic!("menu {menu} did not open"));
+            assert_eq!(m, menu);
+            container
+        };
+        let close = |a: &JavaSession, s: &mut Seen, container: i32| {
+            a.close_inventory(container);
+            s.inv.window = None;
+            pump(a, s, 0.5);
+        };
+
+        // Stonecutter: three stone in, the slab recipe's button, two slabs out.
+        give(&a, &mut seen, 1, Some((STONE, 3)));
+        let container = open(&a, &mut seen, 1513, spots[0], 24);
+        plan(&a, &mut seen.inv, moved(3, s(slot_type::HOTBAR, 1), s(slot_type::STONECUTTER_INPUT, 3)));
+        pump(&a, &mut seen, 1.0);
+        let net = all.iter().find(|r| matches!(r.station, Station::Stonecutter(_)) && r.inputs == [Some(STONE)] && r.output.0 == STONE_SLAB).expect("stone to slab").net;
+        let button = recipes::stonecutter_button(all, net, STONE).expect("a button");
+        println!("stone slab: recipe {net}, button {button}");
+        a.button_click(container, button);
+        pump(&a, &mut seen, 0.5);
+        plan(&a, &mut seen.inv, take(vec![ReqAction::CraftRecipe { net, times: 1 }, ReqAction::Consume { count: 1, from: s(slot_type::STONECUTTER_INPUT, 3) }], 2));
+        pump(&a, &mut seen, 1.0);
+        let slabs = seen.inv.get(Place::Inv(8)).map(|st| (st.java, st.count));
+        let left = seen.inv.get(Place::Win(0)).map(|st| st.count);
+        println!("stonecutter: hotbar 8 {slabs:?}, stone left {left:?}");
+        close(&a, &mut seen, container);
+        assert_eq!(slabs, Some((STONE_SLAB, 2)));
+        assert_eq!(left, Some(2));
+        give(&a, &mut seen, 8, None);
+
+        // Grindstone: two iron swords become one.
+        give(&a, &mut seen, 1, Some((IRON_SWORD, 1)));
+        give(&a, &mut seen, 2, Some((IRON_SWORD, 1)));
+        let container = open(&a, &mut seen, 1511, spots[1], 15);
+        plan(&a, &mut seen.inv, moved(1, s(slot_type::HOTBAR, 1), s(slot_type::GRINDSTONE_INPUT, 16)));
+        pump(&a, &mut seen, 0.5);
+        plan(&a, &mut seen.inv, moved(1, s(slot_type::HOTBAR, 2), s(slot_type::GRINDSTONE_ADDITIONAL, 17)));
+        pump(&a, &mut seen, 1.0);
+        plan(&a, &mut seen.inv, take(vec![ReqAction::Grindstone], 1));
+        pump(&a, &mut seen, 1.0);
+        let sword = seen.inv.get(Place::Inv(8)).map(|st| st.java);
+        let inputs = (seen.inv.get(Place::Win(0)), seen.inv.get(Place::Win(1)));
+        println!("grindstone: hotbar 8 {sword:?}, inputs {inputs:?}");
+        close(&a, &mut seen, container);
+        assert_eq!(sword, Some(IRON_SWORD));
+        assert_eq!(inputs, (None, None));
+        give(&a, &mut seen, 8, None);
+
+        // Smithing table: the netherite upgrade.
+        give(&a, &mut seen, 1, Some((TEMPLATE, 1)));
+        give(&a, &mut seen, 2, Some((DIAMOND_SWORD, 1)));
+        give(&a, &mut seen, 3, Some((NETHERITE, 1)));
+        let container = open(&a, &mut seen, 1512, spots[2], 21);
+        plan(&a, &mut seen.inv, moved(1, s(slot_type::HOTBAR, 1), s(slot_type::SMITHING_TEMPLATE, 53)));
+        pump(&a, &mut seen, 0.3);
+        plan(&a, &mut seen.inv, moved(1, s(slot_type::HOTBAR, 2), s(slot_type::SMITHING_INPUT, 51)));
+        pump(&a, &mut seen, 0.3);
+        plan(&a, &mut seen.inv, moved(1, s(slot_type::HOTBAR, 3), s(slot_type::SMITHING_MATERIAL, 52)));
+        pump(&a, &mut seen, 1.0);
+        let net = all.iter().find(|r| matches!(r.station, Station::Smithing { .. }) && r.inputs == [Some(DIAMOND_SWORD)]).expect("the sword upgrade").net;
+        plan(&a, &mut seen.inv, take(vec![ReqAction::CraftRecipe { net, times: 1 }], 1));
+        pump(&a, &mut seen, 1.0);
+        let upgraded = seen.inv.get(Place::Inv(8)).map(|st| st.java);
+        println!("smithing: hotbar 8 {upgraded:?}");
+        close(&a, &mut seen, container);
+        assert_eq!(upgraded, Some(NETHERITE_SWORD));
+        give(&a, &mut seen, 8, None);
+
+        // Loom: a white banner and red dye, the bottom stripe ("bs").
+        give(&a, &mut seen, 1, Some((BANNER, 1)));
+        give(&a, &mut seen, 2, Some((RED_DYE, 1)));
+        let container = open(&a, &mut seen, 1493, spots[3], 18);
+        plan(&a, &mut seen.inv, moved(1, s(slot_type::HOTBAR, 1), s(slot_type::LOOM_INPUT, 9)));
+        pump(&a, &mut seen, 0.3);
+        plan(&a, &mut seen.inv, moved(1, s(slot_type::HOTBAR, 2), s(slot_type::LOOM_DYE, 10)));
+        pump(&a, &mut seen, 1.0);
+        let button = recipes::loom_button(recipes::loom_patterns(), "bs", false).expect("stripe_bottom in the tag");
+        a.button_click(container, button);
+        pump(&a, &mut seen, 0.5);
+        plan(&a, &mut seen.inv, take(vec![ReqAction::Loom { pattern: "bs".into() }], 1));
+        pump(&a, &mut seen, 1.0);
+        let banner = seen.inv.get(Place::Inv(8));
+        let components = banner.and_then(|st| crate::items::patch::get(st.extra)).map(|st| format!("{st:?}")).unwrap_or_default();
+        println!("loom: button {button}, hotbar 8 {banner:?} {components}");
+        close(&a, &mut seen, container);
+        assert_eq!(banner.map(|st| st.java), Some(BANNER));
+        assert!(banner.is_some_and(|st| st.extra != 0), "no pattern on the banner");
+        give(&a, &mut seen, 8, None);
+
+        // The cartography table and brewing stand open as Bedrock screens.
+        let container = open(&a, &mut seen, 1509, spots[4], 23);
+        close(&a, &mut seen, container);
+        let container = open(&a, &mut seen, 1276, spots[5], 11);
+        assert_eq!(seen.inv.window.as_ref().map(|w| w.slots.len()), Some(5));
+        close(&a, &mut seen, container);
+
+        // The recipe book: a crafting table from four planks in hotbar 3, into hotbar 4.
+        give(&a, &mut seen, 3, Some((PLANKS, 4)));
+        pump(&a, &mut seen, 0.5);
+        let net = all.iter().find(|r| r.output.0 == CRAFTING_TABLE && r.inputs.iter().all(|i| *i == Some(PLANKS))).expect("the crafting table recipe").net;
+        let mut actions = vec![ReqAction::CraftAuto { net, times: 1 }, ReqAction::CraftResults];
+        actions.extend((0..4).map(|_| ReqAction::Consume { count: 1, from: s(slot_type::HOTBAR, 3) }));
+        actions.push(ReqAction::Take { count: 1, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 4) });
+        plan(&a, &mut seen.inv, Request { filters: Vec::new(), id: 3, actions });
+        pump(&a, &mut seen, 1.0);
+        let table = seen.inv.get(Place::Inv(4)).map(|st| (st.java, st.count));
+        let planks = seen.inv.get(Place::Inv(3));
+        println!("recipe book: hotbar 4 {table:?}, planks left {planks:?}");
+
+        for p in spots {
+            a.player_action(0, p, 1);
+        }
+        for i in 0..9 {
+            give(&a, &mut seen, i, None);
+        }
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(table, Some((CRAFTING_TABLE, 1)));
+        assert!(planks.is_none());
+    }
+
     /// A log in the inventory grid and a click on the result give four planks, using the
     /// recipe network id the bridge sends Bedrock.
     #[test]
@@ -1698,7 +1935,7 @@ mod tests {
         pump(&a, &mut inv, &mut state, 1);
         println!("grid 0: {:?}", inv.get(Place::Grid(0)));
         let req = Request { filters: Vec::new(), id: 2, actions: vec![ReqAction::CraftRecipe { net, times: 1 }, ReqAction::Consume { count: 1, from: s(slot_type::CRAFTING_INPUT, 28) }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 1) }] };
-        let (_, clicks) = inv.survival_crafting(&req, &|n| crate::recipes::output(recipes, n)).unwrap();
+        let (_, clicks) = inv.survival_crafting(&req, &|n| crate::recipes::get(recipes, n)).unwrap();
         for c in &clicks {
             a.click(state, c);
         }

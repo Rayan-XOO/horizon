@@ -459,6 +459,10 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         first.push(world::item_registry(r));
                         let it = items::for_version(version);
                         first.push(it.creative_content());
+                        // Trim patterns and materials before the recipes (as BDS and Geyser).
+                        if let Some(trims) = crate::recipes::trim_packet() {
+                            first.push(trims.to_vec());
+                        }
                         first.push(crate::recipes::packet_for(version).to_vec());
                         first.extend(p.inventory.contents(it));
                         for packet in first {
@@ -534,8 +538,8 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 log::info!("nethernet {id}: opened Java menu {menu} as Bedrock container {kind} at {:?}", p.last_click);
                             }
                             _ => {
-                                // Not shown on Bedrock yet (grindstone, smithing, loom ...): close it
-                                // on Java too, so the player is not stuck in it.
+                                // Not shown on Bedrock yet (beacon, villager trades, lectern, crafter):
+                                // close it on Java too, so the player is not stuck in it.
                                 p.java.close_inventory(container);
                                 c.send(&[world::text("Этот интерфейс пока не поддерживается для Bedrock", true)]);
                                 log::info!("nethernet {id}: Java menu {menu} is not supported");
@@ -578,6 +582,11 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         };
                         if let Some(slot) = w.data.get_mut(key as usize) {
                             *slot = i32::from(value);
+                        }
+                        if p.started {
+                            for packet in w.progress(key, i32::from(value)) {
+                                c.send(&[packet]);
+                            }
                         }
                         // Java sends the levels (7-9) last: then the options are whole.
                         if p.started && key == 9 {
@@ -1424,6 +1433,29 @@ impl Player {
                 c.send(&[items::stack_response(version, it, &self.inventory, req.id, Some(&items::Applied::default()))]);
                 continue;
             }
+            // A stonecutter's recipe and a loom's pattern are Java buttons, pressed before the
+            // result is taken. One Java has no button for is refused.
+            if let Some(w) = self.inventory.window.as_ref().filter(|w| matches!(w.kind, items::kind::STONECUTTER | items::kind::LOOM)) {
+                let button = req.actions.iter().find_map(|a| match a {
+                    items::ReqAction::CraftRecipe { net, .. } if w.kind == items::kind::STONECUTTER => {
+                        Some(w.slots.first().copied().flatten().and_then(|input| crate::recipes::stonecutter_button(crate::recipes::global(), *net, input.java)))
+                    }
+                    items::ReqAction::Loom { pattern } => Some(crate::recipes::loom_button(crate::recipes::loom_patterns(), pattern, w.slots.get(2).is_some_and(Option::is_some))),
+                    _ => None,
+                });
+                match button {
+                    Some(Some(b)) => {
+                        log::info!("nethernet {id}: button {b} of window {}", w.java_id);
+                        self.java.button_click(w.java_id, b);
+                    }
+                    Some(None) => {
+                        log::info!("nethernet {id}: no Java button for {:?}", req.actions);
+                        c.send(&[items::stack_response(version, it, &self.inventory, req.id, None)]);
+                        continue;
+                    }
+                    None => {}
+                }
+            }
             // An anvil's name goes to Java before its result is taken.
             if self.inventory.window.as_ref().is_some_and(|w| w.kind == items::kind::ANVIL)
                 && let Some(name) = req.actions.iter().find_map(|a| match a {
@@ -1439,7 +1471,7 @@ impl Player {
             } else {
                 let mut copy = self.inventory.clone();
                 let recipes = crate::recipes::global();
-                match copy.survival_crafting(&req, &|net| crate::recipes::output(recipes, net)) {
+                match copy.survival_crafting(&req, &|net| crate::recipes::get(recipes, net)) {
                     Some((applied, clicks)) => {
                         self.inventory = copy;
                         for click in &clicks {

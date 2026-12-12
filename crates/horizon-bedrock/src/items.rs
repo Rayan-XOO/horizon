@@ -24,6 +24,7 @@ pub const PLAYER_HOTBAR: u32 = 48;
 pub const INTERACT: u32 = 33;
 pub const CONTAINER_OPEN: u32 = 46;
 pub const CONTAINER_CLOSE: u32 = 47;
+pub const CONTAINER_SET_DATA: u32 = 51;
 pub const CREATIVE_CONTENT: u32 = 145;
 pub const ITEM_STACK_REQUEST: u32 = 147;
 pub const ITEM_STACK_RESPONSE: u32 = 148;
@@ -60,13 +61,41 @@ pub mod slot_type {
     pub const ANVIL_RESULT: u8 = 2;
     pub const ENCHANTING_INPUT: u8 = 22;
     pub const ENCHANTING_MATERIAL: u8 = 23;
+    pub const BREWING_INPUT: u8 = 9;
+    pub const BREWING_RESULT: u8 = 10;
+    pub const BREWING_FUEL: u8 = 11;
+    pub const SMITHING_INPUT: u8 = 3;
+    pub const SMITHING_MATERIAL: u8 = 4;
+    pub const SMITHING_RESULT: u8 = 5;
+    pub const SMITHING_TEMPLATE: u8 = 61;
+    pub const LOOM_INPUT: u8 = 41;
+    pub const LOOM_DYE: u8 = 42;
+    pub const LOOM_MATERIAL: u8 = 43;
+    pub const LOOM_RESULT: u8 = 44;
+    pub const GRINDSTONE_INPUT: u8 = 50;
+    pub const GRINDSTONE_ADDITIONAL: u8 = 51;
+    pub const GRINDSTONE_RESULT: u8 = 52;
+    pub const STONECUTTER_INPUT: u8 = 53;
+    pub const STONECUTTER_RESULT: u8 = 54;
+    pub const CARTOGRAPHY_INPUT: u8 = 55;
+    pub const CARTOGRAPHY_ADDITIONAL: u8 = 56;
+    pub const CARTOGRAPHY_RESULT: u8 = 57;
 }
 
 /// Bedrock container types the bridge opens besides chests and furnaces.
 pub mod kind {
     pub const WORKBENCH: u8 = 1;
     pub const ENCHANTMENT: u8 = 3;
+    pub const FURNACE: u8 = 2;
+    pub const BREWING_STAND: u8 = 4;
     pub const ANVIL: u8 = 5;
+    pub const BLAST_FURNACE: u8 = 27;
+    pub const SMOKER: u8 = 28;
+    pub const LOOM: u8 = 24;
+    pub const GRINDSTONE: u8 = 26;
+    pub const STONECUTTER: u8 = 29;
+    pub const CARTOGRAPHY: u8 = 30;
+    pub const SMITHING: u8 = 33;
 }
 
 /// One Bedrock item kind: runtime id, damage (aux), block network id for block items, and NBT
@@ -560,7 +589,14 @@ impl Window {
     /// Screens whose slots live in Bedrock's UI container (crafting table, anvil, enchanting
     /// table), not in a container of their own.
     pub fn in_ui(&self) -> bool {
-        matches!(self.kind, kind::WORKBENCH | kind::ANVIL | kind::ENCHANTMENT)
+        self.kind == kind::WORKBENCH || self.kind == kind::ENCHANTMENT || self.java_result()
+    }
+
+    /// Screens whose result Java works out from what is in them (anvil, grindstone,
+    /// stonecutter, smithing table, loom, cartography table): taking it is a click on Java's
+    /// result slot.
+    pub fn java_result(&self) -> bool {
+        matches!(self.kind, kind::ANVIL | kind::GRINDSTONE | kind::STONECUTTER | kind::SMITHING | kind::LOOM | kind::CARTOGRAPHY)
     }
 
     /// The Java slot of the screen's result, which the client works out itself: a crafting
@@ -568,7 +604,9 @@ impl Window {
     fn result_slot(&self) -> Option<i16> {
         match self.kind {
             kind::WORKBENCH => Some(0),
-            kind::ANVIL => Some(2),
+            kind::STONECUTTER => Some(1),
+            kind::ANVIL | kind::GRINDSTONE | kind::CARTOGRAPHY => Some(2),
+            kind::SMITHING | kind::LOOM => Some(3),
             _ => None,
         }
     }
@@ -612,6 +650,26 @@ impl Window {
         }))
     }
 
+    /// ContainerSetData for a Java data slot of a furnace or brewing stand (their progress
+    /// arrows and flames), as Geyser maps them.
+    pub fn progress(&self, key: i16, value: i32) -> Vec<Vec<u8>> {
+        let set = |property: i32, value: i32| {
+            proto::packet(CONTAINER_SET_DATA, |w| {
+                w.u8(self.bedrock_id).var_i32(property).var_i32(value);
+            })
+        };
+        match (self.kind, key) {
+            // Java: burn time left, burn time of the fuel, cooking progress (and its total).
+            (kind::FURNACE | kind::BLAST_FURNACE | kind::SMOKER, 0) => vec![set(1, value)],
+            (kind::FURNACE | kind::BLAST_FURNACE | kind::SMOKER, 1) => vec![set(2, value)],
+            (kind::FURNACE | kind::BLAST_FURNACE | kind::SMOKER, 2) => vec![set(0, value)],
+            // Java: brewing time left, fuel left (of 20).
+            (kind::BREWING_STAND, 0) => vec![set(0, value)],
+            (kind::BREWING_STAND, 1) => vec![set(1, value), set(2, 20)],
+            _ => Vec::new(),
+        }
+    }
+
     /// Which option (Java's button 0-2) a network id names.
     pub fn enchant_button(&self, net: u32) -> Option<i32> {
         (net != 0).then(|| self.enchants.iter().position(|&n| n == net).map(|i| i as i32)).flatten()
@@ -639,7 +697,21 @@ pub fn window_for_menu(menu: i32) -> Option<(u8, Vec<(&'static [u8], u8)>)> {
         8 => Some((kind::ANVIL, vec![(&[ANVIL_INPUT][..], 1), (&[ANVIL_MATERIAL][..], 2), (&[ANVIL_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
         // enchantment: the item and the lapis, in the UI container
         13 => Some((kind::ENCHANTMENT, vec![(&[ENCHANTING_INPUT][..], 14), (&[ENCHANTING_MATERIAL][..], 15)])),
+        // The other work blocks, with Geyser's UI slots: Java's slots in order, the result last.
+        15 => Some((kind::GRINDSTONE, vec![(&[GRINDSTONE_INPUT][..], 16), (&[GRINDSTONE_ADDITIONAL][..], 17), (&[GRINDSTONE_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
+        18 => Some((kind::LOOM, vec![(&[LOOM_INPUT][..], 9), (&[LOOM_DYE][..], 10), (&[LOOM_MATERIAL][..], 11), (&[LOOM_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
+        21 => Some((
+            kind::SMITHING,
+            vec![(&[SMITHING_TEMPLATE][..], 53), (&[SMITHING_INPUT][..], 51), (&[SMITHING_MATERIAL][..], 52), (&[SMITHING_RESULT, CREATED_OUTPUT][..], UI_RESULT)],
+        )),
+        23 => Some((kind::CARTOGRAPHY, vec![(&[CARTOGRAPHY_INPUT][..], 12), (&[CARTOGRAPHY_ADDITIONAL][..], 13), (&[CARTOGRAPHY_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
+        24 => Some((kind::STONECUTTER, vec![(&[STONECUTTER_INPUT][..], 3), (&[STONECUTTER_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
         6 => plain(6, 9),            // generic_3x3: dispenser, dropper
+        // brewing stand: the three bottles (Bedrock's 1-3), the ingredient (0), blaze powder (4)
+        11 => Some((
+            kind::BREWING_STAND,
+            vec![(&[BREWING_RESULT][..], 1), (&[BREWING_RESULT][..], 2), (&[BREWING_RESULT][..], 3), (&[BREWING_INPUT][..], 0), (&[BREWING_FUEL][..], 4)],
+        )),
         16 => plain(8, 5),           // hopper
         14 => furnace(2, &[FURNACE_INGREDIENT]),
         10 => furnace(27, &[BLAST_FURNACE_INGREDIENT, FURNACE_INGREDIENT]),
@@ -739,6 +811,13 @@ pub enum ReqAction {
     /// An anvil's result (CRAFT_RECIPE_OPTIONAL): the recipe, and which of the request's
     /// filter strings holds the name the player typed.
     CraftOptional { net: u32, filter: u32 },
+    /// The recipe book filled the grid (CRAFT_RECIPE_AUTO): the Consume actions after it name
+    /// the inventory slots the ingredients come from.
+    CraftAuto { net: u32, times: u8 },
+    /// A grindstone's result (CRAFT_REPAIR_AND_DISENCHANT).
+    Grindstone,
+    /// A loom's pattern, by Bedrock id (CRAFT_LOOM).
+    Loom { pattern: String },
     /// One the bridge does not do: the request is refused.
     Other(u32),
 }
@@ -755,7 +834,7 @@ impl Request {
     /// Whether this request crafts or touches a crafting grid (which only clicks can do).
     pub fn crafts(&self) -> bool {
         self.actions.iter().any(|a| match a {
-            ReqAction::CraftRecipe { .. } | ReqAction::Consume { .. } => true,
+            ReqAction::CraftRecipe { .. } | ReqAction::CraftAuto { .. } | ReqAction::Consume { .. } => true,
             ReqAction::Take { from, to, .. } | ReqAction::Place { from, to, .. } => from.slot_type == slot_type::CRAFTING_INPUT || to.slot_type == slot_type::CRAFTING_INPUT,
             ReqAction::Swap { a, b } => a.slot_type == slot_type::CRAFTING_INPUT || b.slot_type == slot_type::CRAFTING_INPUT,
             _ => false,
@@ -1008,7 +1087,14 @@ impl Inventory {
                     }
                     touch(&mut out, p);
                 }
-                ReqAction::Other(_) | ReqAction::CraftRecipe { .. } | ReqAction::CraftOptional { .. } | ReqAction::Consume { .. } | ReqAction::MineBlock { .. } => return None,
+                ReqAction::Other(_)
+                | ReqAction::CraftRecipe { .. }
+                | ReqAction::CraftOptional { .. }
+                | ReqAction::CraftAuto { .. }
+                | ReqAction::Grindstone
+                | ReqAction::Loom { .. }
+                | ReqAction::Consume { .. }
+                | ReqAction::MineBlock { .. } => return None,
             }
         }
         Some(out)
@@ -1162,26 +1248,73 @@ impl Inventory {
         Some(())
     }
 
-    /// Takes an anvil's result: Java's slot 2 onto the free cursor. The bridge guesses the
-    /// result as the input item (renamed or repaired by Java, which corrects the guess) and the
-    /// input gone; Java says what became of the material.
-    fn anvil_click(&mut self, out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
+    /// Takes the result of a screen Java works it out for (`Window::java_result`): Java's
+    /// result slot onto the free cursor, or with `all` (a stonecutter's many at once) a shift
+    /// click into the inventory. The bridge guesses the result (the recipe's output, else the
+    /// item worked on) and what the inputs give up; Java corrects both.
+    fn result_click(&mut self, output: Option<(i32, u8)>, times: u8, out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
+        let all = times > 1;
         if self.cursor.is_some() {
             return None;
         }
-        let w = self.window.as_ref().filter(|w| w.kind == kind::ANVIL)?;
-        let container = w.java_id;
-        let input = w.slots.first().copied().flatten()?;
-        let net = self.net();
-        *self.slot_mut(Place::Win(0)) = None;
-        self.cursor = Some(Stack { net, ..input });
-        for p in [Place::Win(0), Place::Cursor] {
-            if !out.places.contains(&p) {
-                out.places.push(p);
+        let w = self.window.as_ref().filter(|w| w.java_result())?;
+        let (container, slot, kind) = (w.java_id, w.result_slot()?, w.kind);
+        // The item worked on: a smithing table's base, otherwise the first input.
+        let worked = if kind == kind::SMITHING { 1 } else { 0 };
+        let input = w.slots.get(worked).copied().flatten().or_else(|| w.slots.iter().take(slot as usize).flatten().next().copied())?;
+        // What each input gives up: everything (anvil and grindstone: the item itself), or one.
+        let used: &[(u8, bool)] = match kind {
+            kind::ANVIL => &[(0, true)],
+            kind::GRINDSTONE => &[(0, true), (1, true)],
+            kind::STONECUTTER => &[(0, false)],
+            kind::SMITHING => &[(0, false), (1, false), (2, false)],
+            _ => &[(0, false), (1, false)], // loom (the pattern item stays), cartography table
+        };
+        let mut changed = vec![(slot, None)];
+        for &(i, whole) in used {
+            let p = Place::Win(i);
+            if let Some(s) = self.get(p) {
+                *self.slot_mut(p) = (!whole && s.count > times).then_some(Stack { count: s.count - times, ..s });
+                changed.push((i as i16, Self::as_item(self.get(p))));
+                if !out.places.contains(&p) {
+                    out.places.push(p);
+                }
             }
         }
-        clicks.push(JavaClick { slot: 2, button: 0, input: 0, changed: vec![(2, None), (0, None)], carried: Self::as_item(self.cursor), container });
+        let net = self.net();
+        let result = match output.filter(|o| o.0 != 0) {
+            Some((java, count)) => Stack { java, count, net, extra: 0 },
+            None if kind == kind::ANVIL => Stack { net, ..input },
+            None => Stack { count: 1, net, ..input },
+        };
+        if all {
+            // Java fills the inventory itself; the client's own placement stands till then.
+            clicks.push(JavaClick { slot, button: 0, input: 1, changed: Vec::new(), carried: None, container });
+            return Some(());
+        }
+        self.cursor = Some(result);
+        if !out.places.contains(&Place::Cursor) {
+            out.places.push(Place::Cursor);
+        }
+        clicks.push(JavaClick { slot, button: 0, input: 0, changed, carried: Self::as_item(self.cursor), container });
         Some(())
+    }
+
+    /// The grid cell a recipe book's ingredient goes to: shaped recipes keep their layout from
+    /// the top left corner, shapeless ones fill the cells in order.
+    fn auto_cell(&self, shape: Option<(u8, u8)>, index: usize) -> Option<Place> {
+        let dim = if self.window.is_some() { 3 } else { 2 };
+        let cell = match shape {
+            Some((w, h)) => {
+                let (row, col) = (index / w.max(1) as usize, index % w.max(1) as usize);
+                if w as usize > dim || h as usize > dim {
+                    return None;
+                }
+                row * dim + col
+            }
+            None => index,
+        };
+        self.grid_places().get(cell).copied()
     }
 
     /// Plays a survival player's request as Java clicks. None: refuse (crafting, the creative
@@ -1190,35 +1323,82 @@ impl Inventory {
         self.survival_crafting(req, &|_| None)
     }
 
-    /// As `survival`, with crafting: `recipe` gives a recipe's output (Java item, count).
-    pub fn survival_crafting(&mut self, req: &Request, recipe: &dyn Fn(u32) -> Option<(i32, u8)>) -> Option<(Applied, Vec<JavaClick>)> {
+    /// As `survival`, with crafting: `recipe` gives a recipe by its network id.
+    pub fn survival_crafting<'r>(&mut self, req: &Request, recipe: &dyn Fn(u32) -> Option<&'r crate::recipes::Recipe>) -> Option<(Applied, Vec<JavaClick>)> {
         let mut out = Applied::default();
         let mut clicks = Vec::new();
         let mut crafted: Option<((i32, u8), u8)> = None;
         let mut quick_moved = false;
-        let anvil = self.window.as_ref().is_some_and(|w| w.kind == kind::ANVIL);
+        let java_result = self.window.as_ref().filter(|w| w.java_result()).map(|w| (w.java_id, w.result_slot()));
+        // The recipe book's recipe, how many times, and the ingredient being filled in and how
+        // many of it are still to come.
+        let mut auto: Option<(&'r crate::recipes::Recipe, u8, Option<usize>, u8)> = None;
         let place = |inv: &Inventory, s: ReqSlot| inv.place(s);
         for a in &req.actions {
             match *a {
+                // A work block's: the recipe only tells the bridge's guess at the result
+                // (Java's button for it went first, in host.rs).
+                ReqAction::CraftRecipe { net, times } if java_result.is_some() => {
+                    crafted = Some((recipe(net).map_or((0, 1), |r| r.output), times.max(1)));
+                }
                 ReqAction::CraftRecipe { net, times } => {
                     if !self.crafting_window() {
                         return None;
                     }
-                    crafted = Some((recipe(net)?, times.max(1)));
+                    crafted = Some((recipe(net)?.output, times.max(1)));
+                }
+                ReqAction::CraftAuto { net, times } => {
+                    // Into an empty grid, with a free cursor (as Geyser).
+                    if !self.crafting_window() || self.cursor.is_some() || self.grid_places().iter().any(|&p| self.get(p).is_some()) {
+                        return None;
+                    }
+                    let r = recipe(net)?;
+                    let times = times.max(1);
+                    crafted = Some((r.output, times));
+                    auto = Some((r, times, None, 0));
+                }
+                // The recipe book's ingredients: from where the client says into their cells.
+                ReqAction::Consume { count, from } if auto.is_some() => {
+                    let (r, times, index, left) = auto.as_mut()?;
+                    if *left == 0 {
+                        let next = index.map_or(0, |i| i + 1);
+                        *index = Some((next..r.inputs.len()).find(|&i| r.inputs[i].is_some())?);
+                        *left = *times;
+                    }
+                    *left = left.checked_sub(count)?;
+                    let (shape, i) = (r.shape, (*index)?);
+                    let from = place(self, from)?;
+                    let cell = self.auto_cell(shape, i)?;
+                    if !matches!(from, Place::Inv(_)) {
+                        return None;
+                    }
+                    self.take_to_cursor(from, count, &mut out, &mut clicks)?;
+                    self.cursor_to(cell, count, &mut out, &mut clicks)?;
                 }
                 ReqAction::Consume { .. } | ReqAction::CraftResults | ReqAction::MineBlock { .. } => {} // Java uses them up itself
-                // The anvil's name went to Java before the clicks (host.rs); taking the result
-                // below picks it up.
-                ReqAction::CraftOptional { .. } if anvil => {}
+                // The anvil's name and the loom's pattern went to Java before the clicks
+                // (host.rs); taking the result below picks them up.
+                ReqAction::CraftOptional { .. } | ReqAction::Grindstone | ReqAction::Loom { .. } if java_result.is_some() => {}
                 ReqAction::Take { count, from, to } | ReqAction::Place { count, from, to }
-                    if anvil && matches!(from.slot_type, slot_type::CREATED_OUTPUT | slot_type::ANVIL_RESULT) =>
+                    if java_result.is_some_and(|(_, r)| from.slot_type == slot_type::CREATED_OUTPUT || r.is_some_and(|r| place(self, from) == Some(Place::Win(r as u8)))) =>
                 {
                     let to = place(self, to)?;
+                    let (output, times) = crafted.unzip();
+                    let times = times.unwrap_or(1);
                     if !quick_moved {
-                        self.anvil_click(&mut out, &mut clicks)?;
+                        self.result_click(output, times, &mut out, &mut clicks)?;
                         quick_moved = true;
                     }
-                    if to != Place::Cursor {
+                    if times > 1 {
+                        // Many at once: the client's own placement stands until Java's.
+                        let (java, _) = output.filter(|o| o.0 != 0)?;
+                        let have = self.get(to).filter(|h| h.java == java && h.extra == 0);
+                        let net = match have { Some(h) => h.net, _ => self.net() };
+                        *self.slot_mut(to) = Some(Stack { java, count: have.map_or(0, |h| h.count) + count, net, extra: 0 });
+                        if !out.places.contains(&to) {
+                            out.places.push(to);
+                        }
+                    } else if to != Place::Cursor {
                         self.cursor_to(to, count, &mut out, &mut clicks)?;
                     }
                 }
@@ -1370,8 +1550,9 @@ impl Inventory {
 /// Java hands the grid back to the inventory itself, but the client keeps what it last saw in
 /// the UI slots: the next crafting table or inventory showed those items again, unusable.
 pub fn clear_ui(items: &Items) -> Vec<Vec<u8>> {
-    // Cursor, anvil input and material, enchanting item and lapis, the grids, the result.
-    let slots = [0u8, 1, 2, 14, 15]
+    // Cursor, anvil input and material, stonecutter, loom, cartography table, enchanting
+    // table, grindstone and smithing table slots, the grids, the result.
+    let slots = [0u8, 1, 2, 3, 9, 10, 11, 12, 13, 14, 15, 16, 17, 51, 52, 53]
         .into_iter()
         .chain(UI_GRID_2X2..UI_GRID_2X2 + 4)
         .chain(UI_GRID_3X3..UI_GRID_3X3 + 9)
@@ -1479,18 +1660,47 @@ pub fn read_request(v: Version, r: &mut Reader) -> Res<(Request, bool)> {
                     ReqAction::MineBlock { hotbar, durability }
                 }
                 10 => ReqAction::CraftRecipe { net: r.var_u32()?, times: r.u8()? },
+                11 => {
+                    let (net, times) = (r.var_u32()?, r.u8()?);
+                    // The ingredients the client means (each: descriptor, count): the Consume
+                    // actions that follow say where they come from.
+                    for _ in 0..r.var_u32()?.min(64) {
+                        let descriptor = r.var_u32()?;
+                        r.u8()?;
+                        match descriptor {
+                            0 => {}
+                            1 => {
+                                r.string()?;
+                                r.var_i32()?;
+                            }
+                            2 => {
+                                r.string()?;
+                                r.u16_le()?;
+                            }
+                            3 => {
+                                r.string()?;
+                            }
+                            k => {
+                                actions.push(ReqAction::Other(k));
+                                return Ok((Request { id, actions, filters: Vec::new() }, false));
+                            }
+                        }
+                        r.u16_le()?;
+                    }
+                    ReqAction::CraftAuto { net, times }
+                }
                 12 => ReqAction::CraftCreative { net: r.var_u32()?, count: r.u8()? },
                 13 => ReqAction::CraftOptional { net: r.var_u32()?, filter: r.u32_le()? },
                 14 => {
                     r.u32_le()?; // CRAFT_REPAIR_AND_DISENCHANT: recipe, times, cost
                     r.u8()?;
                     r.var_i32()?;
-                    ReqAction::Other(kind)
+                    ReqAction::Grindstone
                 }
                 15 => {
-                    r.string()?; // CRAFT_LOOM: pattern, times
+                    let pattern = r.string()?; // CRAFT_LOOM: pattern, times
                     r.u8()?;
-                    ReqAction::Other(kind)
+                    ReqAction::Loom { pattern }
                 }
                 16 if v.at_least(2225) => {
                     r.string()?; // CRAFT_DISC_PRESS
@@ -1840,7 +2050,8 @@ mod tests {
         assert_eq!(inv.get(Place::Grid(0)).map(|s| s.count), Some(1));
         // Craft 4 planks into hotbar 0: click the result, then the slot.
         let req = Request { filters: Vec::new(), id: 2, actions: vec![ReqAction::CraftRecipe { net: 7, times: 1 }, ReqAction::CraftResults, ReqAction::Consume { count: 1, from: s(slot_type::CRAFTING_INPUT, 28) }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 0) }] };
-        let (applied, clicks) = inv.survival_crafting(&req, &|net| (net == 7).then_some((20, 4))).unwrap();
+        let planks = crate::recipes::Recipe { net: 7, id: "planks".into(), shape: None, inputs: vec![Some(10)], output: (20, 4), station: Default::default() };
+        let (applied, clicks) = inv.survival_crafting(&req, &|net| (net == 7).then_some(&planks)).unwrap();
         assert_eq!(clicks.iter().map(|c| c.slot).collect::<Vec<_>>(), vec![0, 36]);
         assert_eq!(inv.get(Place::Inv(0)).map(|s| (s.java, s.count)), Some((20, 4)));
         assert!(inv.get(Place::Grid(0)).is_none());
@@ -1848,6 +2059,79 @@ mod tests {
         // An unknown recipe is refused.
         let req = Request { filters: Vec::new(), id: 3, actions: vec![ReqAction::CraftRecipe { net: 99, times: 1 }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::CURSOR, 0) }] };
         assert!(inv.survival_crafting(&req, &|_| None).is_none());
+    }
+
+    /// The recipe book: a crafting table's recipe filled into the inventory grid from where the
+    /// client says, then crafted into the hotbar.
+    #[test]
+    fn recipe_book_fills_the_grid() {
+        let mut inv = Inventory::default();
+        inv.set_from_java(Place::Inv(3), Some((20, 4))); // four planks
+        let table = crate::recipes::Recipe { net: 7, id: "table".into(), shape: Some((2, 2)), inputs: vec![Some(20); 4], output: (30, 1), station: Default::default() };
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let mut actions = vec![ReqAction::CraftAuto { net: 7, times: 1 }, ReqAction::CraftResults];
+        actions.extend((0..4).map(|_| ReqAction::Consume { count: 1, from: s(slot_type::HOTBAR, 3) }));
+        actions.push(ReqAction::Take { count: 1, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 4) });
+        let req = Request { filters: Vec::new(), id: 1, actions };
+        let (applied, clicks) = inv.survival_crafting(&req, &|net| (net == 7).then_some(&table)).unwrap();
+        // Each plank into its cell (Java slots 1-4), then the result (0) into hotbar 4 (40).
+        let into: Vec<i16> = clicks.iter().filter(|c| (1..=4).contains(&c.slot) && c.carried.is_none()).map(|c| c.slot).collect();
+        assert_eq!(into, vec![1, 2, 3, 4]);
+        assert_eq!(clicks.iter().rev().take(2).map(|c| c.slot).collect::<Vec<_>>(), vec![40, 0]);
+        assert_eq!(inv.get(Place::Inv(4)).map(|s| (s.java, s.count)), Some((30, 1)));
+        assert!(inv.get(Place::Inv(3)).is_none() && inv.cursor.is_none());
+        assert!((0..4).all(|i| inv.get(Place::Grid(i)).is_none()));
+        assert!(applied.places.contains(&Place::Inv(3)));
+        // Not into a grid that holds something.
+        inv.set_from_java(Place::Inv(3), Some((20, 4)));
+        inv.set_from_java(Place::Grid(0), Some((20, 1)));
+        assert!(inv.survival_crafting(&req, &|net| (net == 7).then_some(&table)).is_none());
+    }
+
+    /// The stonecutter, grindstone, smithing table, loom and cartography table: Java's slots in
+    /// order, and taking the result clicks Java's result slot.
+    #[test]
+    fn work_blocks_take_their_result_from_java() {
+        for (menu, kind, n, result) in [(15, kind::GRINDSTONE, 3, 2), (18, kind::LOOM, 4, 3), (21, kind::SMITHING, 4, 3), (23, kind::CARTOGRAPHY, 3, 2), (24, kind::STONECUTTER, 2, 1)] {
+            let (k, layout) = window_for_menu(menu).unwrap();
+            assert_eq!((k, layout.len()), (kind, n), "menu {menu}");
+            let w = Window::new(5, k, layout);
+            assert!(w.in_ui() && w.java_result());
+            assert_eq!(w.result_slot(), Some(result));
+        }
+        let (k, layout) = window_for_menu(24).unwrap();
+        let mut inv = Inventory { window: Some(Window::new(5, k, layout)), ..Default::default() };
+        inv.set_from_java(Place::Win(0), Some((1, 3))); // three stone
+        let slab = crate::recipes::Recipe { net: 3, id: "slab".into(), shape: None, inputs: vec![Some(1)], output: (40, 2), station: crate::recipes::Station::Stonecutter(0) };
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let req = Request {
+            filters: Vec::new(),
+            id: 1,
+            actions: vec![
+                ReqAction::CraftRecipe { net: 3, times: 1 },
+                ReqAction::CraftResults,
+                ReqAction::Consume { count: 1, from: s(slot_type::STONECUTTER_INPUT, 3) },
+                ReqAction::Take { count: 2, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 0) },
+            ],
+        };
+        let (_, clicks) = inv.survival_crafting(&req, &|net| (net == 3).then_some(&slab)).unwrap();
+        // The result (1), then hotbar 0: after the stonecutter's 2 slots and 27 inventory ones.
+        assert_eq!(clicks.iter().map(|c| c.slot).collect::<Vec<_>>(), vec![1, 29]);
+        assert_eq!(inv.get(Place::Inv(0)).map(|s| (s.java, s.count)), Some((40, 2)));
+        assert_eq!(inv.get(Place::Win(0)).map(|s| s.count), Some(2));
+        // The grindstone: no recipe; the item comes back (Java takes the enchantments off).
+        let (k, layout) = window_for_menu(15).unwrap();
+        let mut inv = Inventory { window: Some(Window::new(6, k, layout)), ..Default::default() };
+        inv.set_from_java(Place::Win(0), Some((1045, 1)));
+        let req = Request {
+            filters: Vec::new(),
+            id: 2,
+            actions: vec![ReqAction::Grindstone, ReqAction::CraftResults, ReqAction::Take { count: 1, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::CURSOR, 0) }],
+        };
+        let (_, clicks) = inv.survival(&req).unwrap();
+        assert_eq!(clicks.iter().map(|c| c.slot).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(inv.cursor.map(|s| s.java), Some(1045));
+        assert!(inv.get(Place::Win(0)).is_none());
     }
 
     #[test]
