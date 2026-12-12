@@ -1236,6 +1236,22 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             crate::java::BossChange::Style { color, .. } => c.send(&[world::boss_event(version, entity as i64, 7, "", 0.0, colour(color), 1)]),
                         }
                     }
+                    FromJava::BlockEvent { pos, kind, param } => {
+                        // Which block it is, from the bridge's copy of the world (as Geyser asks
+                        // its world).
+                        let state = p.blocks.get(pos).unwrap_or(0);
+                        let name = palette::java_block_name(state).unwrap_or("");
+                        if !p.started {
+                            continue;
+                        }
+                        if kind == 1 && (name.contains("chest") || name.contains("shulker_box")) {
+                            c.send(&[world::block_event(pos, 1, i32::from(param > 0))]);
+                        } else if let Some(note) = palette::java_note(state) {
+                            c.send(&[world::block_event(pos, 0, note)]);
+                        } else if name == "minecraft:bell" && kind == 1 {
+                            c.send(&[world::bell_ringing(pos, param)]);
+                        }
+                    }
                     FromJava::Particles { kind, pos, dist, count } => {
                         let near = (0..3).map(|i| (pos[i] - p.feet[i]).powi(2)).sum::<f64>() < 64.0 * 64.0;
                         if p.started && near

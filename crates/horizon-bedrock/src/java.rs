@@ -35,6 +35,8 @@ pub enum FromJava {
     TitleTimes([i32; 3]),
     /// A boss bar (by Java's id) added, changed or removed.
     Boss { id: u128, change: BossChange },
+    /// A block event (a chest's lid, a note block, a bell): Java's type and parameter.
+    BlockEvent { pos: [i32; 3], kind: u8, param: u8 },
     /// Particles: Java's type, where, the spread on each axis, how many (0: one).
     Particles { kind: i32, pos: [f64; 3], dist: [f32; 3], count: i32 },
     /// An explosion: its centre, whether it is a big one, the push the player takes, the sound.
@@ -1226,6 +1228,12 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                     if let Some(change) = change {
                         let _ = tx.send(FromJava::Boss { id: b.id, change });
                     }
+                }
+                true
+            }
+            cb::BLOCK_EVENT => {
+                if let Ok(play::Clientbound::BlockEvent(e)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::BlockEvent { pos: e.pos, kind: e.b0, param: e.b1 });
                 }
                 true
             }
@@ -2636,6 +2644,50 @@ mod tests {
         assert!(has(&|e| matches!(e, FromJava::Boss { change: BossChange::Remove, .. })));
         assert!(has(&|e| matches!(e, FromJava::Explosion { knockback: Some(_), .. })));
         assert!(has(&|e| matches!(e, FromJava::Particles { kind, count: 5, .. } if crate::world::java_particle(*kind) == Some("minecraft:heart_particle"))));
+    }
+
+    /// Block events: a chest opened (its lid) and a note block played reach the bridge.
+    /// Needs an operator.
+    #[test]
+    #[ignore]
+    fn chest_lids_and_notes() {
+        use std::time::Instant;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let (mut feet, mut events, mut container) = (None, Vec::new(), None);
+        let mut pump = |a: &JavaSession, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => feet = Some(position),
+                        FromJava::BlockEvent { pos, kind, param } => events.push((pos, kind, param)),
+                        FromJava::OpenWindow { container: c, .. } => container = Some(c),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            (feet, events.clone(), container)
+        };
+        let f = pump(&a, 4.0).0.expect("a position");
+        let (x, y, z) = (f[0].floor() as i32, f[1].floor() as i32, f[2].floor() as i32 + 2);
+        a.chat(&format!("/setblock {x} {y} {z} minecraft:chest"));
+        a.chat(&format!("/setblock {} {y} {z} minecraft:note_block[note=5]", x + 1));
+        pump(&a, 1.0);
+        a.use_item_on([x, y, z], 1, [0.5, 1.0, 0.5]);
+        a.chat(&format!("/setblock {} {} {z} minecraft:redstone_block", x + 1, y - 1));
+        let (_, events, container) = pump(&a, 1.5);
+        if let Some(c) = container {
+            a.close_inventory(c);
+        }
+        a.chat(&format!("/fill {x} {} {z} {} {y} {z} minecraft:air", y - 1, x + 1));
+        thread::sleep(Duration::from_millis(500));
+        println!("{events:?}");
+        assert!(events.contains(&([x, y, z], 1, 1)), "the chest's lid");
+        assert!(events.iter().any(|(p, _, _)| *p == [x + 1, y, z]), "the note block");
     }
 
     /// A lectern with a written book: its screen opens with the book, which the bridge shows

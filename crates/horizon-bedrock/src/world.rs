@@ -1314,6 +1314,42 @@ pub const BOSS_EVENT: u32 = 74;
 pub const SET_TITLE: u32 = 88;
 pub const SPAWN_PARTICLE_EFFECT: u32 = 118;
 
+pub const BLOCK_EVENT: u32 = 26;
+
+/// BlockEvent: a chest's lid (type 1, 1 open), a note block's note (type 0, the note).
+pub fn block_event(pos: [i32; 3], kind: i32, data: i32) -> Vec<u8> {
+    proto::packet(BLOCK_EVENT, |w| {
+        w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]);
+        w.var_i32(kind).var_i32(data);
+    })
+}
+
+/// A bell ringing toward a side (Java's direction: 2 north, 3 south, 4 west, 5 east), as its
+/// block entity (Geyser's).
+pub fn bell_ringing(pos: [i32; 3], java_direction: u8) -> Vec<u8> {
+    use crate::nbt::Tag;
+    let direction = match java_direction {
+        3 => 0,
+        4 => 1,
+        2 => 2,
+        _ => 3,
+    };
+    let tag = Tag::compound([
+        ("id", Tag::String("Bell".into())),
+        ("isMovable", Tag::Byte(1)),
+        ("x", Tag::Int(pos[0])),
+        ("y", Tag::Int(pos[1])),
+        ("z", Tag::Int(pos[2])),
+        ("Direction", Tag::Int(direction)),
+        ("Ringing", Tag::Byte(1)),
+        ("Ticks", Tag::Int(0)),
+    ]);
+    proto::packet(BLOCK_ENTITY_DATA, |w| {
+        w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]);
+        crate::nbt::write_network(w, &tag);
+    })
+}
+
 /// SetTitle: 0 clear, 1 reset, 2 title, 3 subtitle, 4 action bar, 5 the times (ticks).
 pub fn set_title(kind: i32, text: &str, times: [i32; 3]) -> Vec<u8> {
     proto::packet(SET_TITLE, |w| {

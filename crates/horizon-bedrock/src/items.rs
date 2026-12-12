@@ -2722,6 +2722,18 @@ mod tests {
         assert_ne!(many[0], many[1], "spread");
     }
 
+    /// Note blocks' notes from Java's states.
+    #[test]
+    fn note_blocks_know_their_note() {
+        let first = (0..40000).find(|&s| crate::palette::java_note(s).is_some()).expect("note block states");
+        assert_eq!(crate::palette::java_note(first), Some(0));
+        assert_eq!(crate::palette::java_note(first + 2), Some(1));
+        assert_eq!(crate::palette::java_note(first + 49), Some(24));
+        assert_eq!(crate::palette::java_note(first + 50), Some(0), "the next instrument");
+        assert_eq!(crate::palette::java_note(first + 1350), None);
+        assert_eq!(crate::palette::java_block_name(first), Some("minecraft:noteblock"));
+    }
+
     #[test]
     fn requests_read() {
         for v in proto::VERSIONS {

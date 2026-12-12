@@ -201,6 +201,19 @@ pub fn keeps_block_entity(name: &str) -> bool {
     KINDS.iter().any(|k| name.contains(k))
 }
 
+/// A Java note block state's note (0-24). Java numbers its 1350 states instrument first, then
+/// note, then powered.
+pub fn java_note(java_state: u32) -> Option<i32> {
+    static FIRST: OnceLock<u32> = OnceLock::new();
+    let first = *FIRST.get_or_init(|| {
+        let rows: Vec<serde_json::Value> =
+            nbt::gunzip(JAVA_BLOCKS).ok().and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default();
+        rows.iter().position(|r| r.get(0).and_then(|n| n.as_str()) == Some("minecraft:noteblock")).map_or(u32::MAX, |i| i as u32)
+    });
+    let j = java_state.checked_sub(first)?;
+    (j < 1350).then_some((j / 2 % 25) as i32)
+}
+
 /// A Java lectern state: whether it holds a book. Java numbers its 16 states facing first,
 /// then has_book (true first), then powered.
 pub fn java_lectern(java_state: u32) -> Option<bool> {
