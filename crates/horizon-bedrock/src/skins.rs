@@ -1,14 +1,145 @@
-//! Java players' skins for Bedrock clients. The server's player list carries each signed-in
+//! Players' skins for Bedrock clients. The server's player list carries each signed-in Java
 //! player's `textures` property, which names a PNG on Mojang's texture server; the bridge fetches
-//! it once per URL and hands the client the pixels (as Geyser's `SkinProvider` does).
+//! it once per URL and hands the client the pixels (as Geyser's `SkinProvider` does). A Bedrock
+//! player on the bridge brought their own skin in their login: the other Bedrock players get it
+//! whole.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-/// A skin as Bedrock takes it: 64x64 RGBA, and the arm model.
+/// A skin as Bedrock takes it: 64x64 RGBA and the arm model, or a Bedrock player's own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skin {
     pub image: Arc<Vec<u8>>,
     pub slim: bool,
+    /// A Bedrock player's skin as their client sent it (persona skins included).
+    pub bedrock: Option<Arc<BedrockSkin>>,
+}
+
+/// An image: width, height, RGBA.
+pub type Image = (u32, u32, Vec<u8>);
+
+/// A Bedrock client's skin, from its login's client data, as the client sends it again in a
+/// player list entry.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct BedrockSkin {
+    pub resource_patch: String,
+    pub image: Image,
+    /// Image, texture type, frames, expression type.
+    pub animations: Vec<(Image, u32, f32, u32)>,
+    pub cape: Image,
+    pub geometry: String,
+    pub geometry_engine: String,
+    pub animation_data: String,
+    pub cape_id: String,
+    pub slim: bool,
+    pub color: u32,
+    /// Piece id, piece type, pack UUID, default, product id.
+    pub pieces: Vec<(String, u32, u128, bool, String)>,
+    /// Piece type and its four colours.
+    pub tints: Vec<(String, [u32; 4])>,
+    pub premium: bool,
+    pub persona: bool,
+    pub cape_on_classic: bool,
+}
+
+/// Persona piece types in the protocol's order (PersonaPieceType).
+const PIECE_TYPES: [&str; 30] = [
+    "unknown", "skeleton", "body", "skin", "bottom", "feet", "dress", "top", "high_pants", "hand", "outerwear", "facial_hair", "mouth", "eyes", "hair", "hood", "back",
+    "face_accessory", "head", "legs", "left_leg", "right_leg", "arms", "left_arm", "right_arm", "capes", "classic_skin", "emote", "coco", "unsupported",
+];
+
+/// Reads the skin out of a Bedrock login's client data. None: no skin, or one that does not
+/// add up (an image of the wrong size).
+pub fn from_client_data(v: &serde_json::Value) -> Option<BedrockSkin> {
+    use base64::Engine;
+    let b64 = |key: &str| -> Option<Vec<u8>> { base64::engine::general_purpose::STANDARD.decode(v.get(key)?.as_str()?.trim()).ok() };
+    let text = |key: &str| -> String { b64(key).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default() };
+    let plain = |key: &str| -> String { v.get(key).and_then(|s| s.as_str()).unwrap_or_default().to_owned() };
+    let flag = |key: &str| v.get(key).and_then(|b| b.as_bool()).unwrap_or(false);
+    let num = |o: &serde_json::Value, key: &str| o.get(key).and_then(|n| n.as_u64()).unwrap_or(0) as u32;
+    let image = |w: u32, h: u32, data: Vec<u8>| -> Option<Image> { (w <= 1024 && h <= 1024 && data.len() == (w * h * 4) as usize).then_some((w, h, data)) };
+    let colour = |s: &str| u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0);
+    let skin = image(num(v, "SkinImageWidth"), num(v, "SkinImageHeight"), b64("SkinData")?)?;
+    if skin.2.is_empty() {
+        return None;
+    }
+    let cape = image(num(v, "CapeImageWidth"), num(v, "CapeImageHeight"), b64("CapeData").unwrap_or_default()).unwrap_or_default();
+    let animations = v
+        .get("AnimatedImageData")
+        .and_then(|a| a.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            use base64::Engine;
+            let data = base64::engine::general_purpose::STANDARD.decode(a.get("Image")?.as_str()?).ok()?;
+            let frames = a.get("Frames").and_then(|f| f.as_f64()).unwrap_or(1.0) as f32;
+            Some((image(num(a, "ImageWidth"), num(a, "ImageHeight"), data)?, num(a, "Type"), frames, num(a, "AnimationExpression")))
+        })
+        .collect();
+    let pieces = v
+        .get("PersonaPieces")
+        .and_then(|a| a.as_array())
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let s = |k: &str| p.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_owned();
+            let kind = s("PieceType");
+            let kind = kind.strip_prefix("persona_").unwrap_or(&kind).to_owned();
+            let kind = PIECE_TYPES.iter().position(|t| *t == kind || t.replace('_', "") == kind).unwrap_or(0) as u32;
+            let pack = u128::from_str_radix(&s("PackId").replace('-', ""), 16).unwrap_or(0);
+            (s("PieceId"), kind, pack, p.get("IsDefault").and_then(|b| b.as_bool()).unwrap_or(false), s("ProductId"))
+        })
+        .collect();
+    let tints = v
+        .get("PieceTintColors")
+        .and_then(|a| a.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let colours: Vec<u32> = t.get("Colors")?.as_array()?.iter().map(|c| colour(c.as_str().unwrap_or("0"))).collect();
+            Some((t.get("PieceType")?.as_str()?.to_owned(), colours.try_into().ok()?))
+        })
+        .collect();
+    Some(BedrockSkin {
+        resource_patch: text("SkinResourcePatch"),
+        image: skin,
+        animations,
+        cape,
+        geometry: text("SkinGeometryData"),
+        geometry_engine: text("SkinGeometryDataEngineVersion"),
+        animation_data: plain("SkinAnimationData"),
+        cape_id: plain("CapeId"),
+        slim: plain("ArmSize") == "slim",
+        color: colour(&plain("SkinColor")),
+        pieces,
+        tints,
+        premium: flag("PremiumSkin"),
+        persona: flag("PersonaSkin"),
+        cape_on_classic: flag("CapeOnClassicSkin"),
+    })
+}
+
+/// The skins of the Bedrock players on this bridge, by the name Java knows them by.
+static BEDROCK: Mutex<Option<HashMap<String, Skin>>> = Mutex::new(None);
+
+/// A Bedrock player joined with this skin (None: left).
+pub fn set_bedrock(name: &str, skin: Option<BedrockSkin>) {
+    let mut all = BEDROCK.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_with(HashMap::new);
+    match skin {
+        Some(b) => {
+            all.insert(name.to_owned(), Skin { image: Arc::new(Vec::new()), slim: b.slim, bedrock: Some(Arc::new(b)) });
+        }
+        None => {
+            all.remove(name);
+        }
+    }
+}
+
+/// The skin of the Bedrock player on this bridge Java knows by `name`.
+pub fn bedrock(name: &str) -> Option<Skin> {
+    BEDROCK.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(name).cloned()
 }
 
 const TEXTURES: &str = "textures.minecraft.net/texture/";

@@ -844,19 +844,26 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                             if name != own_name && e.listed != Some(false) {
                                 let _ = tx.send(FromJava::Listed { uuid: e.uuid, name: name.clone() });
                             }
-                            // A signed-in player's skin: fetched off this thread, then given to
+                            // Another Bedrock player on this bridge: the skin from their login.
+                            // A signed-in Java player's: fetched off this thread, then given to
                             // the client (offline names have none and stay in Steve's colours).
-                            #[cfg(feature = "game")]
                             if name != own_name
-                                && let Some((url, slim)) = e.properties.iter().find(|p| p.name == "textures").and_then(|p| crate::skins::texture_url(&p.value))
+                                && let Some(skin) = crate::skins::bedrock(&name)
                             {
-                                let (tx, uuid) = (tx.clone(), e.uuid);
-                                std::thread::spawn(move || match crate::skins::fetch(&url) {
-                                    Some(image) => {
-                                        let _ = tx.send(FromJava::Skin { uuid, skin: crate::skins::Skin { image, slim } });
-                                    }
-                                    None => log::warn!("bedrock: no skin from {url}"),
-                                });
+                                let _ = tx.send(FromJava::Skin { uuid: e.uuid, skin });
+                            } else {
+                                #[cfg(feature = "game")]
+                                if name != own_name
+                                    && let Some((url, slim)) = e.properties.iter().find(|p| p.name == "textures").and_then(|p| crate::skins::texture_url(&p.value))
+                                {
+                                    let (tx, uuid) = (tx.clone(), e.uuid);
+                                    std::thread::spawn(move || match crate::skins::fetch(&url) {
+                                        Some(image) => {
+                                            let _ = tx.send(FromJava::Skin { uuid, skin: crate::skins::Skin { image, slim, bedrock: None } });
+                                        }
+                                        None => log::warn!("bedrock: no skin from {url}"),
+                                    });
+                                }
                             }
                             names.insert(e.uuid, name);
                         } else if e.listed == Some(false) {

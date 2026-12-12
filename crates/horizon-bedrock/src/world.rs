@@ -823,7 +823,53 @@ pub fn default_skin() -> Vec<u8> {
     img
 }
 
-fn skin(w: &mut Writer, v: Version, id: &str, image: &[u8], slim: bool) {
+/// A Bedrock player's own skin, written back as their client sent it.
+fn bedrock_skin(w: &mut Writer, v: Version, id: &str, b: &crate::skins::BedrockSkin) {
+    let image = |w: &mut Writer, (width, height, data): &crate::skins::Image| {
+        w.u32_le(*width).u32_le(*height).var_bytes(data);
+    };
+    w.string(id);
+    if !v.at_least(2225) {
+        w.string(""); // PlayFab id
+    }
+    w.string(&b.resource_patch);
+    image(w, &b.image);
+    w.var_u32(b.animations.len() as u32);
+    for (img, kind, frames, expression) in &b.animations {
+        image(w, img);
+        w.var_u32(*kind).f32_le(*frames).var_u32(*expression);
+    }
+    image(w, &b.cape);
+    w.string(&b.geometry);
+    w.string(if b.geometry_engine.is_empty() { v.name } else { &b.geometry_engine });
+    w.string(&b.animation_data);
+    w.string(&b.cape_id);
+    w.string(id); // full skin id
+    w.u8(u8::from(!b.slim));
+    w.u32_le(b.color);
+    w.var_u32(b.pieces.len() as u32);
+    for (piece, kind, pack, default, product) in &b.pieces {
+        w.string(piece).u32_le(*kind);
+        uuid(w, *pack);
+        w.bool(*default).string(product);
+    }
+    w.var_u32(b.tints.len() as u32);
+    for (kind, colours) in &b.tints {
+        w.string(kind);
+        for c in colours {
+            w.u32_le(*c);
+        }
+    }
+    w.bool(b.premium).bool(b.persona).bool(b.cape_on_classic).bool(false); // primary user
+    w.bool(true); // overrides the player's appearance
+    w.string("true"); // trusted
+    w.string(""); // profile hash
+}
+
+fn skin(w: &mut Writer, v: Version, id: &str, image: &[u8], slim: bool, bedrock: Option<&crate::skins::BedrockSkin>) {
+    if let Some(b) = bedrock {
+        return bedrock_skin(w, v, id, b);
+    }
     w.string(id);
     if !v.at_least(2225) {
         w.string(""); // PlayFab id (in the entry from 26.60)
@@ -869,7 +915,7 @@ pub fn player_list_add(v: Version, uuid_: u128, entity_id: i64, name: &str, own:
         }
         w.string(""); // platform chat id
         w.u32_le(BUILD_PLATFORM_UNKNOWN as u32);
-        skin(w, v, &skin_id(uuid_, own.is_some()), image, slim);
+        skin(w, v, &skin_id(uuid_, own.is_some()), image, slim, own.and_then(|s| s.bedrock.as_deref()));
         w.bool(false).bool(false).bool(false); // teacher, host, sub-client
         w.u32_le(0xffff_ffff); // colour
     })
@@ -886,7 +932,7 @@ pub const PLAYER_SKIN: u32 = 93;
 pub fn player_skin(v: Version, uuid_: u128, s: &crate::skins::Skin) -> Vec<u8> {
     proto::packet(PLAYER_SKIN, |w| {
         uuid(w, uuid_);
-        skin(w, v, &skin_id(uuid_, true), &s.image, s.slim);
+        skin(w, v, &skin_id(uuid_, true), &s.image, s.slim, s.bedrock.as_deref());
         w.string(""); // new skin name
         w.string(""); // old skin name
     })
@@ -1674,6 +1720,75 @@ mod tests {
 
     use super::*;
     use crate::palette;
+
+    /// A Bedrock player's own skin, from client data to a PlayerSkin another client reads in
+    /// the protocol's order (Cloudburst's readSkin): persona pieces, tints and an animation.
+    #[test]
+    fn bedrock_skins_go_out_as_they_came() {
+        use base64::Engine;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let data = serde_json::json!({
+            "SkinId": "x", "SkinImageWidth": 128, "SkinImageHeight": 128, "SkinData": b64(&vec![7u8; 128 * 128 * 4]),
+            "SkinResourcePatch": b64(br#"{"geometry":{"default":"geometry.persona_1"}}"#),
+            "SkinGeometryData": b64(b"{}"), "SkinGeometryDataEngineVersion": b64(b"1.26.62"),
+            "ArmSize": "slim", "SkinColor": "#ffb37b62", "PersonaSkin": true, "PremiumSkin": false,
+            "CapeImageWidth": 0, "CapeImageHeight": 0, "CapeData": "", "CapeId": "",
+            "AnimatedImageData": [{"Frames": 2.0, "Image": b64(&vec![1u8; 32 * 64 * 4]), "ImageWidth": 32, "ImageHeight": 64, "Type": 1, "AnimationExpression": 1}],
+            "PersonaPieces": [{"IsDefault": true, "PackId": "8ac8a0cd-0eef-4f6b-a7cb-5f4d8e8e4f2a", "PieceId": "eyes1", "PieceType": "persona_eyes", "ProductId": ""}],
+            "PieceTintColors": [{"Colors": ["#ff000000", "#ff111111", "#ff222222", "#ff333333"], "PieceType": "persona_eyes"}]
+        });
+        let b = crate::skins::from_client_data(&data).expect("a skin");
+        assert!(b.slim && b.persona && b.color == 0xffb3_7b62);
+        assert_eq!(b.pieces, vec![("eyes1".to_owned(), 13, 0x8ac8a0cd_0eef_4f6b_a7cb_5f4d8e8e4f2a, true, String::new())]);
+        assert_eq!(b.tints[0].1[3], 0xff33_3333);
+        let skin = crate::skins::Skin { image: Default::default(), slim: true, bedrock: Some(std::sync::Arc::new(b)) };
+        for v in proto::VERSIONS {
+            let packet = player_skin(*v, 5, &skin);
+            let mut r = Reader::new(&packet);
+            assert_eq!(r.var_u32().unwrap(), PLAYER_SKIN);
+            r.i64_be().unwrap(); // 8 bytes of UUID
+            r.i64_be().unwrap(); // 8 bytes of UUID
+            assert_eq!(r.string().unwrap(), skin_id(5, true));
+            if !v.at_least(2225) {
+                r.string().unwrap();
+            }
+            assert!(r.string().unwrap().contains("persona_1"));
+            assert_eq!((r.u32_le().unwrap(), r.u32_le().unwrap(), r.var_bytes().unwrap().len()), (128, 128, 128 * 128 * 4));
+            assert_eq!(r.var_u32().unwrap(), 1);
+            assert_eq!((r.u32_le().unwrap(), r.u32_le().unwrap(), r.var_bytes().unwrap().len()), (32, 64, 32 * 64 * 4));
+            assert_eq!((r.var_u32().unwrap(), r.f32_le().unwrap(), r.var_u32().unwrap()), (1, 2.0, 1));
+            assert_eq!((r.u32_le().unwrap(), r.u32_le().unwrap(), r.var_bytes().unwrap().len()), (0, 0, 0));
+            assert_eq!(r.string().unwrap(), "{}");
+            assert_eq!(r.string().unwrap(), "1.26.62");
+            r.string().unwrap(); // animation data
+            r.string().unwrap(); // cape id
+            r.string().unwrap(); // full skin id
+            assert_eq!(r.u8().unwrap(), 0, "slim");
+            assert_eq!(r.u32_le().unwrap(), 0xffb3_7b62);
+            assert_eq!(r.var_u32().unwrap(), 1);
+            assert_eq!(r.string().unwrap(), "eyes1");
+            assert_eq!(r.u32_le().unwrap(), 13);
+            r.i64_be().unwrap(); // 8 bytes of UUID
+            r.i64_be().unwrap(); // 8 bytes of UUID
+            assert!(r.bool().unwrap());
+            r.string().unwrap();
+            assert_eq!(r.var_u32().unwrap(), 1);
+            assert_eq!(r.string().unwrap(), "persona_eyes");
+            for _ in 0..4 {
+                r.u32_le().unwrap();
+            }
+            assert_eq!([r.bool().unwrap(), r.bool().unwrap(), r.bool().unwrap(), r.bool().unwrap(), r.bool().unwrap()], [false, true, false, false, true]);
+            assert_eq!(r.string().unwrap(), "true");
+            r.string().unwrap(); // profile hash
+            assert_eq!(r.string().unwrap(), ""); // new skin name
+            assert_eq!(r.string().unwrap(), ""); // old skin name
+            assert_eq!(r.remaining(), 0, "bytes left over");
+        }
+        // A skin whose image does not add up is not taken.
+        let mut bad = data.clone();
+        bad["SkinImageWidth"] = 64.into();
+        assert!(crate::skins::from_client_data(&bad).is_none());
+    }
 
     #[test]
     fn world_packets_build_for_every_version() {

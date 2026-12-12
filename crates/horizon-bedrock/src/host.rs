@@ -149,6 +149,8 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
     log::info!("Mojang token keys: {}", if nn.jwks.is_some() { "loaded, offers are verified" } else { "none, offers are NOT verified" });
     let mut conns: HashMap<u64, Conn> = HashMap::new();
     let mut players: HashMap<u64, Player> = HashMap::new();
+    // The Java names of the Bedrock players, whose skins the others get (skins::set_bedrock).
+    let mut bedrock_names: HashMap<u64, String> = HashMap::new();
     let mut closing: Vec<(u64, Instant)> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         if let Ok(mut st) = status.lock() {
@@ -194,6 +196,13 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                     if let Some(admit) = cfg.admit {
                                         admit(&name);
                                     }
+                                    let skin = crate::skins::from_client_data(&identity.client_data);
+                                    log::info!(
+                                        "nethernet {id}: skin {}",
+                                        skin.as_ref().map_or("none".into(), |s| format!("{}x{}{}", s.image.0, s.image.1, if s.persona { " persona" } else { "" }))
+                                    );
+                                    crate::skins::set_bedrock(&name, skin);
+                                    bedrock_names.insert(id, name.clone());
                                     players.insert(id, Player::new(JavaSession::connect(host, *port, &name)));
                                     continue;
                                 }
@@ -424,6 +433,9 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     log::info!("nethernet peer {id} left");
                     conns.remove(&id);
                     players.remove(&id);
+                    if let Some(name) = bedrock_names.remove(&id) {
+                        crate::skins::set_bedrock(&name, None);
+                    }
                 }
             }
         }
