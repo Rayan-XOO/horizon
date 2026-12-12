@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::io::{Res, Short, Writer};
+use crate::io::{Reader, Res, Short, Writer};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tag {
@@ -239,6 +239,62 @@ fn le_payload(w: &mut Writer, tag: &Tag) {
             }
         }
     }
+}
+
+/// Reads Bedrock's network NBT (a client's BlockEntityData): the root tag, its name dropped.
+pub fn read_network(r: &mut Reader) -> Res<Tag> {
+    let id = r.u8()?;
+    r.string()?;
+    network_read(r, id, 0)
+}
+
+fn network_count(r: &mut Reader) -> Res<usize> {
+    usize::try_from(r.var_i32()?).ok().filter(|&n| n <= r.remaining()).ok_or(Short("nbt length"))
+}
+
+fn network_read(r: &mut Reader, id: u8, depth: usize) -> Res<Tag> {
+    if depth > MAX_DEPTH {
+        return Err(Short("nbt too deep"));
+    }
+    Ok(match id {
+        1 => Tag::Byte(r.u8()? as i8),
+        2 => Tag::Short(r.u16_le()? as i16),
+        3 => Tag::Int(r.var_i32()?),
+        4 => Tag::Long(r.var_i64()?),
+        5 => Tag::Float(r.f32_le()?),
+        6 => Tag::Double(f64::from_le_bytes(r.bytes(8)?.try_into().map_err(|_| Short("nbt double"))?)),
+        7 => {
+            let n = network_count(r)?;
+            Tag::ByteArray(r.bytes(n)?.to_vec())
+        }
+        8 => Tag::String(r.string()?),
+        9 => {
+            let t = r.u8()?;
+            let n = network_count(r)?;
+            Tag::List((0..n).map(|_| network_read(r, t, depth + 1)).collect::<Res<_>>()?)
+        }
+        10 => {
+            let mut m = BTreeMap::new();
+            loop {
+                let t = r.u8()?;
+                if t == 0 {
+                    break;
+                }
+                let k = r.string()?;
+                m.insert(k, network_read(r, t, depth + 1)?);
+            }
+            Tag::Compound(m)
+        }
+        11 => {
+            let n = network_count(r)?;
+            Tag::IntArray((0..n).map(|_| r.var_i32()).collect::<Res<_>>()?)
+        }
+        12 => {
+            let n = network_count(r)?;
+            Tag::LongArray((0..n).map(|_| r.var_i64()).collect::<Res<_>>()?)
+        }
+        _ => return Err(Short("nbt tag type")),
+    })
 }
 
 /// Writes `tag` as Bedrock's network NBT, as the root with an empty name.

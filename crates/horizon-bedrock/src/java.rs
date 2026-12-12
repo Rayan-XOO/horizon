@@ -28,7 +28,11 @@ pub enum FromJava {
     /// In the world: the first position after Login.
     Ready { entity_id: i32, game_type: i32, dimension: String, position: [f64; 3], yaw: f32, pitch: f32 },
     /// A chunk column's sections, bottom first, and each section's biome (Bedrock id).
-    Chunk { x: i32, z: i32, blocks: Vec<Box<[u32; 4096]>>, biomes: Vec<u32> },
+    Chunk { x: i32, z: i32, blocks: Vec<Box<[u32; 4096]>>, biomes: Vec<u32>, signs: Vec<([i32; 3], crate::world::SignText)> },
+    /// A sign's text changed (BlockEntityData).
+    Sign { pos: [i32; 3], text: crate::world::SignText },
+    /// Java opens the sign editor on a side of a sign.
+    SignEditor { pos: [i32; 3], front: bool },
     /// The chunk the player is centred on (SetChunkCacheCenter).
     Center { x: i32, z: i32 },
     /// The server moved the player.
@@ -141,6 +145,39 @@ fn java_item(s: &horizon_protocol::item::Stack) -> crate::items::JavaItem {
 }
 
 /// A text component of a Java stack (its name, its lore lines) as plain text.
+/// Java's block entity types for signs (26.3): sign 7, hanging sign 8.
+const SIGN: i32 = 7;
+const HANGING_SIGN: i32 = 8;
+
+/// A sign's text from its block entity tag: each side's messages (text components) as plain
+/// lines, its dye and glow. None for other block entities.
+fn sign_text(kind: i32, tag: &horizon_world::nbt::Tag) -> Option<crate::world::SignText> {
+    use horizon_world::nbt::Tag;
+    if kind != SIGN && kind != HANGING_SIGN {
+        return None;
+    }
+    let side = |key: &str| {
+        let mut s = crate::world::SignSide::default();
+        let Some(t) = tag.get(key) else { return s };
+        if let Some(Tag::List(messages)) = t.get("messages") {
+            for (line, m) in s.lines.iter_mut().zip(messages) {
+                *line = text::plain(m, language());
+            }
+        }
+        if let Some(Tag::String(c)) = t.get("color") {
+            s.color = c.to_string_lossy();
+        }
+        s.glowing = matches!(t.get("has_glowing_text"), Some(Tag::Byte(b)) if *b != 0);
+        s
+    };
+    Some(crate::world::SignText {
+        hanging: kind == HANGING_SIGN,
+        front: side("front_text"),
+        back: side("back_text"),
+        waxed: matches!(tag.get("is_waxed"), Some(Tag::Byte(b)) if *b != 0),
+    })
+}
+
 /// A written book's pages as plain text in the player's language.
 pub fn book_text(b: &horizon_protocol::item::WrittenBook) -> Vec<String> {
     b.pages.iter().map(|p| text::plain(p, language())).collect()
@@ -390,6 +427,11 @@ impl JavaSession {
     /// A book and quill's pages (the held one, `slot` 0-8) and, to sign it, its title.
     pub fn edit_book(&self, slot: i32, pages: Vec<String>, title: Option<String>) {
         self.send(play::Serverbound::EditBook(play::EditBook { slot, pages, title }).encode());
+    }
+
+    /// The four lines written on a side of a sign.
+    pub fn sign_update(&self, pos: [i32; 3], lines: [String; 4], front: bool) {
+        self.send(play::Serverbound::SignUpdate(play::SignUpdate { pos, lines, front }).encode());
     }
 
     /// A crafter's grid slot turned on or off.
@@ -658,7 +700,16 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                         Ok(java) => {
                             let blocks = java.iter().map(bedrock_order).collect();
                             let biomes = java.iter().map(|s| biome_ids.get(s.biomes.get(0) as usize).copied().unwrap_or(1)).collect();
-                            let _ = tx.send(FromJava::Chunk { x: p.x, z: p.z, blocks, biomes });
+                            let signs = p
+                                .chunk
+                                .block_entities
+                                .iter()
+                                .filter_map(|e| {
+                                    let (x, z) = (p.x * 16 + i32::from((e.packed_xz as u8) >> 4), p.z * 16 + i32::from(e.packed_xz as u8 & 15));
+                                    Some(([x, i32::from(e.y), z], sign_text(e.kind, &e.tag)?))
+                                })
+                                .collect();
+                            let _ = tx.send(FromJava::Chunk { x: p.x, z: p.z, blocks, biomes, signs });
                         }
                         Err(e) => log::warn!("[java] chunk {} {}: sections: {e}", p.x, p.z),
                     },
@@ -1111,6 +1162,20 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                             let _ = tx.send(if o.player { FromJava::PlayerRemoved { entity_id: e, uuid: o.uuid } } else { FromJava::EntityRemoved { entity_id: e } });
                         }
                     }
+                }
+                true
+            }
+            cb::BLOCK_ENTITY_DATA => {
+                if let Ok(play::Clientbound::BlockEntityData(p)) = play::Clientbound::decode(id, &body)
+                    && let Some(text) = sign_text(p.kind, &p.tag)
+                {
+                    let _ = tx.send(FromJava::Sign { pos: p.pos, text });
+                }
+                true
+            }
+            cb::OPEN_SIGN_EDITOR => {
+                if let Ok(play::Clientbound::OpenSignEditor(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::SignEditor { pos: p.pos, front: p.front });
                 }
                 true
             }
@@ -2385,6 +2450,56 @@ mod tests {
         assert_eq!(centre.map(|s| (s.java, s.count)), Some((1, 3)));
         assert_eq!(data[1], 1, "slot 1 disabled");
         assert!(packet.len() > 30);
+    }
+
+    /// Signs: one set with text comes to the bridge as a sign's text; a click on it opens Java's
+    /// editor, and the lines the bridge splits from Bedrock's text are what Java then holds.
+    /// Needs an operator.
+    #[test]
+    #[ignore]
+    fn signs_are_read_and_written() {
+        use std::time::Instant;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let (mut feet, mut signs, mut editor) = (None, Vec::new(), None);
+        let mut pump = |a: &JavaSession, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => feet = Some(position),
+                        FromJava::Sign { pos, text } => signs.push((pos, text)),
+                        FromJava::SignEditor { pos, front } => editor = Some((pos, front)),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            (feet, signs.clone(), editor)
+        };
+        let f = pump(&a, 4.0).0.expect("a position");
+        let (x, y, z) = (f[0].floor() as i32, f[1].floor() as i32, f[2].floor() as i32 + 2);
+        a.chat(&format!(
+            "/setblock {x} {y} {z} minecraft:oak_sign{{front_text:{{messages:[\"first\",\"second\",\"\",\"\"],color:\"red\",has_glowing_text:1b}}}}"
+        ));
+        let (_, seen, _) = pump(&a, 1.5);
+        let (_, text) = seen.iter().rev().find(|(p, _)| *p == [x, y, z]).cloned().expect("the sign's text");
+        println!("set: {text:?}");
+        a.use_item_on([x, y, z], 1, [0.5, 0.5, 0.5]);
+        let (_, _, opened) = pump(&a, 1.0);
+        println!("editor: {opened:?}");
+        let lines = crate::world::sign_lines("written from bedrock with a long line\nbye", false);
+        a.sign_update([x, y, z], lines.clone(), true);
+        let (_, seen, _) = pump(&a, 1.5);
+        let (_, after) = seen.iter().rev().find(|(p, _)| *p == [x, y, z]).cloned().expect("the sign's new text");
+        println!("written: {after:?}");
+        a.chat(&format!("/setblock {x} {y} {z} minecraft:air"));
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!((text.front.lines[0].as_str(), text.front.color.as_str(), text.front.glowing), ("first", "red", true));
+        assert_eq!(opened, Some(([x, y, z], true)));
+        assert_eq!(after.front.lines, lines);
     }
 
     /// A lectern with a written book: its screen opens with the book, which the bridge shows

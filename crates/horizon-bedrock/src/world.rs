@@ -1310,6 +1310,168 @@ pub fn beacon_entity(pos: [i32; 3], primary: i32, secondary: i32) -> Vec<u8> {
     })
 }
 
+/// One side of a sign as Java has it: its four lines (plain text), dye colour and glow.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignSide {
+    pub lines: [String; 4],
+    pub color: String,
+    pub glowing: bool,
+}
+
+/// A sign's text (a hanging sign's too) and whether it is waxed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignText {
+    pub hanging: bool,
+    pub front: SignSide,
+    pub back: SignSide,
+    pub waxed: bool,
+}
+
+pub const OPEN_SIGN: u32 = 303;
+
+/// The width of a character in Minecraft's font, as Geyser's `SignUtils` counts it.
+pub fn char_width(c: char) -> u32 {
+    match c {
+        '!' | ',' | '.' | ':' | ';' | 'i' | '|' | '\u{a1}' => 2,
+        '\'' | 'l' | '\u{ec}' | '\u{ed}' => 3,
+        ' ' | 'I' | '[' | ']' | 't' | '\u{d7}' | '\u{ef}' => 4,
+        '"' | '(' | ')' | '*' | '<' | '>' | 'f' | 'k' | '{' | '}' => 5,
+        '@' | '~' | '\u{ae}' => 7,
+        _ => 6,
+    }
+}
+
+/// How wide a sign's line may be: hanging signs are narrower.
+fn sign_width(hanging: bool) -> u32 {
+    if hanging { 60 } else { 90 }
+}
+
+/// A sign dye's colour as Bedrock takes it (ARGB; Geyser's table, black as 0).
+fn sign_color(dye: &str) -> i32 {
+    let rgb = match dye {
+        "white" => 16383998,
+        "orange" => 16351261,
+        "magenta" => 13061821,
+        "light_blue" => 3847130,
+        "yellow" => 16701501,
+        "lime" => 8439583,
+        "pink" => 15961002,
+        "gray" => 4673362,
+        "light_gray" => 10329495,
+        "cyan" => 1481884,
+        "purple" => 8991416,
+        "blue" => 3949738,
+        "brown" => 8606770,
+        "green" => 6192150,
+        "red" => 11546150,
+        _ => 0,
+    };
+    (rgb as u32 | 0xff00_0000) as i32
+}
+
+/// A sign's block entity: each side's lines as one text, cut where Java's sign ends (Bedrock
+/// would wrap what Java hides), with its colour and glow.
+pub fn sign_entity(pos: [i32; 3], s: &SignText) -> Vec<u8> {
+    use crate::nbt::Tag;
+    let side = |side: &SignSide| {
+        let lines: Vec<String> = side
+            .lines
+            .iter()
+            .map(|line| {
+                let mut width = 0;
+                let mut formatting = false;
+                let mut out = String::new();
+                for c in line.chars() {
+                    if c == '\u{a7}' {
+                        formatting = true;
+                    } else if formatting {
+                        formatting = false;
+                    } else {
+                        width += char_width(c);
+                    }
+                    if width >= sign_width(s.hanging) {
+                        break;
+                    }
+                    out.push(c);
+                }
+                out
+            })
+            .collect();
+        let text = lines.join("\n").trim_end_matches('\n').to_owned();
+        Tag::compound([
+            ("Text", Tag::String(text)),
+            ("SignTextColor", Tag::Int(sign_color(&side.color))),
+            ("IgnoreLighting", Tag::Byte(i8::from(side.glowing))),
+        ])
+    };
+    let tag = Tag::compound([
+        ("id", Tag::String(if s.hanging { "HangingSign" } else { "Sign" }.into())),
+        ("isMovable", Tag::Byte(1)),
+        ("x", Tag::Int(pos[0])),
+        ("y", Tag::Int(pos[1])),
+        ("z", Tag::Int(pos[2])),
+        ("FrontText", side(&s.front)),
+        ("BackText", side(&s.back)),
+        ("IsWaxed", Tag::Byte(i8::from(s.waxed))),
+    ]);
+    proto::packet(BLOCK_ENTITY_DATA, |w| {
+        w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]);
+        crate::nbt::write_network(w, &tag);
+    })
+}
+
+/// OpenSign: the client opens its sign editor on a side.
+pub fn open_sign(pos: [i32; 3], front: bool) -> Vec<u8> {
+    proto::packet(OPEN_SIGN, |w| {
+        w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]);
+        w.bool(front);
+    })
+}
+
+/// A BlockEntityData from the client (a sign it wrote on): position and tag.
+pub fn read_block_entity(body: &[u8]) -> Res<([i32; 3], crate::nbt::Tag)> {
+    let mut r = Reader::new(body);
+    let pos = [r.var_i32()?, r.var_i32()?, r.var_i32()?];
+    Ok((pos, crate::nbt::read_network(&mut r)?))
+}
+
+/// A sign's text as the client wrote it, as Java's four lines: a new line or a line too wide
+/// for the sign starts the next (the last word moving with it), as Geyser splits it.
+pub fn sign_lines(text: &str, hanging: bool) -> [String; 4] {
+    let max = sign_width(hanging);
+    let mut lines: [String; 4] = Default::default();
+    let (mut line, mut width, mut current) = (0, 0, String::new());
+    for c in text.chars() {
+        width += char_width(c);
+        if c == '\n' || width > max {
+            let over = c != '\n';
+            width = 0;
+            let mut word = None;
+            if over && line < 3 && let Some(i) = current.rfind(' ') {
+                word = Some(current[i + 1..].to_owned());
+                current.truncate(i);
+            }
+            lines[line] = std::mem::take(&mut current);
+            line += 1;
+            if line > 3 {
+                return lines;
+            }
+            if over {
+                if let Some(word) = word {
+                    width += word.chars().map(char_width).sum::<u32>();
+                    current.push_str(&word);
+                }
+                current.push(c);
+                width += char_width(c);
+            }
+        } else {
+            current.push(c);
+        }
+    }
+    lines[line] = current;
+    lines
+}
+
 /// The book Bedrock draws on a lectern whose book it has not been shown (Geyser's).
 pub fn closed_book() -> crate::nbt::Tag {
     use crate::nbt::Tag;

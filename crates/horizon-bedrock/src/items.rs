@@ -2663,6 +2663,37 @@ mod tests {
         assert_eq!(crate::palette::java_block_name(0), Some("minecraft:air"));
     }
 
+    /// Signs: Bedrock's text split into Java's lines as Geyser does, network NBT read back, and
+    /// a sign's block entity with its lines cut to the sign's width.
+    #[test]
+    fn signs_go_both_ways() {
+        use crate::world::{SignSide, SignText, read_block_entity, sign_entity, sign_lines};
+        assert_eq!(sign_lines("one\ntwo", false), ["one", "two", "", ""]);
+        let long = "aaaa bbbb cccc dddd eeee ffff";
+        let lines = sign_lines(long, false);
+        assert_eq!(lines[0], "aaaa bbbb cccc", "wrapped at a word");
+        assert_eq!(lines[1], "dddd eeee ffff");
+        assert_eq!(sign_lines("1\n2\n3\n4\n5", false), ["1", "2", "3", "4"]);
+        let text = SignText {
+            hanging: false,
+            front: SignSide { lines: ["hello".into(), "x".repeat(40), String::new(), String::new()], color: "red".into(), glowing: true },
+            back: SignSide::default(),
+            waxed: true,
+        };
+        let packet = sign_entity([1, -5, 2], &text);
+        let mut r = Reader::new(&packet);
+        r.var_u32().unwrap();
+        let (pos, tag) = read_block_entity(r.rest()).unwrap();
+        assert_eq!(pos, [1, -5, 2]);
+        assert_eq!(tag.get("id").and_then(Tag::as_str), Some("Sign"));
+        let front = tag.get("FrontText").unwrap();
+        assert_eq!(front.get("Text").and_then(Tag::as_str), Some(format!("hello\n{}", "x".repeat(14)).as_str()), "cut at 90 wide");
+        assert_eq!(front.get("IgnoreLighting"), Some(&Tag::Byte(1)));
+        assert_eq!(front.get("SignTextColor"), Some(&Tag::Int((11546150u32 | 0xff00_0000) as i32)));
+        assert_eq!(tag.get("IsWaxed"), Some(&Tag::Byte(1)));
+        assert_eq!(tag.get("BackText").and_then(|b| b.get("Text")).and_then(Tag::as_str), Some(""));
+    }
+
     #[test]
     fn requests_read() {
         for v in proto::VERSIONS {

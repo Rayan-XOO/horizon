@@ -318,6 +318,18 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                     players[&id].java.chat(&command);
                                 }
                             }
+                            // A sign the client wrote on: Java's four lines for the side Java opened.
+                            Step::Packet(world::BLOCK_ENTITY_DATA, body) if players.contains_key(&id) => match world::read_block_entity(&body) {
+                                Ok((pos, tag)) if tag.get("id").and_then(|i| i.as_str()).is_some_and(|i| i.ends_with("Sign")) => {
+                                    let p = &players[&id];
+                                    let hanging = tag.get("id").and_then(|i| i.as_str()) == Some("HangingSign");
+                                    let side = if p.sign_front { "FrontText" } else { "BackText" };
+                                    let text = tag.get(side).and_then(|s| s.get("Text")).and_then(|t| t.as_str()).unwrap_or_default();
+                                    p.java.sign_update(pos, world::sign_lines(text, hanging), p.sign_front);
+                                }
+                                Ok(_) => {}
+                                Err(e) => log::info!("nethernet {id}: unreadable block entity data: {e}"),
+                            },
                             Step::Packet(items::TOGGLE_CRAFTER_SLOT, body) if players.contains_key(&id) => {
                                 let p = &players[&id];
                                 if let (Ok((slot, disabled)), Some(w)) = (items::read_crafter_toggle(&body), p.inventory.window.as_ref().filter(|w| w.kind == items::kind::CRAFTER)) {
@@ -962,7 +974,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             c.send(&[world::update_abilities(p.runtime_id as i64, flags, fly_speed, walk_speed, p.spectator)]);
                         }
                     }
-                    FromJava::Chunk { x, z, blocks, biomes } => {
+                    FromJava::Chunk { x, z, blocks, biomes, signs } => {
                         p.blocks.put(world::dimension_layout(p.dimension).0, x, z, &blocks);
                         let chunk = world::level_chunk_in(version, p.dimension, x, z, &world::java_sections(r, &blocks), &biomes);
                         // Extended pistons' arms and double chests (block entities), after the
@@ -970,6 +982,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         let mut arms = world::piston_arms(p.dimension, x, z, &blocks);
                         arms.extend(world::chest_pairs(p.dimension, x, z, &blocks));
                         arms.extend(world::lecterns(p.dimension, x, z, &blocks));
+                        arms.extend(signs.iter().map(|(pos, text)| world::sign_entity(*pos, text)));
                         if p.radius.is_some() {
                             c.send(&[chunk]);
                             for arm in arms {
@@ -1186,6 +1199,17 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     FromJava::Unlisted(uuid) => {
                         if p.listed.remove(&uuid).is_some() && p.started {
                             c.send(&[world::player_list_remove(uuid)]);
+                        }
+                    }
+                    FromJava::Sign { pos, text } => {
+                        if p.started {
+                            c.send(&[world::sign_entity(pos, &text)]);
+                        }
+                    }
+                    FromJava::SignEditor { pos, front } => {
+                        p.sign_front = front;
+                        if p.started {
+                            c.send(&[world::open_sign(pos, front)]);
                         }
                     }
                     FromJava::Block { pos, state } => {
@@ -1445,6 +1469,8 @@ struct Player {
     lectern: Option<([i32; 3], bool)>,
     /// The loaded chunks' Java blocks: what a fake container's block stood in for.
     blocks: crate::blocks::Cache,
+    /// The side of the sign Java opened the editor on.
+    sign_front: bool,
     /// Fake container blocks shown for the open screen, put back when it closes.
     fake: Vec<[i32; 3]>,
     /// A screen to open on a fake block once the client has it: when, window, kind, where.
@@ -1649,6 +1675,7 @@ impl Player {
             lectern: None,
             blocks: Default::default(),
             fake: Vec::new(),
+            sign_front: true,
             pending_open: None,
             paddles: (false, false),
             boats: Default::default(),
