@@ -77,7 +77,10 @@ pub enum FromJava {
     /// With the menu's state id when the packet had one (clicks must name the latest).
     Inventory { state: Option<i32>, slots: Vec<(i16, Option<crate::items::JavaItem>)> },
     /// A container menu opened (menu type in 26.3 registry order).
-    OpenWindow { container: i32, menu: i32 },
+    OpenWindow { container: i32, menu: i32, title: String },
+    /// A villager's offers for an open merchant menu: level and whether it has one (not a
+    /// wandering trader).
+    Trades { container: i32, trades: Vec<crate::items::Trade>, level: i32, show_progress: bool },
     /// Slots of an open container menu (its own slots, then the player's).
     Window { container: i32, state: i32, slots: Vec<(i16, Option<crate::items::JavaItem>)> },
     /// One of an open menu's data slots (an enchanting table's costs and hints).
@@ -376,6 +379,16 @@ impl JavaSession {
         self.send(play::Serverbound::RenameItem(play::RenameItem { name: name.to_string() }).encode());
     }
 
+    /// A beacon's powers (MobEffect ids): Java takes the payment.
+    pub fn set_beacon(&self, primary: Option<i32>, secondary: Option<i32>) {
+        self.send(play::Serverbound::SetBeacon(play::SetBeacon { primary, secondary }).encode());
+    }
+
+    /// Picks a villager's offer: Java moves the payment in from the inventory.
+    pub fn select_trade(&self, index: i32) {
+        self.send(play::Serverbound::SelectTrade(play::SelectTrade { item: index }).encode());
+    }
+
     /// A menu button: an enchanting table's option 0-2.
     pub fn button_click(&self, container: i32, button: i32) {
         self.send(play::Serverbound::ContainerButtonClick(play::ContainerButtonClick { container, button }).encode());
@@ -658,7 +671,30 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
             }
             cb::OPEN_SCREEN => {
                 if let Ok(play::Clientbound::OpenScreen(p)) = play::Clientbound::decode(id, &body) {
-                    let _ = tx.send(FromJava::OpenWindow { container: p.container, menu: p.menu });
+                    let _ = tx.send(FromJava::OpenWindow { container: p.container, menu: p.menu, title: text::plain(&p.title, language()) });
+                }
+                true
+            }
+            cb::MERCHANT_OFFERS => {
+                if let Ok(play::Clientbound::MerchantOffers(p)) = play::Clientbound::decode(id, &body) {
+                    let cost = |c: play::NetCost| (c.count > 0).then(|| java_item(&c.into()));
+                    let trades = p
+                        .offers
+                        .into_iter()
+                        .map(|o| crate::items::Trade {
+                            buy_a: cost(o.cost_a),
+                            buy_b: o.cost_b.and_then(cost),
+                            sell: java_item(&o.result),
+                            out_of_stock: o.out_of_stock,
+                            uses: o.uses,
+                            max_uses: o.max_uses,
+                            xp: o.xp,
+                            special_price: o.special_price,
+                            multiplier: o.price_multiplier,
+                            demand: o.demand,
+                        })
+                        .collect();
+                    let _ = tx.send(FromJava::Trades { container: p.container, trades, level: p.level, show_progress: p.show_progress });
                 }
                 true
             }
@@ -1373,7 +1409,7 @@ mod tests {
                 for ev in a.poll() {
                     match ev {
                         FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => *feet = Some(position),
-                        FromJava::OpenWindow { container, menu } => {
+                        FromJava::OpenWindow { container, menu, .. } => {
                             println!("menu {menu} opened as window {container}");
                             *opened = Some((container, menu));
                             let (kind, layout) = window_for_menu(menu).expect("a chest menu");
@@ -1470,7 +1506,7 @@ mod tests {
                 for ev in a.poll() {
                     match ev {
                         FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => s.feet = Some(position),
-                        FromJava::OpenWindow { container, menu } => {
+                        FromJava::OpenWindow { container, menu, .. } => {
                             println!("menu {menu} opened as window {container}");
                             s.opened = Some((container, menu));
                             s.inv.window = window_for_menu(menu).map(|(kind, layout)| Window::new(container, kind, layout));
@@ -1687,7 +1723,7 @@ mod tests {
                 for ev in a.poll() {
                     match ev {
                         FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => s.feet = Some(position),
-                        FromJava::OpenWindow { container, menu } => {
+                        FromJava::OpenWindow { container, menu, .. } => {
                             println!("menu {menu} opened as window {container}");
                             s.opened = Some((container, menu));
                             s.inv.window = window_for_menu(menu).map(|(kind, layout)| Window::new(container, kind, layout));
@@ -1889,6 +1925,220 @@ mod tests {
         thread::sleep(Duration::from_millis(500));
         assert_eq!(table, Some((CRAFTING_TABLE, 1)));
         assert!(planks.is_none());
+    }
+
+    /// A farmer's trades: the offers arrive, the bridge's UpdateTrade builds, and an offer is
+    /// bought the way a Bedrock client asks (the payment placed, the trade, the result taken).
+    /// The player must be an operator (it summons the villager).
+    #[test]
+    #[ignore]
+    fn trades_with_a_villager() {
+        use crate::items::{Inventory, Place, ReqAction, ReqSlot, Request, Window, slot_type, window_for_menu};
+        use std::time::Instant;
+        const VILLAGER: i32 = 143;
+        struct Seen {
+            inv: Inventory,
+            feet: Option<[f64; 3]>,
+            villager: Option<(i32, [f64; 3])>,
+            trades: Option<(i32, Vec<crate::items::Trade>, i32)>,
+        }
+        let pump = |a: &JavaSession, s: &mut Seen, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => s.feet = Some(position),
+                        FromJava::EntityAdded { entity_id, kind: VILLAGER, position, .. } => s.villager = Some((entity_id, position)),
+                        FromJava::OpenWindow { container, menu, title } => {
+                            println!("menu {menu} \"{title}\" opened as window {container}");
+                            s.inv.window = window_for_menu(menu).map(|(kind, layout)| Window::new(container, kind, layout));
+                        }
+                        FromJava::Trades { container, trades, level, .. } => {
+                            if let Some(w) = s.inv.window.as_mut() {
+                                w.trades = trades.clone();
+                            }
+                            s.trades = Some((container, trades, level));
+                        }
+                        FromJava::Window { container, state, slots } => {
+                            if let Some(w) = s.inv.window.as_mut() {
+                                w.state = state;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = s.inv.from_java(container, slot) {
+                                    s.inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Inventory { slots, .. } => {
+                            for (slot, item) in slots {
+                                if let Some(p) = Place::from_java_slot(slot) {
+                                    s.inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Chat(line) => println!("chat: {line}"),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let mut seen = Seen { inv: Inventory::default(), feet: None, villager: None, trades: None };
+        pump(&a, &mut seen, 4.0);
+        let f = seen.feet.expect("a position");
+        a.chat("/kill @e[type=minecraft:villager,distance=..20]");
+        pump(&a, &mut seen, 1.0);
+        seen.villager = None;
+        a.chat(&format!(
+            "/summon minecraft:villager {} {} {} {{VillagerData:{{profession:\"minecraft:farmer\",level:2,type:\"minecraft:plains\"}},NoAI:1b}}",
+            f[0].floor() + 2.5,
+            f[1],
+            f[2].floor() + 0.5
+        ));
+        pump(&a, &mut seen, 2.0);
+        let (villager, at) = seen.villager.expect("the villager in view");
+        // Payment: everything a farmer may ask for, in the hotbar.
+        let wants: Vec<i32> = vec![1066, 1013]; // wheat, emerald
+        for (i, item) in wants.iter().enumerate() {
+            a.set_creative_slot(36 + i as i16, Some((*item, 64, 0)));
+            seen.inv.set_from_java(Place::Inv(i as u8), Some((*item, 64)));
+        }
+        pump(&a, &mut seen, 1.0);
+        a.interact(villager, [0.0, 1.0, 0.0]);
+        let _ = at;
+        pump(&a, &mut seen, 2.0);
+        let (container, trades, level) = seen.trades.clone().expect("the villager's offers");
+        println!("level {level}, {} trades: {trades:?}", trades.len());
+        let ver = crate::proto::version(2225).unwrap();
+        let packet = crate::items::update_trade(crate::items::for_version(ver), crate::palette::for_version(ver), container as u8, 1, 2, "Farmer", &trades, level);
+        assert!(packet.len() > 100, "UpdateTrade {} bytes", packet.len());
+        // The first offer the hotbar pays for.
+        let (index, trade) = trades.iter().enumerate().find(|(_, t)| t.buy_a.is_some_and(|b| wants.contains(&b.0)) && t.buy_b.is_none() && !t.out_of_stock).expect("an offer we can pay");
+        let (pay, price) = (trade.buy_a.unwrap().0, trade.buy_a.unwrap().1);
+        let hotbar = wants.iter().position(|w| *w == pay).unwrap() as u8;
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let cursor = s(slot_type::CURSOR, 0);
+        let plan = |a: &JavaSession, inv: &mut Inventory, req: Request| {
+            let (_, clicks) = inv.survival(&req).unwrap_or_else(|| panic!("no plan for {:?}", req.actions));
+            let state = inv.window.as_ref().map_or(0, |w| w.state);
+            for c in &clicks {
+                a.click(state, c);
+            }
+        };
+        // The client puts the payment in, then trades.
+        plan(&a, &mut seen.inv, Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: price as u8, from: s(slot_type::HOTBAR, hotbar), to: cursor }, ReqAction::Place { count: price as u8, from: cursor, to: s(slot_type::TRADE2_INGREDIENT_1, 4) }] });
+        pump(&a, &mut seen, 1.0);
+        a.select_trade(index as i32);
+        pump(&a, &mut seen, 0.5);
+        let req = Request {
+            filters: Vec::new(),
+            id: 2,
+            actions: vec![
+                ReqAction::CraftRecipe { net: index as u32 + 1, times: 1 },
+                ReqAction::CraftResults,
+                ReqAction::Consume { count: price as u8, from: s(slot_type::TRADE2_INGREDIENT_1, 4) },
+                ReqAction::Take { count: trade.sell.1 as u8, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 8) },
+            ],
+        };
+        plan(&a, &mut seen.inv, req);
+        pump(&a, &mut seen, 1.5);
+        let bought = seen.inv.get(Place::Inv(8)).map(|st| (st.java, st.count));
+        println!("bought {bought:?} for {price} of {pay}; trades now {:?}", seen.trades.as_ref().map(|t| t.1.get(index).map(|t| t.uses)));
+        a.close_inventory(container);
+        for i in 0..9 {
+            a.set_creative_slot(36 + i, None);
+        }
+        a.chat("/kill @e[type=minecraft:villager,distance=..20]");
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(bought, Some((trade.sell.0, trade.sell.1 as u8)));
+    }
+
+    /// A beacon on a one-level iron pyramid: its screen opens with the level, an iron ingot is
+    /// paid and speed chosen as the bridge passes a Bedrock request on. Needs an operator.
+    #[test]
+    #[ignore]
+    fn beacon_takes_its_powers() {
+        use crate::items::{Inventory, Place, ReqAction, ReqSlot, Request, Window, slot_type, window_for_menu};
+        use std::time::Instant;
+        const IRON_INGOT: i32 = 1018;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let mut inv = Inventory::default();
+        let mut feet = None;
+        let mut pump = |a: &JavaSession, inv: &mut Inventory, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => feet = Some(position),
+                        FromJava::OpenWindow { container, menu, .. } => {
+                            println!("menu {menu} opened as window {container}");
+                            inv.window = window_for_menu(menu).map(|(kind, layout)| Window::new(container, kind, layout));
+                        }
+                        FromJava::Window { container, state, slots } => {
+                            if let Some(w) = inv.window.as_mut() {
+                                w.state = state;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = inv.from_java(container, slot) {
+                                    inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::WindowData { container, id, value } => {
+                            if let Some(w) = inv.window.as_mut().filter(|w| w.java_id == container)
+                                && let Some(d) = w.data.get_mut(id as usize)
+                            {
+                                *d = i32::from(value);
+                            }
+                        }
+                        FromJava::Chat(line) => println!("chat: {line}"),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            feet
+        };
+        let f = pump(&a, &mut inv, 4.0).expect("a position");
+        let (x, y, z) = (f[0].floor() as i32, f[1].floor() as i32 + 8, f[2].floor() as i32 + 3);
+        a.chat(&format!("/fill {} {} {} {} {} {} minecraft:iron_block", x - 1, y, z - 1, x + 1, y, z + 1));
+        a.chat(&format!("/setblock {x} {} {z} minecraft:beacon", y + 1));
+        a.chat(&format!("/tp @s {x} {} {}", y + 1, z - 2));
+        pump(&a, &mut inv, 6.0); // Java counts the levels every 80 ticks
+        a.set_creative_slot(36, Some((IRON_INGOT, 1, 0)));
+        inv.set_from_java(Place::Inv(0), Some((IRON_INGOT, 1)));
+        a.use_item_on([x, y + 1, z], 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut inv, 1.5);
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let cursor = s(slot_type::CURSOR, 0);
+        let req = Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: 1, from: s(slot_type::HOTBAR, 0), to: cursor }, ReqAction::Place { count: 1, from: cursor, to: s(slot_type::BEACON_PAYMENT, 27) }] };
+        let (_, clicks) = inv.survival(&req).expect("a plan for the payment");
+        let state = inv.window.as_ref().map_or(0, |w| w.state);
+        for c in &clicks {
+            a.click(state, c);
+        }
+        pump(&a, &mut inv, 1.0);
+        let w = inv.window.as_ref().expect("the beacon's screen");
+        println!("beacon data {:?}, payment {:?}", &w.data[..3], w.slots[0]);
+        let powers = w.beacon_powers(1, 0).expect("speed at this level");
+        a.set_beacon(powers.0, powers.1);
+        pump(&a, &mut inv, 1.0);
+        let w = inv.window.as_ref().expect("the beacon's screen");
+        let (primary, payment) = (w.data[1], w.slots[0]);
+        println!("after: data {:?}, payment {payment:?}", &w.data[..3]);
+        a.close_inventory(w.java_id);
+        a.chat(&format!("/fill {} {} {} {} {} {} minecraft:air", x - 1, y, z - 1, x + 1, y + 1, z + 1));
+        a.set_creative_slot(36, None);
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(primary, 1, "speed (Bedrock's 1)");
+        assert!(payment.is_none(), "the ingot was taken");
     }
 
     /// A log in the inventory grid and a click on the result give four planks, using the

@@ -351,6 +351,9 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 }
                                 let p = players.get_mut(&id).unwrap();
                                 let closed = items::closed_window(&body).unwrap_or(0);
+                                if let Some(trader) = p.trader.take() {
+                                    c.send(&[world::remove_entity(trader)]);
+                                }
                                 match p.inventory.window.take() {
                                     Some(w) if w.bedrock_id == closed => p.java.close_inventory(w.java_id),
                                     Some(w) => p.inventory.window = Some(w), // an older screen
@@ -537,9 +540,15 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             }
                         }
                     }
-                    FromJava::OpenWindow { container, menu } => {
+                    FromJava::OpenWindow { container, menu, title } => {
                         let it = items::for_version(version);
                         match items::window_for_menu(menu) {
+                            // A villager: the screen opens with its offers (FromJava::Trades).
+                            Some((kind, layout)) if kind == items::kind::TRADE && p.started && (1..=100).contains(&container) => {
+                                p.inventory.window = Some(items::Window::new(container, kind, layout));
+                                p.inventory.cursor = None;
+                                p.trade_title = title;
+                            }
                             Some((kind, layout)) if p.started && (1..=100).contains(&container) => {
                                 p.inventory.window = Some(items::Window::new(container, kind, layout));
                                 p.inventory.cursor = None;
@@ -599,6 +608,10 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             for packet in w.progress(key, i32::from(value)) {
                                 c.send(&[packet]);
                             }
+                            // A beacon's powers (Java's data 1 and 2 are Bedrock's effect ids).
+                            if w.kind == items::kind::BEACON && (1..=2).contains(&key) {
+                                c.send(&[world::beacon_entity(p.last_click, w.data[1], w.data[2])]);
+                            }
                         }
                         // Java sends the levels (7-9) last: then the options are whole.
                         if p.started && key == 9 {
@@ -613,7 +626,32 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             }
                         }
                     }
+                    FromJava::Trades { container, trades, level, show_progress } => {
+                        let Some(w) = p.inventory.window.as_mut().filter(|w| w.java_id == container && w.kind == items::kind::TRADE) else {
+                            continue;
+                        };
+                        w.trades = trades;
+                        // The offers come again after each trade: the entity stays.
+                        let trader = match p.trader {
+                            Some(t) => t,
+                            None => {
+                                let t = (1 << 42) + i64::from(container);
+                                c.send(&[world::add_trader(version, t as u64, feet32(p.feet))]);
+                                p.trader = Some(t);
+                                t
+                            }
+                        };
+                        if !show_progress {
+                            log::info!("nethernet {id}: a wandering trader's offers");
+                        }
+                        let w = p.inventory.window.as_ref().expect("checked above");
+                        c.send(&[items::update_trade(items::for_version(version), palette::for_version(version), container as u8, trader, p.runtime_id as i64, &p.trade_title, &w.trades, level)]);
+                        log::info!("nethernet {id}: {} trades at level {level}", w.trades.len());
+                    }
                     FromJava::CloseWindow(container) => {
+                        if let Some(trader) = p.trader.take() {
+                            c.send(&[world::remove_entity(trader)]);
+                        }
                         if let Some(w) = p.inventory.window.take_if(|w| w.java_id == container) {
                             c.send(&[items::server_close(w.bedrock_id, w.kind)]);
                             p.inventory.cursor = None;
@@ -1242,6 +1280,9 @@ struct Player {
     mined: Option<[i32; 3]>,
     /// The players on the Java server's list (Tab), shown in the client's player list.
     listed: HashMap<u128, String>,
+    /// An open merchant screen: its title, and the entity the trading screen hangs on.
+    trade_title: String,
+    trader: Option<i64>,
     /// Java players' skins, once fetched (by UUID).
     skins: HashMap<u128, crate::skins::Skin>,
     /// Locator-bar waypoints from Java (players far and near): what they point at, their colour,
@@ -1399,6 +1440,8 @@ impl Player {
             handles_teleports: false,
             mined: None,
             listed: Default::default(),
+            trade_title: String::new(),
+            trader: None,
             skins: Default::default(),
             waypoints: Default::default(),
             player_ids: Default::default(),
@@ -1444,6 +1487,39 @@ impl Player {
                 log::info!("nethernet {id}: enchanting option {button}");
                 c.send(&[items::stack_response(version, it, &self.inventory, req.id, Some(&items::Applied::default()))]);
                 continue;
+            }
+            // A beacon's powers: Java takes the payment itself. Ones Java would refuse (it
+            // disconnects for them) are not sent.
+            if let Some(w) = self.inventory.window.as_ref().filter(|w| w.kind == items::kind::BEACON)
+                && let Some((primary, secondary)) = req.actions.iter().find_map(|a| match a {
+                    items::ReqAction::Beacon { primary, secondary } => Some((*primary, *secondary)),
+                    _ => None,
+                })
+            {
+                let applied = w.beacon_powers(primary, secondary).map(|(p, s)| {
+                    self.java.set_beacon(p, s);
+                    log::info!("nethernet {id}: beacon powers {p:?} {s:?}");
+                    let payment = items::Place::Win(0);
+                    if let Some(st) = self.inventory.get(payment) {
+                        self.inventory.set_java(payment, (st.count > 1).then_some((st.java, st.count as i32 - 1, st.extra)));
+                    }
+                    items::Applied { places: vec![payment], dropped: Vec::new() }
+                });
+                c.send(&[items::stack_response(version, it, &self.inventory, req.id, applied.as_ref())]);
+                continue;
+            }
+            // A villager's offer is picked on Java first: Java moves the payment in.
+            if let Some(w) = self.inventory.window.as_ref().filter(|w| w.kind == items::kind::TRADE)
+                && let Some(net) = req.actions.iter().find_map(|a| match a {
+                    items::ReqAction::CraftRecipe { net, .. } | items::ReqAction::CraftAuto { net, .. } => Some(*net),
+                    _ => None,
+                })
+            {
+                if net == 0 || net as usize > w.trades.len() {
+                    c.send(&[items::stack_response(version, it, &self.inventory, req.id, None)]);
+                    continue;
+                }
+                self.java.select_trade(net as i32 - 1);
             }
             // A stonecutter's recipe and a loom's pattern are Java buttons, pressed before the
             // result is taken. One Java has no button for is refused.

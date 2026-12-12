@@ -25,6 +25,7 @@ pub const INTERACT: u32 = 33;
 pub const CONTAINER_OPEN: u32 = 46;
 pub const CONTAINER_CLOSE: u32 = 47;
 pub const CONTAINER_SET_DATA: u32 = 51;
+pub const UPDATE_TRADE: u32 = 80;
 pub const CREATIVE_CONTENT: u32 = 145;
 pub const ITEM_STACK_REQUEST: u32 = 147;
 pub const ITEM_STACK_RESPONSE: u32 = 148;
@@ -61,6 +62,10 @@ pub mod slot_type {
     pub const ANVIL_RESULT: u8 = 2;
     pub const ENCHANTING_INPUT: u8 = 22;
     pub const ENCHANTING_MATERIAL: u8 = 23;
+    pub const BEACON_PAYMENT: u8 = 8;
+    pub const TRADE2_INGREDIENT_1: u8 = 47;
+    pub const TRADE2_INGREDIENT_2: u8 = 48;
+    pub const TRADE2_RESULT: u8 = 49;
     pub const BREWING_INPUT: u8 = 9;
     pub const BREWING_RESULT: u8 = 10;
     pub const BREWING_FUEL: u8 = 11;
@@ -91,6 +96,8 @@ pub mod kind {
     pub const ANVIL: u8 = 5;
     pub const BLAST_FURNACE: u8 = 27;
     pub const SMOKER: u8 = 28;
+    pub const BEACON: u8 = 13;
+    pub const TRADE: u8 = 15;
     pub const LOOM: u8 = 24;
     pub const GRINDSTONE: u8 = 26;
     pub const STONECUTTER: u8 = 29;
@@ -560,6 +567,21 @@ pub const UI_GRID_2X2: u8 = 28;
 pub const UI_GRID_3X3: u8 = 32;
 pub const UI_RESULT: u8 = 50;
 
+/// A villager's offer (Java's MerchantOffer).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trade {
+    pub buy_a: Option<JavaItem>,
+    pub buy_b: Option<JavaItem>,
+    pub sell: JavaItem,
+    pub out_of_stock: bool,
+    pub uses: i32,
+    pub max_uses: i32,
+    pub xp: i32,
+    pub special_price: i32,
+    pub multiplier: f32,
+    pub demand: i32,
+}
+
 /// An open Java container menu, shown as a Bedrock container.
 #[derive(Clone, Debug)]
 pub struct Window {
@@ -578,25 +600,27 @@ pub struct Window {
     pub data: [i32; 10],
     /// The network ids of the enchanting options the client was offered (0: none).
     pub enchants: [u32; 3],
+    /// A villager's offers: Bedrock names one by its place + 1.
+    pub trades: Vec<Trade>,
 }
 
 impl Window {
     pub fn new(java_id: i32, kind: u8, layout: Vec<(&'static [u8], u8)>) -> Self {
         let slots = vec![None; layout.len()];
-        Self { java_id, bedrock_id: java_id as u8, kind, layout, slots, state: 0, data: [0; 10], enchants: [0; 3] }
+        Self { java_id, bedrock_id: java_id as u8, kind, layout, slots, state: 0, data: [0; 10], enchants: [0; 3], trades: Vec::new() }
     }
 
     /// Screens whose slots live in Bedrock's UI container (crafting table, anvil, enchanting
     /// table), not in a container of their own.
     pub fn in_ui(&self) -> bool {
-        self.kind == kind::WORKBENCH || self.kind == kind::ENCHANTMENT || self.java_result()
+        matches!(self.kind, kind::WORKBENCH | kind::ENCHANTMENT | kind::BEACON) || self.java_result()
     }
 
     /// Screens whose result Java works out from what is in them (anvil, grindstone,
     /// stonecutter, smithing table, loom, cartography table): taking it is a click on Java's
     /// result slot.
     pub fn java_result(&self) -> bool {
-        matches!(self.kind, kind::ANVIL | kind::GRINDSTONE | kind::STONECUTTER | kind::SMITHING | kind::LOOM | kind::CARTOGRAPHY)
+        matches!(self.kind, kind::ANVIL | kind::GRINDSTONE | kind::STONECUTTER | kind::SMITHING | kind::LOOM | kind::CARTOGRAPHY | kind::TRADE)
     }
 
     /// The Java slot of the screen's result, which the client works out itself: a crafting
@@ -605,7 +629,7 @@ impl Window {
         match self.kind {
             kind::WORKBENCH => Some(0),
             kind::STONECUTTER => Some(1),
-            kind::ANVIL | kind::GRINDSTONE | kind::CARTOGRAPHY => Some(2),
+            kind::ANVIL | kind::GRINDSTONE | kind::CARTOGRAPHY | kind::TRADE => Some(2),
             kind::SMITHING | kind::LOOM => Some(3),
             _ => None,
         }
@@ -670,6 +694,29 @@ impl Window {
         }
     }
 
+    /// A beacon's powers as Java takes them (its MobEffect ids), from Bedrock's effect ids (one
+    /// more than Java's; 0: none). None: Java would refuse them for the beacon's levels (data
+    /// slot 0), as `BeaconBlockEntity` checks (Geyser's `validEffects`).
+    pub fn beacon_powers(&self, primary: i32, secondary: i32) -> Option<(Option<i32>, Option<i32>)> {
+        let java = |b: i32| (b > 0).then_some(b - 1);
+        let (p, s) = (java(primary), java(secondary));
+        // speed and haste 1, resistance and jump boost 2, strength 3, regeneration 4
+        let needs = |e: Option<i32>| match e {
+            None => 0,
+            Some(0 | 2) => 1,
+            Some(10 | 7) => 2,
+            Some(4) => 3,
+            Some(9) => 4,
+            Some(_) => i32::MAX,
+        };
+        let levels = self.data[0];
+        let (np, ns) = (needs(p), needs(s));
+        if self.kind != kind::BEACON || p.is_none() || (s.is_some() && levels < 4) || np > levels || ns > levels || np >= 4 {
+            return None;
+        }
+        (ns == 0 || ns >= 4 || p == s).then_some((p, s))
+    }
+
     /// Which option (Java's button 0-2) a network id names.
     pub fn enchant_button(&self, net: u32) -> Option<i32> {
         (net != 0).then(|| self.enchants.iter().position(|&n| n == net).map(|i| i as i32)).flatten()
@@ -705,6 +752,10 @@ pub fn window_for_menu(menu: i32) -> Option<(u8, Vec<(&'static [u8], u8)>)> {
             vec![(&[SMITHING_TEMPLATE][..], 53), (&[SMITHING_INPUT][..], 51), (&[SMITHING_MATERIAL][..], 52), (&[SMITHING_RESULT, CREATED_OUTPUT][..], UI_RESULT)],
         )),
         23 => Some((kind::CARTOGRAPHY, vec![(&[CARTOGRAPHY_INPUT][..], 12), (&[CARTOGRAPHY_ADDITIONAL][..], 13), (&[CARTOGRAPHY_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
+        // beacon: the payment, in the UI container
+        9 => Some((kind::BEACON, vec![(&[BEACON_PAYMENT][..], 27)])),
+        // merchant: the two payments and the result, in the UI container (Geyser's slots)
+        19 => Some((kind::TRADE, vec![(&[TRADE2_INGREDIENT_1][..], 4), (&[TRADE2_INGREDIENT_2][..], 5), (&[TRADE2_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
         24 => Some((kind::STONECUTTER, vec![(&[STONECUTTER_INPUT][..], 3), (&[STONECUTTER_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
         6 => plain(6, 9),            // generic_3x3: dispenser, dropper
         // brewing stand: the three bottles (Bedrock's 1-3), the ingredient (0), blaze powder (4)
@@ -818,6 +869,8 @@ pub enum ReqAction {
     Grindstone,
     /// A loom's pattern, by Bedrock id (CRAFT_LOOM).
     Loom { pattern: String },
+    /// A beacon's powers, by Bedrock effect id (BEACON_PAYMENT).
+    Beacon { primary: i32, secondary: i32 },
     /// One the bridge does not do: the request is refused.
     Other(u32),
 }
@@ -1093,6 +1146,7 @@ impl Inventory {
                 | ReqAction::CraftAuto { .. }
                 | ReqAction::Grindstone
                 | ReqAction::Loom { .. }
+                | ReqAction::Beacon { .. }
                 | ReqAction::Consume { .. }
                 | ReqAction::MineBlock { .. } => return None,
             }
@@ -1268,6 +1322,7 @@ impl Inventory {
             kind::GRINDSTONE => &[(0, true), (1, true)],
             kind::STONECUTTER => &[(0, false)],
             kind::SMITHING => &[(0, false), (1, false), (2, false)],
+            kind::TRADE => &[], // what the payments give up: Java says
             _ => &[(0, false), (1, false)], // loom (the pattern item stays), cartography table
         };
         let mut changed = vec![(slot, None)];
@@ -1336,6 +1391,12 @@ impl Inventory {
         let place = |inv: &Inventory, s: ReqSlot| inv.place(s);
         for a in &req.actions {
             match *a {
+                // A trade: the offer (Bedrock's net id is its place + 1) went to Java first
+                // (host.rs); it tells the bridge's guess at the result.
+                ReqAction::CraftRecipe { net, times } | ReqAction::CraftAuto { net, times } if self.window.as_ref().is_some_and(|w| w.kind == kind::TRADE) => {
+                    let sell = self.window.as_ref().and_then(|w| w.trades.get((net as usize).checked_sub(1)?)).map(|t| (t.sell.0, t.sell.1.clamp(1, 64) as u8));
+                    crafted = Some((sell.unwrap_or((0, 1)), times.max(1)));
+                }
                 // A work block's: the recipe only tells the bridge's guess at the result
                 // (Java's button for it went first, in host.rs).
                 ReqAction::CraftRecipe { net, times } if java_result.is_some() => {
@@ -1546,13 +1607,71 @@ impl Inventory {
     }
 }
 
+/// An item as a trade's NBT names it: Bedrock's name, aux value, count and the item's own tag.
+fn trade_item(items: &Items, names: &HashMap<i16, &str>, item: Option<JavaItem>, count: i32) -> crate::nbt::Tag {
+    use crate::nbt::Tag;
+    let Some((k, (_, _, extra))) = item.and_then(|i| Some((items.bedrock(i.0)?, i))) else { return Tag::Compound(Default::default()) };
+    let Some(name) = names.get(&k.id) else { return Tag::Compound(Default::default()) };
+    let (damage, nbt) = items.bedrock_look(k, extra);
+    let mut fields = vec![("Count", Tag::Byte(count.clamp(1, 64) as i8)), ("Damage", Tag::Short(damage as i16)), ("Name", Tag::String((*name).to_owned()))];
+    if let Some(tag) = nbt.and_then(|b| crate::nbt::read_le(&b).ok()) {
+        fields.push(("tag", tag));
+    }
+    Tag::compound(fields)
+}
+
+/// UpdateTrade: opens Bedrock's trading screen with a villager's offers (as Geyser builds it).
+/// `trader` is the entity the screen belongs to, `player` the client's own.
+#[allow(clippy::too_many_arguments)]
+pub fn update_trade(items: &Items, reg: &crate::palette::Registry, container: u8, trader: i64, player: i64, title: &str, trades: &[Trade], level: i32) -> Vec<u8> {
+    use crate::nbt::Tag;
+    let names: HashMap<i16, &str> = reg.items.iter().map(|i| (i.id, i.name.as_str())).collect();
+    let recipes: Vec<Tag> = trades
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            // Bedrock takes the price with demand and discounts already in the count.
+            let base = t.buy_a.map_or(0, |b| b.1);
+            let price = base + ((base as f32 * t.demand as f32 * t.multiplier).floor() as i32).max(0) + t.special_price;
+            Tag::compound([
+                ("netId", Tag::Int(i as i32 + 1)),
+                ("maxUses", Tag::Int(if t.out_of_stock { 0 } else { t.max_uses })),
+                ("traderExp", Tag::Int(t.xp)),
+                ("priceMultiplierA", Tag::Float(t.multiplier)),
+                ("priceMultiplierB", Tag::Float(0.0)),
+                ("sell", trade_item(items, &names, Some(t.sell), t.sell.1)),
+                ("buyCountA", Tag::Int(base.max(0))),
+                ("buyCountB", Tag::Int(t.buy_b.map_or(0, |b| b.1.max(0)))),
+                ("demand", Tag::Int(t.demand)),
+                // Java sends only the offers the villager has unlocked.
+                ("tier", Tag::Int(0)),
+                ("buyA", trade_item(items, &names, t.buy_a, price)),
+                ("buyB", trade_item(items, &names, t.buy_b, t.buy_b.map_or(0, |b| b.1))),
+                ("uses", Tag::Int(t.uses)),
+                ("rewardExp", Tag::Byte(1)),
+            ])
+        })
+        .collect();
+    let tiers = [0, 10, 70, 150, 250].iter().enumerate().map(|(i, &xp)| Tag::Compound([(i.to_string(), Tag::Int(xp))].into_iter().collect())).collect();
+    let offers = Tag::compound([("Recipes", Tag::List(recipes)), ("TierExpRequirements", Tag::List(tiers))]);
+    proto::packet(UPDATE_TRADE, |w| {
+        w.u8(container).u8(kind::TRADE);
+        w.var_i32(0); // size
+        w.var_i32((level - 1).max(0));
+        w.var_i64(trader).var_i64(player);
+        w.string(title);
+        w.bool(true).bool(true); // the new trading screen, economy trades
+        crate::nbt::write_network(w, &offers);
+    })
+}
+
 /// Empties Bedrock's UI container (cursor, both crafting grids, result) after a screen closes.
 /// Java hands the grid back to the inventory itself, but the client keeps what it last saw in
 /// the UI slots: the next crafting table or inventory showed those items again, unusable.
 pub fn clear_ui(items: &Items) -> Vec<Vec<u8>> {
     // Cursor, anvil input and material, stonecutter, loom, cartography table, enchanting
     // table, grindstone and smithing table slots, the grids, the result.
-    let slots = [0u8, 1, 2, 3, 9, 10, 11, 12, 13, 14, 15, 16, 17, 51, 52, 53]
+    let slots = [0u8, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 51, 52, 53]
         .into_iter()
         .chain(UI_GRID_2X2..UI_GRID_2X2 + 4)
         .chain(UI_GRID_3X3..UI_GRID_3X3 + 9)
@@ -1646,11 +1765,7 @@ pub fn read_request(v: Version, r: &mut Reader) -> Res<(Request, bool)> {
                     ReqAction::Other(kind)
                 }
                 7 => ReqAction::Other(kind), // LAB_TABLE_COMBINE
-                8 => {
-                    r.var_i32()?; // BEACON_PAYMENT: primary and secondary effects
-                    r.var_i32()?;
-                    ReqAction::Other(kind)
-                }
+                8 => ReqAction::Beacon { primary: r.var_i32()?, secondary: r.var_i32()? },
                 // Before this was read, the whole PlayerAuthInput after it was dropped with it:
                 // the BLOCK_PREDICT_DESTROY of every block dug with a tool never reached Java.
                 9 => {
@@ -2132,6 +2247,23 @@ mod tests {
         assert_eq!(clicks.iter().map(|c| c.slot).collect::<Vec<_>>(), vec![2]);
         assert_eq!(inv.cursor.map(|s| s.java), Some(1045));
         assert!(inv.get(Place::Win(0)).is_none());
+    }
+
+    /// A beacon's powers go to Java only as Java would take them for its levels.
+    #[test]
+    fn beacon_powers_follow_the_levels() {
+        let (k, layout) = window_for_menu(9).unwrap();
+        let mut w = Window::new(3, k, layout);
+        assert!(w.in_ui());
+        w.data[0] = 1;
+        assert_eq!(w.beacon_powers(1, 0), Some((Some(0), None)), "speed at level 1");
+        assert_eq!(w.beacon_powers(5, 0), None, "strength needs 3");
+        assert_eq!(w.beacon_powers(0, 0), None, "no primary");
+        w.data[0] = 4;
+        assert_eq!(w.beacon_powers(5, 10), Some((Some(4), Some(9))), "strength and regeneration");
+        assert_eq!(w.beacon_powers(10, 0), None, "regeneration is no primary");
+        assert_eq!(w.beacon_powers(1, 3), None, "a secondary of another level");
+        assert_eq!(w.beacon_powers(1, 1), Some((Some(0), Some(0))), "speed II");
     }
 
     #[test]

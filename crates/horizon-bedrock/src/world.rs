@@ -629,6 +629,27 @@ pub fn add_entity(v: Version, runtime_id: u64, identifier: &str, feet: [f32; 3],
     })
 }
 
+/// The entity a Bedrock trading screen belongs to (as Geyser's): an invisible villager of no
+/// size under the player, without gravity, for as long as the screen is open.
+pub fn add_trader(v: Version, runtime_id: u64, feet: [f32; 3]) -> Vec<u8> {
+    proto::packet(ADD_ENTITY, |w| {
+        w.var_i64(runtime_id as i64).var_u64(runtime_id).string("minecraft:villager_v2");
+        w.f32_le(feet[0]).f32_le(feet[1] - 3.0).f32_le(feet[2]);
+        w.f32_le(0.0).f32_le(0.0).f32_le(0.0); // motion
+        w.f32_le(0.0).f32_le(0.0).f32_le(0.0).f32_le(0.0);
+        w.var_u32(0); // attributes
+        w.var_u32(3);
+        w.var_u32(0).var_u32(7).u8(7).var_i64(flag::INVISIBLE | flag::BREATHING); // FLAGS, long
+        w.var_u32(53).var_u32(3).u8(3).f32_le(0.0); // WIDTH, float
+        w.var_u32(54).var_u32(3).u8(3).f32_le(0.0); // HEIGHT, float
+        w.var_u32(0).var_u32(0); // properties
+        w.var_u32(0); // links
+        if v.at_least(2225) {
+            w.bool(false); // passenger-of-block arguments
+        }
+    })
+}
+
 /// A dropped item. `stack` writes the item (a network stack descriptor).
 pub fn add_item_entity(runtime_id: u64, feet: [f32; 3], stack: impl FnOnce(&mut Writer)) -> Vec<u8> {
     proto::packet(ADD_ITEM_ENTITY, |w| {
@@ -1265,6 +1286,24 @@ pub fn chest_entity(pos: [i32; 3], facing: u8, kind: u8) -> Vec<u8> {
         }
     }
     let tag = Tag::compound(fields);
+    proto::packet(BLOCK_ENTITY_DATA, |w| {
+        w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]);
+        crate::nbt::write_network(w, &tag);
+    })
+}
+
+/// A beacon's block entity with its powers (Bedrock effect ids, 0: none): the screen shows them.
+pub fn beacon_entity(pos: [i32; 3], primary: i32, secondary: i32) -> Vec<u8> {
+    use crate::nbt::Tag;
+    let tag = Tag::compound([
+        ("id", Tag::String("Beacon".into())),
+        ("isMovable", Tag::Byte(1)),
+        ("x", Tag::Int(pos[0])),
+        ("y", Tag::Int(pos[1])),
+        ("z", Tag::Int(pos[2])),
+        ("primary", Tag::Int(primary.max(0))),
+        ("secondary", Tag::Int(secondary.max(0))),
+    ]);
     proto::packet(BLOCK_ENTITY_DATA, |w| {
         w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]);
         crate::nbt::write_network(w, &tag);
