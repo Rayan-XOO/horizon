@@ -318,6 +318,10 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                     players[&id].java.chat(&command);
                                 }
                             }
+                            Step::Packet(items::BOOK_EDIT, body) if players.contains_key(&id) => match items::read_book_edit(&body) {
+                                Ok(edit) => players.get_mut(&id).unwrap().edit_book(id, &edit),
+                                Err(e) => log::info!("nethernet {id}: unreadable book edit: {e}"),
+                            },
                             Step::Packet(items::INTERACT, body) if players.contains_key(&id) => {
                                 if items::read_interact(&body) == Ok(3) {
                                     // Leave the vehicle: a sneak the Java server sees for a tick or two.
@@ -1359,6 +1363,10 @@ struct Player {
     vehicle_offset: Option<[f64; 3]>,
     /// Ticks left to hold sneak: Java gets off a vehicle on a sneak its tick sees.
     leave: u8,
+    /// A book and quill's pages (and title, to sign it) for Java, and when the last went: at
+    /// most one a second, as Geyser sends them (Spigot kicks for more).
+    book: Option<(i32, Vec<String>, Option<String>)>,
+    book_sent: Option<Instant>,
     paddles: (bool, bool),
     /// Boats in view (Bedrock turns them a quarter), entities' last positions, riders by vehicle.
     boats: std::collections::HashSet<i32>,
@@ -1402,6 +1410,39 @@ impl Player {
     /// not raise it on Java with no release ever following.
     fn shield_in_hand(&self) -> bool {
         self.inventory.inv[self.java.held()].is_some_and(|s| s.java == SHIELD)
+    }
+
+    /// A change to the book and quill in hand: kept on the bridge's copy, so the next one builds
+    /// on it, and sent on to Java (a signature at once).
+    fn edit_book(&mut self, id: impl std::fmt::Display, edit: &items::BookEdit) {
+        let slot = self.java.held();
+        let Some(s) = self.inventory.inv[slot].filter(|s| s.java == items::WRITABLE_BOOK) else {
+            log::info!("nethernet {id}: a book edit without a book and quill in hand");
+            return;
+        };
+        let Some(pages) = items::edit_book(items::book_pages(s.extra), edit) else {
+            log::info!("nethernet {id}: a book edit Java would refuse: {edit:?}");
+            return;
+        };
+        let title = match edit {
+            items::BookEdit::Sign { title } => Some(title.clone()),
+            _ => None,
+        };
+        let sign = title.is_some();
+        if !sign {
+            self.inventory.inv[slot] = Some(items::Stack { extra: items::with_pages(s.extra, &pages), ..s });
+        }
+        self.book = Some((slot as i32, pages, title));
+        if sign {
+            self.send_book();
+        }
+    }
+
+    fn send_book(&mut self) {
+        if let Some((slot, pages, title)) = self.book.take() {
+            self.java.edit_book(slot, pages, title);
+            self.book_sent = Some(Instant::now());
+        }
     }
 
     /// Bedrock flags for another entity: its Java flags and pose, riding, a name tag for players
@@ -1456,6 +1497,8 @@ impl Player {
             vehicle: None,
             vehicle_offset: None,
             leave: 0,
+            book: None,
+            book_sent: None,
             paddles: (false, false),
             boats: Default::default(),
             entity_pos: Default::default(),
@@ -1811,6 +1854,9 @@ impl Player {
             c.send(&[world::set_own_flags(self.runtime_id, flags, flags_2, height, a.tick)]);
         }
         self.leave = self.leave.saturating_sub(1);
+        if self.book.is_some() && self.book_sent.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            self.send_book();
+        }
         let keys = (u8::from(a.has(input::JUMPING)) << 4) | (u8::from(sneak) << 5) | (u8::from(a.has(input::SPRINTING)) << 6);
         if keys != self.keys {
             self.keys = keys;

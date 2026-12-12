@@ -141,6 +141,11 @@ fn java_item(s: &horizon_protocol::item::Stack) -> crate::items::JavaItem {
 }
 
 /// A text component of a Java stack (its name, its lore lines) as plain text.
+/// A written book's pages as plain text in the player's language.
+pub fn book_text(b: &horizon_protocol::item::WrittenBook) -> Vec<String> {
+    b.pages.iter().map(|p| text::plain(p, language())).collect()
+}
+
 pub fn stack_text(s: &horizon_protocol::item::Stack, kind: i32) -> Vec<String> {
     use horizon_protocol::item::Component;
     match s.component(kind) {
@@ -380,6 +385,11 @@ impl JavaSession {
     /// The name typed into an anvil (`AnvilMenu.setItemName`), before its result is taken.
     pub fn rename(&self, name: &str) {
         self.send(play::Serverbound::RenameItem(play::RenameItem { name: name.to_string() }).encode());
+    }
+
+    /// A book and quill's pages (the held one, `slot` 0-8) and, to sign it, its title.
+    pub fn edit_book(&self, slot: i32, pages: Vec<String>, title: Option<String>) {
+        self.send(play::Serverbound::EditBook(play::EditBook { slot, pages, title }).encode());
     }
 
     /// A beacon's powers (MobEffect ids): Java takes the payment.
@@ -2230,6 +2240,67 @@ mod tests {
         a.set_creative_slot(36, None);
         thread::sleep(Duration::from_millis(500));
         assert_eq!(chest.map(|s| (s.java, s.count)), Some((1, 5)));
+    }
+
+    /// A book and quill is written in and signed as the bridge passes Bedrock's edits on: Java
+    /// turns it into a written book, whose pages the bridge gives Bedrock. Needs an operator.
+    #[test]
+    #[ignore]
+    fn books_are_written_and_signed() {
+        use crate::items::{BookEdit, Inventory, Place, WRITABLE_BOOK, book_pages, edit_book, with_pages};
+        use std::time::Instant;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let mut inv = Inventory::default();
+        let pump = |a: &JavaSession, inv: &mut Inventory, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Inventory { slots, .. } => {
+                            for (slot, item) in slots {
+                                if let Some(p) = Place::from_java_slot(slot) {
+                                    inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        pump(&a, &mut inv, 4.0);
+        a.hold(0);
+        a.set_creative_slot(36, Some((WRITABLE_BOOK, 1, 0)));
+        pump(&a, &mut inv, 1.0);
+        let mut pages = Vec::new();
+        for edit in [BookEdit::Replace { page: 0, text: "first page".into() }, BookEdit::Add { page: 1, text: "second".into() }] {
+            pages = edit_book(pages, &edit).unwrap();
+        }
+        a.edit_book(0, pages.clone(), None);
+        pump(&a, &mut inv, 1.5);
+        let written = inv.get(Place::Inv(0)).expect("the book");
+        println!("after writing: {written:?}, pages {:?}", book_pages(written.extra));
+        assert_eq!(book_pages(written.extra), pages);
+        assert_eq!(with_pages(0, &pages), written.extra, "the bridge's copy is Java's");
+        a.edit_book(0, pages, Some("Bridge".into()));
+        pump(&a, &mut inv, 1.5);
+        let signed = inv.get(Place::Inv(0)).expect("the signed book");
+        let reg = crate::items::for_version(crate::proto::version(2225).unwrap());
+        let k = reg.bedrock(signed.java).expect("a Bedrock item");
+        let (_, nbt) = reg.bedrock_look(k, signed.extra);
+        let nbt = nbt.expect("a written book's NBT");
+        let text = String::from_utf8_lossy(&nbt);
+        println!("signed: {signed:?}, {} bytes of NBT", nbt.len());
+        a.set_creative_slot(36, None);
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(signed.java, WRITABLE_BOOK + 1, "a written book");
+        for s in ["first page", "second", "Bridge", "bridge_trader"] {
+            assert!(text.contains(s), "{s} in the NBT");
+        }
     }
 
     /// A log in the inventory grid and a click on the result give four planks, using the

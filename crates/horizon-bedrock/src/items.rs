@@ -27,6 +27,101 @@ pub const CONTAINER_CLOSE: u32 = 47;
 pub const CONTAINER_SET_DATA: u32 = 51;
 pub const UPDATE_TRADE: u32 = 80;
 pub const UPDATE_EQUIP: u32 = 81;
+pub const BOOK_EDIT: u32 = 97;
+
+/// Java's book and quill (26.3), the one book a player writes in.
+pub const WRITABLE_BOOK: i32 = 1371;
+
+/// A BookEdit from the client: a change to the book and quill in its hand.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BookEdit {
+    Replace { page: i32, text: String },
+    Add { page: i32, text: String },
+    Delete { page: i32 },
+    Swap { page: i32, other: i32 },
+    Sign { title: String },
+}
+
+/// Reads a BookEdit (since 1.26: var ints and the action as a var u32).
+pub fn read_book_edit(body: &[u8]) -> Res<BookEdit> {
+    let mut r = Reader::new(body);
+    r.var_i32()?; // the inventory slot: the held one, which the bridge knows
+    Ok(match r.var_u32()? {
+        action @ (0 | 1) => {
+            let (page, text) = (r.var_i32()?, r.string()?);
+            r.string()?; // a photo's name: Education Edition's
+            if action == 0 { BookEdit::Replace { page, text } } else { BookEdit::Add { page, text } }
+        }
+        2 => BookEdit::Delete { page: r.var_i32()? },
+        3 => BookEdit::Swap { page: r.var_i32()?, other: r.var_i32()? },
+        4 => BookEdit::Sign { title: r.string()? },
+        _ => return Err(Short("an unknown book edit")),
+    })
+}
+
+/// The pages after an edit, as Geyser keeps them (Java's limits: 100 pages of 1024 characters,
+/// a title of 32; empty pages at the end dropped). None: one Java would refuse.
+pub fn edit_book(mut pages: Vec<String>, edit: &BookEdit) -> Option<Vec<String>> {
+    let fits = |page: i32| (0..100).contains(&page);
+    match edit {
+        BookEdit::Replace { page, text } | BookEdit::Add { page, text } => {
+            if !fits(*page) || text.chars().count() > 1024 {
+                return None;
+            }
+            let i = *page as usize;
+            if pages.len() < i {
+                pages.resize(i, String::new());
+            }
+            if matches!(edit, BookEdit::Replace { .. }) && i < pages.len() {
+                pages[i] = text.clone();
+            } else {
+                pages.insert(i, text.clone());
+            }
+        }
+        BookEdit::Delete { page } => {
+            if fits(*page) && (*page as usize) < pages.len() {
+                pages.remove(*page as usize);
+            }
+        }
+        BookEdit::Swap { page, other } => {
+            let (a, b) = (*page as usize, *other as usize);
+            if fits(*page) && fits(*other) && a < pages.len() && b < pages.len() {
+                pages.swap(a, b);
+            }
+        }
+        BookEdit::Sign { title } => {
+            if title.trim().is_empty() || title.chars().count() > 32 {
+                return None;
+            }
+        }
+    }
+    while pages.last().is_some_and(|p| p.is_empty()) {
+        pages.pop();
+    }
+    (pages.len() <= 100).then_some(pages)
+}
+
+/// A book and quill's pages, from its components.
+pub fn book_pages(extra: u32) -> Vec<String> {
+    use horizon_protocol::item::{Component, component};
+    match patch::get(extra).as_deref().and_then(|s| s.component(component::WRITABLE_BOOK_CONTENT)) {
+        Some(Component::WritableBook { pages, .. }) => pages.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The components of a book and quill with these pages.
+pub fn with_pages(extra: u32, pages: &[String]) -> u32 {
+    use horizon_protocol::item::{Component, component};
+    let mut s = patch::stack(WRITABLE_BOOK, 1, extra);
+    s.added.retain(|(k, _)| *k != component::WRITABLE_BOOK_CONTENT);
+    s.removed.retain(|k| *k != component::WRITABLE_BOOK_CONTENT);
+    if !pages.is_empty() {
+        s.added.push((component::WRITABLE_BOOK_CONTENT, Component::WritableBook { pages: pages.to_vec(), filtered: Vec::new() }));
+    }
+    s.wire = Default::default();
+    patch::intern(&s)
+}
 
 /// The Java entity types (26.3) whose inventory a mount screen shows, as Geyser sorts them.
 pub mod mount {
@@ -352,6 +447,18 @@ impl Items {
         }
         if !ench.is_empty() {
             tag.insert("ench".to_string(), Tag::List(ench));
+        }
+        // A book's pages (and a written one's title and author): Bedrock reads them from here.
+        let page = |text: String| Tag::compound([("photoname", Tag::String(String::new())), ("text", Tag::String(text))]);
+        if let Some(Component::WritableBook { pages, .. }) = s.component(component::WRITABLE_BOOK_CONTENT) {
+            tag.insert("pages".to_string(), Tag::List(pages.iter().cloned().map(page).collect()));
+        }
+        if let Some(Component::WrittenBook(b)) = s.component(component::WRITTEN_BOOK_CONTENT) {
+            let pages = crate::java::book_text(b).into_iter().map(page).collect();
+            tag.insert("pages".to_string(), Tag::List(pages));
+            tag.insert("title".to_string(), Tag::String(b.title.clone()));
+            tag.insert("author".to_string(), Tag::String(b.author.clone()));
+            tag.insert("generation".to_string(), Tag::Int(b.generation));
         }
         let mut display = std::collections::BTreeMap::new();
         let name = crate::java::stack_text(&s, component::CUSTOM_NAME);
@@ -2369,6 +2476,30 @@ mod tests {
         let (w, _) = mount_window(4, 3, 99, mount::LLAMA);
         assert_eq!(w.layout[1], (&[slot_type::HORSE_EQUIP][..], 0));
         assert_eq!(w.layout.len(), 11);
+    }
+
+    /// Book edits as Geyser applies them, read from the wire.
+    #[test]
+    fn books_take_their_edits() {
+        let pages = edit_book(Vec::new(), &BookEdit::Replace { page: 2, text: "three".into() }).unwrap();
+        assert_eq!(pages, ["", "", "three"]);
+        let pages = edit_book(pages, &BookEdit::Add { page: 0, text: "one".into() }).unwrap();
+        assert_eq!(pages, ["one", "", "", "three"]);
+        let pages = edit_book(pages, &BookEdit::Swap { page: 0, other: 3 }).unwrap();
+        assert_eq!(pages, ["three", "", "", "one"]);
+        let pages = edit_book(pages, &BookEdit::Delete { page: 3 }).unwrap();
+        assert_eq!(pages, ["three"], "empty pages at the end go");
+        assert!(edit_book(pages.clone(), &BookEdit::Sign { title: "x".repeat(33) }).is_none());
+        assert!(edit_book(pages, &BookEdit::Replace { page: 100, text: String::new() }).is_none());
+        let body = proto::packet(BOOK_EDIT, |w| {
+            w.var_i32(0).var_u32(1).var_i32(4).string("hi").string("");
+        });
+        let mut r = Reader::new(&body);
+        r.var_u32().unwrap();
+        assert_eq!(read_book_edit(r.rest()).unwrap(), BookEdit::Add { page: 4, text: "hi".into() });
+        let extra = with_pages(0, &["a".into(), "b".into()]);
+        assert_eq!(book_pages(extra), ["a", "b"]);
+        assert_eq!(with_pages(extra, &[]), 0);
     }
 
     #[test]
