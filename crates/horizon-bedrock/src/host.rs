@@ -318,6 +318,12 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                     players[&id].java.chat(&command);
                                 }
                             }
+                            Step::Packet(items::TOGGLE_CRAFTER_SLOT, body) if players.contains_key(&id) => {
+                                let p = &players[&id];
+                                if let (Ok((slot, disabled)), Some(w)) = (items::read_crafter_toggle(&body), p.inventory.window.as_ref().filter(|w| w.kind == items::kind::CRAFTER)) {
+                                    p.java.crafter_slot(w.java_id, i32::from(slot), !disabled);
+                                }
+                            }
                             Step::Packet(items::LECTERN_UPDATE, body) if players.contains_key(&id) => {
                                 let p = players.get_mut(&id).unwrap();
                                 if let (Ok(page), Some(w)) = (items::read_lectern_update(&body), p.inventory.window.as_ref().filter(|w| w.kind == items::kind::LECTERN)) {
@@ -603,8 +609,8 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 log::info!("nethernet {id}: opened Java menu {menu} as Bedrock container {kind} at {:?}", p.last_click);
                             }
                             _ => {
-                                // Not shown on Bedrock yet (beacon, villager trades, lectern, crafter):
-                                // close it on Java too, so the player is not stuck in it.
+                                // A menu Bedrock has no screen for: close it on Java too, so the
+                                // player is not stuck in it.
                                 p.java.close_inventory(container);
                                 c.send(&[world::text("Этот интерфейс пока не поддерживается для Bedrock", true)]);
                                 log::info!("nethernet {id}: Java menu {menu} is not supported");
@@ -655,6 +661,10 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         if p.started {
                             for packet in w.progress(key, i32::from(value)) {
                                 c.send(&[packet]);
+                            }
+                            // A crafter's disabled slots and crafting state.
+                            if w.kind == items::kind::CRAFTER {
+                                c.send(&[items::crafter_entity(p.last_click, &w.data)]);
                             }
                             // A lectern's page (Java's).
                             if w.kind == items::kind::LECTERN && key == 0 {

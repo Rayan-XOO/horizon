@@ -392,6 +392,11 @@ impl JavaSession {
         self.send(play::Serverbound::EditBook(play::EditBook { slot, pages, title }).encode());
     }
 
+    /// A crafter's grid slot turned on or off.
+    pub fn crafter_slot(&self, container: i32, slot: i32, enabled: bool) {
+        self.send(play::Serverbound::ContainerSlotStateChanged(play::ContainerSlotStateChanged { slot, container, enabled }).encode());
+    }
+
     /// A beacon's powers (MobEffect ids): Java takes the payment.
     pub fn set_beacon(&self, primary: Option<i32>, secondary: Option<i32>) {
         self.send(play::Serverbound::SetBeacon(play::SetBeacon { primary, secondary }).encode());
@@ -2301,6 +2306,85 @@ mod tests {
         for s in ["first page", "second", "Bridge", "bridge_trader"] {
             assert!(text.contains(s), "{s} in the NBT");
         }
+    }
+
+    /// A crafter: its screen opens as Bedrock's, an item goes into its grid, and a slot turned
+    /// off (as Bedrock's toggle is passed on) shows in the block entity. Needs an operator.
+    #[test]
+    #[ignore]
+    fn crafter_takes_items_and_toggles() {
+        use crate::items::{Inventory, Place, ReqAction, ReqSlot, Request, Window, crafter_entity, slot_type, window_for_menu};
+        use std::time::Instant;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let mut inv = Inventory::default();
+        let mut feet = None;
+        let mut pump = |a: &JavaSession, inv: &mut Inventory, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => feet = Some(position),
+                        FromJava::OpenWindow { container, menu, .. } => {
+                            println!("menu {menu} opened as window {container}");
+                            inv.window = window_for_menu(menu).map(|(kind, layout)| Window::new(container, kind, layout));
+                        }
+                        FromJava::Window { container, state, slots } => {
+                            if let Some(w) = inv.window.as_mut() {
+                                w.state = state;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = inv.from_java(container, slot) {
+                                    inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::WindowData { container, id, value } => {
+                            if let Some(w) = inv.window.as_mut().filter(|w| w.java_id == container)
+                                && let Some(d) = w.data.get_mut(id as usize)
+                            {
+                                *d = i32::from(value);
+                            }
+                        }
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            feet
+        };
+        let f = pump(&a, &mut inv, 4.0).expect("a position");
+        let (x, y, z) = (f[0].floor() as i32, f[1].floor() as i32, f[2].floor() as i32 + 2);
+        a.chat(&format!("/setblock {x} {y} {z} minecraft:crafter"));
+        a.set_creative_slot(36, Some((1, 3, 0)));
+        inv.set_from_java(Place::Inv(0), Some((1, 3)));
+        pump(&a, &mut inv, 1.0);
+        a.use_item_on([x, y, z], 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut inv, 1.5);
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let cursor = s(slot_type::CURSOR, 0);
+        let req = Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: 3, from: s(slot_type::HOTBAR, 0), to: cursor }, ReqAction::Place { count: 3, from: cursor, to: s(slot_type::LEVEL_ENTITY, 4) }] };
+        let (_, clicks) = inv.survival(&req).expect("a plan into the grid");
+        let w = inv.window.as_ref().expect("the crafter's screen");
+        let (state, container) = (w.state, w.java_id);
+        for c in &clicks {
+            a.click(state, c);
+        }
+        a.crafter_slot(container, 1, false);
+        pump(&a, &mut inv, 1.0);
+        let w = inv.window.as_ref().expect("the crafter's screen");
+        let (centre, data) = (inv.get(Place::Win(4)), w.data);
+        println!("centre {centre:?}, data {data:?}");
+        let packet = crafter_entity([x, y, z], &data);
+        a.close_inventory(container);
+        a.chat(&format!("/setblock {x} {y} {z} minecraft:air"));
+        a.set_creative_slot(36, None);
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(centre.map(|s| (s.java, s.count)), Some((1, 3)));
+        assert_eq!(data[1], 1, "slot 1 disabled");
+        assert!(packet.len() > 30);
     }
 
     /// A lectern with a written book: its screen opens with the book, which the bridge shows

@@ -29,6 +29,31 @@ pub const UPDATE_TRADE: u32 = 80;
 pub const UPDATE_EQUIP: u32 = 81;
 pub const BOOK_EDIT: u32 = 97;
 pub const LECTERN_UPDATE: u32 = 125;
+pub const TOGGLE_CRAFTER_SLOT: u32 = 306;
+
+/// A ToggleCrafterSlotRequest: the crafter's grid slot (0-8) and whether it is now disabled.
+pub fn read_crafter_toggle(body: &[u8]) -> Res<(u8, bool)> {
+    match body.get(12..14) {
+        Some(&[slot @ 0..=8, disabled]) => Ok((slot, disabled != 0)),
+        _ => Err(Short("a crafter toggle out of the grid")),
+    }
+}
+
+/// A crafter's block entity as BDS sends it (no id or position): the slots disabled (Java's
+/// data 0-8, 1: disabled) and whether it is crafting (data 9), which the screen shows.
+pub fn crafter_entity(pos: [i32; 3], data: &[i32]) -> Vec<u8> {
+    use crate::nbt::Tag;
+    let disabled = (0..9).filter(|&i| data.get(i) == Some(&1)).fold(0i16, |m, i| m | (1 << i));
+    let triggered = data.get(9) == Some(&1);
+    let tag = Tag::compound([
+        ("crafting_ticks_remaining", Tag::Int(if triggered { 10_000 } else { 0 })),
+        ("disabled_slots", Tag::Short(disabled)),
+    ]);
+    proto::packet(crate::world::BLOCK_ENTITY_DATA, |w| {
+        w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]);
+        crate::nbt::write_network(w, &tag);
+    })
+}
 
 /// A LecternUpdate from the client: the page it turned to (Bedrock's; the same one: it closed
 /// the book).
@@ -301,6 +326,7 @@ pub mod kind {
     pub const BEACON: u8 = 13;
     pub const TRADE: u8 = 15;
     pub const LECTERN: u8 = 25;
+    pub const CRAFTER: u8 = 36;
     pub const LOOM: u8 = 24;
     pub const GRINDSTONE: u8 = 26;
     pub const STONECUTTER: u8 = 29;
@@ -969,6 +995,8 @@ pub fn window_for_menu(menu: i32) -> Option<(u8, Vec<(&'static [u8], u8)>)> {
         23 => Some((kind::CARTOGRAPHY, vec![(&[CARTOGRAPHY_INPUT][..], 12), (&[CARTOGRAPHY_ADDITIONAL][..], 13), (&[CARTOGRAPHY_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
         // lectern: its book, which Bedrock is shown in the lectern's block entity
         17 => Some((kind::LECTERN, vec![(&[][..], 0)])),
+        // crafter: its grid (the result Java works out stays off the screen)
+        7 => Some((kind::CRAFTER, (0..9).map(|i| (&[LEVEL_ENTITY][..], i)).collect())),
         // beacon: the payment, in the UI container
         9 => Some((kind::BEACON, vec![(&[BEACON_PAYMENT][..], 27)])),
         // merchant: the two payments and the result, in the UI container (Geyser's slots)
@@ -2540,6 +2568,22 @@ mod tests {
         let closed = crate::world::lectern_entity([1, -2, 3], None, 0, 0);
         assert!(open.len() > closed.len() + 40);
         assert_eq!(read_lectern_update(&[2, 6, 1, 2, 3]).unwrap(), 2);
+    }
+
+    /// A crafter's toggle as the client sends it, and its disabled slots as a mask.
+    #[test]
+    fn crafter_slots_toggle() {
+        let mut body = vec![0u8; 12];
+        body.extend([3, 1]);
+        assert_eq!(read_crafter_toggle(&body).unwrap(), (3, true));
+        body[12] = 9;
+        assert!(read_crafter_toggle(&body).is_err());
+        let (k, layout) = window_for_menu(7).unwrap();
+        assert_eq!((k, layout.len()), (kind::CRAFTER, 9));
+        let off = crafter_entity([0, 0, 0], &[1, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+        let on = crafter_entity([0, 0, 0], &[0; 10]);
+        assert_eq!(off.len(), on.len());
+        assert_ne!(off, on);
     }
 
     #[test]
