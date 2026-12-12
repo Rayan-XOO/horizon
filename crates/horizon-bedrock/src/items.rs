@@ -2708,6 +2708,20 @@ mod tests {
         assert!(particle.ends_with(&[0]), "no molang variables");
     }
 
+    /// Java's particles map to Bedrock's by registry id, spread around the point.
+    #[test]
+    fn particles_are_spread_as_java_asks() {
+        assert_eq!(crate::world::java_particle(0), Some("minecraft:villager_angry"));
+        assert_eq!(crate::world::java_particle(1), None, "block: drawn by Geyser itself");
+        assert_eq!(crate::world::java_particle(9999), None);
+        let mut seed = 1;
+        let one = crate::world::java_particles(0, "minecraft:heart_particle", [0.0; 3], [1.0; 3], 0, &mut seed);
+        assert_eq!(one.len(), 1);
+        let many = crate::world::java_particles(0, "minecraft:heart_particle", [0.0; 3], [1.0; 3], 100, &mut seed);
+        assert_eq!(many.len(), 16, "capped");
+        assert_ne!(many[0], many[1], "spread");
+    }
+
     #[test]
     fn requests_read() {
         for v in proto::VERSIONS {

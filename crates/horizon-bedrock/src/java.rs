@@ -35,6 +35,8 @@ pub enum FromJava {
     TitleTimes([i32; 3]),
     /// A boss bar (by Java's id) added, changed or removed.
     Boss { id: u128, change: BossChange },
+    /// Particles: Java's type, where, the spread on each axis, how many (0: one).
+    Particles { kind: i32, pos: [f64; 3], dist: [f32; 3], count: i32 },
     /// An explosion: its centre, whether it is a big one, the push the player takes, the sound.
     Explosion { center: [f64; 3], big: bool, knockback: Option<[f64; 3]>, sound: i32 },
     /// A sign's text changed (BlockEntityData).
@@ -1224,6 +1226,12 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                     if let Some(change) = change {
                         let _ = tx.send(FromJava::Boss { id: b.id, change });
                     }
+                }
+                true
+            }
+            cb::LEVEL_PARTICLES => {
+                if let Ok(play::Clientbound::LevelParticles(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::Particles { kind: p.particle.id, pos: p.pos, dist: p.dist, count: p.count });
                 }
                 true
             }
@@ -2571,7 +2579,8 @@ mod tests {
         assert_eq!(after.front.lines, lines);
     }
 
-    /// Titles, a boss bar and an explosion's push come to the bridge as it shows them.
+    /// Titles, a boss bar, particles and an explosion's push come to the bridge as it shows
+    /// them.
     /// Needs an operator.
     #[test]
     #[ignore]
@@ -2589,7 +2598,9 @@ mod tests {
                     match ev {
                         FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => feet = Some(position),
                         FromJava::Closed(r) => panic!("{r}"),
-                        e @ (FromJava::Title { .. } | FromJava::TitleTimes(_) | FromJava::Boss { .. } | FromJava::Explosion { .. }) => seen.push(e),
+                        e @ (FromJava::Title { .. } | FromJava::TitleTimes(_) | FromJava::Boss { .. } | FromJava::Explosion { .. } | FromJava::Particles { .. }) => {
+                            seen.push(e)
+                        }
                         _ => {}
                     }
                 }
@@ -2602,6 +2613,7 @@ mod tests {
         a.chat("/title @s subtitle \"sub\"");
         a.chat("/title @s title \"Big title\"");
         a.chat("/title @s actionbar \"bar text\"");
+        a.chat("/particle minecraft:heart ~ ~2 ~ 0.5 0.5 0.5 0 5");
         a.chat("/bossbar add bridge:test \"Bridge boss\"");
         a.chat("/bossbar set bridge:test players @s");
         a.chat("/bossbar set bridge:test value 50");
@@ -2623,6 +2635,7 @@ mod tests {
         assert!(has(&|e| matches!(e, FromJava::Boss { change: BossChange::Add { name, .. }, .. } if name == "Bridge boss")));
         assert!(has(&|e| matches!(e, FromJava::Boss { change: BossChange::Remove, .. })));
         assert!(has(&|e| matches!(e, FromJava::Explosion { knockback: Some(_), .. })));
+        assert!(has(&|e| matches!(e, FromJava::Particles { kind, count: 5, .. } if crate::world::java_particle(*kind) == Some("minecraft:heart_particle"))));
     }
 
     /// A lectern with a written book: its screen opens with the book, which the bridge shows

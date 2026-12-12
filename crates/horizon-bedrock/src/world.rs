@@ -1359,6 +1359,42 @@ pub fn add_boss_holder(v: Version, runtime_id: u64, feet: [f32; 3]) -> Vec<u8> {
     })
 }
 
+/// The Bedrock particle a Java particle type (26.3 id) shows as (Geyser's mappings; none for
+/// the ones Geyser draws itself or from its optional pack).
+pub fn java_particle(id: i32) -> Option<&'static str> {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<Vec<String>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| serde_json::from_str(include_str!("../data/java_particles.json")).expect("java_particles.json"));
+    table.get(usize::try_from(id).ok()?).map(String::as_str).filter(|s| !s.is_empty())
+}
+
+/// Java's particles at a point as Bedrock emitters: one for each Java asks for (at most
+/// `MAX_PARTICLES`), spread as Java spreads them (gaussian, `dist` on each axis), as Geyser
+/// sends them.
+pub fn java_particles(dimension: i32, identifier: &str, at: [f64; 3], dist: [f32; 3], count: i32, seed: &mut u64) -> Vec<Vec<u8>> {
+    const MAX_PARTICLES: i32 = 16;
+    let mut gauss = || {
+        // Box-Muller from two uniform numbers of a xorshift.
+        let mut next = || {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            (*seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (u, v) = (next().max(1e-12), next());
+        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+    };
+    if count <= 0 {
+        return vec![spawn_particle(dimension, [at[0] as f32, at[1] as f32, at[2] as f32], identifier)];
+    }
+    (0..count.min(MAX_PARTICLES))
+        .map(|_| {
+            let p = [0, 1, 2].map(|i| (at[i] + gauss() * f64::from(dist[i])) as f32);
+            spawn_particle(dimension, p, identifier)
+        })
+        .collect()
+}
+
 /// SpawnParticleEffect: one of Bedrock's particles (by identifier) at a point.
 pub fn spawn_particle(dimension: i32, at: [f32; 3], identifier: &str) -> Vec<u8> {
     proto::packet(SPAWN_PARTICLE_EFFECT, |w| {

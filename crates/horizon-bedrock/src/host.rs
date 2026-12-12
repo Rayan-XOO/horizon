@@ -1236,6 +1236,16 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             crate::java::BossChange::Style { color, .. } => c.send(&[world::boss_event(version, entity as i64, 7, "", 0.0, colour(color), 1)]),
                         }
                     }
+                    FromJava::Particles { kind, pos, dist, count } => {
+                        let near = (0..3).map(|i| (pos[i] - p.feet[i]).powi(2)).sum::<f64>() < 64.0 * 64.0;
+                        if p.started && near
+                            && let Some(identifier) = world::java_particle(kind)
+                        {
+                            for packet in world::java_particles(p.dimension, identifier, pos, dist, count, &mut p.seed) {
+                                c.send(&[packet]);
+                            }
+                        }
+                    }
                     FromJava::Explosion { center, big, knockback, sound } => {
                         if !p.started {
                             continue;
@@ -1521,6 +1531,8 @@ struct Player {
     blocks: crate::blocks::Cache,
     /// The titles' fade in, stay and fade out (ticks), as Java last set them.
     title_times: [i32; 3],
+    /// The particles' spread (a xorshift state).
+    seed: u64,
     /// Java's boss bars and the entity each hangs on for the client.
     bosses: HashMap<u128, u64>,
     /// The side of the sign Java opened the editor on.
@@ -1732,6 +1744,7 @@ impl Player {
             sign_front: true,
             title_times: [10, 70, 20],
             bosses: HashMap::new(),
+            seed: 0x9e37_79b9_7f4a_7c15,
             pending_open: None,
             paddles: (false, false),
             boats: Default::default(),
