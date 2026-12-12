@@ -318,6 +318,27 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                     players[&id].java.chat(&command);
                                 }
                             }
+                            Step::Packet(items::LECTERN_UPDATE, body) if players.contains_key(&id) => {
+                                let p = players.get_mut(&id).unwrap();
+                                if let (Ok(page), Some(w)) = (items::read_lectern_update(&body), p.inventory.window.as_ref().filter(|w| w.kind == items::kind::LECTERN)) {
+                                    let container = w.java_id;
+                                    let current = w.data[0] / 2;
+                                    let last = w.slots[0].map_or(0, |b| (items::book_page_count(b.extra) - 1).max(0) / 2);
+                                    if page == current {
+                                        // The same page: the client closed the book.
+                                        p.java.close_inventory(container);
+                                        p.inventory.window = None;
+                                        p.close_lectern(c);
+                                    } else {
+                                        // Java turns one page a click (1 back, 2 on); Bedrock shows two.
+                                        let to = page.clamp(current - 1, current + 1).clamp(0, last);
+                                        let button = if to > current { 2 } else { 1 };
+                                        for _ in 0..(to - current).abs() * 2 {
+                                            p.java.button_click(container, button);
+                                        }
+                                    }
+                                }
+                            }
                             Step::Packet(items::BOOK_EDIT, body) if players.contains_key(&id) => match items::read_book_edit(&body) {
                                 Ok(edit) => players.get_mut(&id).unwrap().edit_book(id, &edit),
                                 Err(e) => log::info!("nethernet {id}: unreadable book edit: {e}"),
@@ -370,6 +391,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 if let Some(trader) = p.trader.take() {
                                     c.send(&[world::remove_entity(trader)]);
                                 }
+                                p.close_lectern(c);
                                 match p.inventory.window.take() {
                                     Some(w) if w.bedrock_id == closed => p.java.close_inventory(w.java_id),
                                     Some(w) => p.inventory.window = Some(w), // an older screen
@@ -559,6 +581,12 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     FromJava::OpenWindow { container, menu, title } => {
                         let it = items::for_version(version);
                         match items::window_for_menu(menu) {
+                            // A lectern: the book opens once Java has sent it (FromJava::Window).
+                            Some((kind, layout)) if kind == items::kind::LECTERN && p.started && (1..=100).contains(&container) => {
+                                p.inventory.window = Some(items::Window::new(container, kind, layout));
+                                p.inventory.cursor = None;
+                                p.lectern = Some((p.last_click, false));
+                            }
                             // A villager: the screen opens with its offers (FromJava::Trades).
                             Some((kind, layout)) if kind == items::kind::TRADE && p.started && (1..=100).contains(&container) => {
                                 p.inventory.window = Some(items::Window::new(container, kind, layout));
@@ -598,6 +626,10 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 changed.push(place);
                             }
                         }
+                        if p.lectern.is_some() {
+                            p.show_lectern(c, version);
+                            continue;
+                        }
                         if !changed.is_empty() {
                             if changed.len() > 4 {
                                 for packet in p.inventory.window_packets(it) {
@@ -623,6 +655,11 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         if p.started {
                             for packet in w.progress(key, i32::from(value)) {
                                 c.send(&[packet]);
+                            }
+                            // A lectern's page (Java's).
+                            if w.kind == items::kind::LECTERN && key == 0 {
+                                p.show_lectern(c, version);
+                                continue;
                             }
                             // A beacon's powers (Java's data 1 and 2 are Bedrock's effect ids).
                             if w.kind == items::kind::BEACON && (1..=2).contains(&key) {
@@ -681,6 +718,9 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     FromJava::CloseWindow(container) => {
                         if let Some(trader) = p.trader.take() {
                             c.send(&[world::remove_entity(trader)]);
+                        }
+                        if p.inventory.window.as_ref().is_some_and(|w| w.java_id == container) {
+                            p.close_lectern(c);
                         }
                         if let Some(w) = p.inventory.window.take_if(|w| w.java_id == container) {
                             c.send(&[items::server_close(w.bedrock_id, w.kind)]);
@@ -905,6 +945,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         // chunk they stand in.
                         let mut arms = world::piston_arms(p.dimension, x, z, &blocks);
                         arms.extend(world::chest_pairs(p.dimension, x, z, &blocks));
+                        arms.extend(world::lecterns(p.dimension, x, z, &blocks));
                         if p.radius.is_some() {
                             c.send(&[chunk]);
                             for arm in arms {
@@ -1135,6 +1176,12 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             // A chest that joined or left a pair.
                             if let Some((facing, kind)) = palette::java_chest(state) {
                                 c.send(&[world::chest_entity(pos, facing, kind)]);
+                            }
+                            // A lectern's book (not the one being read: a page turn powers it).
+                            if let Some(book) = palette::java_lectern(state)
+                                && p.lectern.is_none_or(|(at, _)| at != pos)
+                            {
+                                c.send(&[world::lectern_entity(pos, book.then(world::closed_book), 0, 0)]);
                             }
                             p.click_sounds(c, r, pos, state);
                         }
@@ -1367,6 +1414,8 @@ struct Player {
     /// most one a second, as Geyser sends them (Spigot kicks for more).
     book: Option<(i32, Vec<String>, Option<String>)>,
     book_sent: Option<Instant>,
+    /// The lectern being read: where, and whether its book is open on the client.
+    lectern: Option<([i32; 3], bool)>,
     paddles: (bool, bool),
     /// Boats in view (Bedrock turns them a quarter), entities' last positions, riders by vehicle.
     boats: std::collections::HashSet<i32>,
@@ -1410,6 +1459,31 @@ impl Player {
     /// not raise it on Java with no release ever following.
     fn shield_in_hand(&self) -> bool {
         self.inventory.inv[self.java.held()].is_some_and(|s| s.java == SHIELD)
+    }
+
+    /// The lectern's book as Java has it, at Java's page: the client opens it the first time.
+    fn show_lectern(&mut self, c: &mut Conn, version: proto::Version) {
+        let Some((pos, open)) = self.lectern else { return };
+        let Some(w) = self.inventory.window.as_ref().filter(|w| w.kind == items::kind::LECTERN) else { return };
+        let Some(book) = w.slots[0] else { return };
+        let item = (book.java, i32::from(book.count.max(1)), book.extra);
+        let nbt = items::item_nbt(items::for_version(version), palette::for_version(version), item);
+        let total = items::book_page_count(book.extra);
+        let page = (w.data[0] / 2).clamp(0, (total - 1).max(0) / 2);
+        c.send(&[world::lectern_entity(pos, Some(nbt), page, total)]);
+        if !open {
+            c.send(&[items::open_container(w.bedrock_id, items::kind::LECTERN, pos)]);
+            self.lectern = Some((pos, true));
+        }
+    }
+
+    /// The lectern's book closed: an empty lectern sent to the client closes its book (as Geyser
+    /// does, Bedrock has no other way), then the lectern as it stands.
+    fn close_lectern(&mut self, c: &mut Conn) {
+        if let Some((pos, _)) = self.lectern.take() {
+            c.send(&[world::lectern_entity(pos, None, 0, 0)]);
+            c.send(&[world::lectern_entity(pos, Some(world::closed_book()), 0, 0)]);
+        }
     }
 
     /// A change to the book and quill in hand: kept on the bridge's copy, so the next one builds
@@ -1499,6 +1573,7 @@ impl Player {
             leave: 0,
             book: None,
             book_sent: None,
+            lectern: None,
             paddles: (false, false),
             boats: Default::default(),
             entity_pos: Default::default(),

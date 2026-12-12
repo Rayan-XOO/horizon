@@ -1310,6 +1310,53 @@ pub fn beacon_entity(pos: [i32; 3], primary: i32, secondary: i32) -> Vec<u8> {
     })
 }
 
+/// The book Bedrock draws on a lectern whose book it has not been shown (Geyser's).
+pub fn closed_book() -> crate::nbt::Tag {
+    use crate::nbt::Tag;
+    Tag::compound([("Name", Tag::String("minecraft:writable_book".into())), ("Count", Tag::Byte(1)), ("Damage", Tag::Short(0))])
+}
+
+/// A lectern's block entity: with a book (its item NBT), the page shown (Bedrock's: two of
+/// Java's) and the book's pages, or none. Bedrock opens the book from this, and an empty one
+/// sent while the book is open closes it.
+pub fn lectern_entity(pos: [i32; 3], book: Option<crate::nbt::Tag>, page: i32, total: i32) -> Vec<u8> {
+    use crate::nbt::Tag;
+    let mut fields = vec![
+        ("id", Tag::String("Lectern".into())),
+        ("isMovable", Tag::Byte(1)),
+        ("x", Tag::Int(pos[0])),
+        ("y", Tag::Int(pos[1])),
+        ("z", Tag::Int(pos[2])),
+    ];
+    if let Some(book) = book {
+        fields.push(("book", book));
+        fields.push(("hasBook", Tag::Byte(1)));
+        fields.push(("page", Tag::Int(page)));
+        fields.push(("totalPages", Tag::Int(total)));
+    }
+    let tag = Tag::compound(fields);
+    proto::packet(BLOCK_ENTITY_DATA, |w| {
+        w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]);
+        crate::nbt::write_network(w, &tag);
+    })
+}
+
+/// Block entities for the lecterns holding a book in a Java chunk's sections (laid out as for
+/// [`piston_arms`]): Bedrock draws the book from them.
+pub fn lecterns(dimension: i32, cx: i32, cz: i32, blocks: &[Box<[u32; 4096]>]) -> Vec<Vec<u8>> {
+    let base = dimension_layout(dimension).0;
+    let mut out = Vec::new();
+    for (s, section) in blocks.iter().enumerate() {
+        for (i, &state) in section.iter().enumerate() {
+            if crate::palette::java_lectern(state) == Some(true) {
+                let pos = [cx * 16 + (i >> 8) as i32, (base + s as i32) * 16 + (i & 15) as i32, cz * 16 + ((i >> 4) & 15) as i32];
+                out.push(lectern_entity(pos, Some(closed_book()), 0, 0));
+            }
+        }
+    }
+    out
+}
+
 /// Block entities for the double chests in a Java chunk's sections (laid out as for
 /// [`piston_arms`]).
 pub fn chest_pairs(dimension: i32, cx: i32, cz: i32, blocks: &[Box<[u32; 4096]>]) -> Vec<Vec<u8>> {

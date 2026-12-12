@@ -28,6 +28,30 @@ pub const CONTAINER_SET_DATA: u32 = 51;
 pub const UPDATE_TRADE: u32 = 80;
 pub const UPDATE_EQUIP: u32 = 81;
 pub const BOOK_EDIT: u32 = 97;
+pub const LECTERN_UPDATE: u32 = 125;
+
+/// A LecternUpdate from the client: the page it turned to (Bedrock's; the same one: it closed
+/// the book).
+pub fn read_lectern_update(body: &[u8]) -> Res<i32> {
+    Ok(i32::from(Reader::new(body).u8()?))
+}
+
+/// A book's page count (a book and quill's or a written book's).
+pub fn book_page_count(extra: u32) -> i32 {
+    use horizon_protocol::item::{Component, component};
+    let Some(s) = patch::get(extra) else { return 0 };
+    match (s.component(component::WRITTEN_BOOK_CONTENT), s.component(component::WRITABLE_BOOK_CONTENT)) {
+        (Some(Component::WrittenBook(b)), _) => b.pages.len() as i32,
+        (_, Some(Component::WritableBook { pages, .. })) => pages.len() as i32,
+        _ => 0,
+    }
+}
+
+/// An item's NBT as Bedrock writes one into a block entity: name, aux value, count, tag.
+pub fn item_nbt(items: &Items, reg: &crate::palette::Registry, item: JavaItem) -> crate::nbt::Tag {
+    let names: HashMap<i16, &str> = reg.items.iter().map(|i| (i.id, i.name.as_str())).collect();
+    trade_item(items, &names, Some(item), item.1)
+}
 
 /// Java's book and quill (26.3), the one book a player writes in.
 pub const WRITABLE_BOOK: i32 = 1371;
@@ -276,6 +300,7 @@ pub mod kind {
     pub const HORSE: u8 = 12;
     pub const BEACON: u8 = 13;
     pub const TRADE: u8 = 15;
+    pub const LECTERN: u8 = 25;
     pub const LOOM: u8 = 24;
     pub const GRINDSTONE: u8 = 26;
     pub const STONECUTTER: u8 = 29;
@@ -942,6 +967,8 @@ pub fn window_for_menu(menu: i32) -> Option<(u8, Vec<(&'static [u8], u8)>)> {
             vec![(&[SMITHING_TEMPLATE][..], 53), (&[SMITHING_INPUT][..], 51), (&[SMITHING_MATERIAL][..], 52), (&[SMITHING_RESULT, CREATED_OUTPUT][..], UI_RESULT)],
         )),
         23 => Some((kind::CARTOGRAPHY, vec![(&[CARTOGRAPHY_INPUT][..], 12), (&[CARTOGRAPHY_ADDITIONAL][..], 13), (&[CARTOGRAPHY_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
+        // lectern: its book, which Bedrock is shown in the lectern's block entity
+        17 => Some((kind::LECTERN, vec![(&[][..], 0)])),
         // beacon: the payment, in the UI container
         9 => Some((kind::BEACON, vec![(&[BEACON_PAYMENT][..], 27)])),
         // merchant: the two payments and the result, in the UI container (Geyser's slots)
@@ -2500,6 +2527,19 @@ mod tests {
         let extra = with_pages(0, &["a".into(), "b".into()]);
         assert_eq!(book_pages(extra), ["a", "b"]);
         assert_eq!(with_pages(extra, &[]), 0);
+    }
+
+    /// Lecterns: Java's has_book from the state, and a block entity carrying the book.
+    #[test]
+    fn lecterns_hold_their_books() {
+        let first = (0..40000).find(|&s| crate::palette::java_lectern(s).is_some()).expect("lectern states");
+        let books: Vec<bool> = (first..first + 16).map(|s| crate::palette::java_lectern(s).unwrap()).collect();
+        assert_eq!(&books[..4], &[true, true, false, false]);
+        assert_eq!(crate::palette::java_lectern(first + 16), None);
+        let open = crate::world::lectern_entity([1, -2, 3], Some(crate::world::closed_book()), 1, 3);
+        let closed = crate::world::lectern_entity([1, -2, 3], None, 0, 0);
+        assert!(open.len() > closed.len() + 40);
+        assert_eq!(read_lectern_update(&[2, 6, 1, 2, 3]).unwrap(), 2);
     }
 
     #[test]

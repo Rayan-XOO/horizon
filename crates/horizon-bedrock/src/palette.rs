@@ -166,6 +166,19 @@ fn chests() -> &'static [u8] {
     })
 }
 
+/// A Java lectern state: whether it holds a book. Java numbers its 16 states facing first,
+/// then has_book (true first), then powered.
+pub fn java_lectern(java_state: u32) -> Option<bool> {
+    static FIRST: OnceLock<u32> = OnceLock::new();
+    let first = *FIRST.get_or_init(|| {
+        let rows: Vec<serde_json::Value> =
+            nbt::gunzip(JAVA_BLOCKS).ok().and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default();
+        rows.iter().position(|r| r.get(0).and_then(|n| n.as_str()) == Some("minecraft:lectern")).map_or(u32::MAX, |i| i as u32)
+    });
+    let j = java_state.checked_sub(first)?;
+    (j < 16).then_some(j / 2 % 2 == 0)
+}
+
 /// A Java chest state: facing (0 north, 1 south, 2 west, 3 east) and type (0 single, 1 left,
 /// 2 right).
 pub fn java_chest(java_state: u32) -> Option<(u8, u8)> {

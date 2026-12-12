@@ -2303,6 +2303,80 @@ mod tests {
         }
     }
 
+    /// A lectern with a written book: its screen opens with the book, which the bridge shows
+    /// Bedrock in the lectern's block entity, and a page turn (Java's button) moves Java's page.
+    /// Needs an operator.
+    #[test]
+    #[ignore]
+    fn lectern_shows_its_book() {
+        use crate::items::{Inventory, Window, book_page_count, window_for_menu};
+        use std::time::Instant;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let mut inv = Inventory::default();
+        let mut feet = None;
+        let mut pump = |a: &JavaSession, inv: &mut Inventory, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => feet = Some(position),
+                        FromJava::OpenWindow { container, menu, .. } => {
+                            println!("menu {menu} opened as window {container}");
+                            inv.window = window_for_menu(menu).map(|(kind, layout)| Window::new(container, kind, layout));
+                        }
+                        FromJava::Window { container, state, slots } => {
+                            if let Some(w) = inv.window.as_mut() {
+                                w.state = state;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = inv.from_java(container, slot) {
+                                    inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::WindowData { container, id, value } => {
+                            if let Some(w) = inv.window.as_mut().filter(|w| w.java_id == container)
+                                && let Some(d) = w.data.get_mut(id as usize)
+                            {
+                                *d = i32::from(value);
+                            }
+                        }
+                        FromJava::Chat(line) => println!("chat: {line}"),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            feet
+        };
+        let f = pump(&a, &mut inv, 4.0).expect("a position");
+        let (x, y, z) = (f[0].floor() as i32, f[1].floor() as i32, f[2].floor() as i32 + 2);
+        a.chat(&format!(
+            "/setblock {x} {y} {z} minecraft:lectern[has_book=true]{{Book:{{id:\"minecraft:written_book\",count:1,components:{{\"minecraft:written_book_content\":{{title:\"Lectern\",author:\"bridge\",pages:[\"one\",\"two\",\"three\"]}}}}}}}}"
+        ));
+        pump(&a, &mut inv, 1.0);
+        assert_eq!(crate::palette::java_lectern(0), None);
+        a.use_item_on([x, y, z], 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut inv, 1.5);
+        let w = inv.window.as_ref().expect("the lectern's screen");
+        let book = w.slots[0].expect("its book");
+        let pages = book_page_count(book.extra);
+        let container = w.java_id;
+        println!("book {book:?}: {pages} pages, page {}", w.data[0]);
+        a.button_click(container, 2);
+        pump(&a, &mut inv, 1.0);
+        let page = inv.window.as_ref().map_or(-1, |w| w.data[0]);
+        println!("after a turn: page {page}");
+        a.close_inventory(container);
+        a.chat(&format!("/setblock {x} {y} {z} minecraft:air"));
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(pages, 3);
+        assert_eq!(page, 1);
+    }
+
     /// A log in the inventory grid and a click on the result give four planks, using the
     /// recipe network id the bridge sends Bedrock.
     #[test]
