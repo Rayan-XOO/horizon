@@ -594,8 +594,8 @@ pub fn bedrock_entity(java_kind: i32) -> Option<&'static str> {
     static TABLE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let t = TABLE.get_or_init(|| serde_json::from_str(JAVA_ENTITIES).unwrap_or_default());
     let id = t.get(java_kind as usize)?;
-    // A painting sent as AddEntity crashes the client: Bedrock has AddPainting (motive and
-    // facing) for it, not written yet, so paintings are left out.
+    // A painting sent as AddEntity crashes the client: it goes as AddPainting (motive and
+    // facing) once its variant comes (`add_painting`).
     let skip = id.is_empty() || id == "minecraft:painting";
     // Bedrock identifiers live as long as the table.
     (!skip).then(|| {
@@ -1429,6 +1429,89 @@ pub fn java_particles(dimension: i32, identifier: &str, at: [f64; 3], dist: [f32
             spawn_particle(dimension, p, identifier)
         })
         .collect()
+}
+
+pub const ADD_PAINTING: u32 = 22;
+
+/// Java's paintings (their variant names) as Bedrock's motives with their size in blocks
+/// (Geyser's `PaintingType`).
+const PAINTINGS: [(&str, &str, u8, u8); 51] = [
+    ("kebab", "Kebab", 1, 1),
+    ("aztec", "Aztec", 1, 1),
+    ("alban", "Alban", 1, 1),
+    ("aztec2", "Aztec2", 1, 1),
+    ("bomb", "Bomb", 1, 1),
+    ("plant", "Plant", 1, 1),
+    ("wasteland", "Wasteland", 1, 1),
+    ("wanderer", "Wanderer", 1, 2),
+    ("graham", "Graham", 1, 2),
+    ("pool", "Pool", 2, 1),
+    ("courbet", "Courbet", 2, 1),
+    ("sunset", "Sunset", 2, 1),
+    ("sea", "Sea", 2, 1),
+    ("creebet", "Creebet", 2, 1),
+    ("match", "Match", 2, 2),
+    ("bust", "Bust", 2, 2),
+    ("stage", "Stage", 2, 2),
+    ("void", "Void", 2, 2),
+    ("skull_and_roses", "SkullAndRoses", 2, 2),
+    ("wither", "Wither", 2, 2),
+    ("fighters", "Fighters", 4, 2),
+    ("skeleton", "Skeleton", 4, 3),
+    ("donkey_kong", "DonkeyKong", 4, 3),
+    ("pointer", "Pointer", 4, 4),
+    ("pigscene", "Pigscene", 4, 4),
+    ("burning_skull", "BurningSkull", 4, 4),
+    ("earth", "Earth", 2, 2),
+    ("wind", "Wind", 2, 2),
+    ("water", "Water", 2, 2),
+    ("fire", "Fire", 2, 2),
+    ("meditative", "meditative", 1, 1),
+    ("prairie_ride", "prairie_ride", 1, 2),
+    ("baroque", "baroque", 2, 2),
+    ("humble", "humble", 2, 2),
+    ("unpacked", "unpacked", 4, 4),
+    ("backyard", "backyard", 3, 4),
+    ("bouquet", "bouquet", 3, 3),
+    ("cavebird", "cavebird", 3, 3),
+    ("changing", "changing", 4, 2),
+    ("cotan", "cotan", 3, 3),
+    ("endboss", "endboss", 3, 3),
+    ("fern", "fern", 3, 3),
+    ("finding", "finding", 4, 2),
+    ("lowmist", "lowmist", 4, 2),
+    ("orb", "orb", 4, 4),
+    ("owlemons", "owlemons", 3, 3),
+    ("passage", "passage", 4, 2),
+    ("pond", "pond", 3, 4),
+    ("sunflowers", "sunflowers", 3, 3),
+    ("tides", "tides", 3, 3),
+    ("dennis", "dennis", 3, 3),
+];
+
+/// AddPainting for a Java painting: its variant (`minecraft:kebab`), Java's facing (2 north,
+/// 3 south, 4 west, 5 east) and position, moved where Bedrock hangs it (Geyser's offsets).
+/// None for a variant Bedrock lacks.
+pub fn add_painting(runtime_id: u64, variant: &str, facing: i32, at: [f64; 3]) -> Option<Vec<u8>> {
+    let name = variant.strip_prefix("minecraft:")?;
+    let &(_, motive, width, height) = PAINTINGS.iter().find(|p| p.0 == name)?;
+    const BIG: f64 = 31.0 / 32.0;
+    const LITTLE: f64 = 1.0 / 32.0;
+    let (south_west, north_east) = if width % 2 == 0 { (1.0, 0.0) } else { (0.5, 0.5) };
+    let up = if height % 2 == 0 { 1.0 } else { 0.5 };
+    let (offset, direction) = match facing {
+        2 => ([north_east, up, BIG], 2),
+        4 => ([BIG, up, south_west], 1),
+        5 => ([LITTLE, up, north_east], 3),
+        _ => ([south_west, up, LITTLE], 0),
+    };
+    Some(proto::packet(ADD_PAINTING, |w| {
+        w.var_i64(runtime_id as i64).var_u64(runtime_id);
+        for i in 0..3 {
+            w.f32_le((at[i] + offset[i]) as f32);
+        }
+        w.var_i32(direction).string(motive);
+    }))
 }
 
 /// SpawnParticleEffect: one of Bedrock's particles (by identifier) at a point.

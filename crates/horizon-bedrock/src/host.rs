@@ -1278,6 +1278,17 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             c.send(&[world::bell_ringing(pos, param)]);
                         }
                     }
+                    FromJava::Painting { entity_id, variant, facing, position } => {
+                        if p.started
+                            && let Some(packet) = world::add_painting(entity_id as u64, &variant, facing, position)
+                        {
+                            if p.entities.contains(&entity_id) {
+                                c.send(&[world::remove_entity(entity_id as i64)]);
+                            }
+                            c.send(&[packet]);
+                            p.entities.insert(entity_id);
+                        }
+                    }
                     FromJava::Particles { kind, pos, dist, count } => {
                         let near = (0..3).map(|i| (pos[i] - p.feet[i]).powi(2)).sum::<f64>() < 64.0 * 64.0;
                         if p.started && near

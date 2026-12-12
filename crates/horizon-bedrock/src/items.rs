@@ -2734,6 +2734,20 @@ mod tests {
         assert_eq!(crate::palette::java_block_name(first), Some("minecraft:noteblock"));
     }
 
+    /// Paintings hang where Geyser hangs them, by Bedrock's motive.
+    #[test]
+    fn paintings_hang_as_geyser_hangs_them() {
+        // Java sends a painting at its block's corner.
+        let p = crate::world::add_painting(5, "minecraft:skull_and_roses", 3, [10.0, 64.0, 3.0]).unwrap();
+        let mut r = Reader::new(&p);
+        r.var_u32().unwrap();
+        assert_eq!((r.var_i64().unwrap(), r.var_u64().unwrap()), (5, 5));
+        let at = [r.f32_le().unwrap(), r.f32_le().unwrap(), r.f32_le().unwrap()];
+        assert_eq!(at, [11.0, 65.0, 3.03125], "a 2x2 facing south");
+        assert_eq!((r.var_i32().unwrap(), r.string().unwrap()), (0, "SkullAndRoses".to_string()));
+        assert!(crate::world::add_painting(5, "mod:custom", 3, [0.0; 3]).is_none());
+    }
+
     #[test]
     fn requests_read() {
         for v in proto::VERSIONS {

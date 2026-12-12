@@ -37,6 +37,8 @@ pub enum FromJava {
     Boss { id: u128, change: BossChange },
     /// A block event (a chest's lid, a note block, a bell): Java's type and parameter.
     BlockEvent { pos: [i32; 3], kind: u8, param: u8 },
+    /// A painting: its variant's name, Java's facing and position.
+    Painting { entity_id: i32, variant: String, facing: i32, position: [f64; 3] },
     /// Particles: Java's type, where, the spread on each axis, how many (0: one).
     Particles { kind: i32, pos: [f64; 3], dist: [f32; 3], count: i32 },
     /// An explosion: its centre, whether it is a big one, the push the player takes, the sound.
@@ -597,6 +599,10 @@ fn join(host: &str, port: u16, name: &str) -> Result<Connection, String> {
                 crate::items::set_java_enchantments(p.entries.iter().map(|e| e.id.clone()).collect());
                 continue;
             }
+            configuration::Clientbound::RegistryData(p) if p.registry == "minecraft:painting_variant" => {
+                *PAINTINGS.lock().unwrap() = Some(p.entries.iter().map(|e| e.id.clone()).collect());
+                continue;
+            }
             configuration::Clientbound::RegistryData(p) if p.registry == "minecraft:jukebox_song" => {
                 *SONGS.lock().unwrap() = Some(p.entries.iter().map(|e| e.id.clone()).collect());
                 continue;
@@ -619,6 +625,10 @@ static BIOMES: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 /// The jukebox songs the last configuration sent, in id order.
 static SONGS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// The server's painting variants, in registry order (a painting names one by index).
+static PAINTINGS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// Java's painting entity type (26.3).
+const PAINTING_TYPE: i32 = 94;
 
 /// A jukebox song's name (`cat`, `pigstep`): the server's registry, else vanilla's (its data
 /// pack registers them alphabetically).
@@ -1054,7 +1064,7 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                 if let Ok(play::Clientbound::AddEntity(p)) = play::Clientbound::decode(id, &body) {
                     let name = names.get(&p.uuid).cloned();
                     let player = name.is_some() || p.kind == PLAYER_TYPE;
-                    let o = Other { uuid: p.uuid, player, kind: p.kind, position: p.position, yaw: angle(p.yaw), pitch: angle(p.pitch), head_yaw: angle(p.head_yaw), shared: 0, pose: 0 };
+                    let o = Other { uuid: p.uuid, player, kind: p.kind, data: p.data, position: p.position, yaw: angle(p.yaw), pitch: angle(p.pitch), head_yaw: angle(p.head_yaw), shared: 0, pose: 0 };
                     let _ = tx.send(match name {
                         Some(name) if player => FromJava::PlayerAdded {
                             entity_id: p.id,
@@ -1127,6 +1137,14 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                         o.shared = shared.unwrap_or(o.shared);
                         o.pose = pose.unwrap_or(o.pose);
                         let _ = tx.send(FromJava::Flags { entity_id: p.id, shared: o.shared, pose: o.pose });
+                    }
+                    // A painting's variant (a registry holder: its index + 1).
+                    for (index, _, value) in p.values.iter().filter(|_| o.kind == PAINTING_TYPE) {
+                        if let (8, horizon_protocol::entity_data::Value::Id(raw)) = (index, value)
+                            && let Some(variant) = PAINTINGS.lock().unwrap().as_ref().and_then(|v| v.get(usize::try_from(*raw - 1).ok()?).cloned())
+                        {
+                            let _ = tx.send(FromJava::Painting { entity_id: p.id, variant, facing: o.data, position: o.position });
+                        }
                     }
                     for (index, _, value) in p.values.iter().filter(|_| !o.player) {
                         if let (8, horizon_protocol::entity_data::Value::Item(Some(stack))) = (index, value) {
@@ -1369,6 +1387,8 @@ struct Other {
     player: bool,
     /// The entity type (26.3 id).
     kind: i32,
+    /// AddEntity's data (a painting's facing).
+    data: i32,
     /// Last shared flags (data 0) and pose (data 6).
     shared: u8,
     pose: i32,
@@ -2745,6 +2765,47 @@ mod tests {
         assert!(seen.iter().any(|(r, _)| r.is_some_and(|r| r > 0.0)), "rain");
         assert!(seen.iter().any(|(_, t)| t.is_some_and(|t| t > 0.0)), "thunder");
         assert!(seen.iter().any(|(r, _)| *r == Some(1.0) || *r == Some(0.0)), "rain start or stop");
+    }
+
+    /// A painting hung by command reaches the bridge with its variant (one Bedrock has) and
+    /// facing. Needs an operator.
+    #[test]
+    #[ignore]
+    fn paintings_come_with_their_variant() {
+        use std::time::Instant;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let (mut feet, mut paintings) = (None, Vec::new());
+        let mut pump = |a: &JavaSession, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => feet = Some(position),
+                        FromJava::Painting { variant, facing, position, .. } => paintings.push((variant, facing, position)),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            (feet, paintings.clone())
+        };
+        let f = pump(&a, 4.0).0.expect("a position");
+        let (x, y, z) = (f[0].floor() as i32, f[1].floor() as i32 + 1, f[2].floor() as i32 + 3);
+        a.chat(&format!("/fill {} {} {} {} {} {} minecraft:stone", x - 2, y - 1, z, x + 2, y + 2, z));
+        a.chat(&format!("/summon minecraft:painting {x} {y} {} {{facing:2b,variant:\"minecraft:kebab\"}}", z - 1));
+        let (_, seen) = pump(&a, 1.5);
+        a.chat("/kill @e[type=minecraft:painting,distance=..10]");
+        a.chat(&format!("/fill {} {} {} {} {} {} minecraft:air", x - 2, y - 1, z, x + 2, y + 2, z));
+        thread::sleep(Duration::from_millis(500));
+        println!("{seen:?}");
+        // The test server (Horizon's) picks a variant that fits, whatever the command asks.
+        let (variant, facing, position) = seen.last().cloned().expect("the painting");
+        assert!(variant.starts_with("minecraft:"));
+        assert_eq!(facing, 2, "north");
+        assert!(crate::world::add_painting(1, &variant, facing, position).is_some());
     }
 
     /// A lectern with a written book: its screen opens with the book, which the bridge shows
