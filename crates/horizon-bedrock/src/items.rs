@@ -1766,8 +1766,7 @@ mod tests {
     fn a_double_chest_is_one_screen_of_54_slots() {
         let (kind, layout) = window_for_menu(5).unwrap();
         assert_eq!((kind, layout.len()), (0, 54));
-        let mut inv = Inventory::default();
-        inv.window = Some(Window::new(4, kind, layout));
+        let inv = Inventory { window: Some(Window::new(4, kind, layout)), ..Default::default() };
         assert_eq!(inv.from_java(4, 53), Some(Place::Win(53)));
         assert_eq!(inv.from_java(4, 54), Some(Place::Inv(9)));
         assert_eq!(inv.java_slot(Place::Inv(0)), Some(81));
@@ -1779,8 +1778,7 @@ mod tests {
         const SWORD: i32 = 900;
         let (kind, layout) = window_for_menu(8).unwrap();
         assert_eq!(kind, kind::ANVIL);
-        let mut inv = Inventory::default();
-        inv.window = Some(Window::new(6, kind, layout));
+        let mut inv = Inventory { window: Some(Window::new(6, kind, layout)), ..Default::default() };
         assert!(inv.window.as_ref().unwrap().in_ui());
         assert_eq!(inv.from_java(6, 0), Some(Place::Win(0)));
         assert_eq!(inv.from_java(6, 2), None); // the result: the client works it out

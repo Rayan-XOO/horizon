@@ -20,6 +20,7 @@ pub mod nethernet;
 pub mod palette;
 pub mod proto;
 pub mod recipes;
+pub mod skins;
 pub mod world;
 pub mod raknet;
 

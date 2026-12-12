@@ -2016,6 +2016,7 @@ dependencies = [
  "log",
  "miniz_oxide 0.8.9",
  "p384 0.13.1",
+ "png",
  "rand_core 0.6.4",
  "rsa",
  "serde_json",

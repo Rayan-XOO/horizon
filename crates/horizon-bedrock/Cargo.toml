@@ -18,6 +18,8 @@ ctr = "0.9"
 base64 = "0.22.1"
 serde_json = "1.0.151"
 miniz_oxide = "0.8"
+# Java players' skins (PNGs from Mojang's texture server) for Bedrock clients.
+png = "0.18"
 str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
 rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 # The game's "Open to Bedrock" (feature `game`): the crossplay hook and the token keys' fetch.

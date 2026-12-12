@@ -1,0 +1,204 @@
+//! Java players' skins for Bedrock clients. The server's player list carries each signed-in
+//! player's `textures` property, which names a PNG on Mojang's texture server; the bridge fetches
+//! it once per URL and hands the client the pixels (as Geyser's `SkinProvider` does).
+
+use std::sync::Arc;
+
+/// A skin as Bedrock takes it: 64x64 RGBA, and the arm model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skin {
+    pub image: Arc<Vec<u8>>,
+    pub slim: bool,
+}
+
+const TEXTURES: &str = "textures.minecraft.net/texture/";
+
+/// The skin URL and arm model (`slim`: Alex's) a `textures` property value names. Only Mojang's
+/// texture server: a profile property never makes the host fetch from anywhere else.
+pub fn texture_url(value: &str) -> Option<(String, bool)> {
+    use base64::Engine;
+    let json = base64::engine::general_purpose::STANDARD.decode(value.trim()).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&json).ok()?;
+    let skin = v.get("textures")?.get("SKIN")?;
+    let url = skin.get("url")?.as_str()?;
+    let slim = skin.get("metadata").and_then(|m| m.get("model")).and_then(|m| m.as_str()) == Some("slim");
+    let hash = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?.strip_prefix(TEXTURES)?;
+    if hash.is_empty() || hash.len() > 128 || !hash.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((format!("https://{TEXTURES}{hash}"), slim))
+}
+
+/// A skin PNG as 64x64 RGBA. A legacy 64x32 skin gets its left arm and leg from the right ones
+/// and the base layer is made opaque, as Java's `SkinTextureDownloader.processLegacySkin` does.
+pub fn decode_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    if w != 64 || (h != 64 && h != 32) {
+        return None;
+    }
+    let channels = match info.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::Indexed => return None, // EXPAND turns these into RGB(A)
+    };
+    let mut img = vec![0u8; 64 * 64 * 4];
+    for y in 0..h {
+        let line = &buf[y * info.line_size..][..w * channels];
+        for x in 0..w {
+            let p = &line[x * channels..][..channels];
+            let rgba = match channels {
+                4 => [p[0], p[1], p[2], p[3]],
+                3 => [p[0], p[1], p[2], 255],
+                2 => [p[0], p[0], p[0], p[1]],
+                _ => [p[0], p[0], p[0], 255],
+            };
+            img[(y * 64 + x) * 4..][..4].copy_from_slice(&rgba);
+        }
+    }
+    let legacy = h == 32;
+    if legacy {
+        // NativeImage.copyRect(x, y, dx, dy, w, h, mirror x, no mirror y).
+        for (x, y, dx, dy, cw, ch) in [
+            (4, 16, 16, 32, 4, 4),
+            (8, 16, 16, 32, 4, 4),
+            (0, 20, 24, 32, 4, 12),
+            (4, 20, 16, 32, 4, 12),
+            (8, 20, 8, 32, 4, 12),
+            (12, 20, 16, 32, 4, 12),
+            (44, 16, -8, 32, 4, 4),
+            (48, 16, -8, 32, 4, 4),
+            (40, 20, 0, 32, 4, 12),
+            (44, 20, -8, 32, 4, 12),
+            (48, 20, -16, 32, 4, 12),
+            (52, 20, -8, 32, 4, 12),
+        ] {
+            for j in 0..ch {
+                for i in 0..cw {
+                    let from = ((y + j) * 64 + x + i) as usize * 4;
+                    let to = ((y + dy + j) * 64 + x + dx + cw - 1 - i) as usize * 4;
+                    let px: [u8; 4] = img[from..from + 4].try_into().expect("four bytes");
+                    img[to..to + 4].copy_from_slice(&px);
+                }
+            }
+        }
+    }
+    let opaque = |img: &mut Vec<u8>, x0: usize, y0: usize, x1: usize, y1: usize| {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img[(y * 64 + x) * 4 + 3] = 255;
+            }
+        }
+    };
+    opaque(&mut img, 0, 0, 32, 16);
+    if legacy {
+        // doNotchTransparencyHack: a hat layer drawn all opaque is no hat at all.
+        let hat_opaque = (0..32).all(|y| (32..64).all(|x| img[(y * 64 + x) * 4 + 3] >= 128));
+        if hat_opaque {
+            for y in 0..32 {
+                for x in 32..64 {
+                    img[(y * 64 + x) * 4..][..4].fill(0);
+                }
+            }
+        }
+    }
+    opaque(&mut img, 0, 16, 64, 32);
+    opaque(&mut img, 16, 48, 48, 64);
+    Some(img)
+}
+
+/// The skin at `url` (from [`texture_url`]), fetched once and kept: every Bedrock player sees the
+/// same skins, and a player coming back into view needs it again.
+#[cfg(feature = "game")]
+pub fn fetch(url: &str) -> Option<Arc<Vec<u8>>> {
+    use std::{collections::HashMap, io::Read, sync::Mutex};
+    static CACHE: Mutex<Option<HashMap<String, Arc<Vec<u8>>>>> = Mutex::new(None);
+    if let Some(hit) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(url) {
+        return Some(hit.clone());
+    }
+    let response = ureq::get(url).timeout(std::time::Duration::from_secs(15)).call().ok()?;
+    let mut bytes = Vec::new();
+    response.into_reader().take(1 << 20).read_to_end(&mut bytes).ok()?;
+    let image = Arc::new(decode_png(&bytes)?);
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(url.to_owned(), image.clone());
+    Some(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    fn property(json: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(json)
+    }
+
+    #[test]
+    fn only_mojangs_texture_server_is_fetched() {
+        let wide = property(r#"{"textures":{"SKIN":{"url":"http://textures.minecraft.net/texture/abc123"}}}"#);
+        assert_eq!(texture_url(&wide), Some(("https://textures.minecraft.net/texture/abc123".into(), false)));
+        let slim = property(r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/ff","metadata":{"model":"slim"}}}}"#);
+        assert_eq!(texture_url(&slim), Some(("https://textures.minecraft.net/texture/ff".into(), true)));
+        for bad in [
+            r#"{"textures":{"SKIN":{"url":"https://example.com/texture/abc"}}}"#,
+            r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/../x"}}}"#,
+            r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net.evil.com/texture/abc"}}}"#,
+            r#"{"textures":{"CAPE":{"url":"https://textures.minecraft.net/texture/abc"}}}"#,
+        ] {
+            assert_eq!(texture_url(&property(bad)), None, "{bad}");
+        }
+        assert_eq!(texture_url("not base64"), None);
+    }
+
+    fn encode(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(rgba).unwrap();
+        out
+    }
+
+    /// A public profile's skin, fetched from Mojang (network: run by hand).
+    #[cfg(feature = "game")]
+    #[test]
+    #[ignore]
+    fn fetches_a_real_skin() {
+        let profile: serde_json::Value = ureq::get("https://sessionserver.mojang.com/session/minecraft/profile/069a79f444e94726a5befca90e38aaf5")
+            .call()
+            .unwrap()
+            .into_string()
+            .map(|body| serde_json::from_str(&body).unwrap())
+            .unwrap();
+        let value = profile["properties"].as_array().unwrap().iter().find(|p| p["name"] == "textures").unwrap()["value"].as_str().unwrap().to_owned();
+        let (url, slim) = texture_url(&value).expect("a texture URL");
+        println!("{url} slim {slim}");
+        let image = fetch(&url).expect("a decoded skin");
+        assert_eq!(image.len(), 64 * 64 * 4);
+        assert!(Arc::ptr_eq(&image, &fetch(&url).unwrap()), "fetched once");
+    }
+
+    #[test]
+    fn modern_skins_pass_through_and_legacy_ones_get_left_limbs() {
+        let mut modern = vec![0u8; 64 * 64 * 4];
+        modern[(10 * 64 + 12) * 4..][..4].copy_from_slice(&[1, 2, 3, 255]);
+        let img = decode_png(&encode(64, 64, &modern)).unwrap();
+        assert_eq!(&img[(10 * 64 + 12) * 4..][..4], &[1, 2, 3, 255]);
+        // Legacy: the right leg's front (x 4..8, y 20..32) is mirrored into the left leg's
+        // front (x 20..24, y 52..64).
+        let mut legacy = vec![0u8; 64 * 32 * 4];
+        legacy[(20 * 64 + 4) * 4..][..4].copy_from_slice(&[9, 8, 7, 255]);
+        let img = decode_png(&encode(64, 32, &legacy)).unwrap();
+        assert_eq!(img.len(), 64 * 64 * 4);
+        assert_eq!(&img[(52 * 64 + 23) * 4..][..4], &[9, 8, 7, 255]);
+        // Other sizes are not skins.
+        assert!(decode_png(&encode(32, 32, &vec![0; 32 * 32 * 4])).is_none());
+        assert!(decode_png(b"not a png").is_none());
+    }
+}

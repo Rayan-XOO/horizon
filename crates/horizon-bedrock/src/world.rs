@@ -776,8 +776,8 @@ fn uuid(w: &mut Writer, u: u128) {
     w.i64_le((u >> 64) as i64).i64_le(u as i64);
 }
 
-/// A plain 64×64 skin in Steve's colours (skin, hair, shirt, trousers), drawn here: Java skins
-/// are PNGs on Mojang's servers, which the bridge does not fetch yet.
+/// A plain 64×64 skin in Steve's colours (skin, hair, shirt, trousers), drawn here: for players
+/// with no skin of their own (offline names), and until a Java player's skin is fetched.
 pub fn default_skin() -> Vec<u8> {
     const SKIN: [u8; 4] = [0xb4, 0x84, 0x6c, 0xff];
     const SKIN_DARK: [u8; 4] = [0x9a, 0x6a, 0x52, 0xff];
@@ -823,12 +823,17 @@ pub fn default_skin() -> Vec<u8> {
     img
 }
 
-fn skin(w: &mut Writer, v: Version, id: &str, image: &[u8]) {
+fn skin(w: &mut Writer, v: Version, id: &str, image: &[u8], slim: bool) {
     w.string(id);
     if !v.at_least(2225) {
         w.string(""); // PlayFab id (in the entry from 26.60)
     }
-    w.string(r#"{"geometry":{"default":"geometry.humanoid.custom"}}"#);
+    // Both geometries are in skin_geometry.json (Geyser's).
+    w.string(if slim {
+        r#"{"geometry":{"default":"geometry.humanoid.customSlim"}}"#
+    } else {
+        r#"{"geometry":{"default":"geometry.humanoid.custom"}}"#
+    });
     w.u32_le(64).u32_le(64).var_bytes(image);
     w.var_u32(0); // animations
     w.u32_le(0).u32_le(0).var_bytes(&[]); // cape
@@ -838,7 +843,7 @@ fn skin(w: &mut Writer, v: Version, id: &str, image: &[u8]) {
     w.string(""); // animation data
     w.string("no-cape"); // cape id (Geyser's empty cape)
     w.string(id); // full skin id
-    w.u8(1); // wide arms
+    w.u8(u8::from(!slim)); // arm size: 1 wide, 0 slim
     w.u32_le(0); // skin colour
     w.var_u32(0).var_u32(0); // persona pieces, tints
     w.bool(true).bool(false).bool(false).bool(false); // premium, persona, cape on classic, primary user
@@ -847,9 +852,11 @@ fn skin(w: &mut Writer, v: Version, id: &str, image: &[u8]) {
     w.string(""); // profile hash
 }
 
-/// Adds a player to the client's player list: AddPlayer needs one, for the skin.
-pub fn player_list_add(v: Version, uuid_: u128, entity_id: i64, name: &str) -> Vec<u8> {
-    let image = default_skin();
+/// Adds a player to the client's player list: AddPlayer needs one, for the skin (the player's
+/// own once fetched, else Steve's colours).
+pub fn player_list_add(v: Version, uuid_: u128, entity_id: i64, name: &str, own: Option<&crate::skins::Skin>) -> Vec<u8> {
+    let default = default_skin();
+    let (image, slim) = own.map_or((&default[..], false), |s| (&s.image[..], s.slim));
     proto::packet(PLAYER_LIST, |w| {
         w.var_u32(1);
         w.var_u32(1).u8(0); // add
@@ -862,9 +869,26 @@ pub fn player_list_add(v: Version, uuid_: u128, entity_id: i64, name: &str) -> V
         }
         w.string(""); // platform chat id
         w.u32_le(BUILD_PLATFORM_UNKNOWN as u32);
-        skin(w, v, &format!("Horizon_{uuid_:032x}"), &image);
+        skin(w, v, &skin_id(uuid_, own.is_some()), image, slim);
         w.bool(false).bool(false).bool(false); // teacher, host, sub-client
         w.u32_le(0xffff_ffff); // colour
+    })
+}
+
+/// A skin's id: a new one when the player's own replaces the default, so the client takes it.
+fn skin_id(uuid_: u128, own: bool) -> String {
+    format!("Horizon_{uuid_:032x}{}", if own { "_skin" } else { "" })
+}
+
+pub const PLAYER_SKIN: u32 = 93;
+
+/// PlayerSkin (v2168 layout: no trusted flag): a listed player's skin, once fetched.
+pub fn player_skin(v: Version, uuid_: u128, s: &crate::skins::Skin) -> Vec<u8> {
+    proto::packet(PLAYER_SKIN, |w| {
+        uuid(w, uuid_);
+        skin(w, v, &skin_id(uuid_, true), &s.image, s.slim);
+        w.string(""); // new skin name
+        w.string(""); // old skin name
     })
 }
 

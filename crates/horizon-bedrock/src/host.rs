@@ -468,7 +468,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         p.spawned_at = Some(Instant::now());
                         // Who is on the server, before the client could be told.
                         for (uuid, name) in &p.listed {
-                            c.send(&[listed_entry(version, *uuid, name)]);
+                            c.send(&[listed_entry(version, *uuid, name, p.skins.get(uuid))]);
                         }
                         let groups: Vec<u128> = p.waypoints.keys().copied().collect();
                         for group in groups {
@@ -867,7 +867,7 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         p.player_ids.insert(uuid, entity_id);
                         if p.started {
                             log::info!("nethernet {id}: {name} in view");
-                            c.send(&[world::player_list_add(version, uuid, entity_id as i64, &name)]);
+                            c.send(&[world::player_list_add(version, uuid, entity_id as i64, &name, p.skins.get(&uuid))]);
                             c.send(&[world::add_player(version, uuid, &name, entity_id as u64, eyes(position), pitch, yaw, head_yaw)]);
                             p.players.insert(entity_id);
                         }
@@ -1019,8 +1019,14 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     }
                     FromJava::Listed { uuid, name } => {
                         if p.listed.insert(uuid, name.clone()).is_none() && p.started {
-                            c.send(&[listed_entry(version, uuid, &name)]);
+                            c.send(&[listed_entry(version, uuid, &name, p.skins.get(&uuid))]);
                         }
+                    }
+                    FromJava::Skin { uuid, skin } => {
+                        if p.started && p.listed.contains_key(&uuid) {
+                            c.send(&[world::player_skin(version, uuid, &skin)]);
+                        }
+                        p.skins.insert(uuid, skin);
                     }
                     FromJava::Unlisted(uuid) => {
                         if p.listed.remove(&uuid).is_some() && p.started {
@@ -1168,8 +1174,8 @@ fn java_uuid_hash(u: u128) -> u32 {
 
 /// A player-list entry for someone on the server: an entity id no entity has (they may not be
 /// in view); AddPlayer's own entry, with the real one, replaces it when they come into view.
-fn listed_entry(version: proto::Version, uuid: u128, name: &str) -> Vec<u8> {
-    world::player_list_add(version, uuid, (1 << 40) + i64::from(uuid as u32), name)
+fn listed_entry(version: proto::Version, uuid: u128, name: &str, skin: Option<&crate::skins::Skin>) -> Vec<u8> {
+    world::player_list_add(version, uuid, (1 << 40) + i64::from(uuid as u32), name, skin)
 }
 
 fn java_feet(eyes: [f32; 3]) -> [f64; 3] {
@@ -1215,6 +1221,8 @@ struct Player {
     mined: Option<[i32; 3]>,
     /// The players on the Java server's list (Tab), shown in the client's player list.
     listed: HashMap<u128, String>,
+    /// Java players' skins, once fetched (by UUID).
+    skins: HashMap<u128, crate::skins::Skin>,
     /// Locator-bar waypoints from Java (players far and near): what they point at, their colour,
     /// and where the client was last told.
     waypoints: HashMap<u128, (play::WaypointTarget, u32, Option<[f32; 3]>)>,
@@ -1370,6 +1378,7 @@ impl Player {
             handles_teleports: false,
             mined: None,
             listed: Default::default(),
+            skins: Default::default(),
             waypoints: Default::default(),
             player_ids: Default::default(),
             switch_to: None,

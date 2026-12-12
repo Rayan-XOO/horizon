@@ -67,6 +67,8 @@ pub enum FromJava {
     PlayerRemoved { entity_id: i32, uuid: u128 },
     /// Someone on the server's player list (Tab), in view or not.
     Listed { uuid: u128, name: String },
+    /// A listed player's skin, fetched from Mojang's texture server.
+    Skin { uuid: u128, skin: crate::skins::Skin },
     /// Off the player list: left the server.
     Unlisted(u128),
     /// ClientboundTrackedWaypointPacket: a locator-bar waypoint (a player's, by UUID).
@@ -841,6 +843,20 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                             // those in view (the bridge's own player is the client's own entry).
                             if name != own_name && e.listed != Some(false) {
                                 let _ = tx.send(FromJava::Listed { uuid: e.uuid, name: name.clone() });
+                            }
+                            // A signed-in player's skin: fetched off this thread, then given to
+                            // the client (offline names have none and stay in Steve's colours).
+                            #[cfg(feature = "game")]
+                            if name != own_name
+                                && let Some((url, slim)) = e.properties.iter().find(|p| p.name == "textures").and_then(|p| crate::skins::texture_url(&p.value))
+                            {
+                                let (tx, uuid) = (tx.clone(), e.uuid);
+                                std::thread::spawn(move || match crate::skins::fetch(&url) {
+                                    Some(image) => {
+                                        let _ = tx.send(FromJava::Skin { uuid, skin: crate::skins::Skin { image, slim } });
+                                    }
+                                    None => log::warn!("bedrock: no skin from {url}"),
+                                });
                             }
                             names.insert(e.uuid, name);
                         } else if e.listed == Some(false) {
