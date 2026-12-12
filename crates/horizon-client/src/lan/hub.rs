@@ -1045,21 +1045,13 @@ impl Hub {
             g.sender.send(body.clone());
         }
     }
-    /// Crossplay digging diagnostics (temporary, while Bedrock digging is being fixed): why a
-    /// bridged player's action did nothing, in the log and in that player's chat.
+    /// Crossplay diagnostics: why a bridged player's action did nothing, in the log (no longer
+    /// in that player's chat, now that Bedrock digging works).
     pub fn bridged_note(&self, conn: u32, line: &str) {
         let Some(g) = self.guest(conn).filter(|g| g.bridged()) else {
             return;
         };
         log::warn!("crossplay {}: {line}", g.name);
-        let text = crate::text::Text::literal(format!("[Horizon] {line}")).with_color(crate::text::RED);
-        g.sender.send(
-            C::SystemChat(play::SystemChat {
-                content: super::data::component_nbt(&text.component()),
-                overlay: false,
-            })
-            .encode(),
-        );
     }
     /// PlayerList.broadcastSystemMessage.
     pub fn system_message(&self, content: Tag) {

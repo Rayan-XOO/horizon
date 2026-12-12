@@ -27,6 +27,7 @@ pub const CONTAINER_CLOSE: u32 = 47;
 pub const CREATIVE_CONTENT: u32 = 145;
 pub const ITEM_STACK_REQUEST: u32 = 147;
 pub const ITEM_STACK_RESPONSE: u32 = 148;
+pub const PLAYER_ENCHANT_OPTIONS: u32 = 146;
 
 /// Bedrock container ids.
 pub mod container {
@@ -54,6 +55,18 @@ pub mod slot_type {
     pub const BARREL: u8 = 58;
     pub const CRAFTING_INPUT: u8 = 13;
     pub const CREATED_OUTPUT: u8 = 60;
+    pub const ANVIL_INPUT: u8 = 0;
+    pub const ANVIL_MATERIAL: u8 = 1;
+    pub const ANVIL_RESULT: u8 = 2;
+    pub const ENCHANTING_INPUT: u8 = 22;
+    pub const ENCHANTING_MATERIAL: u8 = 23;
+}
+
+/// Bedrock container types the bridge opens besides chests and furnaces.
+pub mod kind {
+    pub const WORKBENCH: u8 = 1;
+    pub const ENCHANTMENT: u8 = 3;
+    pub const ANVIL: u8 = 5;
 }
 
 /// One Bedrock item kind: runtime id, damage (aux), block network id for block items, and NBT
@@ -489,6 +502,13 @@ fn java_enchantment_id(name: &str) -> Option<i32> {
     java_enchantments().iter().position(|n| n == name).map(|i| i as i32)
 }
 
+/// Bedrock's id and name for a Java enchantment id.
+pub fn bedrock_enchantment(java_id: i32) -> Option<(u32, &'static str)> {
+    let name = java_enchantment_name(java_id)?;
+    let i = BEDROCK_ENCHANTMENTS.iter().position(|e| *e == name)?;
+    Some((i as u32, BEDROCK_ENCHANTMENTS[i]))
+}
+
 /// Where a stack sits, in Bedrock's terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
@@ -525,6 +545,77 @@ pub struct Window {
     pub slots: Vec<Option<Stack>>,
     /// The menu's state id, which clicks must name.
     pub state: i32,
+    /// The menu's data slots (ContainerSetData): an enchanting table's costs, hints and levels.
+    pub data: [i32; 10],
+    /// The network ids of the enchanting options the client was offered (0: none).
+    pub enchants: [u32; 3],
+}
+
+impl Window {
+    pub fn new(java_id: i32, kind: u8, layout: Vec<(&'static [u8], u8)>) -> Self {
+        let slots = vec![None; layout.len()];
+        Self { java_id, bedrock_id: java_id as u8, kind, layout, slots, state: 0, data: [0; 10], enchants: [0; 3] }
+    }
+
+    /// Screens whose slots live in Bedrock's UI container (crafting table, anvil, enchanting
+    /// table), not in a container of their own.
+    pub fn in_ui(&self) -> bool {
+        matches!(self.kind, kind::WORKBENCH | kind::ANVIL | kind::ENCHANTMENT)
+    }
+
+    /// The Java slot of the screen's result, which the client works out itself: a crafting
+    /// table's 0, an anvil's 2.
+    fn result_slot(&self) -> Option<i16> {
+        match self.kind {
+            kind::WORKBENCH => Some(0),
+            kind::ANVIL => Some(2),
+            _ => None,
+        }
+    }
+
+    /// PlayerEnchantOptions for an enchanting table: the three choices Java offers (its data
+    /// slots 0-2 costs, 4-6 hinted enchantments, 7-9 their levels), each under a new network
+    /// id the client names when it picks one. None until Java has sent them all.
+    pub fn enchant_options(&mut self, next_net: &mut dyn FnMut() -> u32) -> Option<Vec<u8>> {
+        if self.kind != kind::ENCHANTMENT {
+            return None;
+        }
+        let mut options = Vec::new();
+        for i in 0..3 {
+            let (cost, hint, level) = (self.data[i], self.data[4 + i], self.data[7 + i]);
+            if cost <= 0 || level <= 0 {
+                self.enchants[i] = 0;
+                continue;
+            }
+            let net = next_net();
+            self.enchants[i] = net;
+            options.push((i, cost, bedrock_enchantment(hint), level, net));
+        }
+        Some(proto::packet(PLAYER_ENCHANT_OPTIONS, |w| {
+            w.var_u32(options.len() as u32);
+            for &(i, cost, enchant, level, net) in &options {
+                w.u8(cost.clamp(0, 255) as u8); // a byte since protocol 975
+                w.u32_le(i as u32 + 16); // the slot, as Geyser numbers it
+                w.var_u32(0);
+                match enchant {
+                    Some((id, _)) => {
+                        w.var_u32(1).var_u32(id).u8(level.clamp(0, 255) as u8);
+                    }
+                    None => {
+                        w.var_u32(0);
+                    }
+                }
+                w.var_u32(0);
+                w.string(enchant.map_or("enchant", |(_, name)| name));
+                w.var_u32(net);
+            }
+        }))
+    }
+
+    /// Which option (Java's button 0-2) a network id names.
+    pub fn enchant_button(&self, net: u32) -> Option<i32> {
+        (net != 0).then(|| self.enchants.iter().position(|&n| n == net).map(|i| i as i32)).flatten()
+    }
 }
 
 /// What a Java menu type (vanilla's MenuType order: generic_9x1..9x6 0-5, generic_3x3 6, crafter 7, anvil 8,
@@ -543,6 +634,11 @@ pub fn window_for_menu(menu: i32) -> Option<(u8, Vec<(&'static [u8], u8)>)> {
             Some((1, layout))
         }
         2 | 20 => plain(0, 27),      // generic_9x3 (chest, barrel, ender chest), shulker_box
+        5 => plain(0, 54),           // generic_9x6: a double chest (the client knows the pair)
+        // anvil: input, material and the result the client works out itself, in the UI container
+        8 => Some((kind::ANVIL, vec![(&[ANVIL_INPUT][..], 1), (&[ANVIL_MATERIAL][..], 2), (&[ANVIL_RESULT, CREATED_OUTPUT][..], UI_RESULT)])),
+        // enchantment: the item and the lapis, in the UI container
+        13 => Some((kind::ENCHANTMENT, vec![(&[ENCHANTING_INPUT][..], 14), (&[ENCHANTING_MATERIAL][..], 15)])),
         6 => plain(6, 9),            // generic_3x3: dispenser, dropper
         16 => plain(8, 5),           // hopper
         14 => furnace(2, &[FURNACE_INGREDIENT]),
@@ -640,6 +736,9 @@ pub enum ReqAction {
     /// predicts. It rides in the same PlayerAuthInput as the break itself; Java wears the tool
     /// on its own, so it is only acknowledged (as Geyser does).
     MineBlock { hotbar: i32, durability: i32 },
+    /// An anvil's result (CRAFT_RECIPE_OPTIONAL): the recipe, and which of the request's
+    /// filter strings holds the name the player typed.
+    CraftOptional { net: u32, filter: u32 },
     /// One the bridge does not do: the request is refused.
     Other(u32),
 }
@@ -648,6 +747,8 @@ pub enum ReqAction {
 pub struct Request {
     pub id: i32,
     pub actions: Vec<ReqAction>,
+    /// The texts the request carries (an anvil's new name).
+    pub filters: Vec<String>,
 }
 
 impl Request {
@@ -726,7 +827,7 @@ impl Inventory {
         };
         let n = w.slots.len() as i16;
         match p {
-            Place::Result if w.kind == 1 => Some(0),
+            Place::Result => w.result_slot(),
             Place::Win(i) if (i as i16) < n => Some(i as i16),
             Place::Inv(i @ 0..=8) => Some(n + 27 + i as i16),
             Place::Inv(i @ 9..=35) => Some(n + i as i16 - 9),
@@ -745,7 +846,7 @@ impl Inventory {
         let w = self.window.as_ref().filter(|w| w.java_id == container)?;
         let n = w.slots.len() as i16;
         match slot {
-            0 if w.kind == 1 => None, // the result: Bedrock works it out itself
+            s if Some(s) == w.result_slot() => None, // the result: Bedrock works it out itself
             s if (0..n).contains(&s) => Some(Place::Win(s as u8)),
             s if (n..n + 27).contains(&s) => Some(Place::Inv((s - n + 9) as u8)),
             s if (n + 27..n + 36).contains(&s) => Some(Place::Inv((s - n - 27) as u8)),
@@ -800,6 +901,15 @@ impl Inventory {
     fn net(&mut self) -> i32 {
         self.next_net += 1;
         self.next_net
+    }
+
+    /// The last network id handed out (stacks and enchanting options share the count).
+    pub fn next_net_id(&self) -> i32 {
+        self.next_net
+    }
+
+    pub fn set_next_net_id(&mut self, last: i32) {
+        self.next_net = self.next_net.max(last);
     }
 
     /// Java set a slot to an item without components of its own.
@@ -898,7 +1008,7 @@ impl Inventory {
                     }
                     touch(&mut out, p);
                 }
-                ReqAction::Other(_) | ReqAction::CraftRecipe { .. } | ReqAction::Consume { .. } | ReqAction::MineBlock { .. } => return None,
+                ReqAction::Other(_) | ReqAction::CraftRecipe { .. } | ReqAction::CraftOptional { .. } | ReqAction::Consume { .. } | ReqAction::MineBlock { .. } => return None,
             }
         }
         Some(out)
@@ -1052,6 +1162,28 @@ impl Inventory {
         Some(())
     }
 
+    /// Takes an anvil's result: Java's slot 2 onto the free cursor. The bridge guesses the
+    /// result as the input item (renamed or repaired by Java, which corrects the guess) and the
+    /// input gone; Java says what became of the material.
+    fn anvil_click(&mut self, out: &mut Applied, clicks: &mut Vec<JavaClick>) -> Option<()> {
+        if self.cursor.is_some() {
+            return None;
+        }
+        let w = self.window.as_ref().filter(|w| w.kind == kind::ANVIL)?;
+        let container = w.java_id;
+        let input = w.slots.first().copied().flatten()?;
+        let net = self.net();
+        *self.slot_mut(Place::Win(0)) = None;
+        self.cursor = Some(Stack { net, ..input });
+        for p in [Place::Win(0), Place::Cursor] {
+            if !out.places.contains(&p) {
+                out.places.push(p);
+            }
+        }
+        clicks.push(JavaClick { slot: 2, button: 0, input: 0, changed: vec![(2, None), (0, None)], carried: Self::as_item(self.cursor), container });
+        Some(())
+    }
+
     /// Plays a survival player's request as Java clicks. None: refuse (crafting, the creative
     /// menu, or moves the bridge cannot make with clicks).
     pub fn survival(&mut self, req: &Request) -> Option<(Applied, Vec<JavaClick>)> {
@@ -1064,6 +1196,7 @@ impl Inventory {
         let mut clicks = Vec::new();
         let mut crafted: Option<((i32, u8), u8)> = None;
         let mut quick_moved = false;
+        let anvil = self.window.as_ref().is_some_and(|w| w.kind == kind::ANVIL);
         let place = |inv: &Inventory, s: ReqSlot| inv.place(s);
         for a in &req.actions {
             match *a {
@@ -1074,6 +1207,21 @@ impl Inventory {
                     crafted = Some((recipe(net)?, times.max(1)));
                 }
                 ReqAction::Consume { .. } | ReqAction::CraftResults | ReqAction::MineBlock { .. } => {} // Java uses them up itself
+                // The anvil's name went to Java before the clicks (host.rs); taking the result
+                // below picks it up.
+                ReqAction::CraftOptional { .. } if anvil => {}
+                ReqAction::Take { count, from, to } | ReqAction::Place { count, from, to }
+                    if anvil && matches!(from.slot_type, slot_type::CREATED_OUTPUT | slot_type::ANVIL_RESULT) =>
+                {
+                    let to = place(self, to)?;
+                    if !quick_moved {
+                        self.anvil_click(&mut out, &mut clicks)?;
+                        quick_moved = true;
+                    }
+                    if to != Place::Cursor {
+                        self.cursor_to(to, count, &mut out, &mut clicks)?;
+                    }
+                }
                 ReqAction::Take { count, from, to } | ReqAction::Place { count, from, to } if from.slot_type == slot_type::CREATED_OUTPUT => {
                     let (output, times) = crafted?;
                     let to = place(self, to)?;
@@ -1168,13 +1316,26 @@ impl Inventory {
     /// InventoryContent for the open container, by Bedrock slot number (none for a crafting
     /// table, whose grid lives in the UI container).
     pub fn window_content(&self, items: &Items) -> Option<Vec<u8>> {
-        let w = self.window.as_ref().filter(|w| w.kind != 1)?;
+        let w = self.window.as_ref().filter(|w| !w.in_ui())?;
         let n = w.layout.iter().map(|l| l.1 as usize + 1).max().unwrap_or(0);
         let mut slots = vec![None; n];
         for (i, (_, slot)) in w.layout.iter().enumerate() {
             slots[*slot as usize] = w.slots.get(i).copied().flatten();
         }
         Some(inventory_content(items, w.bedrock_id as u32, &slots))
+    }
+
+    /// The open screen's slots: one InventoryContent, or for a screen in the UI container a
+    /// slot each (all but the result, which the client works out).
+    pub fn window_packets(&self, items: &Items) -> Vec<Vec<u8>> {
+        let Some(w) = &self.window else { return Vec::new() };
+        if !w.in_ui() {
+            return self.window_content(items).into_iter().collect();
+        }
+        (0..w.slots.len() as u8)
+            .filter(|&i| w.result_slot() != Some(i as i16))
+            .map(|i| self.slot_packet(items, Place::Win(i)))
+            .collect()
     }
 
     /// InventoryContent for the main inventory, the armor and the offhand.
@@ -1191,7 +1352,7 @@ impl Inventory {
     /// InventorySlot for one place.
     pub fn slot_packet(&self, items: &Items, p: Place) -> Vec<u8> {
         let (c, slot) = match (p, &self.window) {
-            (Place::Win(i), Some(w)) if w.kind == 1 => (container::UI, w.layout.get(i as usize).map_or(i, |l| l.1) as u32),
+            (Place::Win(i), Some(w)) if w.in_ui() => (container::UI, w.layout.get(i as usize).map_or(i, |l| l.1) as u32),
             (Place::Win(i), Some(w)) => (w.bedrock_id as u32, w.layout.get(i as usize).map_or(i, |l| l.1) as u32),
             _ => p.container_slot(),
         };
@@ -1209,7 +1370,9 @@ impl Inventory {
 /// Java hands the grid back to the inventory itself, but the client keeps what it last saw in
 /// the UI slots: the next crafting table or inventory showed those items again, unusable.
 pub fn clear_ui(items: &Items) -> Vec<Vec<u8>> {
-    let slots = std::iter::once(0u8)
+    // Cursor, anvil input and material, enchanting item and lapis, the grids, the result.
+    let slots = [0u8, 1, 2, 14, 15]
+        .into_iter()
         .chain(UI_GRID_2X2..UI_GRID_2X2 + 4)
         .chain(UI_GRID_3X3..UI_GRID_3X3 + 9)
         .chain(std::iter::once(UI_RESULT));
@@ -1317,11 +1480,7 @@ pub fn read_request(v: Version, r: &mut Reader) -> Res<(Request, bool)> {
                 }
                 10 => ReqAction::CraftRecipe { net: r.var_u32()?, times: r.u8()? },
                 12 => ReqAction::CraftCreative { net: r.var_u32()?, count: r.u8()? },
-                13 => {
-                    r.var_u32()?; // CRAFT_RECIPE_OPTIONAL: recipe, filter string index
-                    r.u32_le()?;
-                    ReqAction::Other(kind)
-                }
+                13 => ReqAction::CraftOptional { net: r.var_u32()?, filter: r.u32_le()? },
                 14 => {
                     r.u32_le()?; // CRAFT_REPAIR_AND_DISENCHANT: recipe, times, cost
                     r.u8()?;
@@ -1357,16 +1516,17 @@ pub fn read_request(v: Version, r: &mut Reader) -> Res<(Request, bool)> {
                 // Anything else: the rest of this request cannot be read; refuse it whole.
                 k => {
                     actions.push(ReqAction::Other(k));
-                    return Ok((Request { id, actions }, false));
+                    return Ok((Request { id, actions, filters: Vec::new() }, false));
                 }
             };
             actions.push(a);
         }
+        let mut filters = Vec::new();
         for _ in 0..r.var_u32()?.min(64) {
-            r.string()?; // filter strings
+            filters.push(r.string()?);
         }
         r.u32_le()?; // text processing origin
-        Ok((Request { id, actions }, true))
+        Ok((Request { id, actions, filters }, true))
     }
 }
 
@@ -1531,6 +1691,7 @@ mod tests {
     fn creative_take_then_place() {
         let mut inv = Inventory::default();
         let take = Request {
+            filters: Vec::new(),
             id: 1,
             actions: vec![
                 ReqAction::CraftCreative { net: 5, count: 1 },
@@ -1541,7 +1702,7 @@ mod tests {
         let a = inv.apply(&take, |n| (n == 5).then_some((1, 0))).unwrap();
         assert_eq!(a.places, vec![Place::Cursor]);
         assert_eq!(inv.cursor.map(|s| (s.java, s.count)), Some((1, 64)));
-        let place = Request { id: 2, actions: vec![ReqAction::Place { count: 64, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::HOTBAR, 3) }] };
+        let place = Request { filters: Vec::new(), id: 2, actions: vec![ReqAction::Place { count: 64, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::HOTBAR, 3) }] };
         let a = inv.apply(&place, |_| None).unwrap();
         assert_eq!(a.places, vec![Place::Inv(3), Place::Cursor]);
         assert!(inv.cursor.is_none());
@@ -1557,27 +1718,27 @@ mod tests {
         let mut inv = Inventory::default();
         inv.set_from_java(Place::Inv(0), Some((1, 10)));
         // Take 3 of 10 into the cursor: pick all up, put 7 back one by one.
-        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 3, from: slot(slot_type::HOTBAR, 0), to: slot(slot_type::CURSOR, 0) }] };
+        let req = Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: 3, from: slot(slot_type::HOTBAR, 0), to: slot(slot_type::CURSOR, 0) }] };
         let (_, clicks) = inv.survival(&req).unwrap();
         assert_eq!(clicks.len(), 8);
         assert_eq!(clicks[0], JavaClick { slot: 36, button: 0, input: 0, changed: vec![(36, None)], carried: Some((1, 10, 0)), container: 0 });
         assert_eq!(inv.cursor.map(|s| s.count), Some(3));
         assert_eq!(inv.get(Place::Inv(0)).map(|s| s.count), Some(7));
         // All 3 into an empty main slot: one left click.
-        let req = Request { id: 2, actions: vec![ReqAction::Place { count: 3, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::INVENTORY, 9) }] };
+        let req = Request { filters: Vec::new(), id: 2, actions: vec![ReqAction::Place { count: 3, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::INVENTORY, 9) }] };
         let (_, clicks) = inv.survival(&req).unwrap();
         assert_eq!(clicks.len(), 1);
         assert_eq!(clicks[0].slot, 9);
         assert!(inv.cursor.is_none());
         // Swap hotbar 0 (7 of item 1) and main 9 (now 3 of item 2).
         inv.set_from_java(Place::Inv(9), Some((2, 3)));
-        let req = Request { id: 3, actions: vec![ReqAction::Swap { a: slot(slot_type::HOTBAR, 0), b: slot(slot_type::INVENTORY, 9) }] };
+        let req = Request { filters: Vec::new(), id: 3, actions: vec![ReqAction::Swap { a: slot(slot_type::HOTBAR, 0), b: slot(slot_type::INVENTORY, 9) }] };
         let (_, clicks) = inv.survival(&req).unwrap();
         assert_eq!(clicks.iter().map(|c| c.slot).collect::<Vec<_>>(), vec![36, 9, 36]);
         assert_eq!(inv.get(Place::Inv(0)).map(|s| s.count), Some(3));
         assert_eq!(inv.get(Place::Inv(9)).map(|s| s.count), Some(7));
         // Creative menu in survival: refused.
-        let req = Request { id: 4, actions: vec![ReqAction::CraftCreative { net: 1, count: 1 }] };
+        let req = Request { filters: Vec::new(), id: 4, actions: vec![ReqAction::CraftCreative { net: 1, count: 1 }] };
         assert!(inv.survival(&req).is_none());
     }
 
@@ -1586,19 +1747,87 @@ mod tests {
         let mut inv = Inventory::default();
         inv.set_from_java(Place::Inv(0), Some((1, 5)));
         let (kind, layout) = window_for_menu(2).unwrap();
-        inv.window = Some(Window { java_id: 3, bedrock_id: 3, kind, layout, slots: vec![None; 27], state: 0 });
+        inv.window = Some(Window { slots: vec![None; 27], ..Window::new(3, kind, layout) });
         assert_eq!(inv.java_slot(Place::Inv(0)), Some(54));
         assert_eq!(inv.java_slot(Place::Inv(9)), Some(27));
         assert_eq!(inv.from_java(3, 54), Some(Place::Inv(0)));
         // Hotbar 0 into chest slot 4: pick up, put down.
-        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 5, from: slot(slot_type::HOTBAR, 0), to: slot(slot_type::CURSOR, 0) }, ReqAction::Place { count: 5, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::LEVEL_ENTITY, 4) }] };
+        let req = Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: 5, from: slot(slot_type::HOTBAR, 0), to: slot(slot_type::CURSOR, 0) }, ReqAction::Place { count: 5, from: slot(slot_type::CURSOR, 0), to: slot(slot_type::LEVEL_ENTITY, 4) }] };
         let (applied, clicks) = inv.survival(&req).unwrap();
         assert_eq!(clicks.iter().map(|c| (c.container, c.slot)).collect::<Vec<_>>(), vec![(3, 54), (3, 4)]);
         assert_eq!(inv.get(Place::Win(4)).map(|s| s.count), Some(5));
         assert!(applied.places.contains(&Place::Win(4)));
         // Armour is not in a chest menu: refused.
-        let req = Request { id: 2, actions: vec![ReqAction::Take { count: 1, from: slot(slot_type::ARMOR, 0), to: slot(slot_type::CURSOR, 0) }] };
+        let req = Request { filters: Vec::new(), id: 2, actions: vec![ReqAction::Take { count: 1, from: slot(slot_type::ARMOR, 0), to: slot(slot_type::CURSOR, 0) }] };
         assert!(inv.survival(&req).is_none());
+    }
+
+    #[test]
+    fn a_double_chest_is_one_screen_of_54_slots() {
+        let (kind, layout) = window_for_menu(5).unwrap();
+        assert_eq!((kind, layout.len()), (0, 54));
+        let mut inv = Inventory::default();
+        inv.window = Some(Window::new(4, kind, layout));
+        assert_eq!(inv.from_java(4, 53), Some(Place::Win(53)));
+        assert_eq!(inv.from_java(4, 54), Some(Place::Inv(9)));
+        assert_eq!(inv.java_slot(Place::Inv(0)), Some(81));
+        assert_eq!(inv.place(slot(slot_type::LEVEL_ENTITY, 40)), Some(Place::Win(40)));
+    }
+
+    #[test]
+    fn an_anvil_result_is_picked_up_from_java_slot_2() {
+        const SWORD: i32 = 900;
+        let (kind, layout) = window_for_menu(8).unwrap();
+        assert_eq!(kind, kind::ANVIL);
+        let mut inv = Inventory::default();
+        inv.window = Some(Window::new(6, kind, layout));
+        assert!(inv.window.as_ref().unwrap().in_ui());
+        assert_eq!(inv.from_java(6, 0), Some(Place::Win(0)));
+        assert_eq!(inv.from_java(6, 2), None); // the result: the client works it out
+        assert_eq!(inv.from_java(6, 3), Some(Place::Inv(9)));
+        inv.set_from_java(Place::Win(0), Some((SWORD, 1)));
+        assert_eq!(inv.place(slot(slot_type::ANVIL_INPUT, 1)), Some(Place::Win(0)));
+        // Renamed, then taken into hotbar 3: the result onto the cursor, then down.
+        let req = Request {
+            filters: vec!["Blade".into()],
+            id: 7,
+            actions: vec![
+                ReqAction::CraftOptional { net: 1, filter: 0 },
+                ReqAction::Consume { count: 1, from: slot(slot_type::ANVIL_INPUT, 1) },
+                ReqAction::Take { count: 1, from: slot(slot_type::CREATED_OUTPUT, UI_RESULT), to: slot(slot_type::HOTBAR, 3) },
+            ],
+        };
+        let (applied, clicks) = inv.survival(&req).unwrap();
+        assert_eq!(clicks.iter().map(|c| (c.container, c.slot)).collect::<Vec<_>>(), vec![(6, 2), (6, 33)]);
+        assert_eq!(inv.get(Place::Inv(3)).map(|s| s.java), Some(SWORD));
+        assert_eq!(inv.get(Place::Win(0)), None);
+        assert!(applied.places.contains(&Place::Inv(3)));
+        // Its slots are sent into the UI container, not as InventoryContent.
+        assert!(inv.window_content(for_version(proto::VERSIONS[0])).is_none());
+        assert_eq!(inv.window_packets(for_version(proto::VERSIONS[0])).len(), 2);
+    }
+
+    #[test]
+    fn enchanting_options_follow_javas_data_and_map_back_to_buttons() {
+        let (kind, layout) = window_for_menu(13).unwrap();
+        assert_eq!((kind, layout.len()), (kind::ENCHANTMENT, 2));
+        let mut w = Window::new(9, kind, layout);
+        // Costs 3 and 9 (the middle option missing), hints and levels.
+        w.data = [3, 0, 9, 0, 1, -1, 2, 1, 0, 3];
+        let mut next = 100;
+        let packet = w.enchant_options(&mut || {
+            next += 1;
+            next
+        });
+        assert!(packet.is_some());
+        assert_eq!(w.enchants, [101, 0, 102]);
+        assert_eq!(w.enchant_button(102), Some(2));
+        assert_eq!(w.enchant_button(101), Some(0));
+        assert_eq!(w.enchant_button(0), None);
+        assert_eq!(w.enchant_button(55), None);
+        // A chest has no options.
+        let (kind, layout) = window_for_menu(2).unwrap();
+        assert!(Window::new(1, kind, layout).enchant_options(&mut || 1).is_none());
     }
 
     #[test]
@@ -1607,19 +1836,19 @@ mod tests {
         inv.set_from_java(Place::Inv(0), Some((10, 1))); // one log
         let s = |t, slot| ReqSlot { slot_type: t, slot };
         // The log into the grid's first cell.
-        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 1, from: s(slot_type::HOTBAR, 0), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 1, from: s(slot_type::CURSOR, 0), to: s(slot_type::CRAFTING_INPUT, 28) }] };
+        let req = Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: 1, from: s(slot_type::HOTBAR, 0), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 1, from: s(slot_type::CURSOR, 0), to: s(slot_type::CRAFTING_INPUT, 28) }] };
         let (_, clicks) = inv.survival(&req).unwrap();
         assert_eq!(clicks.last().unwrap().slot, 1);
         assert_eq!(inv.get(Place::Grid(0)).map(|s| s.count), Some(1));
         // Craft 4 planks into hotbar 0: click the result, then the slot.
-        let req = Request { id: 2, actions: vec![ReqAction::CraftRecipe { net: 7, times: 1 }, ReqAction::CraftResults, ReqAction::Consume { count: 1, from: s(slot_type::CRAFTING_INPUT, 28) }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 0) }] };
+        let req = Request { filters: Vec::new(), id: 2, actions: vec![ReqAction::CraftRecipe { net: 7, times: 1 }, ReqAction::CraftResults, ReqAction::Consume { count: 1, from: s(slot_type::CRAFTING_INPUT, 28) }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 0) }] };
         let (applied, clicks) = inv.survival_crafting(&req, &|net| (net == 7).then_some((20, 4))).unwrap();
         assert_eq!(clicks.iter().map(|c| c.slot).collect::<Vec<_>>(), vec![0, 36]);
         assert_eq!(inv.get(Place::Inv(0)).map(|s| (s.java, s.count)), Some((20, 4)));
         assert!(inv.get(Place::Grid(0)).is_none());
         assert!(applied.places.contains(&Place::Grid(0)));
         // An unknown recipe is refused.
-        let req = Request { id: 3, actions: vec![ReqAction::CraftRecipe { net: 99, times: 1 }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::CURSOR, 0) }] };
+        let req = Request { filters: Vec::new(), id: 3, actions: vec![ReqAction::CraftRecipe { net: 99, times: 1 }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::CURSOR, 0) }] };
         assert!(inv.survival_crafting(&req, &|_| None).is_none());
     }
 
@@ -1638,6 +1867,7 @@ mod tests {
             assert_eq!(
                 reqs,
                 vec![Request {
+                    filters: Vec::new(),
                     id: -3,
                     actions: vec![
                         ReqAction::CraftCreative { net: 7, count: 1 },
@@ -1692,6 +1922,7 @@ mod tests {
         let mut inv = Inventory::default();
         inv.set_java(Place::Inv(0), Some((potion, 1, back_extra)));
         let req = Request {
+            filters: Vec::new(),
             id: 1,
             actions: vec![ReqAction::Take { count: 1, from: ReqSlot { slot_type: slot_type::HOTBAR, slot: 0 }, to: ReqSlot { slot_type: slot_type::HOTBAR, slot: 1 } }],
         };

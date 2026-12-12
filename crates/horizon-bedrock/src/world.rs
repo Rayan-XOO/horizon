@@ -1174,6 +1174,49 @@ pub fn piston_arms(dimension: i32, cx: i32, cz: i32, blocks: &[Box<[u32; 4096]>]
     out
 }
 
+/// A chest's block entity: a double chest's half names the other (Geyser's
+/// `DoubleChestBlockEntityTranslator`), so the client draws one chest and opens one screen of 54
+/// slots; a single chest names none, which also parts a pair the client still keeps.
+pub fn chest_entity(pos: [i32; 3], facing: u8, kind: u8) -> Vec<u8> {
+    use crate::nbt::Tag;
+    let mut fields = vec![
+        ("id", Tag::String("Chest".into())),
+        ("isMovable", Tag::Byte(1)),
+        ("Findable", Tag::Byte(0)),
+        ("x", Tag::Int(pos[0])),
+        ("y", Tag::Int(pos[1])),
+        ("z", Tag::Int(pos[2])),
+    ];
+    if let Some(pair) = crate::palette::chest_pair(pos, facing, kind) {
+        fields.push(("pairx", Tag::Int(pair[0])));
+        fields.push(("pairz", Tag::Int(pair[2])));
+        if kind == 2 {
+            fields.push(("pairlead", Tag::Int(1)));
+        }
+    }
+    let tag = Tag::compound(fields);
+    proto::packet(BLOCK_ENTITY_DATA, |w| {
+        w.var_i32(pos[0]).var_i32(pos[1]).var_i32(pos[2]);
+        crate::nbt::write_network(w, &tag);
+    })
+}
+
+/// Block entities for the double chests in a Java chunk's sections (laid out as for
+/// [`piston_arms`]).
+pub fn chest_pairs(dimension: i32, cx: i32, cz: i32, blocks: &[Box<[u32; 4096]>]) -> Vec<Vec<u8>> {
+    let base = dimension_layout(dimension).0;
+    let mut out = Vec::new();
+    for (s, section) in blocks.iter().enumerate() {
+        for (i, &state) in section.iter().enumerate() {
+            if let Some((facing, kind @ 1..)) = crate::palette::java_chest(state) {
+                let pos = [cx * 16 + (i >> 8) as i32, (base + s as i32) * 16 + (i & 15) as i32, cz * 16 + ((i >> 4) & 15) as i32];
+                out.push(chest_entity(pos, facing, kind));
+            }
+        }
+    }
+    out
+}
+
 /// The block next to `pos` on `face` (Bedrock's faces: down, up, north, south, west, east).
 pub fn face_offset(pos: [i32; 3], face: u8) -> [i32; 3] {
     let [x, y, z] = pos;

@@ -78,6 +78,8 @@ pub enum FromJava {
     OpenWindow { container: i32, menu: i32 },
     /// Slots of an open container menu (its own slots, then the player's).
     Window { container: i32, state: i32, slots: Vec<(i16, Option<crate::items::JavaItem>)> },
+    /// One of an open menu's data slots (an enchanting table's costs and hints).
+    WindowData { container: i32, id: i16, value: i16 },
     /// The server closed a container menu.
     CloseWindow(i32),
     /// The server changed the player's game mode (0 survival, 1 creative, 2 adventure, 3 spectator).
@@ -365,6 +367,16 @@ impl JavaSession {
             })
             .encode(),
         );
+    }
+
+    /// The name typed into an anvil (`AnvilMenu.setItemName`), before its result is taken.
+    pub fn rename(&self, name: &str) {
+        self.send(play::Serverbound::RenameItem(play::RenameItem { name: name.to_string() }).encode());
+    }
+
+    /// A menu button: an enchanting table's option 0-2.
+    pub fn button_click(&self, container: i32, button: i32) {
+        self.send(play::Serverbound::ContainerButtonClick(play::ContainerButtonClick { container, button }).encode());
     }
 
     /// The inventory screen closed: the server puts back what the cursor held.
@@ -780,6 +792,12 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                 if let Ok(play::Clientbound::ContainerSetContent(p)) = play::Clientbound::decode(id, &body) {
                     let slots = p.items.iter().enumerate().map(|(i, s)| (i as i16, s.as_ref().map(java_item))).collect();
                     let _ = tx.send(if p.container == 0 { FromJava::Inventory { state: Some(p.state), slots } } else { FromJava::Window { container: p.container, state: p.state, slots } });
+                }
+                true
+            }
+            cb::CONTAINER_SET_DATA => {
+                if let Ok(play::Clientbound::ContainerSetData(p)) = play::Clientbound::decode(id, &body) {
+                    let _ = tx.send(FromJava::WindowData { container: p.container, id: p.id, value: p.value });
                 }
                 true
             }
@@ -1294,7 +1312,7 @@ mod tests {
         inv.set_from_java(Place::Inv(0), Some((1, 10)));
         inv.set_from_java(Place::Inv(9), None);
         let s = |t, slot| ReqSlot { slot_type: t, slot };
-        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 3, from: s(slot_type::HOTBAR, 0), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 3, from: s(slot_type::CURSOR, 0), to: s(slot_type::INVENTORY, 9) }] };
+        let req = Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: 3, from: s(slot_type::HOTBAR, 0), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 3, from: s(slot_type::CURSOR, 0), to: s(slot_type::INVENTORY, 9) }] };
         let (_, clicks) = inv.survival(&req).unwrap();
         for c in &clicks {
             a.click(state, c);
@@ -1336,7 +1354,7 @@ mod tests {
                             println!("menu {menu} opened as window {container}");
                             *opened = Some((container, menu));
                             let (kind, layout) = window_for_menu(menu).expect("a chest menu");
-                            inv.window = Some(Window { java_id: container, bedrock_id: container as u8, kind, layout, slots: vec![None; 27], state: 0 });
+                            inv.window = Some(Window { slots: vec![None; 27], ..Window::new(container, kind, layout) });
                         }
                         FromJava::Window { container, state, slots } => {
                             if let Some(w) = inv.window.as_mut() {
@@ -1380,7 +1398,7 @@ mod tests {
         assert_eq!(menu, 2);
         println!("chest window {container}, hotbar 1 holds {:?}", inv.get(Place::Inv(1)));
         let s = |t, slot| ReqSlot { slot_type: t, slot };
-        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 7, from: s(slot_type::HOTBAR, 1), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 7, from: s(slot_type::CURSOR, 0), to: s(slot_type::LEVEL_ENTITY, 0) }] };
+        let req = Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: 7, from: s(slot_type::HOTBAR, 1), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 7, from: s(slot_type::CURSOR, 0), to: s(slot_type::LEVEL_ENTITY, 0) }] };
         let (_, clicks) = inv.survival(&req).unwrap();
         let state = inv.window.as_ref().unwrap().state;
         for c in &clicks {
@@ -1400,6 +1418,217 @@ mod tests {
         a.player_action(0, [chest[0], chest[1] + 1, chest[2]], 1); // and one an earlier run left
         thread::sleep(Duration::from_millis(500));
         assert_eq!(got, Some((STONE, 7)));
+    }
+
+    /// Two chests side by side name each other in their Java states and open one 54-slot menu;
+    /// an anvil renames a sword through the bridge's request plan; an enchanting table's data
+    /// becomes Bedrock options, and the chosen one's button enchants the sword.
+    #[test]
+    #[ignore]
+    fn double_chest_anvil_and_enchanting_table() {
+        use crate::items::{Inventory, Place, ReqAction, ReqSlot, Request, UI_RESULT, Window, patch, slot_type, window_for_menu};
+        use std::collections::HashMap;
+        use std::time::Instant;
+        const CHEST: i32 = 404;
+        const ANVIL: i32 = 553;
+        const TABLE: i32 = 507;
+        const SWORD: i32 = 1045;
+        const LAPIS: i32 = 1014;
+        struct Seen {
+            inv: Inventory,
+            feet: Option<[f64; 3]>,
+            opened: Option<(i32, i32)>,
+            blocks: HashMap<[i32; 3], u32>,
+            options: Option<Vec<u8>>,
+        }
+        let pump = |a: &JavaSession, s: &mut Seen, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { position, .. } | FromJava::Teleport { position, .. } => s.feet = Some(position),
+                        FromJava::OpenWindow { container, menu } => {
+                            println!("menu {menu} opened as window {container}");
+                            s.opened = Some((container, menu));
+                            s.inv.window = window_for_menu(menu).map(|(kind, layout)| Window::new(container, kind, layout));
+                        }
+                        FromJava::Window { container, state, slots } => {
+                            if let Some(w) = s.inv.window.as_mut() {
+                                w.state = state;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = s.inv.from_java(container, slot) {
+                                    s.inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::WindowData { container, id, value } => {
+                            if let Some(w) = s.inv.window.as_mut().filter(|w| w.java_id == container) {
+                                if let Some(d) = w.data.get_mut(id as usize) {
+                                    *d = i32::from(value);
+                                }
+                                if id == 9 {
+                                    let mut n = 0;
+                                    s.options = w.enchant_options(&mut || {
+                                        n += 1;
+                                        n
+                                    });
+                                }
+                            }
+                        }
+                        FromJava::Inventory { slots, .. } => {
+                            for (slot, item) in slots {
+                                if let Some(p) = Place::from_java_slot(slot) {
+                                    s.inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Block { pos, state } => {
+                            println!("block {pos:?} -> {state}");
+                            s.blocks.insert(pos, state);
+                        }
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let plan = |a: &JavaSession, inv: &mut Inventory, req: Request| {
+            let Some((_, clicks)) = inv.survival(&req) else {
+                panic!("no click plan for {:?} with hotbar {:?} and window {:?}", req.actions, &inv.inv[..9], inv.window.as_ref().map(|w| &w.slots));
+            };
+            let state = inv.window.as_ref().map_or(0, |w| w.state);
+            for c in &clicks {
+                a.click(state, c);
+            }
+        };
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let moved = |count: u8, from: ReqSlot, to: ReqSlot| Request {
+            filters: Vec::new(),
+            id: 1,
+            actions: vec![ReqAction::Take { count, from, to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count, from: s(slot_type::CURSOR, 0), to }],
+        };
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_tables");
+        let mut seen = Seen { inv: Inventory::default(), feet: None, opened: None, blocks: HashMap::new(), options: None };
+        pump(&a, &mut seen, 4.0);
+        let f = seen.feet.expect("a position");
+        println!("feet {f:?}");
+        let (x, y, z) = (f[0].floor() as i32, f[1].floor() as i32, f[2].floor() as i32);
+        let chests = [[x + 2, y, z - 3], [x + 3, y, z - 3]];
+        let anvil = [x + 2, y, z + 3];
+        let table = [x - 2, y, z + 3];
+        let below = |p: [i32; 3]| [p[0], p[1] - 1, p[2]];
+        a.rotate(0.0, 0.0, true);
+        a.hold(0);
+        for slot in 36..=44 {
+            a.set_creative_slot(slot, None);
+        }
+        // A fresh stone under each spot: what an earlier run left there is broken first.
+        a.set_creative_slot(36, Some((1, 1, 0)));
+        pump(&a, &mut seen, 0.5);
+        for p in [chests[0], chests[1], anvil, table] {
+            a.player_action(0, p, 1);
+            a.player_action(0, below(p), 1);
+            pump(&a, &mut seen, 0.2);
+            a.use_item_on(below(below(p)), 1, [0.5, 1.0, 0.5]);
+            pump(&a, &mut seen, 0.2);
+        }
+        pump(&a, &mut seen, 1.0);
+
+        // Two chests placed facing the same way (north) along x: a double chest.
+        a.set_creative_slot(36, Some((CHEST, 2, 0)));
+        pump(&a, &mut seen, 0.5);
+        a.use_item_on(below(chests[0]), 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut seen, 0.5);
+        a.use_item_on(below(chests[1]), 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut seen, 1.0);
+        let halves: Vec<_> = chests.iter().map(|p| seen.blocks.get(p).and_then(|&st| crate::palette::java_chest(st))).collect();
+        println!("chest halves {halves:?}");
+        for (i, half) in halves.iter().enumerate() {
+            let (facing, kind) = half.expect("a chest");
+            assert_ne!(kind, 0, "chest {i} is single");
+            assert_eq!(crate::palette::chest_pair(chests[i], facing, kind), Some(chests[1 - i]));
+        }
+        seen.opened = None;
+        a.use_item_on(chests[0], 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut seen, 1.5);
+        let (container, menu) = seen.opened.expect("the double chest opened");
+        assert_eq!(menu, 5);
+        assert_eq!(seen.inv.window.as_ref().map(|w| w.slots.len()), Some(54));
+        a.close_inventory(container);
+        seen.inv.window = None;
+
+        // The anvil: a sword in, renamed, the result taken into hotbar 5.
+        a.set_creative_slot(36, Some((ANVIL, 1, 0)));
+        a.set_creative_slot(37, Some((SWORD, 1, 0)));
+        pump(&a, &mut seen, 1.5);
+        a.use_item_on(below(anvil), 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut seen, 0.5);
+        seen.opened = None;
+        a.use_item_on(anvil, 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut seen, 1.5);
+        let (container, menu) = seen.opened.expect("the anvil opened");
+        assert_eq!(menu, 8);
+        plan(&a, &mut seen.inv, moved(1, s(slot_type::HOTBAR, 1), s(slot_type::ANVIL_INPUT, 1)));
+        pump(&a, &mut seen, 1.0);
+        assert_eq!(seen.inv.get(Place::Win(0)).map(|st| st.java), Some(SWORD));
+        a.rename("Blade");
+        pump(&a, &mut seen, 0.5);
+        let take = Request {
+            filters: vec!["Blade".into()],
+            id: 2,
+            actions: vec![ReqAction::CraftOptional { net: 0, filter: 0 }, ReqAction::Take { count: 1, from: s(slot_type::CREATED_OUTPUT, UI_RESULT), to: s(slot_type::HOTBAR, 5) }],
+        };
+        plan(&a, &mut seen.inv, take);
+        pump(&a, &mut seen, 1.5);
+        let renamed = seen.inv.get(Place::Inv(5));
+        let components = renamed.and_then(|st| patch::get(st.extra)).map(|st| format!("{st:?}")).unwrap_or_default();
+        println!("hotbar 5 after the anvil: {renamed:?} {components}");
+        a.close_inventory(container);
+        seen.inv.window = None;
+        assert_eq!(renamed.map(|st| st.java), Some(SWORD));
+        // custom_name (component 6) is "Blade", kept as Java string bytes.
+        assert!(components.contains("(6, Text(String(JavaString([66, 108, 97, 100, 101]))))"), "the sword was not renamed: {components}");
+
+        // The enchanting table: a sword and lapis in, Java's options, option 0 chosen.
+        a.set_creative_slot(36, Some((TABLE, 1, 0)));
+        a.set_creative_slot(38, Some((SWORD, 1, 0)));
+        a.set_creative_slot(39, Some((LAPIS, 3, 0)));
+        pump(&a, &mut seen, 1.5);
+        a.use_item_on(below(table), 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut seen, 0.5);
+        seen.opened = None;
+        a.use_item_on(table, 1, [0.5, 1.0, 0.5]);
+        pump(&a, &mut seen, 1.5);
+        let (container, menu) = seen.opened.expect("the enchanting table opened");
+        assert_eq!(menu, 13);
+        plan(&a, &mut seen.inv, moved(1, s(slot_type::HOTBAR, 2), s(slot_type::ENCHANTING_INPUT, 14)));
+        pump(&a, &mut seen, 0.5);
+        plan(&a, &mut seen.inv, moved(3, s(slot_type::HOTBAR, 3), s(slot_type::ENCHANTING_MATERIAL, 15)));
+        pump(&a, &mut seen, 1.5);
+        let w = seen.inv.window.as_ref().expect("the table's window");
+        println!("enchanting data {:?}, options {:?}", w.data, w.enchants);
+        assert!(seen.options.is_some(), "no enchanting options were built");
+        let button = w.enchant_button(w.enchants[0]).expect("option 0 offered");
+        a.button_click(container, button);
+        pump(&a, &mut seen, 1.5);
+        let enchanted = seen.inv.get(Place::Win(0));
+        let lapis = seen.inv.get(Place::Win(1)).map(|st| st.count);
+        let components = enchanted.and_then(|st| patch::get(st.extra)).map(|st| format!("{st:?}")).unwrap_or_default();
+        println!("enchanted: {enchanted:?} {components}, lapis left {lapis:?}");
+        a.close_inventory(container);
+        for p in [chests[0], chests[1], anvil, table] {
+            a.player_action(0, p, 1);
+        }
+        for slot in 36..=44 {
+            a.set_creative_slot(slot, None);
+        }
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(enchanted.map(|st| st.java), Some(SWORD));
+        assert!(enchanted.is_some_and(|st| st.extra != 0), "the sword was not enchanted");
     }
 
     /// A log in the inventory grid and a click on the result give four planks, using the
@@ -1446,13 +1675,13 @@ mod tests {
         inv.set_from_java(Place::Inv(0), Some((LOG, 1))); // the server does not echo creative sets
         inv.set_from_java(Place::Inv(1), None);
         let s = |t, slot| ReqSlot { slot_type: t, slot };
-        let req = Request { id: 1, actions: vec![ReqAction::Take { count: 1, from: s(slot_type::HOTBAR, 0), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 1, from: s(slot_type::CURSOR, 0), to: s(slot_type::CRAFTING_INPUT, 28) }] };
+        let req = Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: 1, from: s(slot_type::HOTBAR, 0), to: s(slot_type::CURSOR, 0) }, ReqAction::Place { count: 1, from: s(slot_type::CURSOR, 0), to: s(slot_type::CRAFTING_INPUT, 28) }] };
         for c in &inv.survival(&req).unwrap().1 {
             a.click(state, c);
         }
         pump(&a, &mut inv, &mut state, 1);
         println!("grid 0: {:?}", inv.get(Place::Grid(0)));
-        let req = Request { id: 2, actions: vec![ReqAction::CraftRecipe { net, times: 1 }, ReqAction::Consume { count: 1, from: s(slot_type::CRAFTING_INPUT, 28) }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 1) }] };
+        let req = Request { filters: Vec::new(), id: 2, actions: vec![ReqAction::CraftRecipe { net, times: 1 }, ReqAction::Consume { count: 1, from: s(slot_type::CRAFTING_INPUT, 28) }, ReqAction::Take { count: 4, from: s(slot_type::CREATED_OUTPUT, 50), to: s(slot_type::HOTBAR, 1) }] };
         let (_, clicks) = inv.survival_crafting(&req, &|n| crate::recipes::output(recipes, n)).unwrap();
         for c in &clicks {
             a.click(state, c);

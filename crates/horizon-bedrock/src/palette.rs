@@ -141,6 +141,58 @@ pub fn java_special(java_state: u32) -> Option<Special> {
     specials().by_state.get(&java_state).copied()
 }
 
+/// Chests by Java state (chest, trapped and copper chests): 0 for any other block, else
+/// 1 + facing * 3 + type, facing as Java orders it (north, south, west, east) and type single,
+/// left, right. Java numbers a chest's 24 states facing first, then type, then waterlogged.
+fn chests() -> &'static [u8] {
+    static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let rows: Vec<serde_json::Value> =
+            nbt::gunzip(JAVA_BLOCKS).ok().and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default();
+        let name = |i: usize| rows.get(i).and_then(|r| r.get(0)).and_then(|n| n.as_str()).unwrap_or("");
+        let mut table = vec![0u8; rows.len()];
+        let mut i = 0;
+        while i < rows.len() {
+            let n = name(i);
+            let run = (i..rows.len()).take_while(|&j| name(j) == n).count().max(1);
+            if run == 24 && n.ends_with("chest") {
+                for j in 0..24 {
+                    table[i + j] = 1 + (j / 6 * 3 + j % 6 / 2) as u8;
+                }
+            }
+            i += run;
+        }
+        table
+    })
+}
+
+/// A Java chest state: facing (0 north, 1 south, 2 west, 3 east) and type (0 single, 1 left,
+/// 2 right).
+pub fn java_chest(java_state: u32) -> Option<(u8, u8)> {
+    match chests().get(java_state as usize).copied() {
+        Some(v @ 1..) => Some(((v - 1) / 3, (v - 1) % 3)),
+        _ => None,
+    }
+}
+
+/// The other half of a double chest at `pos` (Java's `ChestBlock.getConnectedDirection`: a
+/// left half's neighbour is clockwise of its facing, a right half's counterclockwise).
+pub fn chest_pair(pos: [i32; 3], facing: u8, kind: u8) -> Option<[i32; 3]> {
+    let left = match kind {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    let [x, y, z] = pos;
+    let step = if left { 1 } else { -1 };
+    Some(match facing {
+        0 => [x + step, y, z], // north: clockwise is east
+        1 => [x - step, y, z], // south: clockwise is west
+        2 => [x, y, z - step], // west: clockwise is north
+        _ => [x, y, z + step], // east: clockwise is south
+    })
+}
+
 /// A Java piston state: (extended, sticky).
 pub fn java_piston(java_state: u32) -> Option<(bool, bool)> {
     let t = specials();
@@ -348,5 +400,27 @@ mod special_tests {
         // Iron doors and trapdoors move by redstone: no click sound of their own.
         assert_eq!(java_special(8465), None);
         assert_eq!(java_special(14414), None);
+    }
+
+    #[test]
+    fn chests_know_their_facing_and_half() {
+        // Java 26.3: chest from 5543, facing north/south/west/east, then single/left/right,
+        // then waterlogged true/false.
+        assert_eq!(java_chest(5543), Some((0, 0)));
+        assert_eq!(java_chest(5545), Some((0, 1)));
+        assert_eq!(java_chest(5548), Some((0, 2)));
+        assert_eq!(java_chest(5549), Some((1, 0)));
+        assert_eq!(java_chest(5566), Some((3, 2)));
+        assert_eq!(java_chest(5567), None);
+        assert_eq!(java_chest(12974 + 8), Some((1, 1))); // trapped chest
+        assert_eq!(java_chest(33093 + 23), Some((3, 2))); // waxed oxidized copper chest
+        assert_eq!(java_chest(11317), None); // the ender chest never pairs
+        // A left half's neighbour is clockwise of its facing, a right half's the other way.
+        assert_eq!(chest_pair([0, 64, 0], 0, 1), Some([1, 64, 0]));
+        assert_eq!(chest_pair([0, 64, 0], 0, 2), Some([-1, 64, 0]));
+        assert_eq!(chest_pair([0, 64, 0], 1, 1), Some([-1, 64, 0]));
+        assert_eq!(chest_pair([0, 64, 0], 2, 1), Some([0, 64, -1]));
+        assert_eq!(chest_pair([0, 64, 0], 3, 1), Some([0, 64, 1]));
+        assert_eq!(chest_pair([0, 64, 0], 3, 0), None);
     }
 }

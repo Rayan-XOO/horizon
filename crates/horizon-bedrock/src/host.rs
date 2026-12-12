@@ -525,17 +525,16 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         let it = items::for_version(version);
                         match items::window_for_menu(menu) {
                             Some((kind, layout)) if p.started && (1..=100).contains(&container) => {
-                                let slots = vec![None; layout.len()];
-                                p.inventory.window = Some(items::Window { java_id: container, bedrock_id: container as u8, kind, layout, slots, state: 0 });
+                                p.inventory.window = Some(items::Window::new(container, kind, layout));
                                 p.inventory.cursor = None;
                                 c.send(&[items::open_container(container as u8, kind, p.last_click)]);
-                                if let Some(content) = p.inventory.window_content(it) {
-                                    c.send(&[content]);
+                                for packet in p.inventory.window_packets(it) {
+                                    c.send(&[packet]);
                                 }
                                 log::info!("nethernet {id}: opened Java menu {menu} as Bedrock container {kind} at {:?}", p.last_click);
                             }
                             _ => {
-                                // Not shown on Bedrock yet (crafting, anvil, double chest ...): close it
+                                // Not shown on Bedrock yet (grindstone, smithing, loom ...): close it
                                 // on Java too, so the player is not stuck in it.
                                 p.java.close_inventory(container);
                                 c.send(&[world::text("Этот интерфейс пока не поддерживается для Bedrock", true)]);
@@ -560,8 +559,8 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                         }
                         if !changed.is_empty() {
                             if changed.len() > 4 {
-                                if let Some(content) = p.inventory.window_content(it) {
-                                    c.send(&[content]);
+                                for packet in p.inventory.window_packets(it) {
+                                    c.send(&[packet]);
                                 }
                                 for packet in p.inventory.contents(it) {
                                     c.send(&[packet]);
@@ -570,6 +569,26 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 for place in changed {
                                     c.send(&[p.inventory.slot_packet(it, place)]);
                                 }
+                            }
+                        }
+                    }
+                    FromJava::WindowData { container, id: key, value } => {
+                        let Some(w) = p.inventory.window.as_mut().filter(|w| w.java_id == container) else {
+                            continue;
+                        };
+                        if let Some(slot) = w.data.get_mut(key as usize) {
+                            *slot = i32::from(value);
+                        }
+                        // Java sends the levels (7-9) last: then the options are whole.
+                        if p.started && key == 9 {
+                            let mut next = p.inventory.next_net_id();
+                            let w = p.inventory.window.as_mut().expect("checked above");
+                            if let Some(options) = w.enchant_options(&mut || {
+                                next += 1;
+                                next as u32
+                            }) {
+                                p.inventory.set_next_net_id(next);
+                                c.send(&[options]);
                             }
                         }
                     }
@@ -793,8 +812,10 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                     }
                     FromJava::Chunk { x, z, blocks, biomes } => {
                         let chunk = world::level_chunk_in(version, p.dimension, x, z, &world::java_sections(r, &blocks), &biomes);
-                        // Extended pistons' arms (block entities), after the chunk they stand in.
-                        let arms = world::piston_arms(p.dimension, x, z, &blocks);
+                        // Extended pistons' arms and double chests (block entities), after the
+                        // chunk they stand in.
+                        let mut arms = world::piston_arms(p.dimension, x, z, &blocks);
+                        arms.extend(world::chest_pairs(p.dimension, x, z, &blocks));
                         if p.radius.is_some() {
                             c.send(&[chunk]);
                             for arm in arms {
@@ -1015,6 +1036,10 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             // Bedrock draws a piston's arm from its block entity.
                             if let Some((extended, sticky)) = palette::java_piston(state) {
                                 c.send(&[world::piston_arm(pos, extended, sticky)]);
+                            }
+                            // A chest that joined or left a pair.
+                            if let Some((facing, kind)) = palette::java_chest(state) {
+                                c.send(&[world::chest_entity(pos, facing, kind)]);
                             }
                             p.click_sounds(c, r, pos, state);
                         }
@@ -1377,6 +1402,28 @@ impl Player {
                 continue;
             }
             log::info!("nethernet {id}: inventory request {} ({}): {:?}", req.id, if self.creative { "creative" } else { "survival" }, req.actions);
+            // An enchanting table's option: Java's button, then Java sends the enchanted item
+            // and what is left of the lapis.
+            if let Some(w) = self.inventory.window.as_ref().filter(|w| w.kind == items::kind::ENCHANTMENT)
+                && let Some(button) = req.actions.iter().find_map(|a| match a {
+                    items::ReqAction::CraftRecipe { net, .. } => w.enchant_button(*net),
+                    _ => None,
+                })
+            {
+                self.java.button_click(w.java_id, button);
+                log::info!("nethernet {id}: enchanting option {button}");
+                c.send(&[items::stack_response(version, it, &self.inventory, req.id, Some(&items::Applied::default()))]);
+                continue;
+            }
+            // An anvil's name goes to Java before its result is taken.
+            if self.inventory.window.as_ref().is_some_and(|w| w.kind == items::kind::ANVIL)
+                && let Some(name) = req.actions.iter().find_map(|a| match a {
+                    items::ReqAction::CraftOptional { filter, .. } => req.filters.get(*filter as usize),
+                    _ => None,
+                })
+            {
+                self.java.rename(name);
+            }
             // In a container everyone clicks, as Java's creative client does too.
             let applied = if self.creative && self.inventory.window.is_none() && !req.crafts() {
                 self.inventory.apply(&req, |net| it.creative.get((net as usize).checked_sub(1)?).and_then(|(k, _)| it.java_stack_of(k)))
@@ -1664,12 +1711,10 @@ impl Player {
                 _ => {}
             }
         }
-        // A break Java never answered with a block change: say so in the player's chat, so a
-        // screenshot shows where digging goes wrong (temporary diagnostics).
+        // A break Java never answered with a block change: logged, for diagnostics.
         if let Some(i) = self.unconfirmed.iter().position(|(_, at)| now.duration_since(*at) > Duration::from_millis(1500)) {
             let (pos, _) = self.unconfirmed.swap_remove(i);
             log::warn!("nethernet {id}: Java never broke {pos:?}");
-            c.send(&[world::text(&format!("[bridge] the server did not break {} {} {}", pos[0], pos[1], pos[2]), false)]);
         }
         let on_ground = self.on_ground(&a);
         self.ticks += 1;
