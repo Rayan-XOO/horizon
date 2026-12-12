@@ -341,8 +341,20 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                     players.get_mut(&id).unwrap().mouseover = target;
                                 }
                                 if items::read_interact(&body) == Ok(6) {
-                                    let f = players[&id].feet;
-                                    c.send(&[items::open_inventory([f[0].floor() as i32, f[1].floor() as i32, f[2].floor() as i32])]);
+                                    let p = &players[&id];
+                                    // On a horse, donkey, llama, camel or in a chest boat: the
+                                    // vehicle's inventory, which Java opens (PlayerCommand
+                                    // OPEN_INVENTORY), as Geyser does.
+                                    let vehicle = p.vehicle.and_then(|v| p.entity_kinds.get(&v)).filter(|k| {
+                                        ["horse", "donkey", "mule", "llama", "camel", "nautilus", "chest_boat"].iter().any(|m| k.contains(m))
+                                    });
+                                    if let Some(kind) = vehicle {
+                                        log::info!("nethernet {id}: opens the inventory of its {kind}");
+                                        p.java.command(p.entity_id, 5);
+                                    } else {
+                                        let f = p.feet;
+                                        c.send(&[items::open_inventory([f[0].floor() as i32, f[1].floor() as i32, f[2].floor() as i32])]);
+                                    }
                                 }
                             }
                             Step::Packet(items::CONTAINER_CLOSE, body) if players.contains_key(&id) => {
@@ -625,6 +637,20 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                                 c.send(&[options]);
                             }
                         }
+                    }
+                    FromJava::MountWindow { container, columns, entity_id, kind } => {
+                        if !p.started || !(1..=100).contains(&container) {
+                            p.java.close_inventory(container);
+                            continue;
+                        }
+                        let (window, open) = items::mount_window(container, columns, i64::from(entity_id), kind);
+                        p.inventory.window = Some(window);
+                        p.inventory.cursor = None;
+                        c.send(&[open]);
+                        for packet in p.inventory.window_packets(items::for_version(version)) {
+                            c.send(&[packet]);
+                        }
+                        log::info!("nethernet {id}: the inventory of entity {entity_id} (type {kind}, {columns} chest columns)");
                     }
                     FromJava::Trades { container, trades, level, show_progress } => {
                         let Some(w) = p.inventory.window.as_mut().filter(|w| w.java_id == container && w.kind == items::kind::TRADE) else {

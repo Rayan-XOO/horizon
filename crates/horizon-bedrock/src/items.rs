@@ -26,6 +26,87 @@ pub const CONTAINER_OPEN: u32 = 46;
 pub const CONTAINER_CLOSE: u32 = 47;
 pub const CONTAINER_SET_DATA: u32 = 51;
 pub const UPDATE_TRADE: u32 = 80;
+pub const UPDATE_EQUIP: u32 = 81;
+
+/// The Java entity types (26.3) whose inventory a mount screen shows, as Geyser sorts them.
+pub mod mount {
+    pub const CAMEL: i32 = 19;
+    pub const CAMEL_HUSK: i32 = 20;
+    pub const DONKEY: i32 = 37;
+    pub const LLAMA: i32 = 79;
+    pub const MULE: i32 = 88;
+    pub const NAUTILUS: i32 = 89;
+    pub const SKELETON_HORSE: i32 = 119;
+    pub const TRADER_LLAMA: i32 = 138;
+    pub const ZOMBIE_NAUTILUS: i32 = 156;
+}
+
+/// A mount's screen: the window's layout and UpdateEquip, which opens it on Bedrock (there is no
+/// ContainerOpen for it). Java's menu: saddle 0, body armour 1, then the chest's columns × 3.
+/// Bedrock shows one equipment slot for chested animals (a donkey's saddle, a llama's carpet)
+/// and their chest after it; Java's other slot, always empty, is kept out of the client's reach.
+pub fn mount_window(container: i32, columns: i32, entity: i64, kind: i32) -> (Window, Vec<u8>) {
+    use crate::nbt::Tag;
+    use slot_type::{HORSE_EQUIP, LEVEL_ENTITY};
+    let chest = (columns.clamp(0, 5) * 3) as u8;
+    let accepted = |slot: i32, names: &[&str]| {
+        let item = |name: &str| Tag::compound([("Aux", Tag::Short(i16::MAX)), ("Name", Tag::String(name.to_owned()))]);
+        Tag::compound([
+            ("acceptedItems", Tag::List(names.iter().map(|n| Tag::compound([("slotItem", item(n))])).collect())),
+            ("item", item(names[0])),
+            ("slotNumber", Tag::Int(slot)),
+        ])
+    };
+    let saddle = accepted(0, &["minecraft:saddle"]);
+    let (layout, slots): (Vec<(&'static [u8], u8)>, Vec<Tag>) = match kind {
+        mount::LLAMA | mount::TRADER_LLAMA => {
+            let mut l: Vec<(&'static [u8], u8)> = vec![(&[], chest + 1), (&[HORSE_EQUIP], 0)];
+            l.extend((0..chest).map(|i| (&[LEVEL_ENTITY][..], i + 1)));
+            const CARPETS: [&str; 17] = [
+                "minecraft:white_carpet",
+                "minecraft:orange_carpet",
+                "minecraft:magenta_carpet",
+                "minecraft:light_blue_carpet",
+                "minecraft:yellow_carpet",
+                "minecraft:lime_carpet",
+                "minecraft:pink_carpet",
+                "minecraft:gray_carpet",
+                "minecraft:light_gray_carpet",
+                "minecraft:cyan_carpet",
+                "minecraft:purple_carpet",
+                "minecraft:blue_carpet",
+                "minecraft:brown_carpet",
+                "minecraft:green_carpet",
+                "minecraft:red_carpet",
+                "minecraft:black_carpet",
+                "minecraft:carpet",
+            ];
+            (l, vec![accepted(1, &CARPETS)])
+        }
+        mount::DONKEY | mount::MULE | mount::CAMEL | mount::CAMEL_HUSK => {
+            let mut l: Vec<(&'static [u8], u8)> = vec![(&[HORSE_EQUIP], 0), (&[], chest + 1)];
+            l.extend((0..chest).map(|i| (&[LEVEL_ENTITY][..], i + 1)));
+            (l, vec![saddle])
+        }
+        _ => {
+            let armour: &[&str] = if matches!(kind, mount::NAUTILUS | mount::ZOMBIE_NAUTILUS) {
+                &["minecraft:iron_nautilus_armor", "minecraft:copper_nautilus_armor", "minecraft:golden_nautilus_armor", "minecraft:diamond_nautilus_armor", "minecraft:netherite_nautilus_armor"]
+            } else {
+                &["minecraft:iron_horse_armor", "minecraft:leather_horse_armor", "minecraft:golden_horse_armor", "minecraft:diamond_horse_armor", "minecraft:copper_horse_armor", "minecraft:netherite_horse_armor"]
+            };
+            let slots = if kind == mount::SKELETON_HORSE { vec![saddle] } else { vec![saddle, accepted(1, armour)] };
+            (vec![(&[HORSE_EQUIP][..], 0), (&[HORSE_EQUIP][..], 1)], slots)
+        }
+    };
+    let window = Window::new(container, kind::HORSE, layout);
+    let packet = proto::packet(UPDATE_EQUIP, |w| {
+        w.u8(container as u8).u8(kind::HORSE);
+        w.var_i32(0); // size
+        w.var_i64(entity);
+        crate::nbt::write_network(w, &Tag::compound([("slots", Tag::List(slots))]));
+    });
+    (window, packet)
+}
 pub const CREATIVE_CONTENT: u32 = 145;
 pub const ITEM_STACK_REQUEST: u32 = 147;
 pub const ITEM_STACK_RESPONSE: u32 = 148;
@@ -63,6 +144,7 @@ pub mod slot_type {
     pub const ENCHANTING_INPUT: u8 = 22;
     pub const ENCHANTING_MATERIAL: u8 = 23;
     pub const BEACON_PAYMENT: u8 = 8;
+    pub const HORSE_EQUIP: u8 = 27;
     pub const TRADE2_INGREDIENT_1: u8 = 47;
     pub const TRADE2_INGREDIENT_2: u8 = 48;
     pub const TRADE2_RESULT: u8 = 49;
@@ -96,6 +178,7 @@ pub mod kind {
     pub const ANVIL: u8 = 5;
     pub const BLAST_FURNACE: u8 = 27;
     pub const SMOKER: u8 = 28;
+    pub const HORSE: u8 = 12;
     pub const BEACON: u8 = 13;
     pub const TRADE: u8 = 15;
     pub const LOOM: u8 = 24;
@@ -2264,6 +2347,28 @@ mod tests {
         assert_eq!(w.beacon_powers(10, 0), None, "regeneration is no primary");
         assert_eq!(w.beacon_powers(1, 3), None, "a secondary of another level");
         assert_eq!(w.beacon_powers(1, 1), Some((Some(0), Some(0))), "speed II");
+    }
+
+    /// Mount screens: a horse's saddle and armour, a donkey's saddle and chest (its hidden
+    /// armour slot out of reach), a llama's carpet.
+    #[test]
+    fn mount_screens_follow_the_animal() {
+        let (w, open) = mount_window(4, 0, 99, 67);
+        assert_eq!(w.layout, vec![(&[slot_type::HORSE_EQUIP][..], 0), (&[slot_type::HORSE_EQUIP][..], 1)]);
+        assert!(!w.in_ui() && open.len() > 50);
+        let (w, _) = mount_window(4, 5, 99, mount::DONKEY);
+        assert_eq!(w.layout.len(), 17);
+        assert_eq!(w.layout[1].0, &[] as &[u8]);
+        assert_eq!(w.layout[2], (&[slot_type::LEVEL_ENTITY][..], 1));
+        let mut inv = Inventory { window: Some(w), ..Default::default() };
+        assert_eq!(inv.place(ReqSlot { slot_type: slot_type::LEVEL_ENTITY, slot: 1 }), Some(Place::Win(2)));
+        assert_eq!(inv.place(ReqSlot { slot_type: slot_type::HORSE_EQUIP, slot: 0 }), Some(Place::Win(0)));
+        inv.set_from_java(Place::Win(2), Some((1, 5)));
+        let content = inv.window_content(for_version(proto::version(2225).unwrap())).unwrap();
+        assert!(content.len() > 17);
+        let (w, _) = mount_window(4, 3, 99, mount::LLAMA);
+        assert_eq!(w.layout[1], (&[slot_type::HORSE_EQUIP][..], 0));
+        assert_eq!(w.layout.len(), 11);
     }
 
     #[test]

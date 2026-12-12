@@ -78,6 +78,9 @@ pub enum FromJava {
     Inventory { state: Option<i32>, slots: Vec<(i16, Option<crate::items::JavaItem>)> },
     /// A container menu opened (menu type in 26.3 registry order).
     OpenWindow { container: i32, menu: i32, title: String },
+    /// A horse's (donkey's, llama's, camel's) inventory: its chest's columns, the animal and its
+    /// entity type.
+    MountWindow { container: i32, columns: i32, entity_id: i32, kind: i32 },
     /// A villager's offers for an open merchant menu: level and whether it has one (not a
     /// wandering trader).
     Trades { container: i32, trades: Vec<crate::items::Trade>, level: i32, show_progress: bool },
@@ -675,6 +678,13 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                 }
                 true
             }
+            cb::MOUNT_SCREEN_OPEN => {
+                if let Ok(play::Clientbound::MountScreenOpen(p)) = play::Clientbound::decode(id, &body) {
+                    let kind = others.get(&p.entity).map_or(-1, |o| o.kind);
+                    let _ = tx.send(FromJava::MountWindow { container: p.container, columns: p.columns, entity_id: p.entity, kind });
+                }
+                true
+            }
             cb::MERCHANT_OFFERS => {
                 if let Ok(play::Clientbound::MerchantOffers(p)) = play::Clientbound::decode(id, &body) {
                     let cost = |c: play::NetCost| (c.count > 0).then(|| java_item(&c.into()));
@@ -933,7 +943,7 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                 if let Ok(play::Clientbound::AddEntity(p)) = play::Clientbound::decode(id, &body) {
                     let name = names.get(&p.uuid).cloned();
                     let player = name.is_some() || p.kind == PLAYER_TYPE;
-                    let o = Other { uuid: p.uuid, player, position: p.position, yaw: angle(p.yaw), pitch: angle(p.pitch), head_yaw: angle(p.head_yaw), shared: 0, pose: 0 };
+                    let o = Other { uuid: p.uuid, player, kind: p.kind, position: p.position, yaw: angle(p.yaw), pitch: angle(p.pitch), head_yaw: angle(p.head_yaw), shared: 0, pose: 0 };
                     let _ = tx.send(match name {
                         Some(name) if player => FromJava::PlayerAdded {
                             entity_id: p.id,
@@ -1169,6 +1179,8 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
 struct Other {
     uuid: u128,
     player: bool,
+    /// The entity type (26.3 id).
+    kind: i32,
     /// Last shared flags (data 0) and pose (data 6).
     shared: u8,
     pose: i32,
@@ -2139,6 +2151,85 @@ mod tests {
         thread::sleep(Duration::from_millis(500));
         assert_eq!(primary, 1, "speed (Bedrock's 1)");
         assert!(payment.is_none(), "the ingot was taken");
+    }
+
+    /// A tamed donkey with a chest, ridden: the inventory command opens its screen, which the
+    /// bridge lays out as Bedrock's mount screen, and an item goes into the chest. Needs an
+    /// operator.
+    #[test]
+    #[ignore]
+    fn donkey_inventory_opens_from_the_saddle() {
+        use crate::items::{Inventory, Place, ReqAction, ReqSlot, Request, slot_type};
+        use std::time::Instant;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let mut inv = Inventory::default();
+        let (mut me, mut feet, mut opened) = (None, None, None);
+        let mut pump = |a: &JavaSession, inv: &mut Inventory, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Ready { entity_id, position, .. } => {
+                            me = Some(entity_id);
+                            feet = Some(position);
+                        }
+                        FromJava::MountWindow { container, columns, entity_id, kind } => {
+                            println!("mount window {container}: {columns} columns, entity {entity_id} type {kind}");
+                            let (w, open) = crate::items::mount_window(container, columns, i64::from(entity_id), kind);
+                            assert!(open.len() > 20);
+                            inv.window = Some(w);
+                            opened = Some((container, kind));
+                        }
+                        FromJava::Window { container, state, slots } => {
+                            if let Some(w) = inv.window.as_mut() {
+                                w.state = state;
+                            }
+                            for (slot, item) in slots {
+                                if let Some(p) = inv.from_java(container, slot) {
+                                    inv.set_java(p, item);
+                                }
+                            }
+                        }
+                        FromJava::Chat(line) => println!("chat: {line}"),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            (me, feet, opened)
+        };
+        let (me, f, _) = pump(&a, &mut inv, 4.0);
+        let (me, f) = (me.expect("own id"), f.expect("a position"));
+        a.chat("/kill @e[type=minecraft:donkey,distance=..20]");
+        a.chat(&format!("/summon minecraft:donkey {} {} {} {{Tame:1b,ChestedHorse:1b,NoAI:1b}}", f[0], f[1], f[2] + 2.0));
+        pump(&a, &mut inv, 1.0);
+        a.chat("/ride @s mount @e[type=minecraft:donkey,limit=1,sort=nearest]");
+        pump(&a, &mut inv, 1.0);
+        a.set_creative_slot(36, Some((1, 5, 0)));
+        inv.set_from_java(Place::Inv(0), Some((1, 5)));
+        a.command(me, 5);
+        let (_, _, opened) = pump(&a, &mut inv, 1.5);
+        let (container, kind) = opened.expect("the donkey's screen");
+        assert_eq!(kind, crate::items::mount::DONKEY);
+        let s = |t, slot| ReqSlot { slot_type: t, slot };
+        let cursor = s(slot_type::CURSOR, 0);
+        let req = Request { filters: Vec::new(), id: 1, actions: vec![ReqAction::Take { count: 5, from: s(slot_type::HOTBAR, 0), to: cursor }, ReqAction::Place { count: 5, from: cursor, to: s(slot_type::LEVEL_ENTITY, 1) }] };
+        let (_, clicks) = inv.survival(&req).expect("a plan into the chest");
+        let state = inv.window.as_ref().map_or(0, |w| w.state);
+        for c in &clicks {
+            a.click(state, c);
+        }
+        pump(&a, &mut inv, 1.0);
+        let chest = inv.get(Place::Win(2));
+        println!("donkey chest slot 0: {chest:?}, clicks {:?}", clicks.iter().map(|c| c.slot).collect::<Vec<_>>());
+        a.close_inventory(container);
+        a.chat("/kill @e[type=minecraft:donkey,distance=..20]");
+        a.set_creative_slot(36, None);
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(chest.map(|s| (s.java, s.count)), Some((1, 5)));
     }
 
     /// A log in the inventory grid and a click on the result give four planks, using the
