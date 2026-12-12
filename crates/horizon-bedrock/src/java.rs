@@ -108,6 +108,8 @@ pub enum FromJava {
     CloseWindow(i32),
     /// The server changed the player's game mode (0 survival, 1 creative, 2 adventure, 3 spectator).
     GameMode(u8),
+    /// The rain's or the thunder's strength (0-1) changed.
+    Weather { rain: Option<f32>, thunder: Option<f32> },
     /// A player in view swung its arm.
     Swing(i32),
     /// An entity's shared flags (crouching, sprinting, swimming ...) and pose changed.
@@ -753,10 +755,31 @@ fn play_loop(mut reader: ConnReader, writer: &Arc<Mutex<Option<ConnWriter>>>, tx
                 true
             }
             cb::GAME_EVENT => {
-                if let Ok(play::Clientbound::GameEvent(p)) = play::Clientbound::decode(id, &body)
-                    && p.event == 3
-                {
-                    let _ = tx.send(FromJava::GameMode(p.param as u8));
+                if let Ok(play::Clientbound::GameEvent(p)) = play::Clientbound::decode(id, &body) {
+                    match p.event {
+                        3 => {
+                            let _ = tx.send(FromJava::GameMode(p.param as u8));
+                        }
+                        // START_RAINING and STOP_RAINING do the opposite of their names (Geyser).
+                        1 => {
+                            let _ = tx.send(FromJava::Weather { rain: Some(0.0), thunder: None });
+                        }
+                        2 => {
+                            let _ = tx.send(FromJava::Weather { rain: Some(1.0), thunder: None });
+                        }
+                        7 => {
+                            let _ = tx.send(FromJava::Weather { rain: Some(p.param), thunder: None });
+                        }
+                        8 => {
+                            let _ = tx.send(FromJava::Weather { rain: None, thunder: Some(p.param) });
+                        }
+                        // WIN_GAME (through the End's exit portal): no credits on Bedrock, so
+                        // the player asks to come back at once, or Java keeps it in the End.
+                        4 => {
+                            send(play::Serverbound::ClientCommand(play::ClientCommand { action: 0 }).encode());
+                        }
+                        _ => {}
+                    }
                 }
                 true
             }
@@ -2688,6 +2711,40 @@ mod tests {
         println!("{events:?}");
         assert!(events.contains(&([x, y, z], 1, 1)), "the chest's lid");
         assert!(events.iter().any(|(p, _, _)| *p == [x + 1, y, z]), "the note block");
+    }
+
+    /// Weather: rain and thunder strengths reach the bridge. Needs an operator.
+    #[test]
+    #[ignore]
+    fn weather_comes_through() {
+        use std::time::Instant;
+        let server = std::env::var("HORIZON_JAVA_SERVER").expect("HORIZON_JAVA_SERVER=host:port");
+        let (host, port) = server.rsplit_once(':').unwrap();
+        let a = JavaSession::connect(host, port.parse().unwrap(), "bridge_trader");
+        let mut seen = Vec::new();
+        let mut pump = |a: &JavaSession, secs: f64| {
+            let end = Instant::now() + Duration::from_secs_f64(secs);
+            while Instant::now() < end {
+                for ev in a.poll() {
+                    match ev {
+                        FromJava::Weather { rain, thunder } => seen.push((rain, thunder)),
+                        FromJava::Closed(r) => panic!("{r}"),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            seen.clone()
+        };
+        pump(&a, 4.0);
+        a.chat("/weather thunder");
+        pump(&a, 4.0);
+        a.chat("/weather clear");
+        let seen = pump(&a, 4.0);
+        println!("{seen:?}");
+        assert!(seen.iter().any(|(r, _)| r.is_some_and(|r| r > 0.0)), "rain");
+        assert!(seen.iter().any(|(_, t)| t.is_some_and(|t| t > 0.0)), "thunder");
+        assert!(seen.iter().any(|(r, _)| *r == Some(1.0) || *r == Some(0.0)), "rain start or stop");
     }
 
     /// A lectern with a written book: its screen opens with the book, which the bridge shows

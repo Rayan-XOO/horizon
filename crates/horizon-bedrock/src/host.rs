@@ -868,6 +868,32 @@ pub fn run(cfg: &HostConfig, stop: &AtomicBool, status: &Mutex<HostStatus>) -> s
                             c.send(&[world::text(&line, true)]);
                         }
                     }
+                    FromJava::Weather { rain, thunder } => {
+                        // As Geyser keeps them: thunder only while it rains (the client would
+                        // start rain for it), and a storm that starts or stops with the rain.
+                        let was_raining = p.rain > 0.0;
+                        let mut packets = Vec::new();
+                        if let Some(rain) = rain {
+                            p.rain = rain;
+                            let raining = rain > 0.0;
+                            packets.push(world::level_event(if raining { 3001 } else { 3003 }, [0.0; 3], (rain * 65535.0) as i32));
+                            if raining != was_raining && p.thunder > 0.0 {
+                                let data = if raining { (p.thunder * 65535.0) as i32 } else { 0 };
+                                packets.push(world::level_event(if raining { 3002 } else { 3004 }, [0.0; 3], data));
+                            }
+                        }
+                        if let Some(thunder) = thunder {
+                            p.thunder = thunder;
+                            if p.rain > 0.0 {
+                                packets.push(world::level_event(if thunder > 0.0 { 3002 } else { 3004 }, [0.0; 3], (thunder * 65535.0) as i32));
+                            }
+                        }
+                        if p.started {
+                            for packet in packets {
+                                c.send(&[packet]);
+                            }
+                        }
+                    }
                     FromJava::GameMode(mode) => {
                         p.creative = mode == 1;
                         p.spectator = mode == 3;
@@ -1547,6 +1573,9 @@ struct Player {
     blocks: crate::blocks::Cache,
     /// The titles' fade in, stay and fade out (ticks), as Java last set them.
     title_times: [i32; 3],
+    /// The rain's and the thunder's strength (0-1).
+    rain: f32,
+    thunder: f32,
     /// The particles' spread (a xorshift state).
     seed: u64,
     /// Java's boss bars and the entity each hangs on for the client.
@@ -1761,6 +1790,8 @@ impl Player {
             title_times: [10, 70, 20],
             bosses: HashMap::new(),
             seed: 0x9e37_79b9_7f4a_7c15,
+            rain: 0.0,
+            thunder: 0.0,
             pending_open: None,
             paddles: (false, false),
             boats: Default::default(),
