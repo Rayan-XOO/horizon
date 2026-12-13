@@ -3218,7 +3218,7 @@ let styleFailed = false;
  *  textures on Bedrock (grey keys when offline), grey keys with words on the PC one, else grey. */
 async function styleImages(tpl) {
   styleFailed = false;
-  if (tpl === 'horizon') return greyUniform();
+  if (tpl === 'horizon') return pcGreySet();
   if (tpl === 'bedrock') {
     try { return await bedrockImages(); }
     catch (e) {
