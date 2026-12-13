@@ -605,7 +605,9 @@ impl TouchLayout {
         let (mx, my, mscale) = if dpad { (18.0, 73.0, 1.7) } else { (17.0, 75.0, 1.85) };
         let sneak_y = if dpad { 54.0 } else { 55.0 };
         if dpad {
-            controls.insert(Id::Dpad, item(mx, my, 120.0, mscale, 1.0, false));
+            let mut pad = item(mx, my, 120.0, mscale, 1.0, false);
+            pad.size = dpad_half(pad.size);
+            controls.insert(Id::Dpad, pad);
             controls.insert(Id::Sprint, item(7.0, 50.0, 120.0, 1.0, 1.0, false));
         } else {
             controls.insert(Id::Stick, item(mx, my, 120.0, mscale, 1.6, false));
@@ -939,6 +941,14 @@ impl Gui {
         if !matches!(id, Id::Dpad | Id::Stick) && s.visible {
             c[1] = self.clear_of_dpad(layout, c, s.size);
         }
+        // Nothing hangs off the screen: a pad (3 x 3 cells) or a button stays whole.
+        if id != Id::Stick {
+            let reach = if id == Id::Dpad { dpad_cell(s.size) + s.size } else { s.size };
+            if self.w > reach * 2.0 && self.h > reach * 2.0 {
+                c[0] = c[0].clamp(reach, self.w - reach);
+                c[1] = c[1].clamp(reach, self.h - reach);
+            }
+        }
         (c, s.size)
     }
     /// The D-pad is in GUI pixels and the other controls in screen fractions, so on some
@@ -1185,6 +1195,17 @@ fn fade(color: u32, a: f32) -> u32 {
 /// A D-pad cell's pitch for a half-cell of `r`: the square and a gap.
 fn dpad_cell(r: f32) -> f32 {
     r * 2.0 + 2.0
+}
+
+/// The D-pad's half-cell for a pad whose whole 3 x 3 footprint is as wide as a button of radius
+/// `r` (how the launcher's editor draws it): the footprint is 2 * (3 * half + 2) across.
+fn dpad_half(r: f32) -> f32 {
+    ((r - 2.0) / 3.0).max(3.0)
+}
+
+/// The reverse of `dpad_half`: the radius of a button as wide as the pad.
+fn dpad_radius(half: f32) -> f32 {
+    half * 3.0 + 2.0
 }
 
 /// The touch buttons' pixel icons, 16 x 16 (`assets/touch/icons.txt`, drawn for
@@ -1935,7 +1956,7 @@ impl Game<'_> {
             if src.visible || layout.spec(to).visible {
                 if src.visible {
                     // The same scale the launcher uses: a stick is 1.6 times a D-pad's half cell.
-                    let size = if dpad { src.size / 1.6 } else { src.size * 1.6 };
+                    let size = if dpad { dpad_half(src.size / 1.6) } else { dpad_radius(src.size) * 1.6 };
                     layout.controls.insert(to, Spec { size: size.clamp(6.0, 44.0), visible: true, in_more: false, ..src });
                     layout.controls.insert(from, Spec { visible: false, ..src });
                 }

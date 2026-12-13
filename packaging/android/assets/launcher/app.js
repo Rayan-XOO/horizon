@@ -2376,7 +2376,7 @@ function applyLayout() {
 }
 /** What the game was last given, so Play does not hand the same layout over again. */
 function appliedKey() {
-  return JSON.stringify({ id: activeProfile.id, layout: touch });
+  return JSON.stringify({ id: activeProfile.id, layout: touch, native: 3 });
 }
 // Play used to write the launcher's layout every time, so a layout edited in the game
 // (its own editor) was lost on the next start. Now Play writes it only when it changed

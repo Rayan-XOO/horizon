@@ -76,7 +76,7 @@ final class TouchLayoutFile {
                 String action = item.optString("action", "");
                 if (action.equals("move")) {
                     String id = dpad ? "dpad" : "stick";
-                    controls.put(id, spec(item, id.equals("stick") ? 1.6f : 1.0f));
+                    controls.put(id, id.equals("dpad") ? dpadSpec(item) : spec(item, 1.6f));
                     continue;
                 }
                 if (action.equals("up") || action.equals("down") || action.equals("left")
@@ -96,7 +96,7 @@ final class TouchLayoutFile {
             JSONObject middle = new JSONObject(padItem.toString());
             middle.put("x", padX / arrows);
             middle.put("y", padY / arrows);
-            controls.put("dpad", spec(middle, 1.0f));
+            controls.put("dpad", dpadSpec(middle));
         }
         JSONObject out = new JSONObject();
         out.put("opacity", Math.max(0.1, Math.min(1.0, layout.optDouble("global", 100.0) / 100.0)));
@@ -142,6 +142,14 @@ final class TouchLayoutFile {
      * radius in GUI pixels of its 560 x 270 GUI, so the launcher's 45–200 % icon (times its
      * scale) becomes roughly the same share of the screen.
      */
+    /** The D-pad: the launcher's size is the radius of the whole pad; the game's is one cell's
+     *  half (the pad is 3 cells of 2 * half + 2 across, both sides of the middle), as in dpad_half. */
+    private static JSONObject dpadSpec(JSONObject item) throws JSONException {
+        JSONObject s = spec(item, 1.0f);
+        s.put("size", Math.max(3.0, (s.getDouble("size") - 2.0) / 3.0));
+        return s;
+    }
+
     private static JSONObject spec(JSONObject item, float base) throws JSONException {
         JSONObject s = new JSONObject();
         s.put("x", clamp(item.optDouble("x", 50.0), 0.0, 100.0) / 100.0);
