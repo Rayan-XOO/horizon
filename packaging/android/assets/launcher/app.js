@@ -1790,7 +1790,7 @@ const clamp = (n, min, max, def) => typeof n === 'number' && Number.isFinite(n) 
 function makeItem(action, x = 50, y = 50, scale = 1, icon = '', bind = '') {
   return { id: uid(), action, icon, bind, x, y, scale, size: 100, alpha: 85, hidden: false, inMore: false, camera: ['attack', 'use'].includes(action) };
 }
-function freshTouch(template = 'simple') {
+function freshTouch(template = 'horizon') {
   // Every built-in layout: a floating stick (appears under the thumb) at the left, the action
   // buttons at the right, rare actions in «Ещё» ordered by how often they are needed.
   if (template === 'empty') {
@@ -1798,7 +1798,8 @@ function freshTouch(template = 'simple') {
   }
   if (template === 'bedrock') return bedrockTouch();
   if (template === 'pc') return pcTouch();
-  if (template === 'modern' || template === 'classic') template = 'simple';
+  if (template === 'modern' || template === 'classic') template = 'horizon';
+  if (template === 'horizon') return horizonTouch();
   const pvp = template === 'pvp';
   const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, ''), { size }, extra);
   const items = [
@@ -1824,9 +1825,32 @@ function freshTouch(template = 'simple') {
  *  the layout settings. Read left to right, top row first. */
 const MORE_ORDER = ['F5', 'playerlist', 'F2', 'F1', 'F3', 'gear'];
 const MORE_SLOTS = [[62, 22], [73, 22], [83, 22], [94, 22], [62, 36], [73, 36]];
+const HORIZON_SLOTS = [[62, 22], [73, 22], [83, 22], [94, 22], [73, 36], [83, 36]];
 const MORE_SLOTS_TOP = [[38, 17], [46, 17], [54, 17], [62, 17], [38, 30], [46, 30]];
 function moreItems(make, slots) {
   return MORE_ORDER.map((a, n) => make(a, slots[n][0], slots[n][1], 120, { inMore: true }));
+}
+/** Horizon's own layout as it always was (the old Modern): the stick at the left, sneak above it,
+ *  attack / use / jump at the right, «Ещё» in the top right corner. Floating stick, no repeats. */
+function horizonTouch() {
+  const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, ''), { size }, extra);
+  const items = [
+    item('move', 17, 75, 120, { scale: 1.85 }),
+    item('sneak', 31, 55, 120),
+    item('inventory', 66, 91, 120),
+    item('attack', 72, 55, 125),
+    item('use', 72, 78, 125),
+    item('jump', 88, 70, 160),
+    item('pause', 96, 9, 120),
+    item('more', 91, 9, 120),
+    item('chat', 86, 9, 120),
+    item('drop', 34, 91, 120),
+    ...moreItems(item, HORIZON_SLOTS)
+  ];
+  return {
+    preset: 'joystick', aspect: 'wide', global: 100,
+    noPassThrough: true, lookRight: true, stickSprint: true, stickMode: 'floating', zone: 300, items, template: 'horizon'
+  };
 }
 /** Where Bedrock puts its touch buttons: two columns at the right edge (jump, sneak, use; sprint,
  *  attack), a floating stick at the left, three small buttons at the top centre, inventory by
@@ -1893,7 +1917,7 @@ function parseTouch(raw) {
     stickSprint: raw.stickSprint === true,
     stickMode: ['floating', 'follow'].includes(raw.stickMode) ? raw.stickMode : 'fixed',
     zone: clamp(raw.zone, 100, 600, 300),
-    template: ['simple', 'modern', 'classic', 'pvp', 'bedrock', 'pc', 'empty'].includes(raw.template) ? raw.template : 'simple',
+    template: ['horizon', 'simple', 'modern', 'classic', 'pvp', 'bedrock', 'pc', 'empty'].includes(raw.template) ? raw.template : 'horizon',
     items: raw.items.map(i => {
       if (!i || typeof i !== 'object') throw Error(t('Некорректная кнопка', 'Bad button'));
       const a = i.action || i.id;
@@ -2038,22 +2062,22 @@ if (L.pcLayout !== 4) {
 // 0.4.9.2: the built-in layouts are redrawn (four clear ones, a floating stick in each, one
 // button style, «Ещё» by need). The old built-in ones (Modern, Classic, PvP, Bedrock, the worded
 // PC one, Простая) are replaced; the player's own layouts stay as they were.
-const OLD_BUILTIN = new Set(['Modern', 'Classic', 'PvP', 'Bedrock', 'Простая', 'Simple', 'Проста',
+const OLD_BUILTIN = new Set(['Modern', 'Classic', 'PvP', 'Bedrock', 'Простая', 'Simple', 'Проста', 'Horizon (обычная)', 'Horizon (classic)', 'ПК (клавиши)', 'PC (keys)',
   'ПК (кнопки со словами)', 'PC (worded keys)', 'ПК (кнопки зі словами)']);
 let layoutsRedrawn = false;
-if (L.layoutsV !== 5) {
+if (L.layoutsV !== 6) {
   const was = profiles.find(p => p.id === L.activeLayout) || profiles[0];
-  const builtin = p => OLD_BUILTIN.has(p.name) && ['modern', 'classic', 'pvp', 'bedrock', 'pc', 'simple'].includes(p.layout.template);
+  const builtin = p => OLD_BUILTIN.has(p.name) && ['modern', 'classic', 'pvp', 'bedrock', 'pc', 'simple', 'horizon'].includes(p.layout.template);
   const fresh = defaultProfiles();
   const own = profiles.filter(p => !builtin(p)).slice(0, 40 - fresh.length);
   profiles = fresh.concat(own);
   if (was && !builtin(was) && own.includes(was)) L.activeLayout = was.id;
   else {
-    const tpl = was ? was.layout.template : 'simple';
-    const want = tpl === 'bedrock' ? 'bedrock' : tpl === 'pvp' ? 'pvp' : tpl === 'pc' ? 'pc' : 'simple';
+    const tpl = was ? was.layout.template : 'horizon';
+    const want = tpl === 'bedrock' ? 'bedrock' : tpl === 'pvp' ? 'pvp' : tpl === 'pc' ? 'pc' : 'horizon';
     L.activeLayout = (profiles.find(p => p.layout.template === want) || profiles[0]).id;
   }
-  L.layoutsV = 5;
+  L.layoutsV = 6;
   L.layouts = profiles;
   layoutsRedrawn = true;
   chatMigrated = true;
@@ -2155,7 +2179,7 @@ function selectProfile(id) {
   renderTouch();
   persist();
   applyLayout();
-  try { applyAutoSkin(); } catch (e) { /* the button styles load later in this file */ }
+  try { applyAutoSkin().catch(() => { }); } catch (e) { /* the button styles load later in this file */ }
 }
 function updateInspector() {
   const it = currentTouch();
@@ -2388,13 +2412,13 @@ async function resetOneLayout() {
   if (!await askConfirm(t('Сбросить раскладку', 'Reset the layout'),
     t('Кнопки раскладки «', 'The buttons of «') + activeProfile.name + t('» вернутся на места по умолчанию.', '» go back to their default places.'),
     t('Сбросить', 'Reset'))) return;
-  activeProfile.layout = freshTouch(touch.template === 'empty' ? 'simple' : touch.template);
+  activeProfile.layout = freshTouch(touch.template === 'empty' ? 'horizon' : touch.template);
   selectProfile(activeProfile.id);
   toast(t('Раскладка сброшена', 'Layout reset'));
 }
 /** Every layout as on a fresh install: the built-in ones redrawn, the player's own removed. */
 function defaultProfiles() {
-  return [['simple', t('Простая', 'Simple')], ['bedrock', 'Bedrock'], ['pvp', 'PvP'],
+  return [['horizon', t('Horizon (обычная)', 'Horizon (classic)')], ['simple', t('Простая', 'Simple')], ['bedrock', 'Bedrock'], ['pvp', 'PvP'],
     ['pc', t('ПК (клавиши)', 'PC (keys)')]].map(([tpl, name]) => makeProfile(name, freshTouch(tpl)));
 }
 async function resetAllLayouts() {
@@ -2403,7 +2427,7 @@ async function resetAllLayouts() {
       'Your own layouts are deleted, the built-in ones come back as after install. "All layouts" saves yours first.'),
     t('Сбросить все', 'Reset all'))) return;
   profiles = defaultProfiles();
-  const want = L.playerType === 'bedrock' ? 'bedrock' : 'simple';
+  const want = L.playerType === 'bedrock' ? 'bedrock' : 'horizon';
   selectProfile((profiles.find(p => p.layout.template === want) || profiles[0]).id);
   toast(t('Все раскладки сброшены', 'Every layout reset'));
 }
@@ -2934,12 +2958,11 @@ async function greySet() {
 }
 /** Bedrock's touch textures, fetched from Mojang's bedrock-samples onto this device. */
 const BEDROCK_BASE = 'https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/';
+/** Whole 22 px tiles of the real game: the arrows, jump, sneak, attack, sprint, use («interact»). */
 const BEDROCK_MAP = {
-  up: ['gui/controls/up.png'], down: ['gui/controls/down.png'], left: ['gui/controls/left.png'],
-  right: ['gui/controls/right.png'], jump: ['gui/controls/jump.png'], sneak: ['gui/controls/sneak.png'],
-  attack: ['ui/attack.png'], sprint: ['ui/sprint.png'],
-  pause: ['ui/pause_icon.png', true], gear: ['ui/gear.png', true], menu: ['ui/menu_threebars.png', true],
-  chat: ['ui/chat_keyboard.png', true]
+  up: 'gui/controls/up.png', down: 'gui/controls/down.png', left: 'gui/controls/left.png',
+  right: 'gui/controls/right.png', jump: 'gui/controls/jump.png', sneak: 'gui/controls/sneak.png',
+  attack: 'ui/attack.png', sprint: 'ui/sprint.png', use: 'ui/interact.png'
 };
 /* White icons for the dark tiles of «ПК (серые, как на картинке)», drawn here pixel by pixel
  * (Horizon's own art; nothing is downloaded). */
@@ -3078,56 +3101,48 @@ function squareStick(bedrock = false) {
   return { joystick: base.toDataURL('image/png'), knob: knob.toDataURL('image/png'), 'joystick-combined': both.toDataURL('image/png') };
 }
 async function bedrockSet() {
-  const under = await loadImage(BEDROCK_BASE + 'gui/controls/large_button.png');
   const images = {};
   let got = 0;
-  for (const [name, [path, framed]] of Object.entries(BEDROCK_MAP)) {
+  await Promise.all(Object.entries(BEDROCK_MAP).map(async ([name, path]) => {
     const img = await loadImage(BEDROCK_BASE + path);
-    if (!img) continue;
-    images[name] = fitSquare(img, framed ? under : null);
+    if (!img) return;
+    images[name] = fitSquare(img, null);
     got++;
-  }
+  }));
   if (!got) throw Error(t('нет связи с GitHub', 'GitHub is unreachable'));
-  Object.assign(images, squareStick(true));
-  // Use and inventory in Bedrock's style: a crosshair and «…», drawn here (16 px pixel art).
-  const icon = cells => {
-    const [c, g] = canvas(16);
-    g.fillStyle = '#2b2b2b';
-    for (const [x, y, w, h] of cells) g.fillRect(x, y, w, h);
-    return c;
-  };
-  // The same from rows of a 16 px picture ('#' = ink), copied from a phone's Bedrock HUD.
-  // Cut to the ink, so it fills the tile as much as it does in Bedrock.
-  const glyph = rows => {
-    const ink = rows.flatMap((r, y) => [...r].map((ch, x) => ch === '#' ? [x, y] : null).filter(Boolean));
-    const x0 = Math.min(...ink.map(p => p[0])), y0 = Math.min(...ink.map(p => p[1]));
-    const w = Math.max(...ink.map(p => p[0])) - x0 + 1, h = Math.max(...ink.map(p => p[1])) - y0 + 1;
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    const g = c.getContext('2d');
-    g.fillStyle = '#2b2b2b';
-    for (const [x, y] of ink) g.fillRect(x - x0, y - y0, 1, 1);
-    return c;
-  };
-  if (under) {
-    // Use: Bedrock's own crosshair tile when it downloads.
-    const interact = await loadImage(BEDROCK_BASE + 'ui/interact.png');
-    images.use = interact ? fitSquare(interact, null)
-      : fitSquare(icon([[7, 1, 2, 4], [7, 11, 2, 4], [1, 7, 4, 2], [11, 7, 4, 2], [7, 7, 2, 2]]), under, 0.7);
-    images.inventory = fitSquare(icon([[1, 6, 4, 4], [6, 6, 4, 4], [11, 6, 4, 4]]), under, 0.7);
-    // The three small buttons at the top centre: «Ещё», chat, menu.
-    // «Ещё» draws the `menu` picture: three dots one above another (Horizon has no emotes, so
-    // not Bedrock's emote figure; the «…» by the hotbar is the inventory).
-    images.menu = images.more = fitSquare(glyph(['###', '###', '###', '...', '...', '###', '###', '###',
-      '...', '...', '###', '###', '###']), under, 0.6);
-    images.chat = fitSquare(glyph(['................', '................', '................', '...##########...',
-      '..##........##..', '..#..........#..', '..#.##.##.##.#..', '..#.##.##.##.#..', '..#..........#..',
-      '..##........##..', '...###.######...', '.....###........', '.....##.........']), under, 0.8);
-    images.pause = fitSquare(glyph(['................', '................', '................', '....########....',
-      '....########....', '................', '....########....', '....########....', '................',
-      '....########....', '....########....']), under, 0.55);
+  const [frame, knob, pauseImg, chatImg, gearImg, dotsImg] = await Promise.all(
+    ['ui/joystick_frame.png', 'ui/joystick_knob.png', 'ui/pause_icon.png', 'ui/chat_keyboard.png', 'ui/gear.png', 'ui/more_dots.png']
+      .map(p => loadImage(BEDROCK_BASE + p)));
+  // The stick: the game's own frame and knob.
+  if (frame && knob) {
+    const [base, bg] = canvas();
+    bg.drawImage(frame, 0, 0, SKIN_PX, SKIN_PX);
+    const [kc, kg] = canvas();
+    kg.drawImage(knob, 0, 0, SKIN_PX, SKIN_PX);
+    const [both, cg] = canvas();
+    cg.drawImage(base, 0, 0);
+    cg.drawImage(kc, 26, 26, SKIN_PX - 52, SKIN_PX - 52);
+    Object.assign(images, { joystick: base.toDataURL('image/png'), knob: kc.toDataURL('image/png'), 'joystick-combined': both.toDataURL('image/png') });
+  } else Object.assign(images, squareStick(true));
+  // The small buttons (pause, chat, «Ещё», settings, inventory «…»): the game's icons on its grey tile.
+  if (knob) {
+    const turned = img => {
+      const c = document.createElement('canvas');
+      c.width = img.height; c.height = img.width;
+      const g = c.getContext('2d');
+      g.translate(c.width, 0); g.rotate(Math.PI / 2); g.drawImage(img, 0, 0);
+      return c;
+    };
+    if (pauseImg) images.pause = fitSquare(pauseImg, knob, 0.5);
+    if (chatImg) images.chat = fitSquare(chatImg, knob, 0.6);
+    if (gearImg) images.gear = fitSquare(gearImg, knob, 0.6);
+    if (dotsImg) {
+      images.inventory = fitSquare(dotsImg, knob, 0.6);
+      images.menu = images.more = fitSquare(turned(dotsImg), knob, 0.5);
+    }
   }
-  return images;
+  // What Bedrock has no picture for (drop, F keys, the player list) stays in the grey style.
+  return Object.assign(autoSet('icons'), images);
 }
 /** The standard style: grey keys; icons, or the keys' names on the PC layout. */
 function fitWord(text) {
@@ -3155,30 +3170,46 @@ function autoSet(template) {
   return images;
 }
 let autoSkinKey = null;
-/** Hands the standard style for the selected layout to the game (and the editor's preview). */
-function applyAutoSkin(force = false) {
+let styleFailed = false;
+/** The button style of a layout: Horizon's own on «Horizon (обычная)», the game's own downloaded
+ *  textures on Bedrock (grey keys when offline), grey keys with words on the PC one, else grey. */
+async function styleImages(tpl) {
+  styleFailed = false;
+  if (tpl === 'horizon') return {};
+  if (tpl === 'bedrock') {
+    try { return await bedrockImages(); }
+    catch (e) {
+      styleFailed = true;
+      toast(t('Кнопки Bedrock скачаются, когда появится интернет', 'Bedrock buttons download once online'));
+      return autoSet('icons');
+    }
+  }
+  return autoSet(tpl);
+}
+/** Hands the style of the selected layout to the game (and the editor's preview). */
+async function applyAutoSkin(force = false) {
   if (skinSets.active !== 'auto') return;
-  const tpl = touch && touch.template === 'pc' ? 'pc' : 'icons';
+  const tpl = touch && ['pc', 'bedrock', 'horizon'].includes(touch.template) ? touch.template : 'icons';
   if (!force && autoSkinKey === tpl) return;
   autoSkinKey = tpl;
-  const images = autoSet(tpl);
+  const images = await styleImages(tpl);
+  if (styleFailed) autoSkinKey = null;
+  if (skinSets.active !== 'auto' || (touch && touch.template !== tpl && tpl !== 'icons')) return;
   fire('saveTouchSkin', { images });
   skinCss(images);
 }
+async function bedrockImages() {
+  const cached = skinSet('bedrock-cache');
+  if (cached && cached.v === 10) return cached.images;
+  if (cached) skinSets.sets = skinSets.sets.filter(s => s !== cached);
+  const images = await bedrockSet();
+  skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 10, images });
+  saveSkinSets();
+  return images;
+}
 async function imagesOf(id) {
-  if (id === 'auto' || OLD_SKIN_IDS.includes(id)) return autoSet(touch && touch.template);
+  if (id === 'auto' || OLD_SKIN_IDS.includes(id)) return styleImages(touch && touch.template);
   if (id === 'std') return {};
-  if (id === 'grey') return greySet();
-  if (id === 'pcgrey') return pcGreySet();
-  if (id === 'bedrock') {
-    const cached = skinSet('bedrock-cache');
-    if (cached && cached.v === 9) return cached.images;
-    if (cached) skinSets.sets = skinSets.sets.filter(s => s !== cached);
-    const images = await bedrockSet();
-    skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 9, images });
-    saveSkinSets();
-    return images;
-  }
   const set = skinSet(id);
   return set ? set.images : {};
 }
@@ -3454,7 +3485,7 @@ $('skinCancel').onclick = () => { $('skinEditor').hidden = true; skinEditing = n
 renderSkins();
 (async () => { if (skinSets.active !== 'std') try { skinCss(await imagesOf(skinSets.active)); } catch (e) { /* offline */ } })();
 // After the update: the game gets the standard style once (it may still hold the old set).
-if (skinMigrated || layoutsRedrawn) { saveSkinSets(); try { applyAutoSkin(true); } catch (e) { } }
+if (skinMigrated || layoutsRedrawn) { saveSkinSets(); try { applyAutoSkin(true).catch(() => { }); } catch (e) { } }
 
 /* First launch: a short walk through the launcher. Each step lights one part up and says what it
  * is; Skip ends it at any step, and Settings can show it again. */
