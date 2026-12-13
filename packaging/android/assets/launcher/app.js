@@ -2265,6 +2265,19 @@ function renderTouch() {
     icon.dataset.sprite = spriteFor(it.action);
     if (it.action === 'custom') icon.textContent = it.icon || it.bind.slice(0, 8);
     b.append(icon);
+    if (it.action === 'move' && touch.preset === 'dpad' && touch.template !== 'pc') {
+      // The combined D-pad picture is 3 cells across; each cell is a third of it, and the
+      // diagonals sit in the top corners, one cell to the side and one cell up.
+      b.classList.add('dpad-preview');
+      for (const [name, sx] of [['up_left', -1], ['up_right', 1]]) {
+        const dg = document.createElement('span');
+        dg.className = 'dpad-diag';
+        dg.dataset.sprite = name;
+        dg.style.left = (50 + sx * 100 / 3) + '%';
+        dg.style.top = (50 - 100 / 3) + '%';
+        b.append(dg);
+      }
+    }
     if (it.action === 'move' && touch.preset !== 'dpad' && touch.stickMode !== 'fixed' && !preview) {
       // The joystick's zone: where a touch makes the stick appear (game: radius = stick radius x zone).
       const radius = Math.max(6, Math.min(44, 13 * (it.size * it.scale / 100) * 1.6)) * touch.zone / 100;
@@ -2345,7 +2358,7 @@ function renderTouch() {
     b.onclick = () => { if (!preview) markSelected(root, b, it); };
   }
 }
-function change(fn) { fn(); renderTouch(); persist(); applyLayout(); }
+function change(fn) { fn(); renderTouch(); persist(); applyLayout(); try { applyAutoSkin().catch(() => { }); } catch (e) { /* styles load later */ } }
 /** Hands the selected layout to the game (touch_layout_v2.json + touch_buttons.json). */
 function applyLayout() {
   fire('saveLayout', { name: activeProfile.name, layout: touch });
@@ -2980,7 +2993,9 @@ const BEDROCK_MAP = {
   attack: 'ui/attack.png', sprint: 'ui/sprint.png', use: 'ui/interact.png',
   // textures/ui has no D-pad arrows; those live in gui/controls.
   up: 'gui/controls/up.png', down: 'gui/controls/down.png', left: 'gui/controls/left.png',
-  right: 'gui/controls/right.png'
+  right: 'gui/controls/right.png',
+  // The D-pad's forward diagonals, shown while forward is held.
+  up_left: 'gui/controls/up_left.png', up_right: 'gui/controls/up_right.png'
 };
 /** A Bedrock texture: first through the app (HorizonBridge.fetchTexture, which downloads it
  *  itself), then straight from GitHub, then from the jsDelivr mirror. */
@@ -3352,6 +3367,62 @@ let autoSkinKey = null;
 let styleFailed = false;
 /** The button style of a layout: Horizon's own on «Horizon (обычная)», the game's own downloaded
  *  textures on Bedrock (grey keys when offline), grey keys with words on the PC one, else grey. */
+/** The D-pad's forward diagonals (up-left, up-right), which the game shows while forward is
+ *  held. Made from the set's own «up» arrow: the arrow is lifted off its tile, the tile is left as
+ *  it is, and the arrow is put back turned by 45 degrees, so the diagonal is in the same style. */
+async function dpadDiagonals(images) {
+  if (!images || !images.up) return;
+  const up = await loadImage(images.up);
+  if (!up) return;
+  const n = Math.max(up.width, up.height);
+  const [c, g] = canvas(n);
+  g.drawImage(up, 0, 0, n, n);
+  const src = g.getImageData(0, 0, n, n);
+  const d = src.data;
+  const lum = i => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  // The arrow: bright pixels in the middle of the tile (the tile's light rim is left out).
+  const arrow = new Uint8Array(n * n);
+  let count = 0;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const i = (y * n + x) * 4;
+    if (d[i + 3] > 128 && lum(i) > 170 && Math.abs(x - n / 2) < n * 0.3 && Math.abs(y - n / 2) < n * 0.3) { arrow[y * n + x] = 1; count++; }
+  }
+  if (count < 20) return;
+  let x0 = n, x1 = 0, y0 = n, y1 = 0;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (arrow[y * n + x]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  // The tile's own colour around the arrow (and its shadow under it).
+  const pad = Math.round(n * 0.09);
+  const bx0 = Math.max(0, x0 - pad), bx1 = Math.min(n - 1, x1 + pad), by0 = Math.max(0, y0 - pad), by1 = Math.min(n - 1, y1 + pad);
+  const ring = [[], [], []];
+  for (let y = Math.max(0, by0 - pad); y <= Math.min(n - 1, by1 + pad); y++) for (let x = Math.max(0, bx0 - pad); x <= Math.min(n - 1, bx1 + pad); x++) {
+    if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1) continue;
+    const i = (y * n + x) * 4;
+    if (d[i + 3] < 128) continue;
+    for (let k = 0; k < 3; k++) ring[k].push(d[i + k]);
+  }
+  const fill = ring.map(a => { a.sort((p, q) => p - q); return a.length ? a[a.length >> 1] : 80; });
+  const base = g.createImageData(n, n);
+  base.data.set(d);
+  for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
+    const i = (y * n + x) * 4;
+    for (let k = 0; k < 3; k++) base.data[i + k] = fill[k];
+  }
+  const layer = g.createImageData(n, n);
+  for (let p2 = 0; p2 < n * n; p2++) if (arrow[p2]) { const i = p2 * 4; for (let k = 0; k < 4; k++) layer.data[i + k] = d[i + k]; }
+  const [lc, lg] = canvas(n);
+  lg.putImageData(layer, 0, 0);
+  for (const [name, angle] of [['up_left', 45], ['up_right', -45]]) {
+    const [oc, og] = canvas(n);
+    og.putImageData(base, 0, 0);
+    og.save();
+    og.translate(n / 2, n / 2);
+    og.rotate(angle * Math.PI / 180);
+    og.imageSmoothingEnabled = true;
+    og.drawImage(lc, -n / 2, -n / 2);
+    og.restore();
+    images[name] = oc.toDataURL('image/png');
+  }
+}
 async function styleImages(tpl) {
   styleFailed = false;
   if (tpl === 'horizon') return horizonSkin();
@@ -3377,20 +3448,25 @@ function applyAutoSkin(force = false) {
 async function applyAutoSkinNow(force = false) {
   if (skinSets.active !== 'auto') return;
   const tpl = touch && ['pc', 'bedrock', 'horizon'].includes(touch.template) ? touch.template : 'icons';
-  if (!force && autoSkinKey === tpl) return;
-  autoSkinKey = tpl;
+  const key = tpl + (touch && touch.preset === 'dpad' ? ':dpad' : '');
+  if (!force && autoSkinKey === key) return;
+  autoSkinKey = key;
   const images = await styleImages(tpl);
   if (styleFailed) autoSkinKey = null;
-  if (skinSets.active !== 'auto' || (touch && touch.template !== tpl && tpl !== 'icons')) { if (autoSkinKey === tpl) autoSkinKey = null; return; }
-  fire('saveTouchSkin', { images });
-  skinCss(images);
+  if (skinSets.active !== 'auto' || (touch && touch.template !== tpl && tpl !== 'icons')) { if (autoSkinKey === key) autoSkinKey = null; return; }
+  const out = Object.assign({}, images);
+  if (touch && touch.preset === 'dpad' && tpl !== 'pc') {
+    if (!(out.up_left && out.up_right)) { try { await dpadDiagonals(out); } catch (e) { /* the game draws its own */ } }
+  } else { delete out.up_left; delete out.up_right; }
+  fire('saveTouchSkin', { images: out });
+  skinCss(out);
 }
 async function bedrockImages() {
   const cached = skinSet('bedrock-cache');
-  if (cached && cached.v === 11) return cached.images;
+  if (cached && cached.v === 12) return cached.images;
   if (cached) skinSets.sets = skinSets.sets.filter(s => s !== cached);
   const images = await bedrockSet();
-  skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 11, images });
+  skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 12, images });
   saveSkinSets();
   return images;
 }

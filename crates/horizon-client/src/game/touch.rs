@@ -1290,6 +1290,13 @@ fn drop_touch_button(binding: Option<Button>) -> DropPress {
     }
 }
 
+/// The launcher's own texture name (touch_skin/<name>.png), if it wrote one. Unlike
+/// tex it does not fall back to the blank tile.
+fn skin_tex(atlas: &HudAtlas, name: &str) -> Option<String> {
+    let key = format!("horizon/touch/{name}");
+    atlas.sprites.contains_key(&key).then_some(key)
+}
+
 /// The launcher texture name of a control.
 fn control_tex(id: Id) -> Option<&'static str> {
     Some(match id {
@@ -1625,7 +1632,9 @@ impl Game<'_> {
                         (1, 0) => tex(atlas, "right"),
                         (0, -1) => tex(atlas, "down"),
                         (-1, 0) => tex(atlas, "left"),
-                        _ => None,
+                        // The launcher's diagonal in the layout's style, if it wrote one.
+                        (-1, 1) => skin_tex(atlas, "up_left"),
+                        _ => skin_tex(atlas, "up_right"),
                     };
                     if let Some(key) = cell_tex {
                         textured(batch, atlas, &key, at, r, down, a);

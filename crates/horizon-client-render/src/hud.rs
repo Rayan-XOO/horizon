@@ -1488,6 +1488,18 @@ impl HudAtlas {
                 };
                 images.push((format!("horizon/touch/{name}"), width, height, rgba));
             }
+            // The D-pad's forward diagonals (up-left, up-right) have no built-in texture: the
+            // launcher draws them in the layout's style and puts them in touch_skin/. Without
+            // them the game draws its own square and arrow.
+            for name in ["up_left", "up_right"] {
+                let own = std::fs::read(std::path::Path::new(TOUCH_SKIN_DIR).join(format!("{name}.png")))
+                    .ok()
+                    .and_then(|bytes| decode_bytes(&bytes).ok())
+                    .filter(|&(w, h, _)| (8..=256).contains(&w) && w == h);
+                if let Some((width, height, rgba)) = own {
+                    images.push((format!("horizon/touch/{name}"), width, height, rgba));
+                }
+            }
         }
         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
         let (width, placements, glyph_region) =
