@@ -1800,13 +1800,13 @@ function freshTouch(template = 'horizon') {
   if (template === 'pc') return pcTouch();
   if (template === 'modern' || template === 'classic') template = 'horizon';
   if (template === 'horizon') return horizonTouch();
-  const pvp = template === 'pvp';
+  // PvP is gone: an old PvP layout gets «Horizon (обычная)».
+  if (template === 'pvp') return horizonTouch();
   const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, ''), { size }, extra);
   const items = [
     item('move', 17, 73, 120, { scale: 1.85 }),
     item('sneak', 31, 50, 120),
-    ...(pvp ? [item('sprint', 7, 45, 120)] : []),
-    item('attack', 72, 55, pvp ? 155 : 125),
+    item('attack', 72, 55, 125),
     item('use', 72, 78, 125),
     item('jump', 88, 70, 160),
     item('inventory', 66, 91, 120),
@@ -2065,7 +2065,7 @@ if (L.pcLayout !== 4) {
 const OLD_BUILTIN = new Set(['Modern', 'Classic', 'PvP', 'Bedrock', 'Простая', 'Simple', 'Проста', 'Horizon (обычная)', 'Horizon (classic)', 'ПК (клавиши)', 'PC (keys)',
   'ПК (кнопки со словами)', 'PC (worded keys)', 'ПК (кнопки зі словами)']);
 let layoutsRedrawn = false;
-if (L.layoutsV !== 6) {
+if (L.layoutsV !== 7) {
   const was = profiles.find(p => p.id === L.activeLayout) || profiles[0];
   const builtin = p => OLD_BUILTIN.has(p.name) && ['modern', 'classic', 'pvp', 'bedrock', 'pc', 'simple', 'horizon'].includes(p.layout.template);
   const fresh = defaultProfiles();
@@ -2074,10 +2074,10 @@ if (L.layoutsV !== 6) {
   if (was && !builtin(was) && own.includes(was)) L.activeLayout = was.id;
   else {
     const tpl = was ? was.layout.template : 'horizon';
-    const want = tpl === 'bedrock' ? 'bedrock' : tpl === 'pvp' ? 'pvp' : tpl === 'pc' ? 'pc' : 'horizon';
+    const want = tpl === 'bedrock' ? 'bedrock' : tpl === 'pc' ? 'pc' : 'horizon';
     L.activeLayout = (profiles.find(p => p.layout.template === want) || profiles[0]).id;
   }
-  L.layoutsV = 6;
+  L.layoutsV = 7;
   L.layouts = profiles;
   layoutsRedrawn = true;
   chatMigrated = true;
@@ -2418,7 +2418,7 @@ async function resetOneLayout() {
 }
 /** Every layout as on a fresh install: the built-in ones redrawn, the player's own removed. */
 function defaultProfiles() {
-  return [['horizon', t('Horizon (обычная)', 'Horizon (classic)')], ['simple', t('Простая', 'Simple')], ['bedrock', 'Bedrock'], ['pvp', 'PvP'],
+  return [['horizon', t('Horizon (обычная)', 'Horizon (classic)')], ['simple', t('Простая', 'Simple')], ['bedrock', 'Bedrock'],
     ['pc', t('ПК (клавиши)', 'PC (keys)')]].map(([tpl, name]) => makeProfile(name, freshTouch(tpl)));
 }
 async function resetAllLayouts() {
@@ -2960,10 +2960,27 @@ async function greySet() {
 const BEDROCK_BASE = 'https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/';
 /** Whole 22 px tiles of the real game: the arrows, jump, sneak, attack, sprint, use («interact»). */
 const BEDROCK_MAP = {
+  jump: 'ui/jump.png', sneak: 'ui/sneak.png',
+  attack: 'ui/attack.png', sprint: 'ui/sprint.png', use: 'ui/interact.png',
+  // textures/ui has no D-pad arrows; those live in gui/controls.
   up: 'gui/controls/up.png', down: 'gui/controls/down.png', left: 'gui/controls/left.png',
-  right: 'gui/controls/right.png', jump: 'gui/controls/jump.png', sneak: 'gui/controls/sneak.png',
-  attack: 'ui/attack.png', sprint: 'ui/sprint.png', use: 'ui/interact.png'
+  right: 'gui/controls/right.png'
 };
+/** A Bedrock texture: first through the app (HorizonBridge.fetchTexture, which downloads it
+ *  itself), then straight from GitHub, then from the jsDelivr mirror. */
+async function bedrockImage(path) {
+  if (H && typeof H.request === 'function') {
+    try {
+      const r = await nativeCall('fetchTexture', { path });
+      if (r && typeof r.png === 'string' && r.png) {
+        const img = await loadImage('data:image/png;base64,' + r.png);
+        if (img) return img;
+      }
+    } catch (e) { /* old app without fetchTexture: try the page's own fetch */ }
+  }
+  return (await loadImage(BEDROCK_BASE + path))
+    || (await loadImage('https://cdn.jsdelivr.net/gh/Mojang/bedrock-samples@main/resource_pack/textures/' + path));
+}
 /* White icons for the dark tiles of «ПК (серые, как на картинке)», drawn here pixel by pixel
  * (Horizon's own art; nothing is downloaded). */
 const DARK_ICONS = {
@@ -3104,7 +3121,7 @@ async function bedrockSet() {
   const images = {};
   let got = 0;
   await Promise.all(Object.entries(BEDROCK_MAP).map(async ([name, path]) => {
-    const img = await loadImage(BEDROCK_BASE + path);
+    const img = await bedrockImage(path);
     if (!img) return;
     images[name] = fitSquare(img, null);
     got++;
@@ -3112,7 +3129,7 @@ async function bedrockSet() {
   if (!got) throw Error(t('нет связи с GitHub', 'GitHub is unreachable'));
   const [frame, knob, pauseImg, chatImg, gearImg, dotsImg] = await Promise.all(
     ['ui/joystick_frame.png', 'ui/joystick_knob.png', 'ui/pause_icon.png', 'ui/chat_keyboard.png', 'ui/gear.png', 'ui/more_dots.png']
-      .map(p => loadImage(BEDROCK_BASE + p)));
+      .map(p => bedrockImage(p)));
   // The stick: the game's own frame and knob.
   if (frame && knob) {
     const [base, bg] = canvas();
@@ -3164,6 +3181,32 @@ const PC_WORDS = () => ({
   use: t('ПКМ', 'RMB'), jump: t('Пробел', 'Space'), inventory: 'E', drop: 'Q', chat: 'T', gear: t('Опции', 'Options'),
   F1: 'F1', F2: 'F2', F3: 'F3', F5: 'F5'
 });
+/** Horizon's own button art, but every tile the same grey: the green rims of jump, drop and
+ *  sprint become the dark rim the other buttons have. */
+async function greyUniform() {
+  const images = {};
+  for (const name of SKIN_NAMES) {
+    const img = await builtinSkin(name);
+    if (!img) continue;
+    try {
+      const [c, g] = canvas();
+      g.drawImage(img, 0, 0, SKIN_PX, SKIN_PX);
+      const d = g.getImageData(0, 0, SKIN_PX, SKIN_PX);
+      const p = d.data;
+      for (let i = 0; i < p.length; i += 4) {
+        if (!p[i + 3]) continue;
+        const [r, gr, b] = [p[i], p[i + 1], p[i + 2]];
+        if (gr > r + 30 && gr > b + 30) {
+          const v = Math.round((r + gr + b) / 3 * 0.8);
+          p[i] = p[i + 1] = p[i + 2] = v;
+        }
+      }
+      g.putImageData(d, 0, 0);
+      images[name] = c.toDataURL('image/png');
+    } catch (e) { /* keep Horizon's own */ }
+  }
+  return images;
+}
 function autoSet(template) {
   const images = pcGreySet();
   if (template === 'pc') for (const [name, word] of Object.entries(PC_WORDS())) images[name] = fitWord(word);
@@ -3175,7 +3218,7 @@ let styleFailed = false;
  *  textures on Bedrock (grey keys when offline), grey keys with words on the PC one, else grey. */
 async function styleImages(tpl) {
   styleFailed = false;
-  if (tpl === 'horizon') return {};
+  if (tpl === 'horizon') return greyUniform();
   if (tpl === 'bedrock') {
     try { return await bedrockImages(); }
     catch (e) {
@@ -3200,10 +3243,10 @@ async function applyAutoSkin(force = false) {
 }
 async function bedrockImages() {
   const cached = skinSet('bedrock-cache');
-  if (cached && cached.v === 10) return cached.images;
+  if (cached && cached.v === 11) return cached.images;
   if (cached) skinSets.sets = skinSets.sets.filter(s => s !== cached);
   const images = await bedrockSet();
-  skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 10, images });
+  skinSets.sets.push({ id: 'bedrock-cache', name: 'Bedrock', hidden: true, v: 11, images });
   saveSkinSets();
   return images;
 }

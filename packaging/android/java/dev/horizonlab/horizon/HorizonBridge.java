@@ -326,6 +326,9 @@ public final class HorizonBridge {
                 case "saveTouchSkin":
                     saveTouchSkin(payload.optJSONObject("images"));
                     break;
+                case "fetchTexture":
+                    fetchTexture(payload.optString("path", ""), id);
+                    return;
                 case "getPadBinds":
                     if (id != null) a.respond(id, padBinds());
                     return;
@@ -1297,6 +1300,67 @@ public final class HorizonBridge {
         } catch (Exception e) {
             toast(Ui.t("Не удалось сохранить раскладку: ", "Could not save the layout: ") + e.getMessage());
         }
+    }
+
+
+    /**
+     * Bedrock's button textures for the launcher: downloads one PNG of Mojang's public
+     * bedrock-samples (textures/ui or textures/gui/controls) on the app side, so the page does not
+     * depend on the WebView being able to fetch and read cross-origin images. Answers
+     * { png: base64 } or { error }. Nothing is bundled in the APK.
+     */
+    private void fetchTexture(String path, final String id) {
+        final String p = path == null ? "" : path;
+        new Thread(new Runnable() {
+            public void run() {
+                JSONObject result = new JSONObject();
+                try {
+                    if (!p.matches("(ui|gui/controls)/[A-Za-z0-9_-]{1,48}\\.png")) throw new java.io.IOException("bad path");
+                    byte[] png = null;
+                    Exception last = null;
+                    String[] urls = {
+                        "https://raw.githubusercontent.com/Mojang/bedrock-samples/main/resource_pack/textures/" + p,
+                        "https://cdn.jsdelivr.net/gh/Mojang/bedrock-samples@main/resource_pack/textures/" + p
+                    };
+                    for (String u : urls) {
+                        try {
+                            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+                            c.setConnectTimeout(10000);
+                            c.setReadTimeout(15000);
+                            c.setInstanceFollowRedirects(true);
+                            if (c.getResponseCode() != 200) throw new java.io.IOException("HTTP " + c.getResponseCode());
+                            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                            try (InputStream in = c.getInputStream()) {
+                                byte[] buf = new byte[8192];
+                                int n;
+                                while ((n = in.read(buf)) > 0) {
+                                    bos.write(buf, 0, n);
+                                    if (bos.size() > 256 * 1024) throw new java.io.IOException("too big");
+                                }
+                            } finally {
+                                c.disconnect();
+                            }
+                            png = bos.toByteArray();
+                            break;
+                        } catch (Exception e) {
+                            last = e;
+                        }
+                    }
+                    if (png == null) throw last != null ? last : new java.io.IOException("no data");
+                    result.put("png", android.util.Base64.encodeToString(png, android.util.Base64.NO_WRAP));
+                } catch (Exception e) {
+                    try { result.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) { }
+                }
+                if (id != null) {
+                    final String json = result.toString();
+                    a.runOnUiThread(new Runnable() {
+                        public void run() {
+                            a.respond(id, json);
+                        }
+                    });
+                }
+            }
+        }, "horizon-texture").start();
     }
 
     /** The game folder's button set (`touch_skin/`), read by the game when it starts. */
