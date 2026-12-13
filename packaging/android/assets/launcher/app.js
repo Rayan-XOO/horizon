@@ -2123,7 +2123,9 @@ function gameGuiScale() {
  *  the screen's width, so the button is that diameter over the GUI's width. */
 function gameBase(it) {
   const k = it.size * it.scale / 100 || 1;
-  const stick = it.action === 'move' && touch.preset !== 'dpad';
+  // The D-pad takes the room of the joystick it replaces (radius 1.6 x), so its tiles are about
+  // a button's size; the game draws the pad the same way (dpad_half in touch.rs).
+  const stick = it.action === 'move';
   const r = Math.max(6, Math.min(44, 13 * k * (stick ? 1.6 : 1)));
   const gui = gameGuiScale();
   // Pixels of the mock-up itself (container units resolve to nothing in the full-screen editor).
@@ -2376,7 +2378,7 @@ function applyLayout() {
 }
 /** What the game was last given, so Play does not hand the same layout over again. */
 function appliedKey() {
-  return JSON.stringify({ id: activeProfile.id, layout: touch, native: 3 });
+  return JSON.stringify({ id: activeProfile.id, layout: touch, native: 4 });
 }
 // Play used to write the launcher's layout every time, so a layout edited in the game
 // (its own editor) was lost on the next start. Now Play writes it only when it changed

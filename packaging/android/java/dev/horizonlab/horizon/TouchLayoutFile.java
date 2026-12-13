@@ -145,7 +145,7 @@ final class TouchLayoutFile {
     /** The D-pad: the launcher's size is the radius of the whole pad; the game's is one cell's
      *  half (the pad is 3 cells of 2 * half + 2 across, both sides of the middle), as in dpad_half. */
     private static JSONObject dpadSpec(JSONObject item) throws JSONException {
-        JSONObject s = spec(item, 1.0f);
+        JSONObject s = spec(item, 1.6f);
         s.put("size", Math.max(3.0, (s.getDouble("size") - 2.0) / 3.0));
         return s;
     }
