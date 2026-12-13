@@ -1836,41 +1836,35 @@ const MORE_SLOTS_TOP = [[38, 17], [46, 17], [54, 17], [62, 17], [38, 30], [46, 3
 function moreItems(make, slots) {
   return MORE_ORDER.map((a, n) => make(a, slots[n][0], slots[n][1], 120, { inMore: true }));
 }
-/** Horizon's own layout exactly as 0.4.7 had it (the game's old «Standard» preset, taken from
- *  commit 877ff14fee, game/touch.rs standard()): every place and size below is that preset's
- *  560 x 270 GUI value turned into percents (x / 560, y / 270; a radius r is size r / 13).
- *  Round dark buttons with a white rim and a white sign, all the same, no «Ещё» and no repeats:
- *  F1 F2 F3 F5 and the settings gear along the top left, keyboard / chat / menu along the top
- *  right, the stick at the left with sprint above it, attack / use / jump / sneak at the right,
- *  drop and inventory beside the hotbar. The stick floats; the game draws this layout itself
- *  (preset «standard»), so its buttons are not textures. */
+/** Horizon's own layout exactly as 0.4.9 had it (the launcher's default «Modern», taken from
+ *  release/0.4.9 = eb7da0dcae, launcher app.js freshTouch('modern'); 0.4.9.1 has the same buttons):
+ *  the stick at the left, sneak above it, inventory and drop by the hotbar, attack / use / jump at
+ *  the right, chat / «Ещё» / pause in the top right corner, and in «Ещё» F1 F2 F3 F5, the player
+ *  list and the settings gear. Same places, sizes and buttons; only the stick floats now (it was
+ *  fixed in 0.4.9), and the green rims of jump, sprint and drop are the grey of the other tiles. */
 function horizonTouch() {
-  const b = (action, x, y, r, extra = {}) =>
-    Object.assign(makeItem(action, x, y, 1, ''), { size: Math.round(r / 13 * 100), alpha: 100, camera: true }, extra);
+  const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, action === 'playerlist' ? 'TAB' : ''), { size }, extra);
   const items = [
-    b('move', 7.86, 82.22, 32 / 1.6, { scale: 1 }),
-    b('jump', 94.64, 84.44, 18),
-    b('sneak', 87.14, 91.85, 13),
-    b('sprint', 17.14, 68.15, 11),
-    b('attack', 93.93, 64.44, 15),
-    b('use', 87.14, 75.56, 14),
-    b('pause', 97.86, 4.44, 9),
-    b('chat', 93.93, 4.44, 9),
-    b('keyboard', 90, 4.44, 9),
-    b('inventory', 68.57, 95.93, 10),
-    b('drop', 68.57, 87.41, 10),
-    b('F1', 2.14, 4.44, 8),
-    b('F2', 5.54, 4.44, 8),
-    b('F3', 8.93, 4.44, 8),
-    b('F5', 12.32, 4.44, 8),
-    b('gear', 16.07, 4.44, 8)
+    item('move', 17, 75, 120, { scale: 1.85 }),
+    item('sneak', 31, 55, 120),
+    item('inventory', 66, 91, 120),
+    item('attack', 72, 55, 125),
+    item('use', 72, 78, 125),
+    item('jump', 88, 70, 160),
+    item('pause', 96, 9, 120),
+    item('more', 91, 9, 120),
+    item('chat', 86, 9, 120),
+    item('F1', 62, 22, 120, { inMore: true }),
+    item('F2', 73, 22, 120, { inMore: true }),
+    item('F3', 83, 22, 120, { inMore: true }),
+    item('F5', 94, 22, 120, { inMore: true }),
+    item('playerlist', 73, 36, 120, { inMore: true }),
+    item('gear', 83, 36, 120, { inMore: true }),
+    item('drop', 34, 91, 120)
   ];
-  // The stick's radius is 32 (a stick control is drawn 1.6 times its size): size 100, scale 1.54.
-  items[0].size = 100;
-  items[0].scale = 1.54;
   return {
-    preset: 'joystick', aspect: 'wide', global: 85,
-    noPassThrough: false, lookRight: true, stickSprint: true, stickMode: 'floating', zone: 300, items, template: 'horizon'
+    preset: 'joystick', aspect: 'wide', global: 100,
+    noPassThrough: true, lookRight: true, stickSprint: true, stickMode: 'floating', zone: 300, items, template: 'horizon'
   };
 }
 /** Where Bedrock puts its touch buttons: two columns at the right edge (jump, sneak, use; sprint,
@@ -2086,7 +2080,7 @@ if (L.pcLayout !== 4) {
 const OLD_BUILTIN = new Set(['Modern', 'Classic', 'PvP', 'Bedrock', 'Простая', 'Simple', 'Проста', 'Horizon (обычная)', 'Horizon (classic)', 'ПК (клавиши)', 'PC (keys)',
   'ПК (кнопки со словами)', 'PC (worded keys)', 'ПК (кнопки зі словами)']);
 let layoutsRedrawn = false;
-if (L.layoutsV !== 8) {
+if (L.layoutsV !== 9) {
   const was = profiles.find(p => p.id === L.activeLayout) || profiles[0];
   const builtin = p => OLD_BUILTIN.has(p.name) && ['modern', 'classic', 'pvp', 'bedrock', 'pc', 'simple', 'horizon'].includes(p.layout.template);
   const fresh = defaultProfiles();
@@ -2098,7 +2092,7 @@ if (L.layoutsV !== 8) {
     const want = tpl === 'bedrock' ? 'bedrock' : tpl === 'pc' ? 'pc' : 'horizon';
     L.activeLayout = (profiles.find(p => p.layout.template === want) || profiles[0]).id;
   }
-  L.layoutsV = 8;
+  L.layoutsV = 9;
   L.layouts = profiles;
   layoutsRedrawn = true;
   chatMigrated = true;
@@ -3182,6 +3176,36 @@ function horizonSet() {
   images['joystick-combined'] = both.toDataURL('image/png');
   return images;
 }
+/** «Horizon (обычная)»: Horizon's own button textures as 0.4.9 had them (the editor's sprites,
+ *  the same art the game draws when no set is applied). Jump, sprint and drop had a green rim and
+ *  a green-tinted tile; those pixels take the grey the other tiles have, with the same shading
+ *  (brightness kept, a little darker, the slight blue cast of the grey tiles). */
+async function horizonSkin() {
+  const images = {};
+  for (const name of SKIN_NAMES) {
+    const img = await builtinSkin(name);
+    if (!img) continue;
+    try {
+      const [c, g] = canvas(Math.max(img.width, img.height));
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height);
+      const p = d.data;
+      for (let i = 0; i < p.length; i += 4) {
+        if (!p[i + 3]) continue;
+        const [r, gr, b] = [p[i], p[i + 1], p[i + 2]];
+        if (gr > r + 6 && gr > b + 6) {
+          const l = (0.299 * r + 0.587 * gr + 0.114 * b) * 0.6;
+          p[i] = Math.round(l * 0.97);
+          p[i + 1] = Math.round(l * 0.96);
+          p[i + 2] = Math.min(255, Math.round(l * 1.07));
+        }
+      }
+      g.putImageData(d, 0, 0);
+      images[name] = c.toDataURL('image/png');
+    } catch (e) { /* keep Horizon's own */ }
+  }
+  return images;
+}
 /** «ПК (серые)»: the grey keys of the player's own picture, white icons and words. */
 function pcGreySet() {
   const images = {};
@@ -3330,7 +3354,7 @@ let styleFailed = false;
  *  textures on Bedrock (grey keys when offline), grey keys with words on the PC one, else grey. */
 async function styleImages(tpl) {
   styleFailed = false;
-  if (tpl === 'horizon') return horizonSet();
+  if (tpl === 'horizon') return horizonSkin();
   if (tpl === 'bedrock') {
     try { return await bedrockImages(); }
     catch (e) {
@@ -3358,8 +3382,7 @@ async function applyAutoSkinNow(force = false) {
   const images = await styleImages(tpl);
   if (styleFailed) autoSkinKey = null;
   if (skinSets.active !== 'auto' || (touch && touch.template !== tpl && tpl !== 'icons')) { if (autoSkinKey === tpl) autoSkinKey = null; return; }
-  // «Horizon (обычная)» is drawn by the game itself: it needs no pictures (the editor does).
-  fire('saveTouchSkin', { images: tpl === 'horizon' ? {} : images });
+  fire('saveTouchSkin', { images });
   skinCss(images);
 }
 async function bedrockImages() {
