@@ -1081,7 +1081,7 @@ async function setPlayerType(kind) {
   skinSets.active = 'auto';
   saveSkinSets();
   renderSkins();
-  applyAutoSkin();
+  applyAutoSkin(true);
 }
 // From Play the choice goes on to the game; from the Controls page it only sets things up.
 let ptypeThenPlay = false;
