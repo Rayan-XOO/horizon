@@ -1943,7 +1943,7 @@ function parseTouch(raw) {
         icon: typeof i.icon === 'string' ? i.icon.slice(0, 8) : '',
         bind: typeof i.bind === 'string' ? i.bind.slice(0, 80) : '',
         x: clamp(i.x, 0, 100, 50), y: clamp(i.y, 0, 100, 50), scale: clamp(i.scale, .5, 2, 1),
-        size: clamp(i.size, 45, 200, 100), alpha: clamp(i.alpha, 15, 100, 85),
+        size: clamp(i.size, 45, i.action === 'move' ? 400 : 200, 100), alpha: clamp(i.alpha, 15, 100, 85),
         hidden: i.hidden === true, inMore: i.inMore === true, camera: i.camera === true
       });
     })
@@ -2126,7 +2126,7 @@ function gameBase(it) {
   // The D-pad takes the room of the joystick it replaces (radius 1.6 x), so its tiles are about
   // a button's size; the game draws the pad the same way (dpad_half in touch.rs).
   const stick = it.action === 'move';
-  const r = Math.max(6, Math.min(44, 13 * k * (stick ? 1.6 : 1)));
+  const r = Math.max(6, Math.min(stick ? 120 : 44, 13 * k * (stick ? 1.6 : 1)));
   const gui = gameGuiScale();
   // Pixels of the mock-up itself (container units resolve to nothing in the full-screen editor).
   const w = screen ? screen.getBoundingClientRect().width : 0;
@@ -2285,7 +2285,7 @@ function renderTouch() {
     }
     if (it.action === 'move' && touch.preset !== 'dpad' && touch.stickMode !== 'fixed' && !preview) {
       // The joystick's zone: where a touch makes the stick appear (game: radius = stick radius x zone).
-      const radius = Math.max(6, Math.min(44, 13 * (it.size * it.scale / 100) * 1.6)) * touch.zone / 100;
+      const radius = Math.max(6, Math.min(120, 13 * (it.size * it.scale / 100) * 1.6)) * touch.zone / 100;
       const ring = document.createElement('div');
       ring.className = 'stick-zone';
       ring.style.width = ring.style.height = (radius * 2 / 560 * 100) + 'cqw';
@@ -2306,7 +2306,7 @@ function renderTouch() {
         if (!rs) return;
         e.stopPropagation();
         const d = ((e.clientX - rs.x) + (e.clientY - rs.y)) / 2;
-        const size = Math.round(Math.max(45, Math.min(200, rs.size * (rs.w + d) / rs.w)) / 5) * 5;
+        const size = Math.round(Math.max(45, Math.min(it.action === 'move' ? 400 : 200, rs.size * (rs.w + d) / rs.w)) / 5) * 5;
         if (size === it.size) return;
         it.size = size;
         b.style.setProperty('--size', it.size * it.scale / 100);
@@ -2378,7 +2378,7 @@ function applyLayout() {
 }
 /** What the game was last given, so Play does not hand the same layout over again. */
 function appliedKey() {
-  return JSON.stringify({ id: activeProfile.id, layout: touch, native: 4 });
+  return JSON.stringify({ id: activeProfile.id, layout: touch, native: 5 });
 }
 // Play used to write the launcher's layout every time, so a layout edited in the game
 // (its own editor) was lost on the next start. Now Play writes it only when it changed

@@ -155,7 +155,7 @@ final class TouchLayoutFile {
         s.put("x", clamp(item.optDouble("x", 50.0), 0.0, 100.0) / 100.0);
         s.put("y", clamp(item.optDouble("y", 50.0), 0.0, 100.0) / 100.0);
         double size = item.optDouble("size", 100.0) * item.optDouble("scale", 1.0) / 100.0;
-        s.put("size", clamp(13.0 * size * base, 6.0, 44.0));
+        s.put("size", clamp(13.0 * size * base, 6.0, base > 1.0f ? 120.0 : 44.0));
         s.put("opacity", clamp(item.optDouble("alpha", 85.0) / 100.0, 0.15, 1.0));
         s.put("visible", !item.optBoolean("hidden", false));
         s.put("in_more", item.optBoolean("inMore", false));

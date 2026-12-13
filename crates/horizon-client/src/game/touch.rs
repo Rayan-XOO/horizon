@@ -606,7 +606,7 @@ impl TouchLayout {
         let sneak_y = if dpad { 54.0 } else { 55.0 };
         if dpad {
             let mut pad = item(mx, my, 120.0, mscale, 1.0, false);
-            pad.size = dpad_half((pad.size * 1.6).min(44.0));
+            pad.size = dpad_half((pad.size * 1.6).min(120.0));
             controls.insert(Id::Dpad, pad);
             controls.insert(Id::Sprint, item(7.0, 50.0, 120.0, 1.0, 1.0, false));
         } else {
@@ -1956,8 +1956,8 @@ impl Game<'_> {
             if src.visible || layout.spec(to).visible {
                 if src.visible {
                     // The same scale the launcher uses: a stick is 1.6 times a D-pad's half cell.
-                    let size = if dpad { dpad_half(src.size) } else { dpad_radius(src.size) };
-                    layout.controls.insert(to, Spec { size: size.clamp(6.0, 44.0), visible: true, in_more: false, ..src });
+                    let size = if dpad { dpad_half(src.size.min(120.0)) } else { dpad_radius(src.size).min(120.0) };
+                    layout.controls.insert(to, Spec { size: size.clamp(6.0, 120.0), visible: true, in_more: false, ..src });
                     layout.controls.insert(from, Spec { visible: false, ..src });
                 }
                 self.touch.more_open = false;
