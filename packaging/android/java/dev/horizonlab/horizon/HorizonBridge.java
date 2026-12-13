@@ -450,9 +450,83 @@ public final class HorizonBridge {
         }
         a.runOnUiThread(new Runnable() {
             public void run() {
-                startGameWhenFree(0);
+                if (restartIfStyleChanged()) {
+                    // The dying process needs a moment to go before the game starts again.
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                        public void run() {
+                            startGameWhenFree(0);
+                        }
+                    }, 700);
+                } else {
+                    startGameWhenFree(0);
+                }
             }
         });
+    }
+
+    /**
+     * The game reads the button style (touch_skin/) once, when it starts, but picks up a new
+     * layout while it runs. A game left open in the background therefore kept the style it
+     * started with (the worded PC keys) under a layout picked later (Bedrock). When the style
+     * on disk is not the one the running game loaded (HorizonActivity writes its hash at start),
+     * the game process is ended so Play starts it again with the right one.
+     */
+    private boolean restartIfStyleChanged() {
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) a.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            List<android.app.ActivityManager.RunningAppProcessInfo> ps = am == null ? null : am.getRunningAppProcesses();
+            if (ps == null) return false;
+            String game = a.getPackageName() + ":game";
+            for (android.app.ActivityManager.RunningAppProcessInfo p : ps) {
+                if (!game.equals(p.processName)) continue;
+                File mark = new File(home(), SKIN_LOADED);
+                String loaded = mark.isFile() ? new String(readAll(mark), StandardCharsets.UTF_8).trim() : "";
+                if (!loaded.equals(skinHash(home()))) {
+                    toast(Ui.t("Стиль кнопок изменился: игра запускается заново.", "The button style changed: the game restarts."));
+                    android.os.Process.killProcess(p.pid);
+                    return true;
+                }
+                return false;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /** The game process's record of the style it loaded (written by HorizonActivity). */
+    static final String SKIN_LOADED = "touch_skin.loaded";
+
+    /** A fingerprint of the button style folder: names and bytes of its PNGs, none when empty. */
+    static String skinHash(File home) {
+        try {
+            File[] files = new File(home, TOUCH_SKIN).listFiles();
+            if (files == null || files.length == 0) return "none";
+            java.util.Arrays.sort(files);
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-1");
+            for (File f : files) {
+                if (!f.getName().endsWith(".png")) continue;
+                md.update(f.getName().getBytes(StandardCharsets.UTF_8));
+                md.update(readAll(f));
+            }
+            StringBuilder out = new StringBuilder();
+            for (byte b : md.digest()) out.append(String.format("%02x", b));
+            return out.toString();
+        } catch (Exception e) {
+            return "none";
+        }
+    }
+
+    private static byte[] readAll(File f) throws java.io.IOException {
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        } finally {
+            in.close();
+        }
     }
 
     /**

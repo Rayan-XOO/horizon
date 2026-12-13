@@ -1012,7 +1012,12 @@ function friendlyError(raw) {
   return t('Что-то пошло не так. Нажмите «Повторить», загрузка продолжится.', 'Something went wrong. Tap Retry; the download continues.')
     + (e.trim() ? t(' Ошибка: ', ' Error: ') + e.trim().slice(0, 200) : '');
 }
-function startGame() { fire('launch', { version: '26.3', name: N.nick || '' }); }
+/** Play waits for the button style to reach the game folder: the game reads it once, when it
+ *  starts, so a start before the (downloaded) Bedrock textures were written showed the old set. */
+async function startGame() {
+  try { await Promise.race([skinBusy.catch(() => { }), new Promise(r => setTimeout(r, 8000))]); } catch (e) { /* start anyway */ }
+  fire('launch', { version: '26.3', name: N.nick || '' });
+}
 $('play').onclick = () => {
   if (!N.ready) {
     // Missing files: Play downloads them right here, the progress shows on it.
@@ -1733,6 +1738,7 @@ const touchLabels = {
   left: ['Влево', 'Left'], right: ['Вправо', 'Right'], blank: ['Центр крестовины', 'D-pad centre'],
   jump: ['Прыжок', 'Jump'], sneak: ['Присесть', 'Sneak'], sprint: ['Бег', 'Sprint'],
   attack: ['Атака (ЛКМ)', 'Attack (LMB)'], use: ['Использовать (ПКМ)', 'Use (RMB)'],
+  keyboard: ['Клавиатура', 'Keyboard'],
   inventory: ['Инвентарь', 'Inventory'], pause: ['Меню (Esc)', 'Menu (Esc)'],
   gear: ['Настройки кнопок', 'Button settings'], chat: ['Чат', 'Chat'], F5: ['Вид (F5)', 'View (F5)'],
   menu: ['Esc', 'Esc'],
@@ -1830,26 +1836,41 @@ const MORE_SLOTS_TOP = [[38, 17], [46, 17], [54, 17], [62, 17], [38, 30], [46, 3
 function moreItems(make, slots) {
   return MORE_ORDER.map((a, n) => make(a, slots[n][0], slots[n][1], 120, { inMore: true }));
 }
-/** Horizon's own layout as it always was (the old Modern): the stick at the left, sneak above it,
- *  attack / use / jump at the right, «Ещё» in the top right corner. Floating stick, no repeats. */
+/** Horizon's own layout exactly as 0.4.7 had it (the game's old «Standard» preset, taken from
+ *  commit 877ff14fee, game/touch.rs standard()): every place and size below is that preset's
+ *  560 x 270 GUI value turned into percents (x / 560, y / 270; a radius r is size r / 13).
+ *  Round dark buttons with a white rim and a white sign, all the same, no «Ещё» and no repeats:
+ *  F1 F2 F3 F5 and the settings gear along the top left, keyboard / chat / menu along the top
+ *  right, the stick at the left with sprint above it, attack / use / jump / sneak at the right,
+ *  drop and inventory beside the hotbar. The stick floats; the game draws this layout itself
+ *  (preset «standard»), so its buttons are not textures. */
 function horizonTouch() {
-  const item = (action, x, y, size, extra = {}) => Object.assign(makeItem(action, x, y, 1, ''), { size }, extra);
+  const b = (action, x, y, r, extra = {}) =>
+    Object.assign(makeItem(action, x, y, 1, ''), { size: Math.round(r / 13 * 100), alpha: 100, camera: true }, extra);
   const items = [
-    item('move', 17, 75, 120, { scale: 1.85 }),
-    item('sneak', 31, 55, 120),
-    item('inventory', 66, 91, 120),
-    item('attack', 72, 55, 125),
-    item('use', 72, 78, 125),
-    item('jump', 88, 70, 160),
-    item('pause', 96, 9, 120),
-    item('more', 91, 9, 120),
-    item('chat', 86, 9, 120),
-    item('drop', 34, 91, 120),
-    ...moreItems(item, HORIZON_SLOTS)
+    b('move', 7.86, 82.22, 32 / 1.6, { scale: 1 }),
+    b('jump', 94.64, 84.44, 18),
+    b('sneak', 87.14, 91.85, 13),
+    b('sprint', 17.14, 68.15, 11),
+    b('attack', 93.93, 64.44, 15),
+    b('use', 87.14, 75.56, 14),
+    b('pause', 97.86, 4.44, 9),
+    b('chat', 93.93, 4.44, 9),
+    b('keyboard', 90, 4.44, 9),
+    b('inventory', 68.57, 95.93, 10),
+    b('drop', 68.57, 87.41, 10),
+    b('F1', 2.14, 4.44, 8),
+    b('F2', 5.54, 4.44, 8),
+    b('F3', 8.93, 4.44, 8),
+    b('F5', 12.32, 4.44, 8),
+    b('gear', 16.07, 4.44, 8)
   ];
+  // The stick's radius is 32 (a stick control is drawn 1.6 times its size): size 100, scale 1.54.
+  items[0].size = 100;
+  items[0].scale = 1.54;
   return {
-    preset: 'joystick', aspect: 'wide', global: 100,
-    noPassThrough: true, lookRight: true, stickSprint: true, stickMode: 'floating', zone: 300, items, template: 'horizon'
+    preset: 'joystick', aspect: 'wide', global: 85,
+    noPassThrough: false, lookRight: true, stickSprint: true, stickMode: 'floating', zone: 300, items, template: 'horizon'
   };
 }
 /** Where Bedrock puts its touch buttons: two columns at the right edge (jump, sneak, use; sprint,
@@ -2065,7 +2086,7 @@ if (L.pcLayout !== 4) {
 const OLD_BUILTIN = new Set(['Modern', 'Classic', 'PvP', 'Bedrock', 'Простая', 'Simple', 'Проста', 'Horizon (обычная)', 'Horizon (classic)', 'ПК (клавиши)', 'PC (keys)',
   'ПК (кнопки со словами)', 'PC (worded keys)', 'ПК (кнопки зі словами)']);
 let layoutsRedrawn = false;
-if (L.layoutsV !== 7) {
+if (L.layoutsV !== 8) {
   const was = profiles.find(p => p.id === L.activeLayout) || profiles[0];
   const builtin = p => OLD_BUILTIN.has(p.name) && ['modern', 'classic', 'pvp', 'bedrock', 'pc', 'simple', 'horizon'].includes(p.layout.template);
   const fresh = defaultProfiles();
@@ -2077,7 +2098,7 @@ if (L.layoutsV !== 7) {
     const want = tpl === 'bedrock' ? 'bedrock' : tpl === 'pc' ? 'pc' : 'horizon';
     L.activeLayout = (profiles.find(p => p.layout.template === want) || profiles[0]).id;
   }
-  L.layoutsV = 7;
+  L.layoutsV = 8;
   L.layouts = profiles;
   layoutsRedrawn = true;
   chatMigrated = true;
@@ -2133,6 +2154,7 @@ function spriteFor(action) {
   if (action === 'move') return touch.preset === 'dpad' ? 'dpad' : 'joystick-combined';
   if (action === 'playerlist') return 'playerlist';
   if (action === 'more') return 'menu';
+  if (action === 'keyboard') return touch.template === 'horizon' ? 'keyboard' : 'chat';
   return action === 'custom' ? 'custom' : action;
 }
 function persist() {
@@ -3070,6 +3092,96 @@ const PC_ICONS = {
   jump: ['.......##.......', '......####......', '.....######.....', '....########....', '...##########...',
     '......####......', '......####......', '......####......', '................', '...##########...']
 };
+/** «Horizon (обычная)» as the game draws it (game/touch.rs, the non-square branch and icon()):
+ *  a dark see-through disc, a white rim, a white sign; the same on every button. Only the
+ *  editor uses these pictures, the game draws the shapes itself. Ported from the Rust drawing
+ *  in the game's own units (a button of radius 13, the sign 6.5). */
+function horizonSet() {
+  const R = SKIN_PX / 2 - 3, S = 6.5;
+  const WHITE = '#f0f0f0';
+  const line = (g, a, b, w) => { g.lineWidth = w; g.lineCap = 'butt'; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); };
+  const quad = (g, pts) => { g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); g.fill(); };
+  const circle = (g, x, y, r) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); };
+  const ring = (g, r, w) => { g.lineWidth = w; g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.stroke(); };
+  const word = (g, text) => { g.font = 'bold 8px monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 0, 0.5); };
+  const s = S;
+  const signs = {
+    jump: g => quad(g, [[0, -s], [s, s * 0.6], [-s, s * 0.6]]),
+    sneak: g => { quad(g, [[-s, -s * 0.7], [s, -s * 0.7], [0, s * 0.5]]); g.fillRect(-s, s * 0.65, s * 2, Math.max(s * 0.25, 1)); },
+    sprint: g => {
+      const t = Math.max(s * 0.3, 1.2);
+      for (const dy of [-0.45, 0.35]) {
+        const y = s * dy;
+        line(g, [-s * 0.7, y + s * 0.45], [0, y - s * 0.25], t);
+        line(g, [0, y - s * 0.25], [s * 0.7, y + s * 0.45], t);
+      }
+    },
+    attack: g => {
+      line(g, [-s * 0.6, s * 0.6], [s, -s], Math.max(s * 0.35, 1.5));
+      line(g, [-s * 0.9, s * 0.1], [-s * 0.1, s * 0.9], Math.max(s * 0.3, 1.2));
+      line(g, [-s * 0.6, s * 0.6], [-s, s], Math.max(s * 0.3, 1.2));
+    },
+    use: g => {
+      g.fillRect(-s * 0.6, -s * 0.1, s * 1.2, s * 0.9);
+      for (let i = 0; i < 4; i++) g.fillRect(-s * 0.6 + i * s * 0.32, -s * 0.85, s * 0.24, s * 0.8);
+    },
+    pause: g => { g.fillRect(-s * 0.55, -s * 0.6, s * 0.4, s * 1.2); g.fillRect(s * 0.15, -s * 0.6, s * 0.4, s * 1.2); },
+    chat: g => {
+      g.fillRect(-s * 0.8, -s * 0.6, s * 1.6, s);
+      quad(g, [[-s * 0.5, s * 0.4], [0, s * 0.4], [-s * 0.6, s * 0.9]]);
+    },
+    keyboard: g => {
+      for (let row = 0; row < 3; row++) for (let col = 0; col < (row === 2 ? 1 : 4); col++) {
+        const kw = row === 2 ? s * 1.4 : s * 0.3, kx = row === 2 ? -s * 0.7 : -s * 0.85 + col * s * 0.45;
+        g.fillRect(kx, -s * 0.7 + row * s * 0.5, kw, s * 0.3);
+      }
+    },
+    inventory: g => { for (let i = -1; i <= 1; i++) circle(g, i * s * 0.6, 0, Math.max(s * 0.2, 0.8)); },
+    drop: g => { g.fillRect(-s * 0.15, -s * 0.8, s * 0.3, s * 0.8); quad(g, [[-s * 0.55, 0], [s * 0.55, 0], [0, s * 0.7]]); },
+    F1: g => word(g, 'F1'), F2: g => word(g, 'F2'), F3: g => word(g, 'F3'), F5: g => word(g, 'F5'),
+    gear: g => {
+      ring(g, s * 0.75, Math.max(s * 0.35, 1));
+      for (let i = 0; i < 6; i++) {
+        const a = i / 6 * Math.PI * 2;
+        line(g, [Math.cos(a) * s * 0.6, Math.sin(a) * s * 0.6], [Math.cos(a) * s * 1.05, Math.sin(a) * s * 1.05], Math.max(s * 0.35, 1));
+      }
+    },
+    menu: g => { for (let i = -1; i <= 1; i++) g.fillRect(i * s * 0.55 - s * 0.15, -s * 0.15, s * 0.3, s * 0.3); }
+  };
+  const draw = fn => {
+    const [c, g] = canvas();
+    g.translate(SKIN_PX / 2, SKIN_PX / 2);
+    g.scale(R / 13, R / 13);
+    fn(g);
+    return c;
+  };
+  const images = {};
+  for (const [name, sign] of Object.entries(signs)) {
+    images[name] = draw(g => {
+      g.fillStyle = 'rgba(0,0,0,0.373)';
+      circle(g, 0, 0, 13);
+      g.strokeStyle = 'rgba(255,255,255,0.588)';
+      ring(g, 12.5, 1);
+      g.fillStyle = g.strokeStyle = WHITE;
+      sign(g);
+    }).toDataURL('image/png');
+  }
+  images.more = images.menu;
+  const base = draw(g => {
+    g.fillStyle = 'rgba(0,0,0,0.314)';
+    circle(g, 0, 0, 13);
+    g.strokeStyle = 'rgba(255,255,255,0.51)';
+    ring(g, 12.25, 1.5);
+  });
+  const knob = draw(g => { g.fillStyle = 'rgba(255,255,255,0.51)'; circle(g, 0, 0, 13 * 0.4); });
+  const [both, bothG] = canvas();
+  bothG.drawImage(base, 0, 0);
+  bothG.drawImage(knob, 0, 0);
+  images.joystick = base.toDataURL('image/png');
+  images.knob = draw(g => { g.fillStyle = 'rgba(255,255,255,0.51)'; circle(g, 0, 0, 13 * 0.8); }).toDataURL('image/png');
+  images['joystick-combined'] = both.toDataURL('image/png');
+  return images;
+}
 /** «ПК (серые)»: the grey keys of the player's own picture, white icons and words. */
 function pcGreySet() {
   const images = {};
@@ -3218,7 +3330,7 @@ let styleFailed = false;
  *  textures on Bedrock (grey keys when offline), grey keys with words on the PC one, else grey. */
 async function styleImages(tpl) {
   styleFailed = false;
-  if (tpl === 'horizon') return pcGreySet();
+  if (tpl === 'horizon') return horizonSet();
   if (tpl === 'bedrock') {
     try { return await bedrockImages(); }
     catch (e) {
@@ -3230,15 +3342,24 @@ async function styleImages(tpl) {
   return autoSet(tpl);
 }
 /** Hands the style of the selected layout to the game (and the editor's preview). */
-async function applyAutoSkin(force = false) {
+let skinBusy = Promise.resolve();
+/** One style write at a time and in the order asked: a slow download of an earlier layout's
+ *  style can no longer land after, and overwrite, the style of the layout picked later. */
+function applyAutoSkin(force = false) {
+  const run = skinBusy.catch(() => { }).then(() => applyAutoSkinNow(force));
+  skinBusy = run;
+  return run;
+}
+async function applyAutoSkinNow(force = false) {
   if (skinSets.active !== 'auto') return;
   const tpl = touch && ['pc', 'bedrock', 'horizon'].includes(touch.template) ? touch.template : 'icons';
   if (!force && autoSkinKey === tpl) return;
   autoSkinKey = tpl;
   const images = await styleImages(tpl);
   if (styleFailed) autoSkinKey = null;
-  if (skinSets.active !== 'auto' || (touch && touch.template !== tpl && tpl !== 'icons')) return;
-  fire('saveTouchSkin', { images });
+  if (skinSets.active !== 'auto' || (touch && touch.template !== tpl && tpl !== 'icons')) { if (autoSkinKey === tpl) autoSkinKey = null; return; }
+  // «Horizon (обычная)» is drawn by the game itself: it needs no pictures (the editor does).
+  fire('saveTouchSkin', { images: tpl === 'horizon' ? {} : images });
   skinCss(images);
 }
 async function bedrockImages() {

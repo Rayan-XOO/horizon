@@ -101,7 +101,9 @@ final class TouchLayoutFile {
         JSONObject out = new JSONObject();
         out.put("opacity", Math.max(0.1, Math.min(1.0, layout.optDouble("global", 100.0) / 100.0)));
         out.put("controls", controls);
-        out.put("preset", "custom");
+        // Horizon (обычная) is the game's own Standard look (round buttons it draws itself, as
+        // in 0.4.7); every other layout is the player's own set drawn with the style textures.
+        out.put("preset", "horizon".equals(layout.optString("template", "")) ? "standard" : "custom");
         out.put("pass_through", !layout.optBoolean("noPassThrough", false));
         out.put("aim", "crosshair");
         out.put("look_right", layout.optBoolean("lookRight", false));

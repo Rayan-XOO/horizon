@@ -62,6 +62,15 @@ public class HorizonActivity extends NativeActivity {
         renewAccount();
         hideSystemBars();
         watchKeyboard();
+        // The game reads the button style once, at start: the launcher compares this record with
+        // the style on disk when Play is pressed and restarts a game that has an older one.
+        try {
+            String home = SetupActivity.home(this);
+            java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(home, HorizonBridge.SKIN_LOADED));
+            out.write(HorizonBridge.skinHash(new java.io.File(home)).getBytes("UTF-8"));
+            out.close();
+        } catch (Exception ignored) {
+        }
     }
 
     /** Tells the game how tall the soft keyboard is, so the chat can sit above it. */
