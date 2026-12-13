@@ -410,6 +410,13 @@ impl TouchLayout {
         if layout.ensure_chat() | layout.ensure_drop() {
             layout.save();
         }
+        log::info!(
+            "Horizon touch: layout {} ({}), d-pad {}, separate sneak {}",
+            std::env::current_dir().map(|d| d.join(LAYOUT_FILE).display().to_string()).unwrap_or_else(|_| LAYOUT_FILE.into()),
+            if std::path::Path::new(LAYOUT_FILE).is_file() { "read" } else { "missing, built-in" },
+            layout.spec(Id::Dpad).visible,
+            layout.spec(Id::Sneak).visible && !layout.spec(Id::Dpad).visible,
+        );
         layout
     }
 
@@ -1917,6 +1924,27 @@ impl Game<'_> {
     }
 
     fn touch_apply_compact(&mut self, template: &str) {
+        // Joystick / D-pad in the game only swaps the movement control of the layout the
+        // launcher gave, in the same place: every other button stays where the editor put it.
+        // (It used to load an old built-in layout, so the game never matched the editor.)
+        if matches!(template, "modern" | "classic") {
+            let dpad = template == "classic";
+            let (from, to) = if dpad { (Id::Stick, Id::Dpad) } else { (Id::Dpad, Id::Stick) };
+            let layout = &mut self.touch.layout;
+            let src = layout.spec(from);
+            if src.visible || layout.spec(to).visible {
+                if src.visible {
+                    // The same scale the launcher uses: a stick is 1.6 times a D-pad's half cell.
+                    let size = if dpad { src.size / 1.6 } else { src.size * 1.6 };
+                    layout.controls.insert(to, Spec { size: size.clamp(6.0, 44.0), visible: true, in_more: false, ..src });
+                    layout.controls.insert(from, Spec { visible: false, ..src });
+                }
+                self.touch.more_open = false;
+                layout.save();
+                log::info!("Horizon touch: switched to the {} in game, layout kept", if dpad { "D-pad" } else { "joystick" });
+                return;
+            }
+        }
         let opacity = self.touch.layout.opacity;
         self.touch.layout = TouchLayout::compact(template);
         self.touch.layout.opacity = opacity;

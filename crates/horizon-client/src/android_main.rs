@@ -82,6 +82,20 @@ fn android_main(app: AndroidApp) {
     // Before the game reads its hooks: the in-world options offer "Open to Bedrock".
     horizon_bedrock::game::register();
     log::info!("Horizon {} (Android) home {}", crash::version(), home.display());
+    {
+        // What the launcher handed over, so a log shows which layout and button style the game got.
+        let skin = home.join("touch_skin");
+        let files = std::fs::read_dir(&skin).map(|d| d.count()).unwrap_or(0);
+        let diagonals = skin.join("up_left.png").is_file() && skin.join("up_right.png").is_file();
+        let hash = std::fs::read_to_string(home.join("touch_skin.loaded")).unwrap_or_default();
+        log::info!(
+            "Horizon touch: layout file {} (exists {}), skin dir {} ({files} files, diagonals {diagonals}), skin hash {}",
+            home.join("touch_layout_v2.json").display(),
+            home.join("touch_layout_v2.json").is_file(),
+            skin.display(),
+            if hash.trim().is_empty() { "-" } else { hash.trim() },
+        );
+    }
     crash::install(home.clone(), "client");
     if let Some(internal) = app.internal_data_path() {
         android_crash::install(&internal);

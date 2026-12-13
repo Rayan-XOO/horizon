@@ -3457,14 +3457,16 @@ function applyAutoSkin(force = false) {
 async function applyAutoSkinNow(force = false) {
   if (skinSets.active !== 'auto') return;
   const tpl = touch && ['pc', 'bedrock', 'horizon'].includes(touch.template) ? touch.template : 'icons';
-  const key = tpl + (touch && touch.preset === 'dpad' ? ':dpad' : '');
+  const key = tpl;
   if (!force && autoSkinKey === key) return;
   autoSkinKey = key;
   const images = await styleImages(tpl);
   if (styleFailed) autoSkinKey = null;
   if (skinSets.active !== 'auto' || (touch && touch.template !== tpl && tpl !== 'icons')) { if (autoSkinKey === key) autoSkinKey = null; return; }
   const out = Object.assign({}, images);
-  if (touch && touch.preset === 'dpad' && tpl !== 'pc') {
+  // Always, not only for a D-pad layout here: the game's own Joystick / D-pad switch turns the
+  // pad on in game, and it has to find the diagonals in the same style then.
+  if (tpl !== 'pc') {
     if (!(out.up_left && out.up_right)) { try { await dpadDiagonals(out); } catch (e) { /* the game draws its own */ } }
   } else { delete out.up_left; delete out.up_right; }
   fire('saveTouchSkin', { images: out });
