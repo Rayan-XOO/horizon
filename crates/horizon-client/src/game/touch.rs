@@ -1010,6 +1010,10 @@ impl Gui {
                 if id == Id::Stick && !editing && layout.stick_mode != StickMode::Fixed {
                     return false;
                 }
+                // With the D-pad the centre cell is sneak, so the separate sneak button is off.
+                if id == Id::Sneak && !editing && layout.spec(Id::Dpad).visible {
+                    return false;
+                }
                 (editing || s.visible) && (editing || more_open || !s.in_more)
             })
             .filter_map(|id| {
@@ -1603,6 +1607,10 @@ impl Game<'_> {
         for id in IDS {
             let spec = layout.spec(id);
             if !spec.visible && !editing {
+                continue;
+            }
+            // With the D-pad the centre cell is sneak, so the separate sneak button is not drawn.
+            if id == Id::Sneak && layout.spec(Id::Dpad).visible {
                 continue;
             }
             if spec.in_more && !t.more_open && !editing {

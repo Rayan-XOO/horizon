@@ -2247,6 +2247,9 @@ function renderTouch() {
   root.replaceChildren();
   for (const it of touch.items) {
     if (preview && it.hidden) continue;
+    // With the D-pad the centre cell is sneak, so the separate sneak button is not shown
+    // (it stays in the layout and comes back with the joystick).
+    if (it.action === 'sneak' && touch.preset === 'dpad') continue;
     if (it.inMore && !moreOpen) continue;
     const b = document.createElement('button');
     b.type = 'button';
@@ -2361,7 +2364,13 @@ function renderTouch() {
 function change(fn) { fn(); renderTouch(); persist(); applyLayout(); try { applyAutoSkin().catch(() => { }); } catch (e) { /* styles load later */ } }
 /** Hands the selected layout to the game (touch_layout_v2.json + touch_buttons.json). */
 function applyLayout() {
-  fire('saveLayout', { name: activeProfile.name, layout: touch });
+  // The D-pad's centre is sneak: the game is given the layout without the separate sneak button.
+  // The saved layout keeps it, so switching back to the joystick brings it back where it was.
+  let layout = touch;
+  if (touch.preset === 'dpad' && touch.items.some(i => i.action === 'sneak')) {
+    layout = Object.assign({}, touch, { items: touch.items.filter(i => i.action !== 'sneak') });
+  }
+  fire('saveLayout', { name: activeProfile.name, layout });
   L.appliedLayout = appliedKey();
   saveLocal();
 }
