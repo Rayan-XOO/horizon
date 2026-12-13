@@ -65,6 +65,14 @@ fn horizon_shadow_vertex(pos: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<
     if horizon_shadow_taken(in.base, in.layer) { discard; }
     horizon_shadow_cutout(in);
 }
+// Opaque quads (the meshes' opaque part): no cutout test, so without `[displacement]` (whose
+// test is a constant false then) the GPU can reject hidden layers before shading them, as it
+// can't where any fragment may discard. From the light the map sees through the whole
+// terrain, caves included: on an Xclipse 940 the cutout test on every stone face took the
+// pass to 20 ms of a 44 ms frame in a forest.
+@fragment fn horizon_shadow_fs_opaque(in: HorizonShadowOut) {
+    if horizon_shadow_taken(in.base, in.layer) { discard; }
+}
 fn horizon_shadow_cutout(in: HorizonShadowOut) {
     // Bit 15 of the layer marks opaque leaves (forceOpaque): no alpha cutout.
     let alpha = horizon_terrain_sprite(in.uv, in.layer & 0x7fffu).a;
@@ -371,6 +379,9 @@ impl ShadowMap {
 pub struct NativeShadow {
     pub solid: wgpu::RenderPipeline,
     pub flat: Option<wgpu::RenderPipeline>,
+    /// The solid terrain's opaque quads, without the cutout test (`horizon_shadow_fs_opaque`).
+    pub solid_opaque: wgpu::RenderPipeline,
+    pub flat_opaque: Option<wgpu::RenderPipeline>,
     /// The translucent terrain's draws into the translucent map and the colour, instanced and
     /// flat.
     pub translucent: wgpu::RenderPipeline,
@@ -690,6 +701,7 @@ impl NativeShadow {
             &[Some(vertices.clone()), Some(instances.clone())],
             false,
         );
+        let instances_opaque = instances.clone();
         let translucent = pipeline(
             &instanced,
             "horizon_shadow_vs",
@@ -709,6 +721,20 @@ impl NativeShadow {
         };
         let flat = flat_pipeline(false);
         let flat_translucent = flat_pipeline(true);
+        let solid_opaque = pipeline_with(
+            &instanced,
+            "horizon_shadow_vs",
+            &[Some(vertices.clone()), Some(instances_opaque)],
+            "horizon_shadow_fs_opaque",
+        );
+        let flat_opaque = flat_layout.as_ref().map(|layout| {
+            pipeline_with(
+                layout,
+                "horizon_shadow_vs_flat",
+                &[Some(vertices.clone())],
+                "horizon_shadow_fs_opaque",
+            )
+        });
         let entity = entity_pipeline(device, shape.entities, &frame_layout);
         // The grid's corners come from its group 1, not from vertex buffers.
         let displaced = grid.as_ref().map(|g| {
@@ -725,6 +751,8 @@ impl NativeShadow {
         Ok(Self {
             solid,
             flat,
+            solid_opaque,
+            flat_opaque,
             translucent,
             flat_translucent,
             entity,

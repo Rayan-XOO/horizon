@@ -45,8 +45,8 @@ enum Source {
 struct Plan {
     phase1_calls: usize,
     solid_calls: usize,
-    /// Where the shadow camera's solid and translucent calls begin.
-    shadow_calls: [usize; 2],
+    /// Where the shadow camera's solid, solid cutout and translucent calls begin.
+    shadow_calls: [usize; 3],
     /// Where Metal's opaque pass ends and its cutout pass begins in phase 1's calls,
     /// and where its cutout pass begins in phase 2's.
     pass_calls: [usize; 3],
@@ -154,7 +154,7 @@ pub struct Flat {
     /// Where a shader pack's shadow camera's solid and translucent calls
     /// begin (`calls.len()` without them): the camera's translucent calls
     /// end at the first.
-    pub shadow_calls: [usize; 2],
+    pub shadow_calls: [usize; 3],
     /// Frames with fewer sections in view keep the per-section draws.
     pub min_sections: usize,
     range_align: u64,
@@ -179,6 +179,14 @@ pub const MIN_SECTIONS: usize = 1600;
 /// horizon-android measurements); an Xclipse 940 spent 11 ms of a 13 ms frame in the
 /// world pass per-section at 1,500 sections, the same at 60% resolution.
 pub const ANDROID_MIN_SECTIONS: usize = 512;
+
+/// Samsung's Xclipse (AMD RDNA in Exynos) under Vulkan on Android: per-section indirect draws
+/// cost it far more than flat ones at any count. A Galaxy A57's Xclipse 550 at render distance
+/// 10 (419 sections, under `ANDROID_MIN_SECTIONS`) spent 41 ms in the world pass drawing per
+/// section; at 14 (765 sections, flat) 13 ms for the whole frame.
+pub fn is_xclipse(info: &wgpu::AdapterInfo) -> bool {
+    is_android_vulkan(info) && info.name.contains("Xclipse")
+}
 
 /// Vulkan on Android, where per-section indirect draws cost the GPU most.
 pub fn is_android_vulkan(info: &wgpu::AdapterInfo) -> bool {
@@ -329,8 +337,8 @@ fn buffer(
 /// ones, phase 2's (draws `phase1_draws..solid_draws`) and translucent ones
 /// apart. A phase 2 range names its draw in phase 2 and its call in phase 2
 /// instead of a destination: the call's room holds all of its draws. Draws
-/// from `shadow[0]` (solid) and `shadow[1]` (translucent) on are a shader
-/// pack's shadow camera's, with calls of their own. Phase 1's draws before
+/// from `shadow[0]` (solid), `shadow[1]` (its cutout quads) and `shadow[2]`
+/// (translucent) on are a shader pack's shadow camera's, with calls of their own. Phase 1's draws before
 /// `passes[0]` and from `passes[1]` on, the two solid passes' on Metal, too,
 /// and phase 2's from `passes[2]` on (its cutout pass's).
 #[allow(clippy::too_many_arguments)]
@@ -339,7 +347,7 @@ fn plan(
     pages: &[(u32, Option<u32>)],
     phase1_draws: usize,
     solid_draws: usize,
-    shadow: [usize; 2],
+    shadow: [usize; 3],
     passes: [usize; 3],
     align: u64,
     key: impl Fn(u32, Option<u32>) -> u32,
@@ -351,7 +359,7 @@ fn plan(
     ranges.clear();
     segments.clear();
     let (mut phase1_calls, mut solid_calls) = (None, None);
-    let mut shadow_calls = [None; 2];
+    let mut shadow_calls = [None; 3];
     let mut pass_calls = [None; 3];
     let mut total = 0u64;
     let mut by_source: Vec<(Source, Vec<Range>)> = Vec::new();
@@ -598,7 +606,7 @@ impl Flat {
             phase1_calls: 0,
             solid_calls: 0,
             pass_calls: [0; 3],
-            shadow_calls: [0; 2],
+            shadow_calls: [0; 3],
             min_sections,
             range_align: (u64::from(device.limits().min_storage_buffer_offset_alignment) / 16)
                 .max(1),
@@ -717,7 +725,7 @@ impl Flat {
         pages: &[(u32, Option<u32>)],
         phase1_draws: usize,
         solid_draws: usize,
-        shadow: [usize; 2],
+        shadow: [usize; 3],
         passes: [usize; 3],
         phase2: Option<&wgpu::Buffer>,
         translucent_arena: bool,
@@ -794,7 +802,7 @@ impl Flat {
             self.calls.clear();
             self.phase1_calls = 0;
             self.solid_calls = 0;
-            self.shadow_calls = [0; 2];
+            self.shadow_calls = [0; 3];
             self.pass_calls = [0; 3];
             return false;
         }
@@ -1283,7 +1291,7 @@ mod tests {
             &pages,
             solid,
             solid,
-            [draws.len(); 2],
+            [draws.len(); 3],
             [draws.len(), 0, solid],
             4,
             |page, _| page,
@@ -1332,7 +1340,7 @@ mod tests {
             &pages,
             solid,
             solid,
-            [draws.len(); 2],
+            [draws.len(); 3],
             [3, 1, solid],
             4,
             |page, _| page,
@@ -1368,7 +1376,7 @@ mod tests {
             &pages,
             solid,
             solid,
-            [camera, camera + 2],
+            [camera, camera + 1, camera + 2],
             [camera, 0, solid],
             4,
             |page, _| page,
@@ -1376,11 +1384,11 @@ mod tests {
             &mut ranges,
             &mut segments,
         );
-        assert_eq!((plan.solid_calls, plan.shadow_calls), (3, [4, 5]));
+        assert_eq!((plan.solid_calls, plan.shadow_calls), (3, [4, 5, 6]));
         let call = |page, first, count| Call { page, first, count };
         assert_eq!(
             &calls[3..],
-            [call(0, 60, 18), call(0, 78, 18), call(0, 96, 6)]
+            [call(0, 60, 18), call(0, 78, 6), call(0, 84, 12), call(0, 96, 6)]
         );
         assert_eq!(plan.total, 6 * 17);
     }
@@ -1397,7 +1405,7 @@ mod tests {
             &pages,
             2,
             solid,
-            [draws.len(); 2],
+            [draws.len(); 3],
             [draws.len(), 0, solid],
             4,
             |page, _| page,
@@ -1410,7 +1418,7 @@ mod tests {
             Plan {
                 phase1_calls: 1,
                 solid_calls: 3,
-                shadow_calls: [4, 4],
+                shadow_calls: [4, 4, 4],
                 pass_calls: [1, 0, 3],
                 total: 6 * 13
             }
@@ -1515,7 +1523,7 @@ mod tests {
                 &pages,
                 phase1,
                 solid,
-                [draws.len(); 2],
+                [draws.len(); 3],
                 [draws.len(), 0, solid],
                 align,
                 |page, _| page,

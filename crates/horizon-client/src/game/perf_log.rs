@@ -16,14 +16,36 @@ pub(super) struct PerfLog {
     worst: Duration,
     /// Frames the renderer drew since the start, up to [`STARTED`].
     drawn: u32,
+    /// The window's CPU time of drawn frames (ms, without the wait for the GPU) and their count.
+    cpu_ms: f32,
+    cpu_frames: u32,
+    /// The window's GPU time (ms, the timer queries) and the frames it covers.
+    gpu_ms: f32,
+    gpu_frames: u32,
 }
 
 /// Frames drawn after which the launch counts as a good one (safe start's counter clears).
 const STARTED: u32 = 120;
 
 impl PerfLog {
+    /// A drawn frame's CPU time and, where the GPU timer read it, GPU time, in ms.
+    pub(super) fn times(&mut self, cpu: f32, gpu: Option<f32>) {
+        self.cpu_ms += cpu;
+        self.cpu_frames += 1;
+        if let Some(gpu) = gpu {
+            self.gpu_ms += gpu;
+            self.gpu_frames += 1;
+        }
+    }
+
+    /// The window's average CPU and GPU time per drawn frame, as `cpu 6.1 ms gpu 9.8 ms`.
+    fn split(&self) -> String {
+        let avg = |ms: f32, n: u32| if n == 0 { "?".to_owned() } else { format!("{:.1} ms", ms / n as f32) };
+        format!("cpu {} gpu {}", avg(self.cpu_ms, self.cpu_frames), avg(self.gpu_ms, self.gpu_frames))
+    }
+
     /// One frame of `elapsed`; `Some` with the window's numbers when a line is due.
-    fn frame(&mut self, elapsed: Duration) -> Option<(f32, f32, f32)> {
+    fn frame(&mut self, elapsed: Duration) -> Option<(f32, f32, f32, String)> {
         let now = Instant::now();
         let since = *self.since.get_or_insert(now);
         self.frames += 1;
@@ -36,8 +58,9 @@ impl PerfLog {
         let fps = self.frames as f32 / span.as_secs_f32();
         let avg = self.total.as_secs_f32() * 1000.0 / self.frames.max(1) as f32;
         let worst = self.worst.as_secs_f32() * 1000.0;
+        let split = self.split();
         *self = Self { since: Some(now), drawn: self.drawn, ..Self::default() };
-        Some((fps, avg, worst))
+        Some((fps, avg, worst, split))
     }
 }
 
@@ -82,7 +105,7 @@ impl super::Game<'_> {
         if !cfg!(target_os = "android") || self.player.is_none() {
             return;
         }
-        let Some((fps, avg, worst)) = self.perf_log.frame(elapsed) else {
+        let Some((fps, avg, worst, split)) = self.perf_log.frame(elapsed) else {
             return;
         };
         let drawn = self.renderer.as_ref().map_or(0, |r| r.drawn_sections);
@@ -104,7 +127,8 @@ impl super::Game<'_> {
         };
         let battery = if battery >= 0 { format!("{:.1} C", battery as f32 / 10.0) } else { "?".to_owned() };
         log::info!(
-            "Horizon perf: {fps:.1} fps, frame {avg:.1} ms avg {worst:.0} ms worst, chunks to mesh {}, sections drawn {drawn}, render distance {}, memory {memory}, thermal {thermal}, battery {battery}, cores {clocks}",
+            "Horizon perf: {fps:.1} fps, frame {avg:.1} ms avg {worst:.0} ms worst ({split}), far tiles to upload {}, chunks to mesh {}, sections drawn {drawn}, render distance {}, memory {memory}, thermal {thermal}, battery {battery}, cores {clocks}",
+            self.renderer.as_ref().map_or(0, |r| r.lods_pending()),
             self.streaming.pending(),
             self.settings.render_distance,
         );

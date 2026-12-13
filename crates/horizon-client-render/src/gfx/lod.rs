@@ -320,6 +320,11 @@ impl Renderer {
             .add(meshes, removed, cutout);
     }
 
+    /// Far tile meshes waiting to go up to the GPU (the Android perf log shows them).
+    pub fn lods_pending(&self) -> usize {
+        self.lod_pending.as_ref().map_or(0, |p| p.meshes.len())
+    }
+
     /// Uploads queued tile meshes for about `budget` (at least one), then,
     /// once all are in, fades them in over the tiles they replace.
     pub fn upload_lods(&mut self, budget: Duration) {

@@ -57,6 +57,13 @@ fn android_main(app: AndroidApp) {
         {
             std::env::set_var("HORIZON_SPIKES", text.trim());
         }
+        // `far-cores.txt` (`slow`) turns on HORIZON_FAR_CORES: the far terrain's threads keep
+        // off the fastest cores, for the render thread (horizon_threads::far).
+        if let Ok(text) = std::fs::read_to_string(home.join("far-cores.txt"))
+            && text.trim() == "slow"
+        {
+            std::env::set_var("HORIZON_FAR_CORES", "slow");
+        }
         // `framegen-debug.txt` (`generated` or `motion`) turns on HORIZON_FRAMEGEN_DEBUG:
         // only made frames are shown, to look at frame generation's output on a phone.
         if let Ok(text) = std::fs::read_to_string(home.join("framegen-debug.txt"))

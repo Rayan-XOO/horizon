@@ -1561,6 +1561,7 @@ function renderSettings() {
   if ($('guiScale')) $('guiScale').value = String(settingS.guiScale || 0);
   if ($('vsync')) $('vsync').checked = settingS.vsync !== false;
   if ($('hideNav')) $('hideNav').checked = settingS.hideNav !== false;
+  if ($('viaHorizon')) $('viaHorizon').checked = settingS.viaHorizon === true;
   if ($('cutout')) $('cutout').value = settingS.cutout || 'short';
   if ($('preset')) {
     const p = settingS.preset || 'balanced';
@@ -1581,7 +1582,7 @@ function renderSettings() {
   if ($('language')) $('language').value = L.lang || N.language || '';
   syncLayoutSelect();
 }
-const SETTINGS = ['renderer', 'distance', 'fps', 'resolution', 'ao', 'clouds', 'particles', 'guiScale', 'vsync', 'preset', 'lodDistance', 'hideNav', 'cutout', 'frameGeneration', 'dynamicResolution', 'targetFps'];
+const SETTINGS = ['renderer', 'distance', 'fps', 'resolution', 'ao', 'clouds', 'particles', 'guiScale', 'vsync', 'preset', 'lodDistance', 'hideNav', 'cutout', 'frameGeneration', 'dynamicResolution', 'targetFps', 'viaHorizon'];
 const PRESET_KEYS = ['distance', 'resolution', 'clouds', 'particles', 'lodDistance', 'dynamicResolution', 'targetFps'];
 for (const key of SETTINGS) {
   const el = $(key);

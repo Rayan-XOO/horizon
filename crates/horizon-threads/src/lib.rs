@@ -531,9 +531,53 @@ pub fn far_terrain_current() -> bool {
     far()
 }
 
-#[cfg(not(any(target_vendor = "apple", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
 fn far() -> bool {
     behind_server()
+}
+
+/// On Android a lower nice value doesn't keep a thread off the fast cores: the scheduler
+/// (EAS) places threads by how busy they are, so the far terrain's always-busy threads took
+/// the prime and big cores (an S24 FE's Exynos 2400e: "Far terrain" on the prime core half
+/// the time) while the render thread, which waits on the GPU part of each frame, ran on the
+/// middle cores. With `HORIZON_FAR_CORES=slow` a far thread keeps off the two fastest core
+/// clusters where a phone has three or more; the threads it starts inherit that.
+#[cfg(target_os = "android")]
+fn far() -> bool {
+    if std::env::var("HORIZON_FAR_CORES").as_deref() == Ok("slow") {
+        off_fastest_clusters();
+    }
+    behind_server()
+}
+
+/// Limits the calling thread to the cores outside the two fastest clusters (by
+/// `cpuinfo_max_freq`), where there are three clusters or more. Whether it was set.
+#[cfg(target_os = "android")]
+fn off_fastest_clusters() -> bool {
+    let max: Vec<(usize, u64)> = (0..32)
+        .filter_map(|cpu| {
+            let path = format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq");
+            Some((cpu, std::fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()?))
+        })
+        .collect();
+    let mut clusters: Vec<u64> = max.iter().map(|&(_, f)| f).collect();
+    clusters.sort_unstable();
+    clusters.dedup();
+    if clusters.len() < 3 {
+        return false;
+    }
+    let cutoff = clusters[clusters.len() - 2];
+    // SAFETY: a zeroed cpu_set_t is an empty set; CPU_SET writes inside it; the set lives
+    // across sched_setaffinity, whose pid 0 is the calling thread.
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        for &(cpu, f) in &max {
+            if f < cutoff {
+                libc::CPU_SET(cpu, &mut set);
+            }
+        }
+        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0
+    }
 }
 
 #[cfg(target_vendor = "apple")]

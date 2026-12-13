@@ -182,6 +182,7 @@ public final class HorizonBridge {
         s.put("folder", Storage.inShared(a) ? "shared" : "private");
         s.put("hideNav", !"show".equals(HorizonActivity.screenFile(a, "navbar.txt", "hide")));
         s.put("cutout", HorizonActivity.screenFile(a, "cutout.txt", "short"));
+        s.put("viaHorizon", new File(a.getFilesDir(), "viahorizon.txt").isFile());
         return s;
     }
 
@@ -689,6 +690,13 @@ public final class HorizonBridge {
                     Files.write(new File(a.getFilesDir(), "cutout.txt").toPath(), ((value.equals("never") || value.equals("always") ? value : "short") + "\n").getBytes(StandardCharsets.UTF_8));
                     a.runOnUiThread(new Runnable() { public void run() { HorizonActivity.applyCutout(a); } });
                     return;
+                case "viaHorizon": {
+                    // ViaHorizon (joining 1.20.2-26.2 servers): the game reads files/viahorizon.txt at start.
+                    File via = new File(a.getFilesDir(), "viahorizon.txt");
+                    if ("true".equals(value)) Files.write(via.toPath(), "on\n".getBytes(StandardCharsets.UTF_8));
+                    else via.delete();
+                    return;
+                }
                 case "renderer":
                     setKey(graphics, "graphicsApi", value.equals("opengl") ? "opengl" : value.equals("vulkan") ? "vulkan" : "auto");
                     break;

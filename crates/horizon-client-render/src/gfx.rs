@@ -4656,6 +4656,7 @@ impl Renderer {
             let min_sections = if flat::is_broken_intel_vulkan(&info)
                 || flat::is_adreno_dx12(&info)
                 || info.backend == wgpu::Backend::Metal
+                || flat::is_xclipse(&info)
                 || std::env::var("HORIZON_FLAT_DRAWS").as_deref() == Ok("1")
             {
                 0
@@ -9118,6 +9119,8 @@ impl Renderer {
         // them for `every_face`), then translucent ones (in their last sorted order; depth
         // decides there).
         let shadow_first = self.draws.len() as u32;
+        // The shadow's solid draws with opaque quads alone, first among them.
+        let mut shadow_opaque = 0u32;
         let mut shadow_translucent = std::mem::take(&mut self.shadow_translucent_scratch);
         shadow_translucent.clear();
         self.shadow_runs.clear();
@@ -9153,14 +9156,27 @@ impl Renderer {
                         );
                     }
                 }
-                let before = self.draws.len();
-                shadow_runs(&s.sides, view, v.origin, |first, quads| {
-                    let start = s.solid_base() + first * 4;
-                    self.draws.push([quads * 6, 1, 0, start, instance]);
-                    self.draw_pages.push((s.page, None));
-                });
-                let len = self.draws.len() - before;
-                self.shadow_runs.push(distance, s.page, before, len, [0; 3]);
+                // Where meshes group their opaque quads first (`split_solid`), those go in
+                // group 0, drawn without the cutout test; the rest in group 1.
+                let shadow_parts: &[(u8, Quads)] = if split_solid {
+                    &[(0, Quads::Opaque), (1, Quads::Cutout)]
+                } else {
+                    &[(1, Quads::All)]
+                };
+                for &(group, part) in shadow_parts {
+                    let before = self.draws.len();
+                    external::shadow_part_runs(&s.sides, view, v.origin, part, |first, quads| {
+                        let start = s.solid_base() + first * 4;
+                        self.draws.push([quads * 6, 1, 0, start, instance]);
+                        self.draw_pages.push((s.page, None));
+                    });
+                    let len = self.draws.len() - before;
+                    if group == 0 {
+                        shadow_opaque += len as u32;
+                    }
+                    self.shadow_runs
+                        .push_in(group, distance, s.page, before, len, [0; 3]);
+                }
                 if let Some((index_page, index_start)) = s.sorted_indices {
                     let (page, start) = s.translucent_at;
                     shadow_translucent.push((
@@ -9819,7 +9835,12 @@ impl Renderer {
                         &self.draw_pages,
                         phase1_draws as usize,
                         solid_draws as usize,
-                        [shadow_first, shadow_first + shadow_solid].map(|d| d as usize),
+                        [
+                            shadow_first,
+                            shadow_first + shadow_opaque,
+                            shadow_first + shadow_solid,
+                        ]
+                        .map(|d| d as usize),
                         [opaque_end, cutout_start, phase2_cutout as usize],
                         phase2,
                         self.translucent_arena.is_some(),
@@ -10120,20 +10141,31 @@ impl Renderer {
             pass.set_bind_group(horizon_shader_api::stages::GROUP, &shadow.group, &[]);
             if flat_frame
                 && let Some(flat) = &self.flat
-                && let Some(pipeline) = &shadow.flat
+                && let (Some(pipeline), Some(opaque)) = (&shadow.flat, &shadow.flat_opaque)
             {
+                let [first, cutout, translucent] = flat.shadow_calls;
+                let vertices = flat_vertices(&self.arena, self.translucent_arena.as_ref());
+                if cutout > first {
+                    pass.set_pipeline(opaque);
+                    flat.draw(&mut pass, &flat.calls[first..cutout], vertices);
+                }
                 pass.set_pipeline(pipeline);
-                let [first, translucent] = flat.shadow_calls;
-                flat.draw(
-                    &mut pass,
-                    &flat.calls[first..translucent],
-                    flat_vertices(&self.arena, self.translucent_arena.as_ref()),
-                );
+                flat.draw(&mut pass, &flat.calls[cutout..translucent], vertices);
             } else if !flat_frame {
-                pass.set_pipeline(&shadow.solid);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(1, self.instances.slice(..));
-                self.draw_sections(&mut pass, &self.indirect, 0, shadow_first, shadow_solid);
+                if shadow_opaque > 0 {
+                    pass.set_pipeline(&shadow.solid_opaque);
+                    self.draw_sections(&mut pass, &self.indirect, 0, shadow_first, shadow_opaque);
+                }
+                pass.set_pipeline(&shadow.solid);
+                self.draw_sections(
+                    &mut pass,
+                    &self.indirect,
+                    0,
+                    shadow_first + shadow_opaque,
+                    shadow_solid - shadow_opaque,
+                );
             }
             // `[displacement]`'s grid casts in place of the flat quads it took over.
             if let Some((d, picks, pipeline)) = native
@@ -10156,7 +10188,7 @@ impl Renderer {
                 && let Some(pipeline) = &shadow.flat_translucent
             {
                 pass.set_pipeline(pipeline);
-                let [_, translucent] = flat.shadow_calls;
+                let [_, _, translucent] = flat.shadow_calls;
                 flat.draw(
                     &mut pass,
                     &flat.calls[translucent..],
@@ -11630,7 +11662,7 @@ impl Renderer {
                     }
                     match flat {
                         Some(flat) => {
-                            let [shadow, shadow_translucent] = flat.shadow_calls;
+                            let [shadow, _, shadow_translucent] = flat.shadow_calls;
                             let calls = match list {
                                 L::Solid => &flat.calls[..flat.solid_calls],
                                 L::Translucent => flat.translucent_calls(),

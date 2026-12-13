@@ -11364,6 +11364,7 @@ impl Game<'_> {
                     if rendered {
                         self.frame_stats.record(elapsed.as_secs_f32() * 1000.0);
                         if let Some((cpu, gpu)) = perf_times {
+                            self.perf_log.times(cpu, gpu);
                             self.record_perf_frame(
                                 elapsed.as_secs_f32() * 1000.0,
                                 cpu,

@@ -16,7 +16,7 @@
 
 use glam::{Mat4, Vec3, Vec4};
 
-use super::{Cull, EffectiveOutput, Frame, Frustum, Sides, facing_runs, frustum};
+use super::{Cull, EffectiveOutput, Frame, Frustum, Quads, Sides, facing_runs_from, frustum};
 
 /// What a world frame gives an external pipeline at its points: the frame's own values, and
 /// the display's from the renderer's one output snapshot (`EffectiveOutput`: whether HDR is on,
@@ -142,12 +142,24 @@ pub(super) fn shadow_runs(
     origin: [f32; 3],
     draw: impl FnMut(u32, u32),
 ) {
+    shadow_part_runs(sides, view, origin, Quads::All, draw);
+}
+
+/// `shadow_runs` of one part of the section's solid quads (`Quads::Opaque` or `Quads::Cutout`
+/// where meshes group them): the shadow pass draws opaque quads without the cutout test.
+pub(super) fn shadow_part_runs(
+    sides: &Sides,
+    view: &ShadowView,
+    origin: [f32; 3],
+    part: Quads,
+    draw: impl FnMut(u32, u32),
+) {
     let unculled = view.unculled.is_some_and(|d| {
         let o = Vec3::from(origin) + 8.0;
         o.x.abs().max(o.z.abs()) <= d + 8.0
     });
     let toward = (!unculled && !view.every_face).then_some(view.light * 1.0e5);
-    facing_runs(sides, toward, origin, draw);
+    facing_runs_from(sides, toward, None, origin, part, draw);
 }
 
 /// The camera's view `view_proj` (wgpu depth, reversed or not) stretched without end toward
