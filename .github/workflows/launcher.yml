@@ -500,7 +500,7 @@ jobs:
           retention-days: 1
       - name: Sign Windows binaries (SignPath)
         if: needs.decide.outputs.main == 'true' && needs.decide.outputs.dry_run == 'false' && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: SignPath/github-action-submit-signing-request@b9d91eadd323de506c0c81cf0c7fe7438f3360fd # v2.2
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
