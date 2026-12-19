@@ -295,7 +295,7 @@ jobs:
         run: tools/ci/install_rust.sh libasound2-dev libudev-dev
       - name: Mount the build folder
         if: startsWith(runner.name, 'blacksmith-')
-        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c # v1.8.0
         with:
           key: ${{ github.repository }}-verify-lint-own
           path: ~/horizon-target
@@ -379,7 +379,7 @@ jobs:
         run: tools/ci/install_rust.sh
       - name: Mount the build folder
         if: startsWith(runner.name, 'blacksmith-')
-        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c # v1.8.0
         with:
           key: ${{ github.repository }}-verify-server-own
           path: ~/horizon-target
@@ -431,7 +431,7 @@ jobs:
             libasound2-dev libudev-dev
       - name: Mount the build folder
         if: startsWith(runner.name, 'blacksmith-')
-        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c # v1.8.0
         with:
           key: ${{ github.repository }}-verify-launcher-own
           path: ~/horizon-target
@@ -493,7 +493,7 @@ jobs:
           echo "WGPU_BACKEND=dx12" >> "$GITHUB_ENV"
       - name: Mount the build folder
         if: startsWith(runner.name, 'blacksmith-')
-        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c # v1.8.0
         with:
           key: ${{ github.repository }}-verify-test-own
           path: ~/horizon-target
@@ -615,7 +615,7 @@ jobs:
       # build folder and stored snapshots.
       - name: Mount the build folder
         if: startsWith(runner.name, 'blacksmith-')
-        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c # v1.8.0
         with:
           key: ${{ github.repository }}-verify-mod-points-own
           path: ~/horizon-target

@@ -78,7 +78,7 @@ jobs:
           python3 tools/crowdin_import.py --scope launcher --lang launcher/lang --stage --stage-dir l10n/launcher-staged
       - name: Upload the English text
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'both' || inputs.mode == 'upload'))
-        uses: crowdin/github-action@d651c77756acbe11a31d77a6fb79d8a239e1e05a # v3.6.0
+        uses: crowdin/github-action@c056ce8775da27bb0648edc1b2164349b2a25cc0 # v3.6.1
         with:
           config: crowdin.yml
           upload_sources: true
@@ -93,7 +93,7 @@ jobs:
           CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
       - name: Upload the launcher translations the repository already has (first run only)
         if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'both' || inputs.mode == 'upload') && inputs.upload_translations == true
-        uses: crowdin/github-action@d651c77756acbe11a31d77a6fb79d8a239e1e05a # v3.6.0
+        uses: crowdin/github-action@c056ce8775da27bb0648edc1b2164349b2a25cc0 # v3.6.1
         with:
           config: crowdin.yml
           upload_sources: false
@@ -105,7 +105,7 @@ jobs:
           CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
       - name: Download every translation
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'both' || inputs.mode == 'download'))
-        uses: crowdin/github-action@d651c77756acbe11a31d77a6fb79d8a239e1e05a # v3.6.0
+        uses: crowdin/github-action@c056ce8775da27bb0648edc1b2164349b2a25cc0 # v3.6.1
         with:
           config: crowdin.yml
           upload_sources: false
@@ -120,7 +120,7 @@ jobs:
           CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
       - name: Download the proofread translations
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'both' || inputs.mode == 'download'))
-        uses: crowdin/github-action@d651c77756acbe11a31d77a6fb79d8a239e1e05a # v3.6.0
+        uses: crowdin/github-action@c056ce8775da27bb0648edc1b2164349b2a25cc0 # v3.6.1
         with:
           config: .github/crowdin-approved.yml
           upload_sources: false

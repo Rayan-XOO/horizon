@@ -63,7 +63,7 @@ jobs:
       # verify-test's disk: the same runner size, checkout path, toolchain setup, target folder and rustflags (the mold
       # flags below), so `cargo test --workspace --lib --bins --tests` here rebuilds only what the session changed.
       - name: Mount main's Cargo build folder, never saved
-        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c # v1.8.0
         with:
           key: ${{ github.repository }}-verify-test-own
           path: ~/horizon-target
