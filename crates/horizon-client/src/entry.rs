@@ -571,3 +571,91 @@ mod installation_tests {
         assert!(super::installation_refusals(&[]).is_empty());
     }
 }
+
+#[cfg(target_os = "android")]
+pub fn run_android() -> crate::Result<()> {
+    let started = std::time::Instant::now();
+    let _ = CODE_RUNTIME.set(CodeRuntime {
+        initialize: |_| {},
+        refusal: |_| None,
+        startup_refused: |_| false,
+    });
+    horizon_threads::configure_allocator();
+    horizon_client::pad_glyph::install();
+    game::split::register();
+    if !cfg!(feature = "horizon-extras") {
+        horizon_client::options_ui::HORIZON_EXTRAS
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    horizon_client::telemetry::mark_start();
+    crash::on_report(horizon_client::telemetry::keep_crash);
+    game::player_hooks::register();
+    if let Err(e) = horizon_hooks::settings::register(&horizon_client::gamepad::store::STORE) {
+        log::error!("Controllers: their settings came too late: {e}");
+    }
+    horizon_hooks::engine::seal();
+    horizon_client::lang::install_crate_files(horizon_hooks::lang::engine::all());
+    horizon_client::spans::startup::init(started);
+    if let Ok(home) = std::env::var("HORIZON_HOME") {
+        logging::set_game_home(std::path::PathBuf::from(home));
+    }
+    game::startup_progress::install(false);
+    let _ = horizon_world::native_load_hooks::install(
+        horizon_world::native_load_hooks::NativeLoadHooks {
+            item_ability_default: horizon_items::item_abilities::vanilla_can_perform,
+            loot_ability: crate::game::api_values::loot_values::dispatch_loot_ability,
+            loot_table_load: |context, id, table| {
+                if !mod_api::__private::listened(mod_api::HookId::LootTableLoad) {
+                    return;
+                }
+                let reader = horizon_client_render::api_context::LoadReader(context);
+                let context = mod_api::OwningLoad::new(
+                    horizon_client_render::api_context::load_origin(context.origin()),
+                    &reader,
+                );
+                mod_api::dispatch_loot_table_load(&context, id, table);
+            },
+            modify_default_components: |context, item, components| {
+                if !mod_api::__private::listened(mod_api::HookId::ModifyDefaultComponents) {
+                    return;
+                }
+                let reader = horizon_client_render::api_context::LoadReader(context);
+                let context = reader.context();
+                mod_api::dispatch_modify_default_components(&context, item, components);
+            },
+            loot_function: |kind, data, ctx, stack, tags| {
+                crate::game::api_values::dispatch_loot_function(kind, data, ctx, stack, tags);
+            },
+            loot_condition: |kind, data, ctx, holds, tags| {
+                crate::game::api_values::dispatch_loot_condition(kind, data, ctx, holds, tags);
+            },
+        },
+    );
+    let _ = horizon_world::native_worldgen_hooks::install(
+        horizon_world::native_worldgen_hooks::NativeWorldgenHooks {
+            alter_ground: crate::game::api_values::alter_ground,
+            on_tree_grow: crate::game::native_tree_grow::on_tree_grow,
+            mirror: crate::game::native_mirror::mirror,
+            rotate: crate::game::native_rotate::rotate,
+            can_survive: crate::game::native_survival::can_survive_v2,
+            may_place_on: crate::game::native_survival::may_place_on_v2,
+            can_sustain_plant: crate::game::native_survival::can_sustain_plant_v2,
+            feature: crate::game::native_worldgen_parts::feature,
+        },
+    );
+    let _ = horizon_items::native_enchantment_hooks::install(
+        crate::enchantment_levels::get_enchantment_level,
+    );
+    horizon_items::items::install_declared_fluids(mod_api::__private::declared_fluid_ids);
+    install_client_hooks();
+    raise_open_file_limit();
+    let native = horizon_mod_package::runtime::Runtime::default();
+    let packages = horizon_mod_package::selection::StartupPackages::read(&[]);
+    let command = std::process::Command::new("horizon");
+    let launch = LaunchArguments::for_command(&command)?;
+    runtime_environment::capture(&launch);
+    let Some(options) = game::Options::validate(launch)? else {
+        return Ok(());
+    };
+    game::run_with(options, native, packages)
+}

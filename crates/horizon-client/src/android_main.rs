@@ -127,7 +127,7 @@ fn android_main(app: AndroidApp) {
             clear_launch_marks(&app);
         }
         android_crash::crash_test(&home)?;
-        game::run_with()
+        horizon_client::entry::run_android()
     })) {
         Ok(Err(error)) => {
             log::error!("Horizon: {error}");
