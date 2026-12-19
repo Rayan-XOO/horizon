@@ -56,7 +56,7 @@ pub(super) fn set_up_surface(
         .flags
         .contains(wgpu::DownlevelFlags::VIEW_FORMATS);
     config.view_formats = if supports_view_formats {
-        vec![config.format.remove_srgb_suffix()]
+        view_formats_for(config.format)
     } else {
         Vec::new()
     };
@@ -68,22 +68,13 @@ pub(super) fn set_up_surface(
     if caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
         config.usage |= wgpu::TextureUsages::COPY_DST;
     }
-    // Never configure a mode the surface does not offer: on a surface
-    // with neither Mailbox nor Fifo that forced Fifo and failed the setup
-    // on this adapter (#21436).
-    config.present_mode = keep_mode
-        .filter(|mode| caps.present_modes.contains(mode))
-        .or_else(|| {
-            [
-                wgpu::PresentMode::Mailbox,
-                wgpu::PresentMode::Fifo,
-                wgpu::PresentMode::Immediate,
-            ]
-            .into_iter()
-            .find(|mode| caps.present_modes.contains(mode))
-        })
-        .or_else(|| caps.present_modes.first().copied())
-        .unwrap_or(wgpu::PresentMode::Fifo);
+    let force_mailbox = std::env::var("HORIZON_ANDROID_MAILBOX").is_ok_and(|v| v == "1");
+    config.present_mode = initial_present_mode(
+        keep_mode,
+        &caps.present_modes,
+        cfg!(target_os = "android"),
+        force_mailbox,
+    );
     config.desired_maximum_frame_latency =
         super::output_apply::frame_latency(config.present_mode, direct_scanout);
     if log_step {
@@ -233,9 +224,15 @@ pub(super) async fn open_adapter(
     // (`MC_GL_KHR_shader_subgroup_*`); storage buffers in vertex shaders, clearing and
     // atomics on images: their buffers and images. Filtering 32-bit float textures: shader
     // packs' RGBA32F buffers, which GL filters and mipmaps. Count draws: GPU culling's (`gpu_culling`).
-    let features = timing::GpuTimer::features(adapter)
+    let cull_enabled =
+        !cfg!(target_os = "android") || std::env::var("HORIZON_GPU_CULL").is_ok_and(|v| v == "1");
+    let raw_features = timing::GpuTimer::features(adapter)
         | pack_timing::PassTiming::features(adapter)
-        | cull::Cull::features(adapter)
+        | if cull_enabled {
+            cull::Cull::features(adapter)
+        } else {
+            wgpu::Features::empty()
+        }
         | oit::features(adapter)
         | super::rt::query::features(adapter, needs.rays, needs.rays_forced)
         | mesh_shader::features_for(adapter, needs.mesh_pipeline)
@@ -252,6 +249,13 @@ pub(super) async fn open_adapter(
                 | wgpu::Features::TEXTURE_ATOMIC
                 | wgpu::Features::FLOAT32_FILTERABLE
                 | wgpu::Features::PIPELINE_CACHE));
+    let adreno_full = std::env::var("HORIZON_ADRENO_FULL_FEATURES").is_ok_and(|v| v == "1");
+    let features = filter_android_features(
+        raw_features,
+        &info,
+        cfg!(target_os = "android"),
+        adreno_full,
+    );
     let driver = format!("{} {}", info.driver, info.driver_info);
     startup_step(format_args!(
         "requesting the device (driver {}) with features [{features}] and the adapter's \
@@ -272,7 +276,7 @@ pub(super) async fn open_adapter(
         experimental_features: mesh_shader::experimental(features),
         ..Default::default()
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "android")))]
     let opened = match info.backend {
         wgpu::Backend::Vulkan => {
             let extra = crate::render_slots::vulkan_device::collect_once().device_extensions();
@@ -280,7 +284,7 @@ pub(super) async fn open_adapter(
         }
         _ => None,
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     let opened = None;
     let opened = match opened {
         Some(opened) => opened,
@@ -288,6 +292,23 @@ pub(super) async fn open_adapter(
     };
     let (device, queue) = match opened {
         Ok(opened) => opened,
+        Err(first_err) if !features.is_empty() => {
+            log::warn!(
+                "Horizon renderer: {name} device failed with optional features ({first_err}); retrying with minimal features"
+            );
+            let fallback = wgpu::DeviceDescriptor {
+                label: Some("Horizon device (minimal)"),
+                required_features: wgpu::Features::empty(),
+                required_limits: adapter.limits(),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                ..Default::default()
+            };
+            match adapter.request_device(&fallback).await {
+                Ok(opened) => opened,
+                Err(e) => return Err(AdapterFailure::Failed(format!("{name} device: {e}"))),
+            }
+        }
         Err(e) => return Err(AdapterFailure::Failed(format!("{name} device: {e}"))),
     };
     if info.backend == wgpu::Backend::Vulkan {
@@ -339,9 +360,120 @@ pub(super) fn log_sprite_split(info: &wgpu::AdapterInfo, split: u32, layers: u32
         log::info!("Horizon: {split} block textures per array (the GPU's limit)");
     }
 }
+/// Only request an extra linear view format when the swapchain format is sRGB:
+/// passing the swapchain's own non-sRGB format in `view_formats` sets
+/// `VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR` with a duplicate format list on Vulkan,
+/// which fails or crashes on some Adreno drivers.
+pub(super) fn view_formats_for(format: wgpu::TextureFormat) -> Vec<wgpu::TextureFormat> {
+    let linear = format.remove_srgb_suffix();
+    if linear != format {
+        vec![linear]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Initial swapchain present mode: on Android prefer Fifo over Mailbox unless explicitly
+/// forced, because SurfaceFlinger + Adreno 7xx Mailbox swapchains can fail or stall.
+pub(super) fn initial_present_mode(
+    keep_mode: Option<wgpu::PresentMode>,
+    present_modes: &[wgpu::PresentMode],
+    android: bool,
+    force_mailbox: bool,
+) -> wgpu::PresentMode {
+    keep_mode
+        .filter(|mode| present_modes.contains(mode))
+        .unwrap_or_else(|| {
+            if (!android || force_mailbox) && present_modes.contains(&wgpu::PresentMode::Mailbox) {
+                wgpu::PresentMode::Mailbox
+            } else {
+                wgpu::PresentMode::Fifo
+            }
+        })
+}
+
+/// Qualcomm Adreno Vulkan adapter check (vendor 0x5143 or name containing "Adreno").
+fn is_adreno_vulkan(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Vulkan
+        && (info.vendor == 0x5143 || info.name.contains("Adreno"))
+}
+
+/// Drops optional Vulkan features known to crash Qualcomm Adreno 7xx drivers
+/// (Snapdragon 8 Gen 2 / Adreno 740) inside `libvulkan_adreno.so` during startup.
+pub(super) fn filter_android_features(
+    features: wgpu::Features,
+    info: &wgpu::AdapterInfo,
+    android: bool,
+    adreno_full: bool,
+) -> wgpu::Features {
+    if !android || adreno_full || !is_adreno_vulkan(info) {
+        return features;
+    }
+    const ADRENO_UNSAFE: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY
+        .union(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+        .union(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES)
+        .union(wgpu::Features::PIPELINE_STATISTICS_QUERY)
+        .union(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+        .union(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+        .union(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
+    features.difference(ADRENO_UNSAFE)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AdapterChoice, pick_adapter};
+    use super::{
+        AdapterChoice, filter_android_features, initial_present_mode, pick_adapter,
+        view_formats_for,
+    };
+
+    #[test]
+    fn view_formats_skip_redundant_non_srgb() {
+        assert!(view_formats_for(wgpu::TextureFormat::Rgba8Unorm).is_empty());
+        assert!(view_formats_for(wgpu::TextureFormat::Bgra8Unorm).is_empty());
+        assert_eq!(
+            view_formats_for(wgpu::TextureFormat::Rgba8UnormSrgb),
+            vec![wgpu::TextureFormat::Rgba8Unorm]
+        );
+    }
+
+    #[test]
+    fn android_prefers_fifo_unless_mailbox_forced() {
+        let modes = [wgpu::PresentMode::Fifo, wgpu::PresentMode::Mailbox];
+        assert_eq!(
+            initial_present_mode(None, &modes, true, false),
+            wgpu::PresentMode::Fifo
+        );
+        assert_eq!(
+            initial_present_mode(None, &modes, true, true),
+            wgpu::PresentMode::Mailbox
+        );
+        assert_eq!(
+            initial_present_mode(None, &modes, false, false),
+            wgpu::PresentMode::Mailbox
+        );
+    }
+
+    #[test]
+    fn android_adreno_filters_crashy_optional_features() {
+        let adreno = wgpu::AdapterInfo {
+            name: "Adreno (TM) 740".into(),
+            vendor: 0x5143,
+            backend: wgpu::Backend::Vulkan,
+            ..wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Vulkan)
+        };
+        let asked = wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
+            | wgpu::Features::MAPPABLE_PRIMARY_BUFFERS
+            | wgpu::Features::CLEAR_TEXTURE
+            | wgpu::Features::INDIRECT_FIRST_INSTANCE;
+        let filtered = filter_android_features(asked, &adreno, true, false);
+        assert!(!filtered.contains(wgpu::Features::TIMESTAMP_QUERY));
+        assert!(!filtered.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT));
+        assert!(!filtered.contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS));
+        assert!(filtered.contains(wgpu::Features::CLEAR_TEXTURE));
+        assert!(filtered.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE));
+        assert_eq!(filter_android_features(asked, &adreno, true, true), asked);
+    }
     /// #13493: a hybrid laptop under Wayland. The NVIDIA GPU can't present to the window,
     /// so the integrated GPU that drives the compositor is next, never the one that failed.
     #[test]
