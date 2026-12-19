@@ -66,14 +66,14 @@
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter android:label="Install mod">
+            <intent-filter android:label="Install mod / shader">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
-            <intent-filter android:label="Install mod">
+            <intent-filter android:label="Install mod / shader">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -81,9 +81,10 @@
                 <data android:host="*" />
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
-            <!-- File managers that send any type: matched by the .hnmod / .hmod name. -->
-            <intent-filter android:label="Install mod">
+            <!-- File managers that send any type: matched by the .hnmod / .hmod / .hshader name. -->
+            <intent-filter android:label="Install mod / shader">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
@@ -93,6 +94,8 @@
                 <data android:pathPattern=".*\\..*\\.hnmod" />
                 <data android:pathPattern=".*\\.hmod" />
                 <data android:pathPattern=".*\\..*\\.hmod" />
+                <data android:pathPattern=".*\\.hshader" />
+                <data android:pathPattern=".*\\..*\\.hshader" />
             </intent-filter>
         </activity>
         <service
