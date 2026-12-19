@@ -11967,7 +11967,7 @@ impl<'a> Game<'a> {
             saving_indicator: Default::default(),
             autosaving: false,
             // `computeNextAutosaveInterval` at the clock's 20 ticks a second.
-            ticks_until_autosave: 6000,
+            ticks_until_autosave: if cfg!(target_os = "android") { 1200 } else { 6000 },
             autosave_failures: 0,
             applied_modifiers: Vec::new(),
             equipment_modifiers_applied: false,

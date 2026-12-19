@@ -248,7 +248,7 @@ pub fn migrate_owner(world: &Path, level: &mut Level, old: u128, new: u128) -> b
         upgrade_player_tag(&mut tag);
         // The player file is named after its `UUID` (`PlayerDataStorage.save`).
         put(&mut tag, "UUID", uuid_tag(new_ints));
-        if let Err(e) = write_dat(&new_file, tag.clone()) {
+        if let Err(e) = crate::save::write_dat_durable(&new_file, tag.clone()) {
             log::warn!(
                 "Horizon: cannot move the owner's playerdata to {}: {e}",
                 new_file.display()

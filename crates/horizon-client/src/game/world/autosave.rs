@@ -34,7 +34,12 @@ impl Game<'_> {
         } else {
             self.clock.rate()
         };
-        autosave_interval(rate)
+        let interval = autosave_interval(rate);
+        if cfg!(target_os = "android") {
+            (interval / 5).max(100)
+        } else {
+            interval
+        }
     }
 
     /// `MinecraftServer.onTickRateChanged`: mods hear of it, then a rate that
