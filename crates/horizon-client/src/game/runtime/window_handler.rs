@@ -770,6 +770,36 @@ impl ApplicationHandler for Game<'_> {
             self.last_input = Instant::now();
         }
     }
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(not(target_os = "android"))]
+        let _ = event_loop;
+        #[cfg(target_os = "android")]
+        {
+            crate::game::ANDROID_BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
+            event_loop.set_control_flow(ControlFlow::Wait);
+            if self.player.is_some()
+                && self.title.is_none()
+                && self.screen == Screen::Playing
+                && self.control.is_none()
+            {
+                self.screen = Screen::Paused;
+            }
+            // Android may kill a background app without another word: synchronously
+            // save and flush the integrated server's world, player inventory and
+            // position before the server pauses.
+            self.save_integrated_on_suspend();
+            if let Some(server) = &self.integrated {
+                server.set_paused(true);
+            }
+            self.touch_release_all();
+            crate::game::android_input::reset();
+            self.touch.pointer_captured = None;
+            self.audio.set_output_paused(true);
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.lose_surface();
+        }
+    }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.idle(event_loop);
     }
@@ -1419,5 +1449,30 @@ mod tests {
                 assert!(heard.lock().unwrap().is_empty());
             });
         });
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Game<'_> {
+    /// Synchronously save and flush the integrated server's world (chunks,
+    /// entities, level.dat and player inventory/position) before the app goes
+    /// to the background on Android, where the OS may kill the process at any
+    /// moment.
+    pub(super) fn save_integrated_on_suspend(&mut self) {
+        let Some(server) = &self.integrated else {
+            return;
+        };
+        if self.title.is_some() {
+            return;
+        }
+        match server.call(|game| {
+            game.save_game()
+                .and_then(|()| game.save.flush())
+                .map_err(|e| e.to_string())
+        }) {
+            Some(Ok(())) => log::info!("Horizon: saved world on going to the background"),
+            Some(Err(e)) => log::warn!("Horizon: background save failed: {e}"),
+            None => log::warn!("Horizon: background save did not complete (server unavailable)"),
+        }
     }
 }

@@ -7346,7 +7346,7 @@ impl Level {
         // load already copied is not copied again (same bytes, see
         // `back_up_unreadable_player`).
         back_up_unreadable_player(&player_file);
-        write_dat(&player_file, self.player_tag())
+        write_dat_durable(&player_file, self.player_tag())
     }
 
     fn write_internal(
