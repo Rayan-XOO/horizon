@@ -751,7 +751,7 @@ impl Drop for StreamDecode {
 /// thread and waits for it, so the device is let go before a new stream opens, as before.
 #[cfg(feature = "audio")]
 struct Stream {
-    stop: Option<std::sync::mpsc::Sender<()>>,
+    stop: Option<std::sync::mpsc::Sender<bool>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 #[cfg(feature = "audio")]
@@ -2751,7 +2751,7 @@ impl Audio {
     ) -> Result<Stream> {
         let target = target.to_owned();
         let (opened_tx, opened_rx) = std::sync::mpsc::channel();
-        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let (stop, stopped) = std::sync::mpsc::channel::<bool>();
         let thread = std::thread::Builder::new()
             .name("Audio output".into())
             .spawn(move || {
@@ -2761,7 +2761,20 @@ impl Audio {
                     Ok(stream) => {
                         let _ = opened_tx.send(Ok(()));
                         // Until the `Audio` lets go of it: its sender drops.
-                        let _ = stopped.recv();
+                        while let Ok(paused) = stopped.recv() {
+                            use cpal::traits::StreamTrait;
+                            let result = if paused {
+                                stream.pause().map_err(|e| e.to_string())
+                            } else {
+                                stream.play().map_err(|e| e.to_string())
+                            };
+                            if let Err(e) = result {
+                                log::warn!(
+                                    "Horizon: audio output {}: {e}",
+                                    if paused { "pause" } else { "resume" }
+                                );
+                            }
+                        }
                         drop(stream);
                     }
                     Err(e) => {
@@ -3412,12 +3425,10 @@ impl Audio {
     /// in the background on a phone. Sounds keep their place and carry on afterwards.
     pub fn set_output_paused(&mut self, paused: bool) {
         #[cfg(feature = "audio")]
-        if let Some(stream) = &self._stream {
-            use cpal::traits::StreamTrait;
-            let result = if paused { stream.pause().map_err(|e| e.to_string()) } else { stream.play().map_err(|e| e.to_string()) };
-            if let Err(e) = result {
-                log::warn!("Horizon: audio output {}: {e}", if paused { "pause" } else { "resume" });
-            }
+        if let Some(stream) = &self._stream
+            && let Some(tx) = &stream.stop
+        {
+            let _ = tx.send(paused);
         }
         #[cfg(not(feature = "audio"))]
         let _ = paused;

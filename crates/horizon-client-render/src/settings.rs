@@ -523,7 +523,7 @@ impl Settings {
         settings.keys.set("key.emote", &emote);
         // Only the first start's defaults: what the player sets afterwards stays.
         #[cfg(target_os = "android")]
-        let settings = if first_run { settings.fit_phone() } else { settings };
+        let mut settings = if first_run { settings.fit_phone() } else { settings };
         #[cfg(not(target_os = "android"))]
         let _ = first_run;
         let fullbright = settings.extras.fullbright_key.clone();
