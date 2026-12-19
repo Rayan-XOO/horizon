@@ -78,7 +78,7 @@ public final class HorizonBridge {
         try {
             return a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "0.4.9.2";
+            return "0.4.9.5";
         }
     }
 

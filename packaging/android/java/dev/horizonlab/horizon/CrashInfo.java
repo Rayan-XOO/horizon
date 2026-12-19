@@ -245,7 +245,7 @@ final class CrashInfo {
     /** Everything, for "copy the log". */
     String everything(Context c) {
         StringBuilder sb = new StringBuilder(header()).append("\n\n").append(stackText());
-        sb.append("\nHorizon launcher 0.4.9.2, Android ").append(Build.VERSION.RELEASE).append(", ")
+        sb.append("\nHorizon launcher 0.4.9.5, Android ").append(Build.VERSION.RELEASE).append(", ")
                 .append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
         sb.append("World saved before the crash: ").append(saved ? "yes" : "no").append('\n');
         return sb.toString();

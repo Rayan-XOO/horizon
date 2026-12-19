@@ -26,7 +26,7 @@ import java.util.zip.ZipInputStream;
  */
 public class ModImportActivity extends Activity {
     private static final int PICK = 1;
-    private static final long MAX_BYTES = 64L << 20;
+    private static final long MAX_BYTES = 256L << 20;
     private AlertDialog dialog;
 
     @Override
@@ -124,7 +124,7 @@ public class ModImportActivity extends Activity {
             long total = 0;
             for (int n; (n = in.read(buf)) > 0; ) {
                 total += n;
-                if (total > MAX_BYTES) throw new java.io.IOException("over 64 MiB");
+                if (total > MAX_BYTES) throw new java.io.IOException("over 256 MiB");
                 o.write(buf, 0, n);
             }
         } catch (Exception e) {
