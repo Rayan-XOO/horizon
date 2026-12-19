@@ -8,6 +8,11 @@ pub(super) enum Image {
     View(wgpu::TextureView),
     Lightmap,
     Atlas,
+    /// The block atlas's normal map (`textures/atlas/blocks_n.png`), the material maps of
+    /// the resource pack, as `normals` reads it in gbuffers programs.
+    AtlasNormals,
+    /// The block atlas's specular map (`textures/atlas/blocks_s.png`).
+    AtlasSpecular,
 }
 
 pub(super) struct PackTexture {
@@ -59,6 +64,10 @@ pub(super) fn upload(
                 let path = location.strip_prefix("minecraft:").unwrap_or(&location);
                 let image = if path.starts_with("dynamic/lightmap") {
                     Image::Lightmap
+                } else if path.starts_with("textures/atlas/blocks_n") {
+                    Image::AtlasNormals
+                } else if path.starts_with("textures/atlas/blocks_s") {
+                    Image::AtlasSpecular
                 } else if path.starts_with("textures/atlas/blocks") || path == "dynamic/atlas" {
                     Image::Atlas
                 } else {
@@ -226,8 +235,6 @@ fn create(
     texture: &Texture,
     features: wgpu::Features,
 ) -> Result<(wgpu::TextureView, wgpu::TextureSampleType), String> {
-    let format = format(texture);
-    let bytes = bytes(texture, format);
     let [width, height, depth] = texture.size;
     let limits = device.limits();
     let largest = match texture.dim {
@@ -240,6 +247,8 @@ fn create(
             "{width}x{height}x{depth} is larger than this device's {largest}"
         ));
     }
+    let format = format(texture);
+    let bytes = bytes(texture, format);
     let row = width * format.block_copy_size(None).unwrap_or(4);
     if bytes.len() as u64 != u64::from(row) * u64::from(height) * u64::from(depth) {
         return Err(format!(
@@ -266,6 +275,7 @@ fn create(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         tex.as_image_copy(),

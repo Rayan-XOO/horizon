@@ -31,20 +31,24 @@ EFFECTS = [
     ("horizon-light", "Small jobs (triage and claim commands, pull request labels, overlap notes, the Mojang "
                       "republish check, a pull request's parity scope) wait instead of running.",
      "An organisation owner sets the repository variable `SELF_HOSTED_CI` to `off`: they run on GitHub's runners."),
-    ("horizon-checks", "`verify` and `launcher` of the pull requests whose number ends in 0 or 1 wait, so those pull "
+    ("horizon-checks", "`verify` and `launcher` of the pull requests whose number ends in 0 wait, so those pull "
                        "requests can't merge.",
      "An organisation owner sets `SELF_HOSTED_CI` to `off` (or `light`), then the authors push again or a Team "
-     "member re-runs the checks."),
+     "member re-runs the checks. Forks' pull requests see no repository variable: they wait for the runners."),
     ("horizon-parity-main", "parity-main doesn't run, so no newer commit of main is green for the Nightly: Nightlies "
                             "keep shipping the last green commit or nothing.",
      "Nothing to do on GitHub: the harnesses need the maintainer's Minecraft. Merge on `verify` as usual; label "
      "risky pull requests `needs-proof`."),
-    ("horizon-nightly", "The Nightly's macOS builds wait, so no Nightly is published.",
-     "Players keep the last Nightly. Nothing to do on GitHub until a Mac runner is back."),
+    ("horizon-nightly", "A job still asks for the old Mac Nightly runner (the Nightly's macOS builds run on GitHub's "
+                        "macos-15 now).",
+     "Point the job at a hosted runner or cancel it."),
     ("horizon-release", "The launcher's macOS builds wait, so no launcher release is published.",
      "Players keep their launcher. Nothing to do on GitHub until a Mac runner is back."),
-    ("horizon-game", "A pull request's own parity job waits (it isn't required: merging still works).",
-     "Merge on `verify` after reading the diff; label pull requests that touch gameplay `needs-proof`."),
+    ("horizon-game", "A deliberately requested job waits for a runner: a parity job (a `run-parity` label, or a "
+                      "hand-started nightly or JFR run). Automatic pull-request parity no longer queues, since no "
+                      "repository runner advertises this label (it isn't required: merging still works).",
+     "Merge on `verify` after reading the diff, cancel the waiting labelled run, and label pull requests that "
+     "touch gameplay `needs-proof`."),
 ]
 
 
@@ -112,10 +116,14 @@ def gh(*arguments):
 def all_jobs(repo, since):
     jobs = []
     for status in ("queued", "in_progress"):
-        runs = json.loads(gh("api", f"repos/{repo}/actions/runs?status={status}&per_page=100&created=%3E%3D{since}",
-                             "--jq", "[.workflow_runs[].id]") or "[]")
-        for run in runs:
-            jobs += json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100", "--jq", ".jobs") or "[]")
+        pages = json.loads(gh("api", "--paginate", "--slurp",
+                              f"repos/{repo}/actions/runs?status={status}&per_page=100&created=%3E%3D{since}"))
+        for page in pages:
+            for run in page["workflow_runs"]:
+                job_pages = json.loads(gh("api", "--paginate", "--slurp",
+                                          f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"))
+                for job_page in job_pages:
+                    jobs += job_page["jobs"]
     return jobs
 
 

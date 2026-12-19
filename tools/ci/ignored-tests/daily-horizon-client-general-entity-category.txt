@@ -1,0 +1,3 @@
+# A general entity type's declared spawn category (#20595): natural spawning caps and entity_classification.
+horizon-client game::general::category_tests::a_mod_monster_counts_against_the_natural_monster_cap lib daily resources
+horizon-client game::general::category_tests::a_mod_monster_is_classified_as_a_monster lib daily resources

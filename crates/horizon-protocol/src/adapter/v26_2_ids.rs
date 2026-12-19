@@ -70,7 +70,7 @@ pub const DATA_COMPONENT_TYPE_UP: &[(u16, u16, u16)] = &[
 ];
 #[rustfmt::skip]
 pub const DATA_COMPONENT_TYPE_DOWN: &[(u16, u16, u16)] = &[
-    (0, 0, 40), (42, 41, 1), (45, 42, 3), (48, 46, 36), (88, 82, 29),
+    (0, 0, 40), (40, 40, 1), (42, 41, 1), (45, 42, 3), (48, 46, 36), (88, 82, 29),
 ];
 /// `minecraft:command_argument_type`: 57 in 26.2, 62 pinned.
 #[rustfmt::skip]

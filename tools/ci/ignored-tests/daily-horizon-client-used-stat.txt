@@ -1,0 +1,3 @@
+# Used-statistic awards on the item Part and crossbow paths, using prepared vanilla resources.
+horizon-client game::crossbow::tests::crossbow_volleys_award_the_used_statistic_for_the_post_volley_stack lib daily resources
+horizon-client game::remote::interaction_event_tests::item_part_use_on_awards_the_used_statistic_once lib daily resources

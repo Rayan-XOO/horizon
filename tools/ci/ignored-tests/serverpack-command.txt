@@ -1,0 +1,3 @@
+horizon-client game::commands::world_cmds::serverpack_command_tests::push_with_an_overlong_hash_sends_nothing lib daily resources
+horizon-client game::commands::world_cmds::serverpack_command_tests::push_with_uuid_and_hash_then_pop lib daily resources
+horizon-client game::commands::world_cmds::serverpack_command_tests::push_without_uuid_or_hash_reaches_every_connection lib daily resources

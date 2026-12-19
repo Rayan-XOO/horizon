@@ -1,0 +1,2 @@
+ids = ["method:DrawContext::player_skin", "type:GuiPlayerSkinError"]
+why = "Adds an offline GUI player skin preview for an owned dynamic texture with the normal wide or slim player model. The existing entity wire values and method keep their layout."

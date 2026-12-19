@@ -126,10 +126,19 @@ pub struct Quirks {
     /// `pot_decorations` is a list of up to four item ids, a brick for an undecorated side, instead of four
     /// optional item stack templates (26.2).
     pub pot_decorations_are_items: bool,
+    /// A direct `TrimMaterial` is a `MaterialAssetGroup` (base asset suffix, darker override per equipment
+    /// asset) and the description, not a palette id (1.21.5 through 26.2).
+    pub trim_material_asset_group: bool,
+    /// The asset group's darker overrides include copper (`copper_darker`) from 1.21.10 on.
+    pub trim_copper_darker: bool,
     /// `damage_type`, `instrument`, `provides_trim_material`, `jukebox_playable`, `chicken/variant` and
     /// `zombie_nautilus/variant` are EitherHolders (a flag, then an entry's holder or key) instead of
     /// holders, and `damage_resistant` a bare damage type tag instead of a HolderSet (1.21.11).
     pub either_holders_and_tag_resistance: bool,
+    /// Attribute ids in attribute modifiers are this release's own numbering where it differs from the pinned
+    /// one (26.1.x: attack damage is 2, pinned 3). The 1.21.6 to 1.21.11 releases are covered by
+    /// `either_holders_and_tag_resistance`.
+    pub attribute_ids_renumbered: bool,
     /// `use_remainder` holds an ItemStack and `container` a list of optional ones (a count first, 0 for
     /// none) instead of item stack templates (1.21.11).
     pub stacks_in_components: bool,
@@ -137,6 +146,8 @@ pub struct Quirks {
     pub shoulder_parrots_as_nbt: bool,
     /// Before 1.21.6, attribute modifiers had no display and equippables no shearing fields.
     pub components_before_1_21_6: bool,
+    /// BlocksAttacks.bypassedBy is a bare damage type tag, not a HolderSet (1.21.5 to 1.21.11).
+    pub blocks_attacks_bypass_is_tag: bool,
     /// The 1.21.4 component patch has per-component tooltip flags and older nested codecs.
     pub components_before_1_21_5: bool,
     /// These releases use count-first ItemStack.STREAM_CODEC where the pinned version uses templates.
@@ -163,15 +174,22 @@ pub struct Quirks {
     pub vibration_source_identifier: bool,
     /// Through 1.21.8 these particle types carried no options at all.
     pub simple_spell_particles: bool,
+    /// The block holder sets of can_place_on, can_break and tool hold this version's own block ids (1.21.10
+    /// and 1.21.11 number blocks differently from the pinned version; the rest of those layouts is the pinned one).
+    pub block_components_renumbered: bool,
 }
 impl Quirks {
     pub const NONE: Self = Self {
         tag_slot_display_is_id: false,
         pot_decorations_are_items: false,
+        trim_material_asset_group: false,
+        trim_copper_darker: false,
         either_holders_and_tag_resistance: false,
+        attribute_ids_renumbered: false,
         stacks_in_components: false,
         shoulder_parrots_as_nbt: false,
         components_before_1_21_6: false,
+        blocks_attacks_bypass_is_tag: false,
         components_before_1_21_5: false,
         count_first_templates: false,
         optional_profile_fields: false,
@@ -185,6 +203,7 @@ impl Quirks {
         components_as_json: false,
         vibration_source_identifier: false,
         simple_spell_particles: false,
+        block_components_renumbered: false,
     };
 }
 
@@ -254,6 +273,62 @@ thread_local! {
     static TRIM_PATTERNS: RefCell<HashMap<i32,i32>> = RefCell::new(HashMap::new());
     static LEGACY_REGISTRIES: RefCell<Option<Arc<LegacyRegistries>>> = const { RefCell::new(None) };
     static LEGACY_ITEMS: RefCell<Option<Arc<Mutex<crate::item::v1_20_3::Cache>>>> = const { RefCell::new(None) };
+    static SYNCED: RefCell<Option<Arc<dyn SyncedIds>>> = const { RefCell::new(None) };
+    static SYNCED_UP: RefCell<Option<Arc<dyn SyncedIds>>> = const { RefCell::new(None) };
+}
+
+/// A connection's renumbering of synchronised registries that lost entries for its older client.
+pub(crate) trait SyncedIds: Send + Sync {
+    /// The client's id of the pinned `id` in `registry`: `None` when it was removed without a stand-in.
+    fn down(&self, registry: &str, id: i32) -> Option<i32>;
+    /// The pinned id of the client's `id` in `registry`.
+    fn up(&self, registry: &str, id: i32) -> i32;
+}
+
+/// Writers on this thread renumber synchronised registry ids through `ids` until the guard drops.
+pub(crate) fn synced(ids: Arc<dyn SyncedIds>) -> SyncedGuard {
+    SyncedGuard(SYNCED.replace(Some(ids)), &SYNCED)
+}
+/// Readers renumbering [`Way::Up`] on this thread take synchronised registry ids back through `ids` until the
+/// guard drops.
+pub(crate) fn synced_reading(ids: Arc<dyn SyncedIds>) -> SyncedGuard {
+    SyncedGuard(SYNCED_UP.replace(Some(ids)), &SYNCED_UP)
+}
+/// Whether writers on this thread renumber synchronised registry ids ([`synced`]).
+pub(crate) fn synced_set() -> bool {
+    SYNCED.with_borrow(Option::is_some)
+}
+/// The renumbering [`synced`] set on this thread.
+pub(crate) fn synced_writing() -> Option<Arc<dyn SyncedIds>> {
+    SYNCED.with_borrow(Clone::clone)
+}
+pub(crate) struct SyncedGuard(
+    Option<Arc<dyn SyncedIds>>,
+    &'static std::thread::LocalKey<RefCell<Option<Arc<dyn SyncedIds>>>>,
+);
+impl Drop for SyncedGuard {
+    fn drop(&mut self) {
+        self.1.replace(self.0.take());
+    }
+}
+/// A synchronised registry id as read on this thread: the pinned one when an older client's is being read
+/// ([`synced_reading`]), else as it is.
+pub(crate) fn synced_up(registry: &str, id: i32) -> i32 {
+    if !matches!(ACTIVE.get(), Some((_, Way::Up))) {
+        return id;
+    }
+    SYNCED_UP.with_borrow(|s| s.as_ref().map_or(id, |s| s.up(registry, id)))
+}
+/// A synchronised registry id as written on this thread: `None` when the client lacks it (left out).
+pub(crate) fn synced_down(registry: &str, id: i32) -> Option<i32> {
+    SYNCED.with_borrow(|s| match s {
+        Some(s) => s.down(registry, id),
+        None => Some(id),
+    })
+}
+/// The same, the first entry where one id must be written.
+pub(crate) fn synced_down_or_first(registry: &str, id: i32) -> i32 {
+    synced_down(registry, id).unwrap_or(0)
 }
 
 pub(crate) fn legacy_items(cache: Arc<Mutex<crate::item::v1_20_3::Cache>>) -> LegacyItemGuard {
@@ -402,6 +477,29 @@ pub fn block_state(id: i32) -> i32 {
 pub fn entity_type(id: i32) -> i32 {
     apply(id, |ids| ids.entity_type)
 }
+/// A block entity type id as read or about to be written on this thread.
+pub fn block_entity_type(id: i32) -> i32 {
+    apply(id, |ids| ids.block_entity_type)
+}
+/// A block id as read or about to be written on this thread.
+pub fn block(id: i32) -> i32 {
+    apply(id, |ids| ids.block)
+}
+/// A custom stat id as read or about to be written on this thread.
+pub fn custom_stat(id: i32) -> i32 {
+    apply(id, |ids| ids.custom_stat)
+}
+/// `minecraft:stat_type` in vanilla's registration order (Stats): what
+/// each type's value is an id of.
+pub const STAT_MINED: i32 = 0;
+pub const STAT_KILLED: i32 = 6;
+pub const STAT_KILLED_BY: i32 = 7;
+pub const STAT_CUSTOM: i32 = 8;
+
+/// A stat type id as read or about to be written on this thread.
+pub fn stat_type(id: i32) -> i32 {
+    apply(id, |ids| ids.stat_type)
+}
 /// A sound event id as read or about to be written on this thread.
 pub fn sound_event(id: i32) -> i32 {
     apply(id, |ids| ids.sound_event)
@@ -498,7 +596,7 @@ mod tests {
     #[test]
     fn components_the_pinned_version_dropped_are_read_past() {
         use crate::buf::{Codec, Reader, Writer};
-        use crate::item::{Component, Slot};
+        use crate::item::{Component, Slot, component};
         let ids = crate::adapter::ServerVersion::V1_21_11.ids().unwrap();
         // A filled map (1104 in 1.21.11, 1238 in 26.3) as a 1.21.11 server sends it. Its patch adds
         // map_color (43, gone in 26.3), swing_animation (40, gone too), damage 5 (3 in both) and a
@@ -521,17 +619,17 @@ mod tests {
         assert_eq!(
             stack.added,
             [
-                (3, Component::Int(5)),
+                (component::DAMAGE, Component::Int(5)),
                 (
-                    18,
+                    component::TOOLTIP_DISPLAY,
                     Component::TooltipDisplay {
                         hide: false,
-                        hidden: vec![47],
+                        hidden: vec![component::DYED_COLOR],
                     },
                 ),
             ]
         );
-        assert_eq!(stack.removed, [53]);
+        assert_eq!(stack.removed, [component::POTION_CONTENTS]);
         // Written back to that server, the kept components take its numbers again.
         let mut w = Writer::new();
         {
@@ -542,9 +640,30 @@ mod tests {
     }
 
     #[test]
+    fn attack_animation_is_written_to_26_2_as_its_swing_animation() {
+        use crate::buf::{Codec, Writer};
+        use crate::item::{Component, Slot, Stack, component};
+        let ids = crate::adapter::ServerVersion::V26_2.ids().unwrap();
+        // A stone with a custom attack_animation (40, a SwingAnimation: type 1, duration 6) and a custom
+        // interact_animation (41), which 26.2 lacks. 26.2 reads one swing_animation (40) and no more.
+        let mut stack = Stack::new(1, 1);
+        stack.added = vec![
+            (component::ATTACK_ANIMATION, Component::Raw(vec![1, 6])),
+            (component::INTERACT_ANIMATION, Component::Raw(vec![0, 6])),
+        ];
+        let mut w = Writer::new();
+        {
+            let _down = renumbering(ids, Way::Down);
+            Slot::write(&Some(stack), &mut w);
+        }
+        // Count, item, one added component, none removed, swing_animation (40) with its value.
+        assert_eq!(w.data, [1, 1, 1, 0, 40, 1, 6]);
+    }
+
+    #[test]
     fn components_whose_layout_changed_are_read_in_the_servers() {
         use crate::buf::{Codec, Reader};
-        use crate::item::{Component, Slot};
+        use crate::item::{Component, Slot, component};
         let ids = crate::adapter::ServerVersion::V1_21_11.ids().unwrap();
         let read = |sent: &[u8]| {
             let _up = renumbering(ids, Way::Up);
@@ -566,9 +685,12 @@ mod tests {
             stack.added,
             [
                 // Only the left side holds an item: one sherd by its pinned id, no components.
-                (76, Component::Raw(vec![0, 1, 0xbe, 0x0c, 1, 0, 0, 0, 0])),
-                (27, Component::Raw(resistant)),
-                (66, Component::Raw(vec![3])),
+                (
+                    component::POT_DECORATIONS,
+                    Component::Raw(vec![0, 1, 0xbe, 0x0c, 1, 0, 0, 0, 0]),
+                ),
+                (component::DAMAGE_RESISTANT, Component::Raw(resistant)),
+                (component::JUKEBOX_PLAYABLE, Component::Raw(vec![3])),
             ]
         );
         // A song named by its key has no pinned holder: the component goes.
@@ -627,7 +749,7 @@ mod tests {
     #[test]
     fn items_inside_components_take_the_pinned_ids_and_layout() {
         use crate::buf::{Codec, Reader};
-        use crate::item::{Component, Slot};
+        use crate::item::{Component, Slot, component};
         let ids = crate::adapter::ServerVersion::V1_21_11.ids().unwrap();
         // A shulker box (581 in 1.21.11, 656 in 26.3) as a 1.21.11 server sends it. Its container (73, 77
         // in 26.3) lists ItemStacks, a count first: two diamonds (898, 1012 in 26.3) with a map_color (43,
@@ -646,8 +768,14 @@ mod tests {
         assert_eq!(
             stack.added,
             [
-                (77, Component::Raw(vec![2, 1, 0xf4, 0x07, 2, 0, 0, 0])),
-                (25, Component::Raw(vec![0xee, 0x07, 1, 0, 0])),
+                (
+                    component::CONTAINER,
+                    Component::Raw(vec![2, 1, 0xf4, 0x07, 2, 0, 0, 0]),
+                ),
+                (
+                    component::USE_REMAINDER,
+                    Component::Raw(vec![0xee, 0x07, 1, 0, 0])
+                ),
             ]
         );
     }

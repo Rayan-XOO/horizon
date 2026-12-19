@@ -19,16 +19,10 @@ pub enum Pose {
 }
 impl Pose {
     /// `Pose` by its network id (`Pose.id`); the poses a player never takes
-    /// are standing.
+    /// are standing. One id table: `mod_api::Pose`'s, narrowed to the avatar's
+    /// six stances.
     pub fn from_id(id: i32) -> Self {
-        match id {
-            1 => Self::FallFlying,
-            2 => Self::Sleeping,
-            3 => Self::Swimming,
-            4 => Self::SpinAttack,
-            5 => Self::Crouching,
-            _ => Self::Standing,
-        }
+        mod_api::Pose::from_id(id).into()
     }
     /// Network ID for this pose (`Pose.id`).
     pub fn id(self) -> i32 {
@@ -69,13 +63,88 @@ impl Pose {
         }
     }
 }
+impl From<Pose> for mod_api::Pose {
+    /// The living entity's pose (`Entity.getPose`) the avatar's stance names.
+    fn from(pose: Pose) -> Self {
+        match pose {
+            Pose::Standing => Self::Standing,
+            Pose::FallFlying => Self::FallFlying,
+            Pose::Sleeping => Self::Sleeping,
+            Pose::Swimming => Self::Swimming,
+            Pose::SpinAttack => Self::SpinAttack,
+            Pose::Crouching => Self::Crouching,
+        }
+    }
+}
+impl From<mod_api::Pose> for Pose {
+    /// Narrow a living entity's pose to a movement stance. Dimension queries
+    /// use `Dimensions::avatar` to preserve Avatar.POSES's fixed dying box.
+    fn from(pose: mod_api::Pose) -> Self {
+        match pose {
+            mod_api::Pose::FallFlying => Self::FallFlying,
+            mod_api::Pose::Sleeping => Self::Sleeping,
+            mod_api::Pose::Swimming => Self::Swimming,
+            mod_api::Pose::SpinAttack => Self::SpinAttack,
+            mod_api::Pose::Crouching => Self::Crouching,
+            _ => Self::Standing,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Dimensions {
     pub width: f32,
     pub height: f32,
     pub eye_height: f32,
 }
+/// What `entity_size` (`EntityEvent.Size`) answered for an entity whose size vanilla
+/// recalculated (`Entity.refreshDimensions`) to `vanilla` (width, height, eye height) in
+/// `pose`: `size` replaces it while both still hold. Any change to either goes back to
+/// vanilla's until the hook is asked again; `size` is `None` when the listeners left it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SizeAnswer {
+    pub pose: mod_api::Pose,
+    pub vanilla: [f32; 3],
+    pub size: Option<[f32; 3]>,
+}
+impl SizeAnswer {
+    /// Whether this answer is for `pose` and vanilla's `vanilla`.
+    pub fn asked(&self, pose: mod_api::Pose, vanilla: [f32; 3]) -> bool {
+        self.pose == pose && self.vanilla == vanilla
+    }
+    /// The size to use instead of `vanilla` in `pose`, if this answer still holds.
+    pub fn holds(&self, pose: mod_api::Pose, vanilla: [f32; 3]) -> Option<[f32; 3]> {
+        self.size.filter(|_| self.asked(pose, vanilla))
+    }
+    /// The size the entity had with this answer: the listeners', else vanilla's.
+    pub fn effective(&self) -> [f32; 3] {
+        self.size.unwrap_or(self.vanilla)
+    }
+}
 impl Dimensions {
+    pub fn to_array(self) -> [f32; 3] {
+        [self.width, self.height, self.eye_height]
+    }
+    pub fn from_array([width, height, eye_height]: [f32; 3]) -> Self {
+        Self {
+            width,
+            height,
+            eye_height,
+        }
+    }
+    /// `Avatar.getDefaultDimensions` with the living scale applied, including
+    /// the fixed DYING entry that is not a movement stance.
+    pub fn avatar(pose: mod_api::Pose, scale: f32) -> Self {
+        if pose == mod_api::Pose::Dying {
+            Self {
+                width: 0.2,
+                height: 0.2,
+                eye_height: 1.62,
+            }
+        } else {
+            Pose::from(pose).dimensions(scale)
+        }
+    }
+
     pub fn bounds(self, position: Vec3) -> Aabb {
         let half = f64::from(self.width / 2.0);
         Aabb::new(
@@ -101,12 +170,16 @@ impl PlayerMotion {
             }
         }
     }
+    /// `LivingEntity.getDimensions(pose)`, the box `Player.canPlayerFitWithinBlocksAndEntitiesWhen`
+    /// tests: the pose's vanilla box at the scale. That method is final, so an `entity_size`
+    /// answer (`EntityEvent.Size`, fired only by `refreshDimensions`) never reaches a pose-fit
+    /// test; it sizes the body the pose then takes (`refresh_dimensions`).
     pub fn dimensions_for_pose(&mut self, pose: Pose) -> Result<Dimensions> {
         Ok(pose.dimensions(self.attribute("minecraft:scale")? as f32))
     }
     pub fn refresh_dimensions(&mut self) -> Result<()> {
         self.scale = self.attribute("minecraft:scale")? as f32;
-        self.dimensions = self.pose.dimensions(self.scale);
+        self.dimensions = effective_dimensions(self.pose, self.scale, self.size_answer);
         Ok(())
     }
     pub fn set_pose(&mut self, pose: Pose) -> Result<()> {
@@ -114,6 +187,16 @@ impl PlayerMotion {
             self.pose = pose;
             self.refresh_dimensions()?;
         }
+        Ok(())
+    }
+    /// Sets `pose` and `held_pose` atomically, verifying that dimensions can be
+    /// refreshed (i.e. `minecraft:scale` is present) before mutating either field.
+    pub fn set_held_pose(&mut self, pose: Pose, hold: bool) -> Result<()> {
+        let scale = self.attribute("minecraft:scale")? as f32;
+        self.scale = scale;
+        self.pose = pose;
+        self.dimensions = effective_dimensions(pose, scale, self.size_answer);
+        self.held_pose = hold;
         Ok(())
     }
     /// `LivingEntity.startSleeping` and `stopSleeping` set the pose at once
@@ -135,9 +218,13 @@ impl PlayerMotion {
     /// ended still holds, so the tick after an elytra lands moves at sneaking
     /// speed (#8295).
     pub fn moving_slowly(&self) -> bool {
+        self.moving_slowly_in(self.fluids.was_touching_water)
+    }
+
+    pub(crate) fn moving_slowly_in(&self, swimmable_fluid: bool) -> bool {
         let visually_swimming =
             self.pose == Pose::Swimming || (!self.fall_flying && self.pose == Pose::FallFlying);
-        self.local_crouching || (visually_swimming && !self.fluids.was_touching_water)
+        self.local_crouching || (visually_swimming && !swimmable_fluid)
     }
 }
 impl MotionWorld<'_, '_, '_> {
@@ -151,16 +238,32 @@ impl MotionWorld<'_, '_, '_> {
     /// LocalPlayer.aiStep computes crouching BEFORE KeyboardInput.tick, using
     /// the old shift input. This is distinct from Entity's current pose.
     pub fn update_local_crouching(&mut self) -> Result<()> {
-        self.player.local_crouching = !self.player.flying
-            && !self.player.swimming
-            && self.can_fit_pose(Pose::Crouching)?
-            && (self.player.shift_key_down || !self.can_fit_pose(Pose::Standing)?);
+        if self.player.flying || self.player.swimming {
+            self.player.local_crouching = false;
+            return Ok(());
+        }
+        if self.player.shift_key_down {
+            self.player.local_crouching = self.can_fit_pose(Pose::Crouching)?;
+            return Ok(());
+        }
+        let stand = self.player.dimensions_for_pose(Pose::Standing)?;
+        let crouch = self.player.dimensions_for_pose(Pose::Crouching)?;
+        self.player.local_crouching =
+            if stand.width >= crouch.width && stand.height >= crouch.height {
+                if self.can_fit_pose(Pose::Standing)? {
+                    false
+                } else {
+                    self.can_fit_pose(Pose::Crouching)?
+                }
+            } else {
+                self.can_fit_pose(Pose::Crouching)? && !self.can_fit_pose(Pose::Standing)?
+            };
         Ok(())
     }
     /// Dry Player.updatePlayerPose after movement: crawl when neither standing
     /// nor crouching fits; leave the current pose if even crawling cannot fit.
     pub fn update_player_pose(&mut self) -> Result<()> {
-        if !self.can_fit_pose(Pose::Swimming)? {
+        if self.player.held_pose {
             return Ok(());
         }
         // Player.getDesiredPose: sleeping, swimming, gliding, Riptide's spin.
@@ -177,13 +280,31 @@ impl MotionWorld<'_, '_, '_> {
         } else {
             Pose::Standing
         };
-        let pose = if self.player.spectator || self.can_fit_pose(desired)? {
-            desired
-        } else if self.can_fit_pose(Pose::Crouching)? {
-            Pose::Crouching
-        } else {
-            Pose::Swimming
-        };
+        if !self.player.spectator {
+            let d_dim = self.player.dimensions_for_pose(desired)?;
+            let swim_dim = self.player.dimensions_for_pose(Pose::Swimming)?;
+            if d_dim.width >= swim_dim.width
+                && d_dim.height >= swim_dim.height
+                && self.can_fit_pose(desired)?
+            {
+                return self.player.set_pose(desired);
+            }
+        }
+        if !self.can_fit_pose(Pose::Swimming)? {
+            return Ok(());
+        }
+        // `Player.updatePlayerPose`: a passenger takes the desired pose
+        // without the desired-fit check below (a spectator does too), but
+        // only past this swimming-fit guard, which returns early for
+        // passengers as well.
+        let pose =
+            if self.player.spectator || self.player.is_passenger || self.can_fit_pose(desired)? {
+                desired
+            } else if self.can_fit_pose(Pose::Crouching)? {
+                Pose::Crouching
+            } else {
+                Pose::Swimming
+            };
         self.player.set_pose(pose)
     }
     /// The end of a server's copy of a player's tick (`ServerPlayer.doTick`
@@ -197,8 +318,8 @@ impl MotionWorld<'_, '_, '_> {
         self.player.refresh_attributes()?;
         self.update_player_pose()
     }
-    /// The pose part of `Player.tick` for a passenger (`Entity.rideTick` runs
-    /// `tick`, not the travel): `Entity.updateSwimming` stops a swim, since it
+    /// The pose part of `Player.tick` for a passenger:
+    /// `Entity.updateSwimming` stops a swim, since it
     /// needs `!isPassenger()`, and `updatePlayerPose` follows. A player who
     /// boards a boat while swimming sits up instead of lying under it (#3308).
     /// The server's `LivingEntity.updateFallFlying` ends a glide the same way
@@ -211,21 +332,76 @@ impl MotionWorld<'_, '_, '_> {
     pub fn passenger_pose_tick(&mut self) -> Result<()> {
         self.player.fluids.was_eye_in_water = self.player.is_eye_in_fluid(crate::motion::WATER);
         self.update_fluids()?;
-        // Player.tick: a passenger is never on the ground (setOnGround(false)
-        // clears the supporting block too), so its look packets say so.
+        // Player.tick: clear the ground and support before passenger travel.
         self.player.ground.on_ground = false;
         self.player.ground.on_ground_no_blocks = false;
         self.player.ground.supporting_block = None;
         self.player.swimming = false;
         self.player.fall_flying = false;
         self.player.fall_fly_ticks = 0;
-        self.update_player_pose()?;
-        // A cushion's seat puts the feet in the support block, so neither
-        // standing nor crawling fits and `updatePlayerPose` keeps the old
-        // pose. A prior swim would stick (#4509); sit up like a boat rider.
-        if self.player.pose == Pose::Swimming && !self.player.sleeping {
+        // This tick is a passenger's even where the body does not carry the
+        // flag (the window's own rider), so `updatePlayerPose` takes the
+        // passenger branch: the desired pose without the desired-fit check,
+        // past vanilla's swimming-fit guard as a true passenger's does.
+        let was_passenger = self.player.is_passenger;
+        self.player.is_passenger = true;
+        let posed = self.update_player_pose();
+        self.player.is_passenger = was_passenger;
+        posed?;
+        // A cushion seat puts the feet in the support block, so even the
+        // swimming pose cannot fit and the guard above leaves a prior swim
+        // in place; the seat rider sits up anyway (#4509). Real cushion
+        // riders are true passengers (`is_passenger` set by the guest turn
+        // or `begin_passenger_tick`), so this must not skip them.
+        if !self.player.held_pose && self.player.pose == Pose::Swimming && !self.player.sleeping {
             self.player.set_pose(Pose::Standing)?;
         }
         Ok(())
+    }
+}
+
+/// Effective dimensions for `pose` at `scale`, applying an `entity_size` answer when it holds.
+fn effective_dimensions(pose: Pose, scale: f32, size_answer: Option<SizeAnswer>) -> Dimensions {
+    let mut dimensions = pose.dimensions(scale);
+    // `EntityEvent.Size`: an `entity_size` answer for this pose and size still holds.
+    if let Some(size) =
+        size_answer.and_then(|answer| answer.holds(pose.into(), dimensions.to_array()))
+    {
+        dimensions = Dimensions::from_array(size);
+    }
+    dimensions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pose_dimensions_apply_matching_size_answer() {
+        let vanilla_crouch = Pose::Crouching.dimensions(1.0);
+        assert_eq!(
+            effective_dimensions(Pose::Crouching, 1.0, None).to_array(),
+            vanilla_crouch.to_array()
+        );
+
+        let resized = [0.4, 0.9, 0.75];
+        let answer = Some(SizeAnswer {
+            pose: Pose::Crouching.into(),
+            vanilla: vanilla_crouch.to_array(),
+            size: Some(resized),
+        });
+        assert_eq!(
+            effective_dimensions(Pose::Crouching, 1.0, answer).to_array(),
+            resized
+        );
+        // A different pose or scale is not covered by the crouching 1.0 size answer.
+        assert_eq!(
+            effective_dimensions(Pose::Standing, 1.0, answer).to_array(),
+            Pose::Standing.dimensions(1.0).to_array()
+        );
+        assert_eq!(
+            effective_dimensions(Pose::Crouching, 2.0, answer).to_array(),
+            Pose::Crouching.dimensions(2.0).to_array()
+        );
     }
 }

@@ -45,6 +45,10 @@ pub enum Ping {
         version: Text,
     },
     Failed(String),
+    /// The address resolved to no host: `ServerStatusPinger.pingServer`'s empty
+    /// resolution goes through `onPingFailed`, so the row shows `cannot_connect`
+    /// like any other failed ping (no legacy ping follows it).
+    Unresolved,
 }
 impl Ping {
     /// ServerStatusPinger.formatPlayerCount: dark grey with grey numbers,
@@ -142,14 +146,122 @@ pub enum Screen {
     /// A page a crate registered at the title screen's Friends icon, as a form.
     Page(Form),
     Disconnected {
-        reason: String,
-        /// Auto-reconnect's next attempt, until it is cancelled.
-        retry: Option<crate::reconnect::Retry>,
+        /// What the connection was doing when it ended: the title above the reason.
+        title: DisconnectTitle,
+        /// The server's or a mod's reason, rendered in the player's language when drawn.
+        reason: Text,
+        /// The next attempt a hook planned (`last_server`), until it is cancelled.
+        retry: Option<horizon_hooks::Reconnect>,
         /// Wrapped reason lines, set by the last draw; the buttons sit below them.
         lines: std::cell::Cell<usize>,
+        /// Where Back leads and what it reads (`DisconnectedScreen.parent` and `buttonText`).
+        back: DisconnectBack,
+        /// `DisconnectionDetails.report`: the disconnect report an exception left, which
+        /// Open Report Directory shows.
+        report: Option<PathBuf>,
+        /// `DisconnectionDetails.bugReportLink`: the server's `bug_report` link, which Report to
+        /// Server opens after asking.
+        bug_report: Option<String>,
+    },
+    /// `ConfirmLinkScreen.confirmLink(parent, uri, false)`: the untrusted link a button asks
+    /// about, the screen every answer returns to, and its three buttons as last drawn.
+    ConfirmLink {
+        url: String,
+        parent: Box<Screen>,
+        buttons: std::cell::Cell<[(f32, f32); 3]>,
     },
 }
+
+/// `DisconnectedScreen`'s button: the screen it returns to and its label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisconnectBack {
+    /// A server: "Back to Server List" (`gui.toMenu`), to the server list
+    /// (`createDisconnectScreen`'s `new JoinMultiplayerScreen(new TitleScreen())`).
+    ServerList,
+    /// A Realm: "Back" (`CommonComponents.GUI_BACK`), to the Realms screen the player joined
+    /// from (`RealmsConnect.onlineScreen`, the connection's `postDisconnectScreen`).
+    Realms,
+    /// Single player (`createDisconnectScreen` without `ServerData`): the default label
+    /// "Back to Server List", to the title screen.
+    SinglePlayer,
+    /// `DisconnectedScreen.init` when `!minecraft.allowsMultiplayer()`: "Back to Title Screen"
+    /// (`gui.toTitle`), to the title screen whatever the parent was.
+    NoMultiplayer,
+}
+
+impl DisconnectBack {
+    /// `ClientCommonPacketListenerImpl.createDisconnectScreen`'s parent and label: a Realm's
+    /// connection says Back to Realms, a server's to its list, single player's to the title.
+    pub fn after(single_player: bool, realm: bool) -> Self {
+        match (single_player, realm) {
+            (true, _) => Self::SinglePlayer,
+            (false, true) => Self::Realms,
+            (false, false) => Self::ServerList,
+        }
+    }
+    /// The button's label in the player's language.
+    pub fn label(self) -> String {
+        match self {
+            Self::ServerList | Self::SinglePlayer => {
+                crate::lang::get_or("gui.toMenu", "Back to Server List")
+            }
+            Self::Realms => crate::lang::get_or("gui.back", "Back"),
+            Self::NoMultiplayer => crate::lang::get_or("gui.toTitle", "Back to Title Screen"),
+        }
+    }
+    /// What pressing it asks the title screen to do.
+    fn outcome(self, saves: &Path) -> Outcome {
+        match self {
+            Self::ServerList => Outcome::Open(Box::new(Screen::list(saves))),
+            Self::Realms => Outcome::Realms,
+            Self::SinglePlayer | Self::NoMultiplayer => Outcome::Back,
+        }
+    }
+}
 mod page;
+
+/// `DisconnectedScreen`'s title: which of vanilla's listeners saw the connection end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisconnectTitle {
+    /// `ClientCommonPacketListenerImpl.GENERIC_DISCONNECT_MESSAGE`: it ended after the login,
+    /// in configuration or play (`createDisconnectScreen`).
+    #[default]
+    Lost,
+    /// `CommonComponents.CONNECT_FAILED`: the join failed before the login finished.
+    ConnectFailed,
+    /// `CommonComponents.TRANSFER_CONNECT_FAILED`: as `ConnectFailed`, for a `/transfer`.
+    TransferFailed,
+    /// `QuickPlay.ERROR_TITLE`: quick play's connection could not be opened.
+    QuickPlayFailed,
+}
+impl DisconnectTitle {
+    /// The title vanilla gives a connection that ended at `reached`. `ConnectScreen.startConnecting`
+    /// picks the connect thread's title (a transfer's, else quick play's, else `CONNECT_FAILED`);
+    /// once the socket is open, `ClientHandshakePacketListenerImpl.onDisconnect` picks only between
+    /// the transfer's and `CONNECT_FAILED`; after `handleLoginFinished` it is the connection lost.
+    pub fn after(reached: crate::net::Reached, transferred: bool, quick_play: bool) -> Self {
+        use crate::net::Reached;
+        match reached {
+            Reached::LoggedIn => Self::Lost,
+            _ if transferred => Self::TransferFailed,
+            Reached::Connecting if quick_play => Self::QuickPlayFailed,
+            Reached::Connecting | Reached::Login => Self::ConnectFailed,
+        }
+    }
+    /// The title in the player's language.
+    pub fn text(self) -> String {
+        let (key, fallback) = match self {
+            Self::Lost => ("disconnect.lost", "Connection Lost"),
+            Self::ConnectFailed => ("connect.failed", "Failed to connect to the server"),
+            Self::TransferFailed => (
+                "connect.failed.transfer",
+                "Connection failed while transferring to the server",
+            ),
+            Self::QuickPlayFailed => ("quickplay.error.title", "Failed to Quick Play"),
+        };
+        crate::lang::get_or(key, fallback)
+    }
+}
 
 /// What the title screen's Friends icon opens: the page a crate registered there
 /// (`Place::Title`), else Join a Friend when an invite code can be joined. None: it is inactive.
@@ -168,7 +280,25 @@ pub fn has_title_entry() -> bool {
 pub enum Outcome {
     None,
     Back,
-    Connect { address: String, lan: bool },
+    Connect {
+        address: String,
+        lan: bool,
+        /// The joined saved row's name (`None` for a direct, friend or LAN join):
+        /// the row the server's resource-pack answer is saved to.
+        server_name: Option<String>,
+    },
+    /// Another multiplayer screen (`Minecraft.setScreen`): the title opens it
+    /// through `Title::set_mode`, so a mod's `screen_opening` answer is heard
+    /// first.
+    Open(Box<Screen>),
+    /// `ConfirmLinkScreen`'s yes: the browser opens the link, and the screen returns.
+    OpenUri(String, Box<Screen>),
+    /// `ConfirmLinkScreen`'s copy: the link to the clipboard, and the screen returns.
+    CopyText(String, Box<Screen>),
+    /// `Blaze3D.openPath`: Open Report Directory's folder.
+    OpenFolder(PathBuf),
+    /// The Realms screen (`RealmsMainScreen`), which a Realm's disconnect screen returns to.
+    Realms,
 }
 
 /// The job of [`Screen::buttons`]'s button `id`, for the controller.
@@ -177,13 +307,13 @@ pub fn button_action(id: u8) -> Option<crate::widgets::Action> {
     match id {
         46 => Some(Action::Back),
         50 => Some(Action::Done),
-        51 | 53 | 57 | 59 => Some(Action::Cancel),
+        51 | 53 | 57 | 59 | CONFIRM_LINK_NO => Some(Action::Cancel),
         _ => None,
     }
 }
 
 impl Screen {
-    /// The id native mods see for this screen (`NativeScreenView.id`, the
+    /// The id native mods see for this screen (`ScreenView.id`, the
     /// screen hooks): one per variant, a hook's contract, so it stays the
     /// same from release to release. A new variant must add one.
     pub fn id(&self) -> &'static str {
@@ -196,9 +326,18 @@ impl Screen {
             Self::Friend { .. } => "friends_join",
             Self::Page(form) => form.id(),
             Self::Disconnected { .. } => "disconnected",
+            Self::ConfirmLink { .. } => "confirm_link",
         }
     }
 }
+
+/// Disconnected's Report to Server and Open Report Directory.
+const REPORT_TO_SERVER: u8 = 61;
+const OPEN_REPORT_DIR: u8 = 62;
+/// ConfirmLinkScreen's yes, copy and no.
+const CONFIRM_LINK_YES: u8 = 63;
+const CONFIRM_LINK_COPY: u8 = 64;
+const CONFIRM_LINK_NO: u8 = 65;
 
 /// A button: x, y, width, label, enabled, id.
 pub type ButtonSpec = (f32, f32, f32, String, bool, u8);
@@ -337,6 +476,9 @@ fn ping_all(servers: &[ServerEntry], pings: &Pings, icons: &Icons, file: &Path) 
                             }
                         }
                     }
+                    // ServerStatusPinger.pingServer: an empty resolution calls
+                    // onPingFailed and attempts no connection, so no legacy ping.
+                    Err(e) if e.is_unknown_host() => Ping::Unresolved,
                     // ClientStatusPacketListener.onDisconnect without a
                     // status: pingLegacyServer.
                     Err(e) => match crate::net::ping_legacy(&address, Duration::from_secs(5)) {
@@ -349,7 +491,7 @@ fn ping_all(servers: &[ServerEntry], pings: &Pings, icons: &Icons, file: &Path) 
                             player_list: Vec::new(),
                             version: Text::literal(legacy.version),
                         },
-                        Err(_) => Ping::Failed(e),
+                        Err(_) => Ping::Failed(e.to_string()),
                     },
                 };
                 pings.lock().unwrap().insert(address, result);
@@ -383,23 +525,62 @@ fn save_icon(file: &Path, address: &str, icon: Option<String>) {
     }
 }
 
-/// `ClientPacketListener.handleServerData`: a valid icon the joined server
-/// sends replaces the one its list entries keep.
-pub fn save_server_icon(saves: &Path, address: &str, png: &[u8]) {
-    if valid_icon(png) {
-        save_icon(&servers_file(saves), address, Some(crate::lan::base64(png)));
+/// `ServerList.saveSingleServer`, behind `handleServerData`: the joined
+/// server's entry — the first shown entry whose name and address match the
+/// joined row's (`ServerList.set`), else the first hidden one — takes the
+/// packet's icon when `ServerData.validateIcon` keeps it. Vanilla maps the
+/// packet's icon bytes through `validateIcon` with `Optional.map`, whose
+/// result is empty when validation returns null, so an icon validation
+/// refuses (like a packet with no icon) leaves the stored one untouched.
+/// `server_name` is the joined row's name; without
+/// one (a direct join) the address alone matches, as the pack setting's
+/// save does. The packet's MOTD is not saved: `ServerData.write` keeps no
+/// MOTD in `servers.dat`.
+pub fn save_server_icon(
+    saves: &Path,
+    address: &str,
+    server_name: Option<&str>,
+    png: Option<&[u8]>,
+) {
+    let Some(icon) = png.and_then(|png| valid_icon(png).then(|| crate::lan::base64(png))) else {
+        return;
+    };
+    let file = servers_file(saves);
+    let _guard = servers::lock();
+    let (mut shown, mut hidden) = servers::load_all(&file);
+    let matches = |entry: &ServerEntry| {
+        entry.ip == address && server_name.is_none_or(|name| entry.name == name)
+    };
+    let entry = match shown.iter_mut().find(|e| matches(e)) {
+        Some(entry) => entry,
+        None => match hidden.iter_mut().find(|e| matches(e)) {
+            Some(entry) => entry,
+            None => return,
+        },
+    };
+    if entry.icon.as_deref() != Some(icon.as_str()) {
+        entry.icon = Some(icon);
+        let _ = servers::save_all(&file, &shown, &hidden);
     }
 }
 
-/// The address and kind of list row `index`: saved servers, then discovered LAN games.
-fn entry_address(servers: &[ServerEntry], lan: &Scanner, index: usize) -> Option<(String, bool)> {
+/// The address, kind and saved name of list row `index`: saved servers, then
+/// discovered LAN games (which have no saved row to answer for).
+fn entry_address(
+    servers: &[ServerEntry],
+    lan: &Scanner,
+    index: usize,
+) -> Option<(String, bool, Option<String>)> {
     match servers.get(index) {
-        Some(s) => Some((s.ip.clone(), false)),
+        Some(s) => Some((s.ip.clone(), false, Some(s.name.clone()))),
         None => lan
             .games()
             .into_iter()
             .nth(index - servers.len())
-            .map(|g| (g.address, true)),
+            // A LAN game joins its sender's IP and announced port, never the
+            // listed text as a host name. One that names no port passes its
+            // listed text, which the LAN connection refuses as an invalid address.
+            .map(|g| (g.join.map_or(g.address, |a| a.to_string()), true, None)),
     }
 }
 
@@ -422,6 +603,42 @@ const FOOTER: f32 = 60.0;
 /// ServerSelectionList: rows 305 wide and 36 high.
 const ROW_WIDTH: f32 = 305.0;
 const ROW_HEIGHT: f32 = 36.0;
+
+/// One saved server at its actual position in this frame's list.
+#[doc(hidden)]
+pub struct SavedServerRow<'a> {
+    pub server: &'a ServerEntry,
+    pub rect: [f32; 4],
+    pub visible_rect: [f32; 4],
+    pub mouse: Option<[f32; 2]>,
+}
+
+/// Paint a saved row and optionally return its hover tooltip lines.
+#[doc(hidden)]
+pub type DecorateServerRow<'a> = dyn FnMut(SavedServerRow<'_>, &mut HudBatch) -> Vec<Text> + 'a;
+
+impl<'a> SavedServerRow<'a> {
+    fn visible(
+        server: &'a ServerEntry,
+        rect: [f32; 4],
+        (top, bottom, width): (f32, f32, f32),
+        (mx, my): (f32, f32),
+    ) -> Option<Self> {
+        let [x, y, w, h] = rect;
+        let (x0, y0) = (x.max(0.0), y.max(top));
+        let (x1, y1) = ((x + w).min(width), (y + h).min(bottom));
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        Some(Self {
+            server,
+            rect,
+            visible_rect: [x0, y0, x1 - x0, y1 - y0],
+            mouse: ((x0..x1).contains(&mx) && (y0..y1).contains(&my)).then_some([mx, my]),
+        })
+    }
+}
+
 /// One row of the list: the saved servers, the LAN header, the LAN games.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
@@ -537,7 +754,7 @@ fn ping_tooltip(
             "multiplayer.status.incompatible",
             "Incompatible version!",
         )),
-        Some(Ping::Failed(_)) => Text::literal(crate::lang::get_or(
+        Some(Ping::Failed(_) | Ping::Unresolved) => Text::literal(crate::lang::get_or(
             "multiplayer.status.no_connection",
             "(no connection)",
         )),
@@ -586,7 +803,13 @@ fn player_list_tooltip(
 
 impl Screen {
     /// Draw after the list and footer so the tooltip is neither clipped nor covered.
-    pub fn draw_tooltip(&self, atlas: &HudAtlas, batch: &mut HudBatch, cursor: (f32, f32)) {
+    pub fn draw_tooltip(
+        &self,
+        atlas: &HudAtlas,
+        batch: &mut HudBatch,
+        cursor: (f32, f32),
+        mut decorations: Vec<Text>,
+    ) {
         let Self::List {
             servers,
             pings,
@@ -606,16 +829,41 @@ impl Screen {
             content_height(servers.len(), lan.games().len()),
         );
         let pings = pings.lock().unwrap();
-        let lines = match ping_tooltip(servers, &pings, size, scroll.amount, cursor) {
+        let mut lines = match ping_tooltip(servers, &pings, size, scroll.amount, cursor) {
             Some(text) => vec![text],
             None => player_list_tooltip(servers, &pings, size, scroll.amount, cursor, |t| {
                 atlas.font.width_text(t)
             })
             .unwrap_or_default(),
         };
+        if lines.is_empty() {
+            lines = decorations;
+        } else {
+            lines.append(&mut decorations);
+        }
         crate::ui::tooltip(batch, atlas, &lines, cursor);
     }
 
+    /// The Direct Connection screen, with an empty address field.
+    pub fn direct() -> Self {
+        Self::Direct {
+            address: String::new(),
+        }
+    }
+
+    /// The Add Server screen (`index: None`), with the default server name and
+    /// focus on the address field.
+    pub fn add_server() -> Self {
+        Self::Edit {
+            index: None,
+            name: crate::lang::get_or("selectServer.defaultName", "Minecraft Server"),
+            address: String::new(),
+            focus: 1,
+            packs: None,
+        }
+    }
+
+    #[horizon_mod_api_macros::replaceable]
     pub fn list(saves: &Path) -> Self {
         let servers = servers::load(&servers_file(saves));
         let pings: Pings = Arc::default();
@@ -631,6 +879,7 @@ impl Screen {
             held: None,
         }
     }
+    #[horizon_mod_api_macros::replaceable]
     pub fn buttons(&self, w: f32, h: f32) -> Vec<ButtonSpec> {
         let b = |x: f32, y: f32, bw: f32, label: &str, enabled: bool, id: u8| {
             (x, y, bw, label.to_owned(), enabled, id)
@@ -720,7 +969,7 @@ impl Screen {
                     quarter(h) + 96.0 + 18.0,
                     200.0,
                     &crate::lang::get_or("gui.done", "Done"),
-                    servers::parse_address(address).is_some(),
+                    servers::is_valid_address(address),
                     50,
                 ),
                 b(
@@ -761,7 +1010,7 @@ impl Screen {
                     quarter(h) + 96.0 + 12.0,
                     200.0,
                     &crate::lang::get_or("selectServer.select", "Join Server"),
-                    servers::parse_address(address).is_some(),
+                    servers::is_valid_address(address),
                     52,
                 ),
                 b(
@@ -792,16 +1041,32 @@ impl Screen {
                     57,
                 ),
             ],
-            Self::Disconnected { retry, lines, .. } => {
-                let btn = disconnected_layout(h, lines.get(), retry.is_some()).buttons;
-                let mut v = vec![b(
-                    half(w) - 100.0,
-                    btn,
-                    200.0,
-                    &crate::lang::get_or("gui.toMenu", "Back to Server List"),
-                    true,
-                    54,
-                )];
+            Self::Disconnected {
+                retry,
+                back,
+                lines,
+                report,
+                bug_report,
+                ..
+            } => {
+                let extra = disconnected_extra_buttons(report, bug_report);
+                let mut btn =
+                    disconnected_layout(h, lines.get(), retry.is_some(), extra.len()).buttons;
+                // DisconnectedScreen.init: Report to Server, then Open Report Directory, above
+                // Back, 200 wide with 2 of padding around each.
+                let mut v = Vec::new();
+                for (id, key, fallback) in extra {
+                    v.push(b(
+                        half(w) - 100.0,
+                        btn,
+                        200.0,
+                        &crate::lang::get_or(key, fallback),
+                        true,
+                        id,
+                    ));
+                    btn += 24.0;
+                }
+                v.push(b(half(w) - 100.0, btn, 200.0, &back.label(), true, 54));
                 if retry.is_some() {
                     v.push(b(
                         half(w) - 100.0,
@@ -817,6 +1082,20 @@ impl Screen {
                 }
                 v
             }
+            // ConfirmLinkScreen.addButtons: Yes, Copy to Clipboard and No, 100 wide, where the
+            // last draw laid them out under the link.
+            Self::ConfirmLink { buttons, .. } => buttons
+                .get()
+                .into_iter()
+                .zip([
+                    (CONFIRM_LINK_YES, "gui.yes", "Yes"),
+                    (CONFIRM_LINK_COPY, "chat.copy", "Copy to Clipboard"),
+                    (CONFIRM_LINK_NO, "gui.no", "No"),
+                ])
+                .map(|((x, y), (id, key, fallback))| {
+                    b(x, y, 100.0, &crate::lang::get_or(key, fallback), true, id)
+                })
+                .collect(),
         }
     }
     /// An EditBox and its label: the label at `label_y` (one pixel in, in
@@ -827,6 +1106,7 @@ impl Screen {
         batch: &mut HudBatch,
         caret: &mut crate::ui::Caret,
         focused_at: Instant,
+        cursor: (f32, f32),
         label: &str,
         value: &str,
         id: crate::clipboard::FieldId,
@@ -843,13 +1123,15 @@ impl Screen {
             rgba(160, 160, 160, 255),
             true,
         );
-        caret.draw(
+        let hovered = crate::ui::hovered(cursor, x, box_y, 200.0, 20.0);
+        caret.draw_hovered(
             batch,
             atlas,
             (id, value, max),
             [x, box_y, 200.0, 20.0],
             focused,
             focused_at,
+            hovered,
         );
         // The box's message is its label.
         crate::widgets::name_last_edit_box(|| label.to_owned());
@@ -900,9 +1182,20 @@ impl Screen {
                 get("horizon.multiplayer.join_friend", "Join a Friend"),
             ),
             // DisconnectedScreen: its title and the reason.
-            Self::Disconnected { reason, .. } => ScreenInfo::new(
+            Self::Disconnected { title, reason, .. } => ScreenInfo::new(
                 "multiplayer/disconnected",
-                join(&[&get("disconnect.lost", "Connection Lost"), reason]),
+                join(&[&title.text(), &reason_plain(reason)]),
+            ),
+            // ConfirmScreen: its title and its message, the link.
+            Self::ConfirmLink { url, .. } => ScreenInfo::new(
+                "multiplayer/confirm_link",
+                join(&[
+                    &get(
+                        "chat.link.confirm",
+                        "Are you sure you want to open the following website?",
+                    ),
+                    url,
+                ]),
             ),
         }
     }
@@ -960,12 +1253,16 @@ impl Screen {
                 ));
                 parts.push(t("multiplayer.status.motd.narration", &[&motd.plain()]));
             }
-            Some(Ping::Failed(_)) => parts.push(t("multiplayer.status.no_connection", &[])),
+            Some(Ping::Failed(_) | Ping::Unresolved) => {
+                parts.push(t("multiplayer.status.no_connection", &[]));
+            }
             _ => parts.push(t("multiplayer.status.pinging", &[])),
         }
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         crate::widgets::join_for_narration(&parts)
     }
+    #[allow(clippy::too_many_arguments)]
+    #[horizon_mod_api_macros::replaceable]
     pub fn draw(
         &self,
         atlas: &HudAtlas,
@@ -974,11 +1271,15 @@ impl Screen {
         focused_at: Instant,
         cursor: (f32, f32),
         hide_address: bool,
-    ) {
+        phases: &mut dyn FnMut(crate::screen_draw::RenderPhase, &mut HudBatch),
+        decorate_server_row: Option<&mut DecorateServerRow<'_>>,
+    ) -> Vec<Text> {
+        let mut row_tooltip = Vec::new();
         let (w, h) = (batch.width, batch.height);
         let max = self.max_length();
         crate::widgets::begin_screen(|| self.narration());
         crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+        phases(crate::screen_draw::RenderPhase::Background, batch);
         // GuiGraphicsExtractor.centeredText at width / 2: x - width(text) / 2.
         let centered = |batch: &mut HudBatch, text: &str, y: f32, color: u32| {
             let tw = HudBatch::text_width(atlas, text);
@@ -1064,11 +1365,19 @@ impl Screen {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis());
                 let gray = rgba(128, 128, 128, 255);
-                for (i, row) in rows(servers.len(), games.len()).enumerate() {
-                    let y = top + 2.0 - scroll.amount.trunc() + i as f32 * ROW_HEIGHT;
-                    if y + ROW_HEIGHT < top || y > bottom {
-                        continue;
-                    }
+                let start = top + 2.0 - scroll.amount.trunc();
+                let drawn_rows = || {
+                    rows(servers.len(), games.len())
+                        .enumerate()
+                        .map(move |(i, row)| {
+                            let y = start + i as f32 * ROW_HEIGHT;
+                            (i, row, [left, y, ROW_WIDTH, ROW_HEIGHT])
+                        })
+                        .skip_while(move |&(_, _, [_, y, _, h])| y + h < top)
+                        .take_while(move |&(_, _, [_, y, _, _])| y <= bottom)
+                };
+                for (i, row, rect) in drawn_rows() {
+                    let y = rect[1];
                     let index = match row {
                         Row::Server(k) => Some(k),
                         Row::Lan(k) => Some(servers.len() + k),
@@ -1078,7 +1387,6 @@ impl Screen {
                         && y + ROW_HEIGHT / 2.0 > top
                         && y + ROW_HEIGHT / 2.0 < bottom
                     {
-                        let rect = [left, y, ROW_WIDTH, ROW_HEIGHT];
                         // The control socket's widget tree names the row.
                         let name = match row {
                             Row::Server(k) => servers[k].name.as_str(),
@@ -1111,7 +1419,7 @@ impl Screen {
                             batch.text(atlas, &server.name, cx + 35.0, cy + 1.0, u32::MAX, true);
                             // OnlineServerEntry: up to two lines of MOTD, the
                             // player count left of the status icon, all with
-                            // GuiGraphics.text's shadow.
+                            // GuiGraphicsExtractor.text's shadow.
                             let (motd, status, sprite) = match pings.get(&server.ip) {
                                 Some(Ping::Ok {
                                     motd, players, ms, ..
@@ -1134,7 +1442,7 @@ impl Screen {
                                     version.clone().with_color(crate::text::RED),
                                     "gui/sprites/server_list/incompatible".to_owned(),
                                 ),
-                                Some(Ping::Failed(_)) => (
+                                Some(Ping::Failed(_) | Ping::Unresolved) => (
                                     Text::translate("multiplayer.status.cannot_connect", &[])
                                         .with_color(0xFF0000),
                                     Text::empty(),
@@ -1234,19 +1542,34 @@ impl Screen {
                             batch.text(atlas, &game.motd, cx + 35.0, cy + 12.0, gray, false);
                             // NetworkServerEntry.extractContent: `hideServerAddress`
                             // draws HIDDEN_ADDRESS_TEXT in the address's place.
-                            let hidden;
                             let address = if hide_address {
-                                hidden =
-                                    crate::lang::get_or("selectServer.hiddenAddress", "(Hidden)");
-                                &hidden
+                                crate::lang::get_or("selectServer.hiddenAddress", "(Hidden)")
                             } else {
-                                &game.address
+                                game.shown_address()
                             };
-                            batch.text(atlas, address, cx + 35.0, cy + 23.0, gray, false);
+                            batch.text(atlas, &address, cx + 35.0, cy + 23.0, gray, false);
                         }
                     }
                 }
                 batch.clip_since(first, 0.0, top, w, bottom);
+                drop(icons);
+                drop(pings);
+                // Use the very same placements as the list above, but leave
+                // its ping locks and batch clip behind before invoking mods.
+                if let Some(decorate) = decorate_server_row {
+                    for (_, row, rect) in drawn_rows() {
+                        let Row::Server(k) = row else { break };
+                        if let Some(row) =
+                            SavedServerRow::visible(&servers[k], rect, (top, bottom, w), cursor)
+                        {
+                            let hovered = row.mouse.is_some();
+                            let tooltip = decorate(row, batch);
+                            if hovered {
+                                row_tooltip = tooltip;
+                            }
+                        }
+                    }
+                }
                 crate::ui::separators(batch, atlas, top, bottom, false);
                 crate::ui::scrollbar(
                     batch,
@@ -1281,6 +1604,7 @@ impl Screen {
                     batch,
                     caret,
                     focused_at,
+                    cursor,
                     &crate::lang::get_or("manageServer.enterName", "Server Name"),
                     name,
                     SERVER_NAME,
@@ -1293,6 +1617,7 @@ impl Screen {
                     batch,
                     caret,
                     focused_at,
+                    cursor,
                     &crate::lang::get_or("manageServer.enterIp", "Server Address"),
                     address,
                     SERVER_ADDRESS,
@@ -1315,6 +1640,7 @@ impl Screen {
                     batch,
                     caret,
                     focused_at,
+                    cursor,
                     &crate::lang::get_or("manageServer.enterIp", "Server Address"),
                     address,
                     SERVER_DIRECT,
@@ -1349,7 +1675,7 @@ impl Screen {
                     centered(batch, &line.plain(), top + 17.0 + i as f32 * 9.0, u32::MAX);
                 }
             }
-            Self::Page(form) => form.draw(atlas, batch, caret, focused_at),
+            Self::Page(form) => form.draw(atlas, batch, caret, focused_at, cursor),
             Self::Friend {
                 code, relay, focus, ..
             } => {
@@ -1364,6 +1690,7 @@ impl Screen {
                     batch,
                     caret,
                     focused_at,
+                    cursor,
                     &crate::lang::get_or("horizon.multiplayer.invite_code", "Invite Code"),
                     code,
                     FRIEND_CODE,
@@ -1376,6 +1703,7 @@ impl Screen {
                     batch,
                     caret,
                     focused_at,
+                    cursor,
                     &crate::lang::get_or("horizon.multiplayer.relay", "Relay (optional)"),
                     relay,
                     FRIEND_RELAY,
@@ -1385,29 +1713,49 @@ impl Screen {
                 );
             }
             Self::Disconnected {
+                title,
                 reason,
                 retry,
                 lines,
+                report,
+                bug_report,
+                ..
             } => {
-                // DisconnectedScreen: the reason wraps to width - 50.
-                let wrapped = wrap(reason, (w.ceil() - 50.0).max(1.0), atlas);
+                // DisconnectedScreen: the reason wraps to width - 50, rendered in the language
+                // the player has now, not the one it was resolved in.
+                let reason = reason_plain(reason);
+                let wrapped = wrap(&reason, (w.ceil() - 50.0).max(1.0), atlas);
                 lines.set(wrapped.len());
-                let l = disconnected_layout(h, wrapped.len(), retry.is_some());
-                centered(
-                    batch,
-                    &crate::lang::get_or("disconnect.lost", "Connection Lost"),
-                    l.title,
-                    rgba(170, 170, 170, 255),
+                let l = disconnected_layout(
+                    h,
+                    wrapped.len(),
+                    retry.is_some(),
+                    disconnected_extra_buttons(report, bug_report).len(),
                 );
+                centered(batch, &title.text(), l.title, rgba(170, 170, 170, 255));
                 for (i, line) in wrapped.iter().enumerate() {
                     centered(batch, line, l.message + i as f32 * 9.0, u32::MAX);
                 }
                 if let Some(r) = retry {
-                    let text = r.text(std::time::Instant::now());
+                    let now = std::time::Instant::now();
+                    let text = crate::lang::tr(
+                        horizon_hooks::Reconnect::TEXT_KEY,
+                        &[&r.seconds_left(now), &r.attempt, &r.attempts],
+                    );
                     centered(batch, &text, l.retry, rgba(170, 170, 170, 255));
                 }
             }
+            Self::ConfirmLink { url, buttons, .. } => {
+                let layout = crate::confirm_screen::confirm_link_layout(atlas, (w, h), url, false);
+                for (line, x, y) in &layout.lines {
+                    batch.text_styled(atlas, line, *x, *y, u32::MAX, true);
+                }
+                if let [yes, copy, no] = layout.buttons[..] {
+                    buttons.set([yes, copy, no]);
+                }
+            }
         }
+        row_tooltip
     }
     /// `DirectJoinServerScreen.keyPressed`: Enter joins the typed address
     /// while the Join Server button is active. On the server list it is
@@ -1416,19 +1764,22 @@ impl Screen {
     pub fn confirm(&self) -> Outcome {
         match self {
             Self::Page(form) => form.confirm(),
-            Self::Direct { address } if servers::parse_address(address).is_some() => {
-                Outcome::Connect {
-                    address: direct_address(address),
-                    lan: false,
-                }
-            }
+            Self::Direct { address } if servers::is_valid_address(address) => Outcome::Connect {
+                address: direct_address(address),
+                lan: false,
+                server_name: None,
+            },
             Self::List {
                 servers,
                 selected,
                 lan,
                 ..
             } => match selected.and_then(|i| entry_address(servers, lan, i)) {
-                Some((address, lan)) => Outcome::Connect { address, lan },
+                Some((address, lan, server_name)) => Outcome::Connect {
+                    address,
+                    lan,
+                    server_name,
+                },
                 None => Outcome::None,
             },
             _ => Outcome::None,
@@ -1455,6 +1806,7 @@ impl Screen {
         true
     }
 
+    #[horizon_mod_api_macros::replaceable]
     pub fn click(
         &mut self,
         id: Option<u8>,
@@ -1477,25 +1829,22 @@ impl Screen {
                 },
                 Some(40),
             ) => {
-                if let Some((address, lan)) = selected.and_then(|i| entry_address(servers, lan, i))
+                if let Some((address, lan, server_name)) =
+                    selected.and_then(|i| entry_address(servers, lan, i))
                 {
-                    return Outcome::Connect { address, lan };
+                    return Outcome::Connect {
+                        address,
+                        lan,
+                        server_name,
+                    };
                 }
             }
             (Self::List { .. }, Some(41)) => {
-                *self = Self::Direct {
-                    address: String::new(),
-                }
+                return Outcome::Open(Box::new(Self::direct()));
             }
-            (Self::List { .. }, Some(47)) => *self = Self::friend(false),
+            (Self::List { .. }, Some(47)) => return Outcome::Open(Box::new(Self::friend(false))),
             (Self::List { .. }, Some(42)) => {
-                *self = Self::Edit {
-                    index: None,
-                    name: crate::lang::get_or("selectServer.defaultName", "Minecraft Server"),
-                    address: String::new(),
-                    focus: 1,
-                    packs: None,
-                }
+                return Outcome::Open(Box::new(Self::add_server()));
             }
             (
                 Self::List {
@@ -1505,13 +1854,13 @@ impl Screen {
             ) => {
                 if let Some((i, s)) = selected.and_then(|i| servers.get(i).map(|s| (i, s.clone())))
                 {
-                    *self = Self::Edit {
+                    return Outcome::Open(Box::new(Self::Edit {
                         index: Some(i),
                         name: s.name,
                         address: s.ip,
                         focus: 0,
                         packs: s.accept_textures,
-                    };
+                    }));
                 }
             }
             (
@@ -1525,43 +1874,31 @@ impl Screen {
                     .and_then(|i| servers.get(i))
                     .map(|s| s.name.clone())
                 {
-                    let list = std::mem::replace(
-                        self,
-                        Self::Direct {
-                            address: String::new(),
-                        },
-                    );
-                    *self = Self::ConfirmDelete {
-                        list: Box::new(list),
+                    // The list stays shown until the confirmation opens.
+                    return Outcome::Open(Box::new(Self::ConfirmDelete {
+                        list: Box::new(self.clone()),
                         name,
                         lines: std::cell::Cell::new(1),
-                    };
+                    }));
                 }
             }
             // deleteCallback: yes removes the server and clears the
             // selection; either answer returns to the list as it was.
-            (Self::ConfirmDelete { .. }, Some(id @ (58 | 59))) => {
-                let Self::ConfirmDelete { list, .. } = std::mem::replace(
-                    self,
-                    Self::Direct {
-                        address: String::new(),
-                    },
-                ) else {
-                    unreachable!()
-                };
-                *self = *list;
+            (Self::ConfirmDelete { list, .. }, Some(id @ (58 | 59))) => {
+                let mut list = (**list).clone();
                 if id == 58
                     && let Self::List {
                         servers, selected, ..
-                    } = self
+                    } = &mut list
                     && let Some(i) = selected.take()
                     && i < servers.len()
                 {
                     servers.remove(i);
                     save_servers(&servers_file(saves), servers);
                 }
+                return Outcome::Open(Box::new(list));
             }
-            (Self::List { .. }, Some(45)) => *self = Self::list(saves),
+            (Self::List { .. }, Some(45)) => return Outcome::Open(Box::new(Self::list(saves))),
             (Self::List { .. }, Some(46)) => return Outcome::Back,
             (
                 Self::List {
@@ -1593,6 +1930,7 @@ impl Screen {
                         return Outcome::Connect {
                             address: servers[k].ip.clone(),
                             lan: false,
+                            server_name: Some(servers[k].name.clone()),
                         };
                     }
                     let to = if k > 0 && over_top_left(rx, ry) {
@@ -1621,10 +1959,14 @@ impl Screen {
                     None => None,
                 };
                 if let Some(index) = index
-                    && let Some((address, lan)) = entry_address(servers, lan, index)
+                    && let Some((address, lan, server_name)) = entry_address(servers, lan, index)
                 {
                     if *selected == Some(index) {
-                        return Outcome::Connect { address, lan };
+                        return Outcome::Connect {
+                            address,
+                            lan,
+                            server_name,
+                        };
                     }
                     *selected = Some(index);
                     // The press that selects a saved server can drag it.
@@ -1679,9 +2021,8 @@ impl Screen {
                     },
                 }
                 let _ = servers::save_all(&servers_file(saves), &list, &hidden);
-                // Before the list is shown again: loading it may save, which takes the lock.
                 drop(guard);
-                *self = Self::list(saves);
+                return Outcome::Open(Box::new(Self::list(saves)));
             }
             (
                 Self::Friend {
@@ -1689,20 +2030,52 @@ impl Screen {
                 },
                 Some(57),
             ) => return Outcome::Back,
-            (
-                Self::Edit { .. }
-                | Self::Direct { .. }
-                | Self::Friend { .. }
-                | Self::Disconnected { .. },
-                Some(51 | 53 | 54 | 57),
-            ) => *self = Self::list(saves),
+            (Self::Disconnected { back, .. }, Some(54)) => return back.outcome(saves),
+            (Self::Edit { .. } | Self::Direct { .. } | Self::Friend { .. }, Some(51 | 53 | 57)) => {
+                return Outcome::Open(Box::new(Self::list(saves)));
+            }
             (Self::Disconnected { retry, .. }, Some(55)) => *retry = None,
+            // ConfirmLinkScreen.confirmLink(this, bugReportLink, false).
+            (
+                Self::Disconnected {
+                    bug_report: Some(url),
+                    ..
+                },
+                Some(REPORT_TO_SERVER),
+            ) => {
+                return Outcome::Open(Box::new(Self::ConfirmLink {
+                    url: url.clone(),
+                    parent: Box::new(self.clone()),
+                    buttons: std::cell::Cell::new([(0.0, 0.0); 3]),
+                }));
+            }
+            // Blaze3D.openPath(report.getParent()).
+            (
+                Self::Disconnected {
+                    report: Some(report),
+                    ..
+                },
+                Some(OPEN_REPORT_DIR),
+            ) => {
+                if let Some(dir) = report.parent() {
+                    return Outcome::OpenFolder(dir.to_owned());
+                }
+            }
+            // ConfirmLinkScreen.confirmLinkNow's callback: yes opens the link, copy copies it,
+            // and every answer returns to the screen that asked.
+            (Self::ConfirmLink { url, parent, .. }, Some(id)) => match id {
+                CONFIRM_LINK_YES => return Outcome::OpenUri(url.clone(), parent.clone()),
+                CONFIRM_LINK_COPY => return Outcome::CopyText(url.clone(), parent.clone()),
+                CONFIRM_LINK_NO => return Outcome::Open(parent.clone()),
+                _ => {}
+            },
             (Self::Direct { address }, Some(52)) => {
                 let address = direct_address(address);
                 remember_direct_join(saves, &address);
                 return Outcome::Connect {
                     address,
                     lan: false,
+                    server_name: None,
                 };
             }
             (Self::Friend { code, relay, .. }, Some(56)) => {
@@ -1712,6 +2085,7 @@ impl Screen {
                     return Outcome::Connect {
                         address: format!("{}{code}", crate::net::FRIEND),
                         lan: false,
+                        server_name: None,
                     };
                 }
             }
@@ -1909,7 +2283,7 @@ impl Screen {
         }
     }
     /// Auto-reconnect's attempt, once its countdown is over.
-    pub fn due_retry(&mut self) -> Option<crate::reconnect::Retry> {
+    pub fn due_retry(&mut self) -> Option<horizon_hooks::Reconnect> {
         let Self::Disconnected { retry, .. } = self else {
             return None;
         };
@@ -2010,29 +2384,20 @@ impl Screen {
             *button = Some(buttons[next - 2]);
         }
     }
-    /// Escape: back to the list, or out of it (true).
-    pub fn escape(&mut self, saves: &Path) -> bool {
+    /// Escape: out of the list (`Back`), or back to it (`Open`).
+    pub fn escape(&self, saves: &Path) -> Outcome {
         match self {
             Self::List { .. }
             | Self::Page(_)
             | Self::Friend {
                 from_title: true, ..
-            } => true,
+            } => Outcome::Back,
+            // Where its button leads.
+            Self::Disconnected { back, .. } => back.outcome(saves),
             // ConfirmScreen.keyPressed: Escape answers no.
-            Self::ConfirmDelete { list, .. } => {
-                let list = std::mem::replace(
-                    &mut **list,
-                    Self::Direct {
-                        address: String::new(),
-                    },
-                );
-                *self = list;
-                false
-            }
-            _ => {
-                *self = Self::list(saves);
-                false
-            }
+            Self::ConfirmDelete { list, .. } => Outcome::Open(list.clone()),
+            Self::ConfirmLink { parent, .. } => Outcome::Open(parent.clone()),
+            _ => Outcome::Open(Box::new(Self::list(saves))),
         }
     }
 }
@@ -2059,7 +2424,7 @@ pub fn remember_direct_join(saves: &Path, address: &str) {
 
 /// Direct Connection's address; a full invite code pasted there joins the
 /// friend (a short relay code could be a host name, so it needs Join a Friend).
-fn direct_address(address: &str) -> String {
+pub(crate) fn direct_address(address: &str) -> String {
     let code: String = address.chars().filter(|c| !c.is_whitespace()).collect();
     if crate::net::is_invite(&code, true) {
         format!("{}{code}", crate::net::FRIEND)
@@ -2077,16 +2442,53 @@ struct DisconnectedLayout {
 /// `DisconnectedScreen.init`: a vertical layout centred on the screen. The
 /// title and message cells pad 10 on each side, the buttons 2; the message
 /// is `lines` rows of 9, so the buttons always sit below it.
-fn disconnected_layout(h: f32, lines: usize, retry: bool) -> DisconnectedLayout {
+/// `DisconnectedScreen.init`'s buttons above Back: Report to Server when the server sent a
+/// `bug_report` link, Open Report Directory when a report was written; id, key and fallback.
+fn disconnected_extra_buttons(
+    report: &Option<PathBuf>,
+    bug_report: &Option<String>,
+) -> Vec<(u8, &'static str, &'static str)> {
+    let mut extra = Vec::new();
+    if bug_report.is_some() {
+        extra.push((REPORT_TO_SERVER, "gui.report_to_server", "Report to Server"));
+    }
+    if report.is_some() {
+        extra.push((
+            OPEN_REPORT_DIR,
+            "gui.open_report_dir",
+            "Open Report Directory",
+        ));
+    }
+    extra
+}
+
+/// `extra`: how many buttons sit above Back ([`disconnected_extra_buttons`]).
+fn disconnected_layout(h: f32, lines: usize, retry: bool, extra: usize) -> DisconnectedLayout {
     let message_h = lines as f32 * 9.0 + 20.0;
     let retry_h = if retry { 13.0 } else { 0.0 };
-    let buttons = if retry { 48.0 } else { 24.0 };
+    let buttons = 24.0 * (1 + usize::from(retry) + extra) as f32;
     let top = half(h - (29.0 + message_h + retry_h + buttons));
     DisconnectedLayout {
         title: top + 10.0,
         message: top + 39.0,
         retry: top + 29.0 + message_h + 2.0,
         buttons: top + 29.0 + message_h + retry_h + 2.0,
+    }
+}
+
+/// `Component.getString` of a disconnect reason, in the language active now.
+///
+/// A `Text` caches the spans of the language it was built under, so resolving it once — when the
+/// server turned the player away — and drawing those spans later would keep reading in that
+/// language. The screen keeps the component itself (`Screen::Disconnected::reason`), so it is
+/// decoded again here, at the moment it draws and narrates, as `DisconnectedScreen` renders its
+/// own component every frame.
+pub fn reason_plain(reason: &Text) -> String {
+    match reason.source_component() {
+        // The resolver `Text::from(Value)` uses: a selector reads as its own text.
+        Some(source) => crate::component::to_text(source, &mut |s| Text::literal(s)).plain(),
+        // Span-only text keeps no component to resolve again: nothing in it to translate.
+        None => reason.plain(),
     }
 }
 
@@ -2140,6 +2542,24 @@ pub fn wrap(text: &str, width: f32, atlas: &HudAtlas) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Screen::click` as the title applies it: an `Open` replaces the screen.
+    fn click(
+        screen: &mut Screen,
+        id: Option<u8>,
+        x: f32,
+        y: f32,
+        size: (f32, f32),
+        saves: &Path,
+    ) -> Outcome {
+        match screen.click(id, x, y, size, saves) {
+            Outcome::Open(next) => {
+                *screen = *next;
+                Outcome::None
+            }
+            outcome => outcome,
+        }
+    }
 
     #[test]
     fn servers_dat_is_beside_saves_or_in_the_player_dir() {
@@ -2216,23 +2636,33 @@ mod tests {
             lan: Scanner::for_tests(vec![crate::lan::discovery::LanGame {
                 motd: "LAN".into(),
                 address: address.into(),
+                join: address.parse().ok(),
             }]),
             scroll: Default::default(),
             held: None,
         };
-        for (index, expected_lan) in [(0, false), (1, true)] {
+        for (index, expected_lan, expected_name) in [(0, false, Some("Saved")), (1, true, None)] {
             if let Screen::List { selected, .. } = &mut screen {
                 *selected = Some(index);
             }
             let Outcome::Connect {
                 address: actual,
                 lan,
-            } = screen.click(Some(40), 0.0, 0.0, (640.0, 480.0), Path::new(""))
+                server_name,
+            } = click(
+                &mut screen,
+                Some(40),
+                0.0,
+                0.0,
+                (640.0, 480.0),
+                Path::new(""),
+            )
             else {
                 panic!("join did not connect")
             };
             assert_eq!(actual, address);
             assert_eq!(lan, expected_lan);
+            assert_eq!(server_name.as_deref(), expected_name);
         }
         let direct = Screen::Direct {
             address: address.into(),
@@ -2241,6 +2671,39 @@ mod tests {
             direct.confirm(),
             Outcome::Connect { lan: false, .. }
         ));
+    }
+
+    #[test]
+    fn done_and_join_server_follow_server_address_is_valid_address() {
+        let enabled = |screen: &Screen, id: u8| {
+            screen
+                .buttons(427.0, 240.0)
+                .iter()
+                .find(|b| b.5 == id)
+                .map(|b| b.4)
+        };
+        for (address, valid) in [
+            ("play.example.org:25570", true),
+            ("play..example.org", false),
+        ] {
+            let edit = Screen::Edit {
+                index: None,
+                name: "Server".into(),
+                address: address.into(),
+                focus: 1,
+                packs: None,
+            };
+            assert_eq!(enabled(&edit, 50), Some(valid), "Done: {address}");
+            let direct = Screen::Direct {
+                address: address.into(),
+            };
+            assert_eq!(enabled(&direct, 52), Some(valid), "Join Server: {address}");
+            assert_eq!(
+                matches!(direct.confirm(), Outcome::Connect { .. }),
+                valid,
+                "confirm: {address}"
+            );
+        }
     }
 
     #[test]
@@ -2328,14 +2791,18 @@ mod tests {
         };
         assert_eq!(at(&friend, 427.0, 253.0), [(113.0, 177.0), (113.0, 201.0)]);
         let lost = Screen::Disconnected {
-            reason: String::new(),
+            title: DisconnectTitle::Lost,
+            reason: Text::empty(),
             retry: None,
             lines: std::cell::Cell::new(1),
+            back: DisconnectBack::ServerList,
+            report: None,
+            bug_report: None,
         };
         assert_eq!(at(&lost, 427.0, 253.0), [(113.0, 145.0)]);
         // Taller messages push the button down instead of under the text.
-        let l1 = disconnected_layout(253.0, 1, false);
-        let l6 = disconnected_layout(253.0, 6, false);
+        let l1 = disconnected_layout(253.0, 1, false, 0);
+        let l6 = disconnected_layout(253.0, 6, false, 0);
         assert!(l6.buttons >= l6.message + 6.0 * 9.0);
         assert!(l1.buttons >= l1.message + 9.0);
         // centeredText: `width / 2 - font.width(text) / 2`.
@@ -2430,6 +2897,29 @@ mod tests {
     }
 
     #[test]
+    fn saved_row_hover_uses_the_visible_part_of_the_drawn_rect() {
+        let server = ServerEntry::new("Example", "127.0.0.1");
+        // At high GUI scale the window can be narrower than the row. A scrolled
+        // row can touch either list edge or lie entirely behind the header.
+        let viewport = (33.0, 180.0, 270.0);
+        let top = [-17.0, 25.0, ROW_WIDTH, ROW_HEIGHT];
+        let clip = |rect, mouse| SavedServerRow::visible(&server, rect, viewport, mouse);
+        let row = clip(top, (0.0, 33.0)).unwrap();
+        assert_eq!(row.rect, top);
+        assert_eq!(row.visible_rect, [0.0, 33.0, 270.0, 28.0]);
+        assert_eq!(row.mouse, Some([0.0, 33.0]));
+        assert!(clip(top, (1.0, 32.9)).unwrap().mouse.is_none());
+        assert!(clip(top, (270.0, 33.0)).unwrap().mouse.is_none());
+        assert!(clip([-17.0, -3.0, ROW_WIDTH, ROW_HEIGHT], (1.0, 33.0)).is_none());
+        let bottom = [-17.0, 169.0, ROW_WIDTH, ROW_HEIGHT];
+        assert_eq!(
+            clip(bottom, (1.0, 179.9)).unwrap().visible_rect,
+            [0.0, 169.0, 270.0, 11.0]
+        );
+        assert!(clip(bottom, (1.0, 180.0)).unwrap().mouse.is_none());
+    }
+
+    #[test]
     fn loading_dots_step_every_300_ms() {
         let frames: Vec<&str> = [0, 299, 300, 600, 900, 1200].map(loading_dots).to_vec();
         assert_eq!(
@@ -2466,9 +2956,74 @@ mod tests {
         out
     }
 
+    /// `ServerList.saveSingleServer`: only the joined row's entry (first by
+    /// name and address, else a hidden one by address) takes the joined
+    /// server's icon; a packet icon validation refuses (which `Optional.map`
+    /// turns into no icon at all) and a packet with no icon both leave the
+    /// stored one.
+    #[test]
+    fn a_joined_servers_icon_replaces_only_its_entrys_icon() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-mp-server-data-{}", std::process::id()));
+        let saves = dir.join("saves");
+        std::fs::create_dir_all(&saves).unwrap();
+        let file = servers_file(&saves);
+        let shown = vec![
+            ServerEntry {
+                icon: Some("first".into()),
+                ..ServerEntry::new("First", "example.org")
+            },
+            ServerEntry {
+                icon: Some("second".into()),
+                ..ServerEntry::new("Second", "example.org")
+            },
+        ];
+        let hidden = vec![ServerEntry {
+            icon: Some("hidden".into()),
+            ..ServerEntry::new("Minecraft Server", "direct.example")
+        }];
+        servers::save_all(&file, &shown, &hidden).unwrap();
+        let icon = png(64);
+        save_server_icon(&saves, "example.org", Some("Second"), Some(&icon));
+        let (shown, hidden) = servers::load_all(&file);
+        let encoded = crate::lan::base64(&icon);
+        assert_eq!(shown[0].icon.as_deref(), Some("first"));
+        assert_eq!(shown[1].icon.as_deref(), Some(encoded.as_str()));
+        assert_eq!(hidden[0].icon.as_deref(), Some("hidden"));
+
+        // No icon in the packet: nothing changes. An icon validation
+        // refuses: `validateIcon` returns null and `Optional.map` yields no
+        // icon, so the stored one stays too.
+        save_server_icon(&saves, "example.org", Some("Second"), None);
+        let (shown, _) = servers::load_all(&file);
+        assert_eq!(shown[1].icon.as_deref(), Some(encoded.as_str()));
+        save_server_icon(&saves, "example.org", Some("Second"), Some(b"not a png"));
+        let (shown, _) = servers::load_all(&file);
+        assert_eq!(shown[1].icon.as_deref(), Some(encoded.as_str()));
+
+        // A named lookup matches the hidden entry by name and address
+        // too: a hidden entry with only the address matching is not the
+        // joined row, so its icon stays.
+        save_server_icon(
+            &saves,
+            "direct.example",
+            Some("Not Minecraft Server"),
+            Some(&icon),
+        );
+        let (_, hidden) = servers::load_all(&file);
+        assert_eq!(hidden[0].icon.as_deref(), Some("hidden"));
+
+        // A direct join (no row name) reaches the hidden entry by address.
+        save_server_icon(&saves, "direct.example", None, Some(&icon));
+        let (_, hidden) = servers::load_all(&file);
+        assert_eq!(hidden[0].icon.as_deref(), Some(encoded.as_str()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `ServerData.validateIcon`: a PNG up to 1024x1024 is kept for
     /// servers.dat, though only a 64x64 one is drawn.
     #[test]
+    #[ignore = "daily"]
     fn an_icon_up_to_1024_square_is_kept() {
         assert!(valid_icon(&png(64)));
         assert!(valid_icon(&png(128)));
@@ -2491,6 +3046,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn arrow_keys_select_servers_and_shift_moves_them() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-keys-{}", std::process::id()));
         let saves = dir.join("saves");
@@ -2540,6 +3096,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn enter_joins_the_selected_server() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-enter-{}", std::process::id()));
         let saves = dir.join("saves");
@@ -2556,7 +3113,7 @@ mod tests {
         let size = (427.0, 240.0);
         assert!(screen.arrow(false, false, size, &saves));
         match screen.confirm() {
-            Outcome::Connect { address, lan } => {
+            Outcome::Connect { address, lan, .. } => {
                 assert_eq!(address, "127.0.0.1:2");
                 assert!(!lan);
             }
@@ -2565,7 +3122,7 @@ mod tests {
         // Down picks the next server, and Enter joins that one.
         assert!(screen.arrow(false, false, size, &saves));
         match screen.confirm() {
-            Outcome::Connect { address, lan } => {
+            Outcome::Connect { address, lan, .. } => {
                 assert_eq!(address, "127.0.0.1:3");
                 assert!(!lan);
             }
@@ -2575,6 +3132,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_server_dragged_by_its_row_moves_and_is_saved_on_release() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-drag-{}", std::process::id()));
         let saves = dir.join("saves");
@@ -2639,6 +3197,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn icon_arrows_join_and_move_servers() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-arrows-{}", std::process::id()));
         let saves = dir.join("saves");
@@ -2665,7 +3224,7 @@ mod tests {
         let (ix, iy) = (63.0, 37.0);
         // The first server has no up arrow: its top-left quarter selects it.
         assert!(matches!(
-            screen.click(None, ix + 4.0, iy + 4.0, size, &saves),
+            click(&mut screen, None, ix + 4.0, iy + 4.0, size, &saves),
             Outcome::None
         ));
         assert_eq!(
@@ -2673,7 +3232,7 @@ mod tests {
             (vec!["a".into(), "b".into(), "c".into()], Some(0))
         );
         // Bottom-left quarter: down, saved, and still selected.
-        screen.click(None, ix + 4.0, iy + 20.0, size, &saves);
+        click(&mut screen, None, ix + 4.0, iy + 20.0, size, &saves);
         assert_eq!(
             order(&screen),
             (vec!["b".into(), "a".into(), "c".into()], Some(1))
@@ -2681,14 +3240,28 @@ mod tests {
         let saved: Vec<String> = servers::load(&file).into_iter().map(|s| s.name).collect();
         assert_eq!(saved, ["b", "a", "c"]);
         // Top-left quarter of the second row: back up.
-        screen.click(None, ix + 4.0, iy + ROW_HEIGHT + 4.0, size, &saves);
+        click(
+            &mut screen,
+            None,
+            ix + 4.0,
+            iy + ROW_HEIGHT + 4.0,
+            size,
+            &saves,
+        );
         assert_eq!(
             order(&screen),
             (vec!["a".into(), "b".into(), "c".into()], Some(0))
         );
         // The right half joins at once.
-        match screen.click(None, ix + 20.0, iy + 2.0 * ROW_HEIGHT + 10.0, size, &saves) {
-            Outcome::Connect { address, lan } => {
+        match click(
+            &mut screen,
+            None,
+            ix + 20.0,
+            iy + 2.0 * ROW_HEIGHT + 10.0,
+            size,
+            &saves,
+        ) {
+            Outcome::Connect { address, lan, .. } => {
                 assert_eq!(address, list[2].ip);
                 assert!(!lan);
             }
@@ -2698,6 +3271,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn delete_asks_before_removing_the_server() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-delete-{}", std::process::id()));
         let saves = dir.join("saves");
@@ -2719,7 +3293,7 @@ mod tests {
         };
         select(&mut screen);
         // Delete opens the ConfirmScreen: nothing is removed yet.
-        screen.click(Some(44), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(44), 0.0, 0.0, size, &saves);
         assert!(matches!(&screen, Screen::ConfirmDelete { name, .. } if name == "Gone"));
         let labels: Vec<(f32, f32, String, u8)> = screen
             .buttons(size.0, size.1)
@@ -2735,7 +3309,7 @@ mod tests {
         );
         assert_eq!(names(), ["Keep", "Gone"]);
         // Cancel and Escape return to the list with the selection kept.
-        screen.click(Some(59), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(59), 0.0, 0.0, size, &saves);
         assert!(matches!(
             &screen,
             Screen::List {
@@ -2743,8 +3317,11 @@ mod tests {
                 ..
             }
         ));
-        screen.click(Some(44), 0.0, 0.0, size, &saves);
-        assert!(!screen.escape(&saves));
+        click(&mut screen, Some(44), 0.0, 0.0, size, &saves);
+        let Outcome::Open(back) = screen.escape(&saves) else {
+            panic!("escape left the multiplayer screens")
+        };
+        screen = *back;
         assert!(matches!(
             &screen,
             Screen::List {
@@ -2754,8 +3331,8 @@ mod tests {
         ));
         assert_eq!(names(), ["Keep", "Gone"]);
         // Delete removes it, saves, and clears the selection.
-        screen.click(Some(44), 0.0, 0.0, size, &saves);
-        screen.click(Some(58), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(44), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(58), 0.0, 0.0, size, &saves);
         assert!(
             matches!(&screen, Screen::List { selected: None, servers, .. } if servers.len() == 1)
         );
@@ -2764,6 +3341,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn edit_cycles_and_saves_the_server_resource_pack_setting() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-packs-{}", std::process::id()));
         let saves = dir.join("saves");
@@ -2777,7 +3355,7 @@ mod tests {
         if let Screen::List { selected, .. } = &mut screen {
             *selected = Some(0);
         }
-        screen.click(Some(43), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(43), 0.0, 0.0, size, &saves);
         let cycle = |screen: &Screen| {
             screen
                 .buttons(size.0, size.1)
@@ -2797,23 +3375,343 @@ mod tests {
             ))
         );
         // Disabled, Prompt, Enabled: Cancel keeps what was saved.
-        screen.click(Some(60), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(60), 0.0, 0.0, size, &saves);
         assert_eq!(cycle(&screen).unwrap().3, "Server Resource Packs: Prompt");
-        screen.click(Some(51), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(51), 0.0, 0.0, size, &saves);
         assert_eq!(servers::load(&file)[0].accept_textures, Some(false));
         // Done saves it.
         if let Screen::List { selected, .. } = &mut screen {
             *selected = Some(0);
         }
-        screen.click(Some(43), 0.0, 0.0, size, &saves);
-        screen.click(Some(60), 0.0, 0.0, size, &saves);
-        screen.click(Some(60), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(43), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(60), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(60), 0.0, 0.0, size, &saves);
         assert_eq!(cycle(&screen).unwrap().3, "Server Resource Packs: Enabled");
-        screen.click(Some(50), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(50), 0.0, 0.0, size, &saves);
         assert_eq!(servers::load(&file)[0].accept_textures, Some(true));
         // A new server asks.
-        screen.click(Some(42), 0.0, 0.0, size, &saves);
+        click(&mut screen, Some(42), 0.0, 0.0, size, &saves);
         assert_eq!(cycle(&screen).unwrap().3, "Server Resource Packs: Prompt");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DisconnectedScreen.getNarrationMessage: the reason reads as the player's language
+    /// renders it, and a plain-text reason is unchanged.
+    /// #18380: `createDisconnectScreen` without `ServerData` (single player) returns to the
+    /// title screen, so Back never opens the server list and its LAN discovery.
+    #[test]
+    fn back_from_a_single_player_disconnect_goes_to_the_title() {
+        let saves =
+            std::env::temp_dir().join(format!("horizon-mp-disconnect-back-{}", std::process::id()));
+        let lost = |back| Screen::Disconnected {
+            title: DisconnectTitle::Lost,
+            reason: Text::literal("Disconnected"),
+            retry: None,
+            lines: std::cell::Cell::new(1),
+            back,
+            report: None,
+            bug_report: None,
+        };
+        let size = (427.0, 240.0);
+        assert!(matches!(
+            lost(DisconnectBack::SinglePlayer).click(Some(54), 0.0, 0.0, size, &saves),
+            Outcome::Back
+        ));
+        assert!(matches!(
+            lost(DisconnectBack::SinglePlayer).escape(&saves),
+            Outcome::Back
+        ));
+        assert!(matches!(
+            lost(DisconnectBack::ServerList).click(Some(54), 0.0, 0.0, size, &saves),
+            Outcome::Open(list) if matches!(*list, Screen::List { .. })
+        ));
+    }
+
+    /// #20925: `DisconnectedScreen.init` with a report and a bug report link puts Report to
+    /// Server, then Open Report Directory, above Back. Report to Server asks with
+    /// `ConfirmLinkScreen` (untrusted), whose answers return to the disconnect screen; Open
+    /// Report Directory opens the report's folder.
+    #[test]
+    fn a_disconnect_report_and_a_bug_link_get_their_buttons() {
+        let saves = std::env::temp_dir().join(format!(
+            "horizon-mp-disconnect-report-{}",
+            std::process::id()
+        ));
+        let url = "https://example.com/bugs";
+        let report = PathBuf::from("game")
+            .join("debug")
+            .join("disconnect-x-client.txt");
+        let mut screen = Screen::Disconnected {
+            title: DisconnectTitle::Lost,
+            reason: Text::literal("Network Protocol Error"),
+            retry: None,
+            lines: std::cell::Cell::new(1),
+            back: DisconnectBack::ServerList,
+            report: Some(report.clone()),
+            bug_report: Some(url.to_owned()),
+        };
+        let buttons: Vec<(f32, u8)> = screen
+            .buttons(427.0, 253.0)
+            .iter()
+            .map(|b| (b.1, b.5))
+            .collect();
+        assert_eq!(
+            buttons,
+            [
+                (121.0, REPORT_TO_SERVER),
+                (145.0, OPEN_REPORT_DIR),
+                (169.0, 54)
+            ]
+        );
+        let size = (427.0, 253.0);
+        assert!(matches!(
+            screen.click(Some(OPEN_REPORT_DIR), 0.0, 0.0, size, &saves),
+            Outcome::OpenFolder(dir) if dir == Path::new("game").join("debug")
+        ));
+        let lost = screen.clone();
+        click(&mut screen, Some(REPORT_TO_SERVER), 0.0, 0.0, size, &saves);
+        assert!(matches!(&screen, Screen::ConfirmLink { url: u, .. } if u == url));
+        assert!(matches!(
+            screen.click(Some(CONFIRM_LINK_YES), 0.0, 0.0, size, &saves),
+            Outcome::OpenUri(u, back) if u == url && matches!(*back, Screen::Disconnected { .. })
+        ));
+        assert!(matches!(
+            screen.click(Some(CONFIRM_LINK_COPY), 0.0, 0.0, size, &saves),
+            Outcome::CopyText(u, _) if u == url
+        ));
+        assert!(
+            matches!(screen.escape(&saves), Outcome::Open(back) if matches!(*back, Screen::Disconnected { .. }))
+        );
+        click(&mut screen, Some(CONFIRM_LINK_NO), 0.0, 0.0, size, &saves);
+        assert!(matches!(
+            screen,
+            Screen::Disconnected {
+                bug_report: Some(_),
+                report: Some(_),
+                ..
+            }
+        ));
+        // Without either, Back stays alone.
+        let Screen::Disconnected { reason, .. } = lost else {
+            unreachable!()
+        };
+        let plain = Screen::Disconnected {
+            title: DisconnectTitle::Lost,
+            reason,
+            retry: None,
+            lines: std::cell::Cell::new(1),
+            back: DisconnectBack::ServerList,
+            report: None,
+            bug_report: None,
+        };
+        assert_eq!(plain.buttons(427.0, 253.0).len(), 1);
+    }
+
+    /// #20951: `createDisconnectScreen` gives a Realm's connection `CommonComponents.GUI_BACK`
+    /// and the Realms screen it joined from; `DisconnectedScreen.init` replaces any button with
+    /// `gui.toTitle` to the title screen while the account may not play multiplayer.
+    #[test]
+    fn a_realm_disconnect_says_back_to_realms_and_no_multiplayer_goes_to_the_title() {
+        let saves = std::env::temp_dir().join(format!(
+            "horizon-mp-disconnect-realms-{}",
+            std::process::id()
+        ));
+        // 26.3's en_us.json.
+        let language = crate::lang::Language::of(
+            "en_us",
+            [
+                ("gui.toMenu".into(), "Back to Server List".into()),
+                ("gui.back".into(), "Back".into()),
+                ("gui.toTitle".into(), "Back to Title Screen".into()),
+            ],
+        );
+        let lost = |back| Screen::Disconnected {
+            title: DisconnectTitle::Lost,
+            reason: Text::literal("Disconnected"),
+            retry: None,
+            lines: std::cell::Cell::new(1),
+            back,
+            report: None,
+            bug_report: None,
+        };
+        let label = |screen: &Screen| {
+            let buttons = screen.buttons(427.0, 240.0);
+            buttons.iter().find(|b| b.5 == 54).unwrap().3.clone()
+        };
+        let size = (427.0, 240.0);
+        let ((), _missed) = crate::lang::scoped(language, || {
+            let realm = lost(DisconnectBack::after(false, true));
+            assert_eq!(label(&realm), "Back");
+            assert!(matches!(
+                lost(DisconnectBack::Realms).click(Some(54), 0.0, 0.0, size, &saves),
+                Outcome::Realms
+            ));
+            assert!(matches!(realm.escape(&saves), Outcome::Realms));
+            assert_eq!(
+                label(&lost(DisconnectBack::after(false, false))),
+                "Back to Server List"
+            );
+            assert_eq!(
+                label(&lost(DisconnectBack::after(true, true))),
+                "Back to Server List"
+            );
+            let banned = lost(DisconnectBack::NoMultiplayer);
+            assert_eq!(label(&banned), "Back to Title Screen");
+            assert!(matches!(
+                lost(DisconnectBack::NoMultiplayer).click(Some(54), 0.0, 0.0, size, &saves),
+                Outcome::Back
+            ));
+        });
+    }
+
+    #[test]
+    fn disconnect_screen_narrates_a_translated_reason() {
+        let language = crate::lang::Language::of(
+            "fr_fr",
+            [
+                ("disconnect.lost".into(), "Connexion perdue".into()),
+                ("mymod.kicked".into(), "Expulsé par le mod".into()),
+            ],
+        );
+        let ((), _missed) = crate::lang::scoped(language, || {
+            let translated = Screen::Disconnected {
+                title: DisconnectTitle::Lost,
+                reason: Text::translate("mymod.kicked", &[]),
+                retry: None,
+                lines: std::cell::Cell::new(1),
+                back: DisconnectBack::ServerList,
+                report: None,
+                bug_report: None,
+            };
+            assert_eq!(
+                translated.narration().title,
+                "Connexion perdue. Expulsé par le mod"
+            );
+            let plain = Screen::Disconnected {
+                title: DisconnectTitle::Lost,
+                reason: Text::literal("You were kicked"),
+                retry: None,
+                lines: std::cell::Cell::new(1),
+                back: DisconnectBack::ServerList,
+                report: None,
+                bug_report: None,
+            };
+            assert_eq!(plain.narration().title, "Connexion perdue. You were kicked");
+        });
+    }
+
+    /// #20899: `DisconnectedScreen`'s title names where the connection ended. Before the
+    /// socket opens it is `ConnectScreen.startConnecting`'s title (a transfer's, quick play's or
+    /// `connect.failed`); during the login `ClientHandshakePacketListenerImpl.onDisconnect`'s
+    /// (a transfer's or `connect.failed`); after `handleLoginFinished` the connection is lost.
+    #[test]
+    fn the_disconnect_title_names_where_the_connection_ended() {
+        use crate::net::Reached;
+        // en_us.json of 26.3.
+        let english = crate::lang::Language::of(
+            "en_us",
+            [
+                ("disconnect.lost".into(), "Connection Lost".into()),
+                (
+                    "connect.failed".into(),
+                    "Failed to connect to the server".into(),
+                ),
+                (
+                    "connect.failed.transfer".into(),
+                    "Connection failed while transferring to the server".into(),
+                ),
+                (
+                    "quickplay.error.title".into(),
+                    "Failed to Quick Play".into(),
+                ),
+            ],
+        );
+        let ((), _missed) = crate::lang::scoped(english, || {
+            let narrated = |reached, transferred, quick_play| {
+                Screen::Disconnected {
+                    title: DisconnectTitle::after(reached, transferred, quick_play),
+                    reason: Text::literal("Server is full"),
+                    retry: None,
+                    lines: std::cell::Cell::new(1),
+                    back: DisconnectBack::ServerList,
+                    report: None,
+                    bug_report: None,
+                }
+                .narration()
+                .title
+            };
+            let failed = "Failed to connect to the server. Server is full";
+            let transfer = "Connection failed while transferring to the server. Server is full";
+            let lost = "Connection Lost. Server is full";
+            for (reached, transferred, quick_play, expected) in [
+                (Reached::Connecting, false, false, failed),
+                (Reached::Connecting, true, false, transfer),
+                (Reached::Connecting, true, true, transfer),
+                (
+                    Reached::Connecting,
+                    false,
+                    true,
+                    "Failed to Quick Play. Server is full",
+                ),
+                (Reached::Login, false, false, failed),
+                (Reached::Login, false, true, failed),
+                (Reached::Login, true, false, transfer),
+                (Reached::LoggedIn, false, false, lost),
+                (Reached::LoggedIn, true, true, lost),
+            ] {
+                assert_eq!(
+                    narrated(reached, transferred, quick_play),
+                    expected,
+                    "{reached:?}, transferred {transferred}, quick play {quick_play}"
+                );
+            }
+        });
+    }
+
+    /// The reason is rendered where the screen draws and narrates, not where it was built: a
+    /// `Text` caches the spans of the language it was resolved in, so a reason built under one
+    /// language must read in the one active when it is drawn or narrated.
+    #[test]
+    fn a_reason_built_in_one_language_is_narrated_in_another() {
+        let french = crate::lang::Language::of(
+            "fr_fr",
+            [
+                ("disconnect.lost".into(), "Connexion perdue".into()),
+                ("mymod.kicked".into(), "Expulsé par le mod".into()),
+            ],
+        );
+        let english = crate::lang::Language::of(
+            "en_us",
+            [
+                ("disconnect.lost".into(), "Connection Lost".into()),
+                ("mymod.kicked".into(), "Kicked by the mod".into()),
+            ],
+        );
+        // Built while the game speaks French, as a server turning a French player away does.
+        let (screen, _missed) = crate::lang::scoped(french, || {
+            let reason = Text::translate("mymod.kicked", &[]);
+            assert_eq!(reason.plain(), "Expulsé par le mod");
+            Screen::Disconnected {
+                title: DisconnectTitle::Lost,
+                reason,
+                retry: None,
+                lines: std::cell::Cell::new(1),
+                back: DisconnectBack::ServerList,
+                report: None,
+                bug_report: None,
+            }
+        });
+        let ((), _missed) = crate::lang::scoped(english, || {
+            let Screen::Disconnected { reason, .. } = &screen else {
+                unreachable!("a disconnected screen was just built")
+            };
+            // The player switches language while the screen is up: what it draws and
+            // narrates follows the language now, not the one the reason was resolved in.
+            assert_eq!(reason_plain(reason), "Kicked by the mod");
+            assert_eq!(
+                screen.narration().title,
+                "Connection Lost. Kicked by the mod"
+            );
+        });
     }
 }

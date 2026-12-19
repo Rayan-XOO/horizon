@@ -1,698 +1,740 @@
-//! A native mod's world warp ([`native_world_warp`](super::native_render::native_world_warp),
-//! docs/native-mods.md "World warps"): WGSL that every terrain vertex, far terrain's tiles
-//! included, and entity vertex goes through, so a mod can bend the drawn world itself (its real
-//! blocks, light and depth, seen from any side) rather than a picture of it.
+//! A world warp: a bend a mod gives every camera-relative world position before the projection,
+//! and the envelope the CPU culls a bent box by.
 //!
-//! The stock shaders hold only comment markers where a warp goes in (terrain.wgsl's
-//! `[world warp ...]`, entity.wgsl's and static_entity.wgsl's): a frame without a warp draws
-//! with exactly the shaders it always did. For a warp, copies of them get the markers filled,
-//! the declarations of `world_warp.wgsl`, the mod's WGSL and, for the terrain, the pixel stage of
-//! `world_warp_fragment.wgsl` with the mod's `world_fragment` or [`DEFAULT_FRAGMENT`]; the
-//! pipelines built from them read the warp's uniform at group 2.
+//! The renderer knows no bend of its own. A mod supplies one as a [`WarpShape`]: its WGSL
+//! (`world_warp` and its inverse `world_unwarp`), the same two functions on the CPU, and the
+//! envelope of a bent box. The shape is installed once at start ([`install`]), before the first
+//! world shader is built, and every world shader is built with it ([`with_warp`]). Each frame the
+//! game then says whether the world is bent and with which four parameters ([`WorldWarp`]).
 //!
-//! Those pipelines don't cull back faces (a warp may turn a face over), and a frame drawn with
-//! them leaves nothing out by where it was (`Renderer::render`): what is out of view, hidden or
-//! facing away may be brought into view. It also keeps to the per-section draws, which these
-//! pipelines are built for.
-use super::native_render::WorldWarp;
-use super::{SolidPipeline, TERRAIN_ATTRIBUTES, TerrainVertex, Vertex};
-use glam::DVec3;
-use std::sync::Arc;
+//! What is bent: terrain, entities, clouds, rain, snow, lightning, particles, prepared models,
+//! block outlines, the world border, mods' world primitives, and the camera motion TAA and frame
+//! generation reproject through. The sky box and the celestial bodies stay flat. The world's own
+//! coordinates, collision, picking and simulation are untouched: only what is drawn bends.
+//! With no shape installed, the bend is the identity and every shader and test behaves as before.
 
-/// The line in a warp's source after which the terrain's pixel stage begins.
-const FRAGMENTS: &str = "// [fragments]";
-/// The pixel stage of a warp without one: the terrain as the game draws it, less faces it cut.
-pub const DEFAULT_FRAGMENT: &str = "fn world_fragment(f: Fragment) -> Painted {
-    if f.cut > 0.0 { return Painted(vec4(0.0, 0.0, 0.0, -1.0), 1.0); }
-    return Painted(sprite(f.uv, f.layer) * f.color, 1.0);
-}
-";
-/// What terrain.wgsl's markers are filled with: the warp's two values in `TerrainOut`, and how
-/// they cross to the pixel stage in `TerrainWire`, after its five locations.
-const VARYINGS: &str = "warp_home: vec4<f32>,
-    warp_at: vec3<f32>,";
-const WIRE: &str = "@location(5) warp_home: vec4<f32>,
-    @location(6) warp_at: vec3<f32>,";
-const TO_WIRE: &str = "w.warp_home = o.warp_home;
-    w.warp_at = o.warp_at;";
-const FROM_WIRE: &str = "o.warp_home = w.warp_home;
-    o.warp_at = w.warp_at;";
-const VERTEX: &str = "let warp_home = position + origin;
-    let warped = world_warp(warp_home, origin);
-    let pos = warped.pos;";
-const VERTEX_OUT: &str = "out.color = out.color * vec4(max(warped.tint, vec3(0.0)), 1.0);
-    out.warp_home = vec4(warp_home, select(0.0, 1.0, warped.tint.r < 0.0));
-    out.warp_at = pos;";
-/// And entity.wgsl's and static_entity.wgsl's: an entity's vertex is its own `section`; a block
-/// entity's is its section's corner.
-const ENTITY: &str = "let at = world_warp(position, position).pos;";
-const STATIC_ENTITY: &str =
-    "let section_corner = vec3<f32>(block_delta) - static_entity.camera_fraction.xyz;
-    let camera_relative = world_warp(section_corner + position, section_corner).pos;";
+use glam::{DMat4, DVec3, Mat4, Vec3, Vec4};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The plainest warp, for the tests of the shaders it makes.
-#[cfg(test)]
-pub(super) const IDENTITY: &str = "fn world_warp(pos: vec3<f32>, section: vec3<f32>) -> Warped { return Warped(pos, vec3(1.0)); }\n";
-
-/// `shader` with what stands between the markers `// [name]` and `// [end name]` replaced.
-fn fill(shader: &str, name: &str, with: &str) -> Result<String, String> {
-    let (from, to) = (format!("// [{name}]"), format!("// [end {name}]"));
-    let a = shader
-        .find(&from)
-        .ok_or_else(|| format!("no `{from}` in the shader"))?;
-    let b = shader[a..]
-        .find(&to)
-        .ok_or_else(|| format!("no `{to}` in the shader"))?
-        + a;
-    Ok(format!("{}{with}{}", &shader[..a], &shader[b + to.len()..]))
-}
-
-/// A warp's source split into what every warped shader takes and the terrain's pixel stage.
-fn split(source: &str) -> (&str, Option<&str>) {
-    match source.find(FRAGMENTS) {
-        Some(at) => (&source[..at], Some(&source[at + FRAGMENTS.len()..])),
-        None => (source, None),
+/// A bend of camera-relative positions, supplied by a mod (see the module docs). Every function
+/// takes the frame's four parameters ([`WorldWarp::params`]).
+pub trait WarpShape: std::any::Any + Send + Sync + 'static {
+    /// WGSL defining exactly these two functions, the GPU's `point` and `unpoint`:
+    ///
+    /// ```wgsl
+    /// fn world_warp(p: vec3<f32>, params: vec4<f32>) -> vec3<f32>
+    /// fn world_unwarp(q: vec3<f32>, params: vec4<f32>) -> vec3<f32>
+    /// ```
+    ///
+    /// It may define helper functions and constants of its own. A binding, a global variable or
+    /// an entry point is refused, and so is a name starting `horizon_` ([`install`]).
+    fn shader(&self) -> &'static str;
+    /// Where the camera-relative point `p` is drawn: the shader's `world_warp`.
+    fn point(&self, params: [f32; 4], p: Vec3) -> Vec3;
+    /// Where the camera-relative point drawn at `q` lies in the flat world: the shader's
+    /// `world_unwarp`. TAA and frame generation unbend each pixel with it.
+    fn unpoint(&self, params: [f32; 4], q: Vec3) -> Vec3;
+    /// A box holding every point of the camera-relative box `min..max` once bent. The CPU culls
+    /// by it, so a smaller box culls more; one too small hides what is drawn. Without one, no
+    /// bent box is ever culled.
+    fn envelope(&self, params: [f32; 4], min: Vec3, max: Vec3) -> (Vec3, Vec3) {
+        let _ = (params, min, max);
+        (Vec3::NEG_INFINITY, Vec3::INFINITY)
     }
 }
 
-/// The warp's copy of terrain.wgsl.
-pub(super) fn terrain_shader(source: &str) -> Result<String, String> {
-    let (vertex, fragment) = split(source);
-    let fragment = fragment
-        .filter(|f| f.contains("fn world_fragment"))
-        .unwrap_or(DEFAULT_FRAGMENT);
-    let shader = fill(&super::terrain_shader(), "world warp varyings", VARYINGS)?;
-    let shader = fill(&shader, "world warp wire", WIRE)?;
-    let shader = fill(&shader, "world warp to wire", TO_WIRE)?;
-    let shader = fill(&shader, "world warp from wire", FROM_WIRE)?;
-    let shader = fill(&shader, "world warp vertex", VERTEX)?;
-    let shader = fill(&shader, "world warp out", VERTEX_OUT)?;
-    Ok(format!(
-        "{shader}\n{}\n{vertex}\n{}\n{fragment}",
-        include_str!("world_warp.wgsl"),
-        include_str!("world_warp_fragment.wgsl"),
-    ))
+/// The shape every world shader is built with, once installed.
+static SHAPE: OnceLock<&'static dyn WarpShape> = OnceLock::new();
+/// Whether a world shader has been built, after which a shape comes too late.
+static BUILT: AtomicBool = AtomicBool::new(false);
+/// Held while [`install`] checks [`BUILT`] and sets [`SHAPE`], and while [`with_warp`] marks a
+/// build and reads the shape: an install racing a first build either lands before it or is
+/// refused, never between.
+static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Why [`install`] refused a shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallError {
+    /// A shape is installed already: there is one per game.
+    Installed,
+    /// A world shader was built before the shape came, and is built without it.
+    TooLate,
+    /// The shape's WGSL does not parse, or does not define the two functions as the trait
+    /// says, or declares what it may not.
+    Shader(String),
 }
 
-/// The warp's copy of entity.wgsl with static_entity.wgsl, for every entity pipeline it draws.
-pub(super) fn entity_shader(source: &str) -> Result<String, String> {
-    let (vertex, _) = split(source);
-    let shader = fill(&super::static_entity_shader(), "world warp entity", ENTITY)?;
-    let shader = fill(&shader, "world warp static entity", STATIC_ENTITY)?;
-    Ok(format!(
-        "{shader}\n{}\n{vertex}",
-        include_str!("world_warp.wgsl")
-    ))
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Installed => f.write_str("a world warp is installed already"),
+            Self::TooLate => f.write_str("the world shaders were built before the world warp"),
+            Self::Shader(why) => write!(f, "its shader is refused: {why}"),
+        }
+    }
 }
 
-fn validate(source: &str) -> Result<(), String> {
-    let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+/// Install the mod's shape, once, before the first world shader is built.
+pub fn install(shape: &'static dyn WarpShape) -> Result<(), InstallError> {
+    check_shader(shape.shader()).map_err(InstallError::Shader)?;
+    let _gate = GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if SHAPE.get().is_some() {
+        return Err(InstallError::Installed);
+    }
+    if BUILT.load(Ordering::Acquire) {
+        return Err(InstallError::TooLate);
+    }
+    SHAPE.set(shape).map_err(|_| InstallError::Installed)
+}
+
+/// The installed shape, if a mod installed one.
+pub fn installed() -> Option<&'static dyn WarpShape> {
+    SHAPE.get().copied()
+}
+
+/// Whether `a` and `b` are one shape. Two zero-sized shapes may share an address, so the type
+/// must match as well.
+fn same_shape(a: &dyn WarpShape, b: &dyn WarpShape) -> bool {
+    let (a, b): (&dyn std::any::Any, &dyn std::any::Any) = (a, b);
+    std::ptr::addr_eq(a, b) && <dyn std::any::Any>::type_id(a) == <dyn std::any::Any>::type_id(b)
+}
+
+/// The identity as a shape writes it (`IDENTITY_SPLICED` is how it is spliced).
+#[cfg(test)]
+const IDENTITY: &str = "\
+fn world_warp(p: vec3<f32>, params: vec4<f32>) -> vec3<f32> { return p; }
+fn world_unwarp(q: vec3<f32>, params: vec4<f32>) -> vec3<f32> { return q; }
+";
+
+/// What the world shaders call: the shape's functions behind the frame's switch (`w[0].x` 1 with
+/// a warp this frame, `w[1]` its parameters; [`WorldWarp::uniform`]). The shape's own names are
+/// spliced in as `horizon_shape_<name>` ([`compose`]).
+const CALLS: &str = "
+// The world warp (gfx/world_warp.rs): `w[0].x` 1 with a warp this frame, `w[1]` its parameters.
+fn horizon_warp(p: vec3<f32>, w: array<vec4<f32>, 2>) -> vec3<f32> {
+    if w[0].x == 0.0 { return p; }
+    return horizon_shape_world_warp(p, w[1]);
+}
+fn horizon_unwarp(q: vec3<f32>, w: array<vec4<f32>, 2>) -> vec3<f32> {
+    if w[0].x == 0.0 { return q; }
+    return horizon_shape_world_unwarp(q, w[1]);
+}
+";
+
+/// The installed shape's WGSL as it is spliced ([`compose`]), made once.
+static SPLICED: OnceLock<String> = OnceLock::new();
+
+/// `source` with the world warp's functions after it: `horizon_warp`, `horizon_unwarp` and the
+/// installed shape's WGSL (or the identity). Every world shader is built through this, once per
+/// module.
+pub fn with_warp(source: &str) -> String {
+    let installed = {
+        let _gate = GATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        BUILT.store(true, Ordering::Release);
+        installed()
+    };
+    let shape = match installed {
+        Some(shape) => SPLICED.get_or_init(|| spliced(shape.shader())).as_str(),
+        None => IDENTITY_SPLICED,
+    };
+    let mut out = String::with_capacity(source.len() + CALLS.len() + shape.len());
+    out.push_str(source);
+    out.push_str(CALLS);
+    out.push_str(shape);
+    out
+}
+
+/// The bend when no shape is installed, as it is spliced: nothing moves.
+const IDENTITY_SPLICED: &str =
+    "fn horizon_shape_world_warp(p: vec3<f32>, params: vec4<f32>) -> vec3<f32> { return p; }
+fn horizon_shape_world_unwarp(q: vec3<f32>, params: vec4<f32>) -> vec3<f32> { return q; }
+";
+
+/// `source` with the warp functions and the shape WGSL `shape` after it, as [`with_warp`] puts
+/// them: every name the shape declares becomes `horizon_shape_<name>`, so no name of a shader
+/// it is spliced into (a shader pack's included) can meet one of the shape's.
+pub fn compose(source: &str, shape: &str) -> String {
+    let mut out = source.to_owned();
+    out.push_str(CALLS);
+    out.push_str(&spliced(shape));
+    out
+}
+
+/// `shape` with every name it declares (functions, constants, types) renamed
+/// `horizon_shape_<name>`. A shape that does not parse comes back as it is, to fail where it is
+/// built.
+fn spliced(shape: &str) -> String {
+    let Ok(module) = naga::front::wgsl::parse_str(shape) else {
+        return shape.to_owned();
+    };
+    let declared: std::collections::HashSet<&str> = module
+        .functions
+        .iter()
+        .filter_map(|(_, f)| f.name.as_deref())
+        .chain(
+            module
+                .constants
+                .iter()
+                .filter_map(|(_, c)| c.name.as_deref()),
+        )
+        .chain(module.types.iter().filter_map(|(_, t)| t.name.as_deref()))
+        .chain(
+            module
+                .overrides
+                .iter()
+                .filter_map(|(_, o)| o.name.as_deref()),
+        )
+        .collect();
+    let mut out = String::with_capacity(shape.len() + 256);
+    let mut rest = shape;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        // A name inside a longer token (a number's suffix) is not a name.
+        let after_word = rest[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let word = &rest[..end];
+        if !after_word && declared.contains(word) {
+            out.push_str("horizon_shape_");
+        }
+        out.push_str(word);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out.push('\n');
+    out
+}
+
+/// Whether `wgsl` defines `world_warp` and `world_unwarp` as [`WarpShape::shader`] says, and
+/// nothing it may not.
+pub fn check_shader(wgsl: &str) -> Result<(), String> {
+    use naga::{ScalarKind, TypeInner, VectorSize};
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| e.emit_to_string(wgsl))?;
+    if !module.global_variables.is_empty() {
+        return Err("it declares a binding or a global variable".into());
+    }
+    if !module.entry_points.is_empty() {
+        return Err("it declares an entry point".into());
+    }
+    if !module.overrides.is_empty() {
+        return Err("it declares a pipeline-overridable constant".into());
+    }
+    let names = module
+        .functions
+        .iter()
+        .filter_map(|(_, f)| f.name.as_deref())
+        .chain(
+            module
+                .constants
+                .iter()
+                .filter_map(|(_, c)| c.name.as_deref()),
+        )
+        .chain(module.types.iter().filter_map(|(_, t)| t.name.as_deref()));
+    if let Some(name) = names.into_iter().find(|n| n.starts_with("horizon_")) {
+        return Err(format!(
+            "`{name}`: names starting `horizon_` are the renderer's"
+        ));
+    }
+    let vector = |ty: naga::Handle<naga::Type>, size: VectorSize| {
+        matches!(module.types[ty].inner, TypeInner::Vector { size: s, scalar }
+            if s == size && scalar.kind == ScalarKind::Float && scalar.width == 4)
+    };
+    for name in ["world_warp", "world_unwarp"] {
+        let Some((_, f)) = module
+            .functions
+            .iter()
+            .find(|(_, f)| f.name.as_deref() == Some(name))
+        else {
+            return Err(format!("it does not define `{name}`"));
+        };
+        let shaped = f.arguments.len() == 2
+            && vector(f.arguments[0].ty, VectorSize::Tri)
+            && vector(f.arguments[1].ty, VectorSize::Quad)
+            && f.result
+                .as_ref()
+                .is_some_and(|r| vector(r.ty, VectorSize::Tri));
+        if !shaped {
+            return Err(format!(
+                "`{name}` must be `fn {name}(p: vec3<f32>, params: vec4<f32>) -> vec3<f32>`"
+            ));
+        }
+    }
+    let composed = compose("", wgsl);
+    let module = naga::front::wgsl::parse_str(&composed).map_err(|e| e.emit_to_string(wgsl))?;
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::all(),
+        naga::valid::Capabilities::empty(),
     )
     .validate(&module)
-    .map_err(|e| e.emit_to_string(source))?;
+    .map_err(|e| e.emit_to_string(&composed))?;
     Ok(())
 }
 
-/// The warp's uniform (`world_warp.wgsl`'s `WorldWarpUniform`): the mod's sixteen floats, then
-/// the camera split into f32 and what f32 left out of it, with the frame's partial tick.
+/// The world warp of one frame: the installed shape, bending with `params`.
+#[derive(Clone, Copy)]
+pub struct WorldWarp {
+    /// The shape, which must be the installed one: the shaders know no other.
+    pub shape: &'static dyn WarpShape,
+    /// The shape's four parameters this frame, given to every one of its functions.
+    pub params: [f32; 4],
+}
+
+impl std::fmt::Debug for WorldWarp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorldWarp")
+            .field("params", &self.params)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for WorldWarp {
+    fn eq(&self, other: &Self) -> bool {
+        same_shape(self.shape, other.shape) && self.params == other.params
+    }
+}
+
+/// A warp as the shaders read it: `[0].x` 1 with a warp, `[1]` its parameters. All zero
+/// without one, which the shaders read as no warp.
+pub type WarpUniform = [[f32; 4]; 2];
+
+impl WorldWarp {
+    /// The installed shape with `params`; `None` with no shape installed.
+    pub fn installed(params: [f32; 4]) -> Option<Self> {
+        installed().map(|shape| Self { shape, params })
+    }
+
+    /// The warp as the shaders read it (`WarpUniform`).
+    pub fn uniform(warp: Option<WorldWarp>) -> WarpUniform {
+        match warp {
+            Some(w) if w.is_valid() => [[1.0, 0.0, 0.0, 0.0], w.params],
+            _ => [[0.0; 4]; 2],
+        }
+    }
+
+    /// Finite parameters, and the installed shape: the shaders were built with no other.
+    pub fn is_valid(&self) -> bool {
+        self.params.iter().all(|v| v.is_finite())
+            && installed().is_some_and(|s| same_shape(s, self.shape))
+    }
+
+    /// Where the camera-relative point `p` is drawn.
+    pub fn point(&self, p: Vec3) -> Vec3 {
+        self.shape.point(self.params, p)
+    }
+
+    /// Where the camera-relative point drawn at `q` lies in the flat world.
+    pub fn unpoint(&self, q: Vec3) -> Vec3 {
+        self.shape.unpoint(self.params, q)
+    }
+
+    /// A box holding every bent point of the camera-relative box `min..max`. A box that is not
+    /// finite is tested as it is; an envelope that is NaN keeps the box whole, never culled.
+    pub fn envelope(&self, min: Vec3, max: Vec3) -> (Vec3, Vec3) {
+        if !min.is_finite() || !max.is_finite() {
+            return (min, max);
+        }
+        let (lo, hi) = self.shape.envelope(self.params, min, max);
+        if lo.is_nan() || hi.is_nan() {
+            return (Vec3::NEG_INFINITY, Vec3::INFINITY);
+        }
+        (lo, hi)
+    }
+}
+
+/// How a pixel drawn this frame finds where it was drawn last frame, for TAA's history and
+/// frame generation's motion vectors, when a world warp bends either frame. A flat world's
+/// camera motion is one matrix (`world_post::reprojection`); a bend is not linear, so the
+/// shaders unbend this frame's point (`unproject`, then `horizon_unwarp` with `warp`), move it
+/// to the previous camera (`offset`) and bend and project it as the previous frame drew it
+/// (`previous_warp`, `previous`). Each shader's copy of this is `warped_reproject`.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-struct Uniform {
-    params: [[f32; 4]; 4],
-    camera: [f32; 4],
-    camera_rest: [f32; 4],
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct WarpedMotion {
+    /// This frame's unjittered clip space to its camera-relative (bent) positions.
+    pub unproject: [[f32; 4]; 4],
+    /// The previous frame's unjittered projection, relative to the previous camera.
+    pub previous: [[f32; 4]; 4],
+    /// xyz: this frame's camera minus the previous frame's.
+    pub offset: [f32; 4],
+    /// This frame's warp and the previous frame's (`WorldWarp::uniform`).
+    pub warp: WarpUniform,
+    pub previous_warp: WarpUniform,
 }
 
-fn uniform(warp: &WorldWarp, camera: DVec3, partial_tick: f32) -> Uniform {
-    let (params, _) = warp.params.as_chunks::<4>();
-    let params: [[f32; 4]; 4] = params.try_into().expect("sixteen floats");
-    let at = camera.as_vec3();
-    let rest = camera - at.as_dvec3();
-    Uniform {
-        params,
-        camera: [at.x, at.y, at.z, partial_tick],
-        camera_rest: [rest.x as f32, rest.y as f32, rest.z as f32, 0.0],
-    }
-}
-
-/// What the warp's pipelines are built with: the renderer's own layouts and formats.
-pub(super) struct Kit {
-    /// terrain.wgsl's group 0, and with flat draws the per-section draws' page group 1
-    /// (`vs_section` reads its vertices from it).
-    pub terrain: wgpu::BindGroupLayout,
-    pub pages: Option<wgpu::BindGroupLayout>,
-    /// entity.wgsl's group 0 and static_entity.wgsl's group 1.
-    pub entity: wgpu::BindGroupLayout,
-    pub static_entity: wgpu::BindGroupLayout,
-    pub format: wgpu::TextureFormat,
-    /// The frame holds linear light (`linear_blend`).
-    pub linear: bool,
-    pub sprite_constants: [(&'static str, f64); 2],
-    /// Whether the display offers HDR output: the solid terrain is built lit by it too.
-    pub hdr_output: bool,
-}
-
-/// The warp's pipelines, in place of the renderer's while it is on.
-pub(super) struct Pipelines {
-    pub solid: SolidPipeline,
-    pub translucent: wgpu::RenderPipeline,
-    pub entities: wgpu::RenderPipeline,
-    pub static_entities: wgpu::RenderPipeline,
-    pub translucent_items: wgpu::RenderPipeline,
-    pub text: wgpu::RenderPipeline,
-    pub entity_shadows: wgpu::RenderPipeline,
-    pub hdr_mark: wgpu::RenderPipeline,
-    pub hdr_entity_mark: wgpu::RenderPipeline,
-}
-
-/// The warp's uniform, and what binds it.
-struct Bound {
-    layout: wgpu::BindGroupLayout,
-    buffer: wgpu::Buffer,
-    group: wgpu::BindGroup,
-}
-
-/// The renderer's world warp: nothing made until a mod gives one.
-pub(super) struct WorldWarps {
-    kit: Kit,
-    bound: Option<Bound>,
-    built: Option<(Arc<str>, Pipelines)>,
-    /// The last source that didn't compile, so it is tried once.
-    refused: Option<Arc<str>>,
-    /// Whether the log said a warp went undrawn under a shader pack drawing the terrain.
-    told_undrawable: bool,
-}
-
-impl WorldWarps {
-    pub fn new(kit: Kit) -> Self {
+impl WarpedMotion {
+    /// The motion from the previous frame's projection `previous` at `previous_camera` with
+    /// `previous_warp` to this frame's `current` at `camera` with `warp`.
+    pub fn new(
+        (previous, previous_camera, previous_warp): (DMat4, DVec3, Option<WorldWarp>),
+        (current, camera, warp): (DMat4, DVec3, Option<WorldWarp>),
+    ) -> Self {
         Self {
-            kit,
-            bound: None,
-            built: None,
-            refused: None,
-            told_undrawable: false,
+            unproject: current.inverse().as_mat4().to_cols_array_2d(),
+            previous: previous.as_mat4().to_cols_array_2d(),
+            offset: (camera - previous_camera).as_vec3().extend(0.0).to_array(),
+            warp: WorldWarp::uniform(warp),
+            previous_warp: WorldWarp::uniform(previous_warp),
         }
     }
 
-    /// Readies this frame's warp: builds its pipelines when its source is new and writes its
-    /// uniform. Whether the frame draws with it: not when it is off, didn't compile, or the
-    /// frame can't take it (`drawable`: a shader pack draws the terrain).
-    pub fn frame(
-        &mut self,
-        device: &wgpu::Device,
-        uploads: &mut super::upload::Uploads,
-        encoder: &mut wgpu::CommandEncoder,
-        warp: &WorldWarp,
-        camera: DVec3,
-        partial_tick: f32,
-        drawable: bool,
-    ) -> bool {
-        let Some(source) = &warp.source else {
-            return false;
-        };
-        let same = |s: &Arc<str>| Arc::ptr_eq(s, source) || **s == **source;
-        if !self.built.as_ref().is_some_and(|(s, _)| same(s)) {
-            if self.refused.as_ref().is_some_and(same) {
-                return false;
-            }
-            match self.build(device, source) {
-                Ok(pipelines) => self.built = Some((source.clone(), pipelines)),
-                Err(e) => {
-                    log::warn!("Horizon: a mod's world warp did not compile: {e}");
-                    self.refused = Some(source.clone());
-                    self.built = None;
-                    return false;
-                }
-            }
-        }
-        if !warp.on {
-            return false;
-        }
-        if !drawable {
-            if !self.told_undrawable {
-                log::info!(
-                    "Horizon: a mod's world warp isn't drawn while a shader pack draws the terrain"
-                );
-                self.told_undrawable = true;
-            }
-            return false;
-        }
-        let bound = self.bound(device);
-        uploads.buffer(
-            encoder,
-            &bound.buffer,
-            0,
-            bytemuck::bytes_of(&uniform(warp, camera, partial_tick)),
-        );
-        true
+    /// Whether either frame is bent; when neither is, the flat matrix reprojects exactly.
+    pub fn is_warped(&self) -> bool {
+        self.warp[0][0] != 0.0 || self.previous_warp[0][0] != 0.0
     }
 
-    /// The pipelines of the warp `frame` readied.
-    pub fn pipelines(&self) -> Option<&Pipelines> {
-        self.built.as_ref().map(|(_, p)| p)
+    /// The previous frame's clip position of the point this frame draws at `ndc` (x, y in
+    /// -1..1) and reversed `depth`: the shaders' `warped_reproject`.
+    pub fn reproject(&self, ndc: [f32; 2], depth: f32) -> Vec4 {
+        let q = Mat4::from_cols_array_2d(&self.unproject) * Vec4::new(ndc[0], ndc[1], depth, 1.0);
+        let flat = unbend(q.truncate() / q.w, self.warp) + Vec4::from(self.offset).truncate();
+        Mat4::from_cols_array_2d(&self.previous) * bend(flat, self.previous_warp).extend(1.0)
     }
 
-    /// The warp's group 2, once a frame has drawn with it.
-    pub fn group(&self) -> Option<&wgpu::BindGroup> {
-        self.bound.as_ref().map(|b| &b.group)
-    }
-
-    fn bound(&mut self, device: &wgpu::Device) -> &Bound {
-        self.bound.get_or_insert_with(|| bind(device))
-    }
-
-    fn build(&mut self, device: &wgpu::Device, source: &str) -> Result<Pipelines, String> {
-        let started = std::time::Instant::now();
-        let terrain = terrain_shader(source)?;
-        let entity = entity_shader(source)?;
-        validate(&terrain)?;
-        validate(&entity)?;
-        // Validation failures above are the mod's; past here wgpu's are the game's.
-        let warp = &self.bound.get_or_insert_with(|| bind(device)).layout;
-        let kit = &self.kit;
-        let layout = |label, groups: &[Option<&wgpu::BindGroupLayout>]| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: groups,
-                ..Default::default()
-            })
-        };
-        let terrain_layout = layout(
-            "Warped terrain layout",
-            &[Some(&kit.terrain), None, Some(warp)],
-        );
-        let pages_layout = kit.pages.as_ref().map(|pages| {
-            layout(
-                "Warped terrain layout (pulled)",
-                &[Some(&kit.terrain), Some(pages), Some(warp)],
-            )
-        });
-        let entity_layout = layout(
-            "Warped entity layout",
-            &[Some(&kit.entity), None, Some(warp)],
-        );
-        let static_layout = layout(
-            "Warped static block-entity layout",
-            &[Some(&kit.entity), Some(&kit.static_entity), Some(warp)],
-        );
-        let module = |label, source: String| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            })
-        };
-        let terrain = module("Warped terrain", terrain);
-        let entity = module("Warped entities", entity);
-
-        let instance_attributes = wgpu::vertex_attr_array![5=>Float32x4];
-        let instances = wgpu::VertexBufferLayout {
-            array_stride: 16,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &instance_attributes,
-        };
-        let vertices = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TerrainVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &TERRAIN_ATTRIBUTES,
-        };
-        let buffered = [Some(vertices), Some(instances.clone())];
-        let pulled = [None, Some(instances)];
-        // As gfx.rs's: a float frame takes light where others take marks.
-        let [write_light, linear] = super::linear_blend::frame_constants(kit.format, kit.linear);
-        let lit = [
-            kit.sprite_constants[0],
-            kit.sprite_constants[1],
-            write_light,
-            linear,
-        ];
-        let plain = [
-            kit.sprite_constants[0],
-            kit.sprite_constants[1],
-            ("HDR_LIGHTING", 0.0),
-            write_light,
-            linear,
-        ];
-        let depth = |write| wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(write),
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            stencil: Default::default(),
-            bias: Default::default(),
-        };
-        // As gfx.rs's terrain pipelines, without back-face culling.
-        let terrain_pipeline = |label,
-                                layout: &wgpu::PipelineLayout,
-                                vertex,
-                                buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                                fragment,
-                                constants: &[(&str, f64)],
-                                blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &terrain,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(depth(true)),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &terrain,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants,
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: kit.format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        // The per-section solid draws read the arena page with flat draws (`vs_section`), and
-        // vertex buffers without.
-        let (solid_layout, solid_vertex, solid_buffers): (_, _, &[_]) = match &pages_layout {
-            Some(pages) => (pages, "vs_section", &pulled),
-            None => (&terrain_layout, "vs_terrain", &buffered),
-        };
-        let solid = |constants: &[(&str, f64)]| {
-            terrain_pipeline(
-                "Warped terrain solid",
-                solid_layout,
-                solid_vertex,
-                solid_buffers,
-                "fs_warp_solid",
-                constants,
-                None,
-            )
-        };
-        let solid = SolidPipeline {
-            plain: solid(&plain),
-            hdr: kit.hdr_output.then(|| solid(&lit)),
-        };
-        let translucent = terrain_pipeline(
-            "Warped terrain translucent",
-            &terrain_layout,
-            "vs_terrain",
-            &buffered,
-            "fs_warp_translucent",
-            &lit,
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-        );
-
-        let entity_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint8x4,5=>Snorm8x4,6=>Float32x2];
-        let entity_vertices = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &entity_attributes,
-        };
-        let origin_attributes = wgpu::vertex_attr_array![7=>Sint32x3];
-        let static_buffers = [
-            Some(entity_vertices.clone()),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[i32; 3]>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &origin_attributes,
-            }),
-        ];
-        let entity_buffers = [Some(entity_vertices)];
-        // As gfx.rs's `entity_pipeline_with`, for the pipelines a warped frame swaps.
-        let entity_pipeline = |look: &EntityLook| {
-            let (layout, vertex, buffers): (_, _, &[_]) = if look.static_mesh {
-                (&static_layout, "vs_static_entity", &static_buffers)
-            } else {
-                (&entity_layout, "vs_entity", &entity_buffers)
-            };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(look.label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &entity,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: look.cull,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    bias: look.bias,
-                    ..depth(look.depth_write)
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &entity,
-                    entry_point: Some(look.fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[write_light, linear],
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: kit.format,
-                        blend: look.blend,
-                        write_mask: look.write_mask,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let pipelines = Pipelines {
-            solid,
-            translucent,
-            entities: entity_pipeline(&ENTITIES),
-            static_entities: entity_pipeline(&STATIC_ENTITIES),
-            translucent_items: entity_pipeline(&TRANSLUCENT_ITEMS),
-            text: entity_pipeline(&TEXT),
-            entity_shadows: entity_pipeline(&ENTITY_SHADOWS),
-            hdr_mark: entity_pipeline(&HDR_MARK),
-            hdr_entity_mark: entity_pipeline(&HDR_ENTITY_MARK),
-        };
-        log::info!(
-            "Horizon: a mod's world warp built in {} ms",
-            started.elapsed().as_millis()
-        );
-        Ok(pipelines)
+    /// The previous frame's clip position of a point that was at `previous`, relative to this
+    /// frame's camera (frame generation's moving things): `motion.wgsl`'s previous position.
+    pub fn previous_clip(&self, previous: Vec3) -> Vec4 {
+        let there = previous + Vec4::from(self.offset).truncate();
+        Mat4::from_cols_array_2d(&self.previous) * bend(there, self.previous_warp).extend(1.0)
     }
 }
 
-fn bind(device: &wgpu::Device) -> Bound {
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("World warp"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    });
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("World warp"),
-        size: std::mem::size_of::<Uniform>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("World warp"),
-        layout: &layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buffer.as_entire_binding(),
-        }],
-    });
-    Bound {
-        layout,
-        buffer,
-        group,
+/// `horizon_warp` on the CPU: the installed shape's `point`, or nothing without a warp.
+fn bend(p: Vec3, w: WarpUniform) -> Vec3 {
+    match installed() {
+        Some(shape) if w[0][0] != 0.0 => shape.point(w[1], p),
+        _ => p,
     }
 }
 
-/// How one of the entity pipelines a warped frame swaps draws: as gfx.rs builds the stock one
-/// of the same name.
-struct EntityLook {
-    label: &'static str,
-    static_mesh: bool,
-    cull: Option<wgpu::Face>,
-    depth_write: bool,
-    bias: wgpu::DepthBiasState,
-    blend: Option<wgpu::BlendState>,
-    fragment: &'static str,
-    write_mask: wgpu::ColorWrites,
+/// `horizon_unwarp` on the CPU.
+fn unbend(q: Vec3, w: WarpUniform) -> Vec3 {
+    match installed() {
+        Some(shape) if w[0][0] != 0.0 => shape.unpoint(w[1], q),
+        _ => q,
+    }
 }
-const NO_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
-    constant: 0,
-    slope_scale: 0.0,
-    clamp: 0.0,
-};
-const ENTITIES: EntityLook = EntityLook {
-    label: "Warped entities",
-    static_mesh: false,
-    cull: None,
-    depth_write: true,
-    bias: wgpu::DepthBiasState {
-        constant: 128,
-        slope_scale: 0.0,
-        clamp: 0.0,
-    },
-    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-    fragment: "fs_entity",
-    write_mask: wgpu::ColorWrites::ALL,
-};
-const STATIC_ENTITIES: EntityLook = EntityLook {
-    label: "Warped static block entities",
-    static_mesh: true,
-    bias: NO_BIAS,
-    blend: None,
-    fragment: "fs_entity_unmarked",
-    ..ENTITIES
-};
-const TRANSLUCENT_ITEMS: EntityLook = EntityLook {
-    label: "Warped translucent items",
-    bias: NO_BIAS,
-    ..ENTITIES
-};
-const TEXT: EntityLook = EntityLook {
-    label: "Warped polygon offset text",
-    cull: Some(wgpu::Face::Back),
-    bias: wgpu::DepthBiasState {
-        constant: 10,
-        slope_scale: 1.0,
-        clamp: 0.0,
-    },
-    fragment: "fs_entity_unmarked",
-    ..ENTITIES
-};
-const ENTITY_SHADOWS: EntityLook = EntityLook {
-    label: "Warped entity shadows",
-    cull: Some(wgpu::Face::Back),
-    depth_write: false,
-    bias: wgpu::DepthBiasState {
-        constant: 128,
-        slope_scale: 0.015,
-        clamp: 0.0,
-    },
-    fragment: "fs_entity_shadow",
-    ..ENTITIES
-};
-const HDR_MARK: EntityLook = EntityLook {
-    label: "Warped HDR particle mark",
-    depth_write: false,
-    bias: NO_BIAS,
-    blend: Some(wgpu::BlendState::REPLACE),
-    fragment: "fs_hdr_mark",
-    write_mask: wgpu::ColorWrites::ALPHA,
-    ..ENTITIES
-};
-/// `HDR_MARK` at the entities' depth bias, for what they drew.
-const HDR_ENTITY_MARK: EntityLook = EntityLook {
-    label: "Warped HDR entity mark",
-    bias: ENTITIES.bias,
-    ..HDR_MARK
-};
+
+/// A stand-in shape for tests: a bowl, `y + k·x²` with `k` the first parameter. Not linear, so
+/// what holds for it holds for a bend; and its inverse and envelope are exact.
+#[cfg(test)]
+pub(crate) struct Bowl;
+
+#[cfg(test)]
+impl WarpShape for Bowl {
+    fn shader(&self) -> &'static str {
+        "\
+fn world_warp(p: vec3<f32>, params: vec4<f32>) -> vec3<f32> {
+    return vec3(p.x, p.y + params.x * p.x * p.x, p.z);
+}
+fn world_unwarp(q: vec3<f32>, params: vec4<f32>) -> vec3<f32> {
+    return vec3(q.x, q.y - params.x * q.x * q.x, q.z);
+}
+"
+    }
+    fn point(&self, k: [f32; 4], p: Vec3) -> Vec3 {
+        Vec3::new(p.x, p.y + k[0] * p.x * p.x, p.z)
+    }
+    fn unpoint(&self, k: [f32; 4], q: Vec3) -> Vec3 {
+        Vec3::new(q.x, q.y - k[0] * q.x * q.x, q.z)
+    }
+    fn envelope(&self, k: [f32; 4], min: Vec3, max: Vec3) -> (Vec3, Vec3) {
+        let ends = [min.x * min.x, max.x * max.x];
+        let near = if min.x <= 0.0 && max.x >= 0.0 {
+            0.0
+        } else {
+            ends[0].min(ends[1])
+        };
+        let far = ends[0].max(ends[1]);
+        let (a, b) = (k[0] * near, k[0] * far);
+        (
+            Vec3::new(min.x, min.y + a.min(b), min.z),
+            Vec3::new(max.x, max.y + a.max(b), max.z),
+        )
+    }
+}
+
+/// The bowl, installed for the test process: every test that needs a warp uses it, so the
+/// shape is the same whichever test installs it first.
+#[cfg(test)]
+pub(crate) fn bowl() -> &'static dyn WarpShape {
+    static BOWL: Bowl = Bowl;
+    *SHAPE.get_or_init(|| &BOWL)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const BEND: &str = "fn world_warp(pos: vec3<f32>, section: vec3<f32>) -> Warped {
-        let lift = sin(pos.x * 0.1 + warp.params[0].x) * warp.params[0].y + section.y * 0.0;
-        return Warped(pos + vec3(0.0, lift, 0.0), vec3(1.0));
-    }
-";
-
-    #[test]
-    fn a_warp_without_fragments_draws_the_terrain_as_the_game_does() {
-        let terrain = terrain_shader(BEND).unwrap();
-        validate(&terrain).unwrap();
-        assert!(terrain.contains(DEFAULT_FRAGMENT));
-        let entity = entity_shader(BEND).unwrap();
-        validate(&entity).unwrap();
+    fn warp(k: f32) -> WorldWarp {
+        WorldWarp {
+            shape: bowl(),
+            params: [k, 0.0, 0.0, 0.0],
+        }
     }
 
+    /// A block seen last frame from one camera and warp, and this frame from another: its
+    /// pixel this frame reprojects to where last frame drew it, and so does a moving thing
+    /// that was there. Without a warp the result is the flat matrix's.
     #[test]
-    fn a_warps_own_fragments_replace_the_default_and_stay_out_of_the_entities() {
-        let source = format!(
-            "{BEND}{FRAGMENTS}
-fn world_fragment(f: Fragment) -> Painted {{
-    if !f.front || f.light.x < 1.0 {{ return Painted(vec4(0.0, 0.0, 0.0, -1.0), 1.0); }}
-    let far = length(f.home - f.at) + f.cut;
-    return Painted(sprite(f.uv * 2.0, f.layer) * f.color, 1.0 - min(far, 1.0));
-}}
-"
-        );
-        let terrain = terrain_shader(&source).unwrap();
-        validate(&terrain).unwrap();
-        assert!(!terrain.contains(DEFAULT_FRAGMENT));
-        let entity = entity_shader(&source).unwrap();
-        validate(&entity).unwrap();
-        assert!(!entity.contains("world_fragment"));
-    }
-
-    #[test]
-    fn the_stock_shaders_hold_nothing_of_a_warp() {
-        for (name, shader) in [
-            ("terrain", super::super::terrain_shader()),
-            ("entity", super::super::static_entity_shader()),
+    fn warped_motion_finds_where_a_block_was_drawn_last_frame() {
+        let projection = DMat4::perspective_rh(1.2, 16.0 / 9.0, 1024.0, 0.05);
+        let previous = projection * DMat4::from_rotation_y(0.3);
+        let current = projection * DMat4::from_rotation_y(0.35);
+        let (previous_camera, camera) = (DVec3::new(10.0, 64.0, 5.0), DVec3::new(13.0, 64.5, 4.0));
+        let block = DVec3::new(40.0, 50.0, -60.0);
+        let (one, other) = (warp(0.002), warp(-0.001));
+        for (then, now) in [
+            (Some(one), Some(one)),
+            (Some(other), Some(one)),
+            (None, Some(one)),
+            (Some(one), None),
+            (None, None),
         ] {
-            validate(&shader).unwrap();
-            for word in ["world_warp(", "warp_home", "Warped", "group(2)"] {
-                assert!(!shader.contains(word), "{name}.wgsl holds {word}");
+            let drawn = |m: DMat4, eye: DVec3, w: Option<WorldWarp>| {
+                let p = (block - eye).as_vec3();
+                let q = w.map_or(p, |w| w.point(p));
+                m.as_mat4() * q.extend(1.0)
+            };
+            let here = drawn(current, camera, now);
+            let ndc = here.truncate() / here.w;
+            let motion =
+                WarpedMotion::new((previous, previous_camera, then), (current, camera, now));
+            let found = motion.reproject([ndc.x, ndc.y], ndc.z);
+            let expected = drawn(previous, previous_camera, then);
+            let (found, expected) = (found.truncate() / found.w, expected.truncate() / expected.w);
+            assert!(
+                (found.truncate() - expected.truncate()).length() < 1e-3,
+                "{then:?} -> {now:?}: {found} vs {expected}"
+            );
+            let moving = motion.previous_clip((block - camera).as_vec3());
+            let moving = moving.truncate() / moving.w;
+            assert!((moving.truncate() - expected.truncate()).length() < 1e-3);
+            assert_eq!(motion.is_warped(), then.is_some() || now.is_some());
+        }
+    }
+
+    #[test]
+    fn the_envelope_holds_every_bent_point_of_the_box() {
+        let w = warp(0.01);
+        for (min, max) in [
+            (Vec3::new(100.0, -64.0, -8.0), Vec3::new(116.0, -48.0, 8.0)),
+            (Vec3::new(-30.0, -10.0, 0.0), Vec3::new(50.0, 30.0, 16.0)),
+        ] {
+            let (lo, hi) = w.envelope(min, max);
+            for i in 0..=40 {
+                for j in 0..=8 {
+                    let p = min + (max - min) * Vec3::new(i as f32 / 40.0, j as f32 / 8.0, 0.5);
+                    let q = w.point(p);
+                    assert!(q.cmpge(lo - 1e-3).all() && q.cmple(hi + 1e-3).all(), "{q}");
+                }
             }
         }
     }
 
+    /// A shape without an envelope keeps every box, and a shape that is not the installed one
+    /// bends no frame: the shaders were built without it.
     #[test]
-    fn every_marker_is_found() {
-        let terrain = terrain_shader(BEND).unwrap();
-        let entity = entity_shader(BEND).unwrap();
-        for shader in [&terrain, &entity] {
-            assert!(!shader.contains("// [world warp"), "a marker left unfilled");
+    fn a_shape_without_an_envelope_keeps_every_box() {
+        struct Plain;
+        impl WarpShape for Plain {
+            fn shader(&self) -> &'static str {
+                IDENTITY
+            }
+            fn point(&self, _: [f32; 4], p: Vec3) -> Vec3 {
+                p
+            }
+            fn unpoint(&self, _: [f32; 4], q: Vec3) -> Vec3 {
+                q
+            }
         }
-        assert!(terrain.contains("let warped = world_warp(warp_home, origin);"));
-        assert!(entity.contains("let at = world_warp(position, position).pos;"));
-        assert!(entity.contains("world_warp(section_corner + position, section_corner)"));
+        static PLAIN: Plain = Plain;
+        bowl();
+        let plain = WorldWarp {
+            shape: &PLAIN,
+            params: [0.0; 4],
+        };
+        let (lo, hi) = plain.envelope(Vec3::ZERO, Vec3::ONE);
+        assert_eq!((lo, hi), (Vec3::NEG_INFINITY, Vec3::INFINITY));
+        assert!(!plain.is_valid());
+        assert_eq!(WorldWarp::uniform(Some(plain)), [[0.0; 4]; 2]);
+    }
+
+    #[test]
+    fn no_warp_is_all_zero_in_the_uniform() {
+        assert_eq!(WorldWarp::uniform(None), [[0.0; 4]; 2]);
+        let nan = WorldWarp {
+            params: [f32::NAN, 0.0, 0.0, 0.0],
+            ..warp(0.0)
+        };
+        assert_eq!(WorldWarp::uniform(Some(nan)), [[0.0; 4]; 2]);
         assert_eq!(
-            fill("a // [x] b // [end x] c", "x", "B"),
-            Ok("a B c".to_owned())
+            WorldWarp::uniform(Some(warp(0.5))),
+            [[1.0, 0.0, 0.0, 0.0], [0.5, 0.0, 0.0, 0.0]]
         );
-        assert!(fill("a // [x] b", "x", "B").is_err());
     }
 
     #[test]
-    fn a_warp_that_does_not_compile_is_refused_with_naga_s_reason() {
-        let terrain =
-            terrain_shader("fn world_warp(pos: vec3<f32>) -> Warped { return 1; }").unwrap();
-        let e = validate(&terrain).unwrap_err();
-        assert!(e.contains("world_warp"), "{e}");
+    fn a_shape_is_installed_once() {
+        let shape = bowl();
+        assert!(installed().is_some_and(|s| same_shape(s, shape)));
+        assert_eq!(install(shape), Err(InstallError::Installed));
     }
 
+    /// The installed shape's WGSL, spliced as every world shader gets it, bends and unbends on
+    /// the GPU as `point` and `unpoint` do on the CPU; and a frame without a warp leaves the
+    /// point where it is.
     #[test]
-    fn the_uniform_keeps_the_camera_exact_far_out() {
-        let mut warp = WorldWarp::default();
-        warp.params[5] = 2.0;
-        let camera = DVec3::new(29_999_984.3, 70.25, -12_345_678.9);
-        let u = uniform(&warp, camera, 0.25);
-        assert_eq!(u.params[1][1], 2.0);
-        assert_eq!(u.camera[3], 0.25);
-        for i in 0..3 {
-            let whole = f64::from(u.camera[i]) + f64::from(u.camera_rest[i]);
-            assert!((whole - camera[i]).abs() < 1e-6, "{whole} {}", camera[i]);
+    fn the_gpu_bends_as_the_cpu_does() {
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let w = warp(0.01);
+        let points = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(30.0, -20.0, 7.0),
+            Vec3::new(-45.5, 12.25, -3.0),
+            Vec3::new(100.0, 64.0, 16.0),
+        ];
+        let source = with_warp(
+            "
+struct Io { warp: array<vec4<f32>, 2>, flat: array<vec4<f32>, 2>, points: array<vec4<f32>, 4> }
+@group(0) @binding(0) var<storage, read> io: Io;
+@group(0) @binding(1) var<storage, read_write> out: array<vec4<f32>, 12>;
+@compute @workgroup_size(4) fn main(@builtin(local_invocation_index) i: u32) {
+    let p = io.points[i].xyz;
+    out[i] = vec4(horizon_warp(p, io.warp), 0.0);
+    out[i + 4u] = vec4(horizon_unwarp(p, io.warp), 0.0);
+    out[i + 8u] = vec4(horizon_warp(p, io.flat), 0.0);
+}
+",
+        );
+        let mut input: Vec<f32> = WorldWarp::uniform(Some(w)).concat();
+        input.extend(WorldWarp::uniform(None).concat());
+        for p in points {
+            input.extend(p.extend(0.0).to_array());
         }
-        assert_eq!(std::mem::size_of::<Uniform>(), 96);
+        let io = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&input),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let size = 12 * 16;
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: io.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: out.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+        queue.submit([encoder.finish()]);
+        read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .unwrap();
+        let got: Vec<Vec3> =
+            bytemuck::cast_slice::<u8, [f32; 4]>(&read.slice(..).get_mapped_range().unwrap())
+                .iter()
+                .map(|v| Vec3::new(v[0], v[1], v[2]))
+                .collect();
+        for (i, p) in points.into_iter().enumerate() {
+            let close = |a: Vec3, b: Vec3| (a - b).length() <= 1e-4 * (1.0 + b.length());
+            assert!(
+                close(got[i], w.point(p)),
+                "{p}: {} vs {}",
+                got[i],
+                w.point(p)
+            );
+            assert!(close(got[i + 4], w.unpoint(p)), "{p}: {}", got[i + 4]);
+            assert_eq!(got[i + 8], p);
+        }
+    }
+
+    #[test]
+    fn a_shader_that_does_more_than_bend_is_refused() {
+        assert!(check_shader(Bowl.shader()).is_ok());
+        assert!(check_shader(IDENTITY).is_ok());
+        let refused = |wgsl: &str, why: &str| {
+            let error = check_shader(wgsl).unwrap_err();
+            assert!(error.contains(why), "{wgsl}: {error}");
+        };
+        refused(
+            "fn world_warp(p: vec3<f32>, params: vec4<f32>) -> vec3<f32> { return p; }",
+            "does not define `world_unwarp`",
+        );
+        refused(
+            &format!("{IDENTITY}@group(0) @binding(0) var<uniform> x: vec4<f32>;"),
+            "binding",
+        );
+        refused(
+            &format!(
+                "{IDENTITY}@vertex fn main() -> @builtin(position) vec4<f32> {{ return vec4(0.0); }}"
+            ),
+            "entry point",
+        );
+        refused(
+            &format!("{IDENTITY}override bend: f32 = 1.0;"),
+            "overridable",
+        );
+        refused(&format!("{IDENTITY}fn horizon_mine() {{}}"), "horizon_");
+        refused(
+            "fn world_warp(p: vec3<f32>) -> vec3<f32> { return p; }\n\
+             fn world_unwarp(q: vec3<f32>, params: vec4<f32>) -> vec3<f32> { return q; }",
+            "must be",
+        );
+        refused("fn world_warp(", "");
     }
 }

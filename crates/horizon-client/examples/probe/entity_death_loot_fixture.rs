@@ -15,12 +15,19 @@ use horizon_client::{
 };
 use horizon_core::{
     geometry::Vec3,
+    nbt::Tag,
     random::{LegacyRandom, RandomSource},
 };
 use horizon_world::loot::{LootDamage, LootData, LootEntity, LootStack, PackOverlay};
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path, sync::Arc};
 
-/// `id[;enchantment:level...]`.
+/// `id[;enchantment:level...]`, plus the component patches the death-loot
+/// damage roll reads: `+minecraft:max_damage=10`, `+minecraft:damage=0` or
+/// `+minecraft:unbreakable` set that component on the worn stack, and
+/// `-minecraft:damage` (either of the three) removes it. The parsed patches
+/// ride in `components` (a removal as the `!id` entry the game keeps) for
+/// the equipment setup to put on the whole stack; `VanillaEntityDeathLootOracle`
+/// parses the same tokens.
 fn stack(spec: &str) -> LootStack {
     let mut parts = spec.split(';');
     let mut s = LootStack {
@@ -37,6 +44,34 @@ fn stack(spec: &str) -> LootStack {
         components: Vec::new(),
     };
     for e in parts {
+        if let Some(rest) = e.strip_prefix('+') {
+            let (name, int) = match rest.split_once('=') {
+                Some((name, value)) => (name, Some(value.parse().unwrap_or(0))),
+                None => (rest, None),
+            };
+            let name = if name.contains(':') {
+                name.to_owned()
+            } else {
+                format!("minecraft:{name}")
+            };
+            let tag = if name == "minecraft:unbreakable" {
+                Tag::Compound(Default::default())
+            } else {
+                Tag::Int(int.unwrap_or(0))
+            };
+            s.components.push((name, Some(tag)));
+            continue;
+        }
+        if let Some(rest) = e.strip_prefix('-') {
+            let name = if rest.contains(':') {
+                rest.to_owned()
+            } else {
+                format!("minecraft:{rest}")
+            };
+            s.components
+                .push((format!("!{name}"), Some(Tag::Compound(Default::default()))));
+            continue;
+        }
         let (name, level) = e.rsplit_once(':').unwrap_or((e, "1"));
         let name = if name.contains(':') {
             name.to_owned()
@@ -46,6 +81,18 @@ fn stack(spec: &str) -> LootStack {
         s.enchantments.push((name, level.parse().unwrap_or(1)));
     }
     s
+}
+
+/// A kept whole stack's drop line, in the oracle's `stack(...)` shape.
+fn stack_line(s: &horizon_client::items::ItemStack) -> String {
+    let mut out = format!("drop {} {}", s.item, s.count);
+    if s.damage != 0 {
+        let _ = write!(out, " damage={}", s.damage);
+    }
+    for (e, l) in s.enchantments() {
+        let _ = write!(out, " ench={e}:{l}");
+    }
+    out
 }
 
 fn line(s: &LootStack) -> String {
@@ -73,12 +120,13 @@ pub fn main() -> horizon_client::Result<()> {
     );
     let input = fs::read_to_string(args.get(2).ok_or("missing INPUT")?)?;
     let types = MobTypes::load(root)?;
-    let loot = LootData::load(root, &PackOverlay::NONE)?;
+    let defaults = horizon_world::item_defaults::read(root)?;
+    let loot = LootData::load(root, &PackOverlay::NONE, &defaults)?;
     // Block loot for an enderman's carried block (BlockState.getDrops).
     let assets = Assets::load(root)?;
     let registry = assets.registry;
     let facts = BlockFacts::load(root, registry)?;
-    let block_items = Items::load(root, registry, &facts, &PackOverlay::NONE)?;
+    let block_items = Items::load(root, registry, &facts, &PackOverlay::NONE, &defaults)?;
     // The stand-in level's random (RandomSource.create(0)), never reset.
     let mut level_random = LegacyRandom::new(0);
     let mut out = String::new();
@@ -148,7 +196,12 @@ pub fn main() -> horizon_client::Result<()> {
                 raider::state_mut(&mut m).patrol_leader = true;
             }
             if get("captain", "0") == "1" {
-                m.extra.head = Some(Arc::from(raider::BANNER));
+                // The oracle equips `Raid.getOminousBannerInstance`: the head
+                // stack, not a plain banner id, is what `is_captain` reads.
+                m.extra.set_slot_stack(
+                    horizon_items::equipment::HEAD,
+                    Some(raider::ominous_banner()),
+                );
             }
             let mut chances = [drops::DEFAULT_DROP_CHANCE; 8];
             for (i, slot) in drops::SLOTS.iter().enumerate() {
@@ -161,15 +214,15 @@ pub fn main() -> horizon_client::Result<()> {
                             Some(gear::MAIN)
                         }
                         "offhand" => {
-                            m.extra.off_hand = item;
+                            m.extra.set_slot_id(horizon_items::equipment::OFFHAND, item);
                             Some(gear::OFF)
                         }
                         "head" => {
-                            m.extra.head = item;
+                            m.extra.set_slot_id(horizon_items::equipment::HEAD, item);
                             Some(gear::HEAD)
                         }
                         "body" => {
-                            m.extra.body = item;
+                            m.extra.set_body(item);
                             None
                         }
                         "saddle" => {
@@ -177,19 +230,50 @@ pub fn main() -> horizon_client::Result<()> {
                             None
                         }
                         "chest" => {
-                            m.extra.chest = item;
+                            m.extra.set_slot_id(horizon_items::equipment::CHEST, item);
                             Some(gear::CHEST)
                         }
                         "legs" => {
-                            m.extra.legs = item;
+                            m.extra.set_slot_id(horizon_items::equipment::LEGS, item);
                             Some(gear::LEGS)
                         }
                         "feet" => {
-                            m.extra.feet = item;
+                            m.extra.set_slot_id(horizon_items::equipment::FEET, item);
                             Some(gear::FEET)
                         }
                         _ => None,
                     };
+                    // A component patch needs the whole stack kept in the
+                    // slot (the id-only setters above keep a plain one): the
+                    // death roll reads the worn stack's patch, as vanilla's
+                    // `ItemStack.isDamageableItem` reads the worn stack.
+                    if !s.components.is_empty() {
+                        let mut whole = horizon_client::items::ItemStack::new(&s.item, 1);
+                        for (id, value) in &s.components {
+                            whole.data_mut().set_other(id, value.clone());
+                        }
+                        match *slot {
+                            "mainhand" => m.extra.set_main_hand_stack(Some(whole)),
+                            "offhand" => m
+                                .extra
+                                .set_slot_stack(horizon_items::equipment::OFFHAND, Some(whole)),
+                            "head" => m
+                                .extra
+                                .set_slot_stack(horizon_items::equipment::HEAD, Some(whole)),
+                            "body" => m.extra.set_body_stack(Some(whole)),
+                            "saddle" => m.set_saddle(Some(whole)),
+                            "chest" => m
+                                .extra
+                                .set_slot_stack(horizon_items::equipment::CHEST, Some(whole)),
+                            "legs" => m
+                                .extra
+                                .set_slot_stack(horizon_items::equipment::LEGS, Some(whole)),
+                            "feet" => m
+                                .extra
+                                .set_slot_stack(horizon_items::equipment::FEET, Some(whole)),
+                            _ => {}
+                        }
+                    }
                     if let Some(index) = index
                         && !s.enchantments.is_empty()
                     {
@@ -239,13 +323,17 @@ pub fn main() -> horizon_client::Result<()> {
                 kind: kind.to_owned(),
                 ..LootEntity::default()
             };
+            let mode = get("source", "attack");
+            let is_direct = !matches!(mode.as_str(), "distinct" | "arrow" | "fireball");
             let damage =
                 |kind: &str, source: Option<LootEntity>, direct: Option<LootEntity>| LootDamage {
                     kind: kind.to_owned(),
                     source,
                     direct,
+                    is_direct: Some(is_direct),
                 };
-            let source = match get("source", "attack").as_str() {
+            let source = match mode.as_str() {
+                "distinct" => damage("minecraft:mob_attack", killer.clone(), killer.clone()),
                 "attack" => match &killer {
                     None => damage("minecraft:generic", None, None),
                     Some(k) if k.kind == "minecraft:player" => {
@@ -282,6 +370,7 @@ pub fn main() -> horizon_client::Result<()> {
                 "fire" => damage("minecraft:on_fire", None, None),
                 _ => damage("minecraft:generic", None, None),
             };
+            let _ = writeln!(out, "direct {}", source.is_direct.unwrap());
             let death = drops::Death {
                 loot: &loot,
                 damage: Some(source),
@@ -291,24 +380,35 @@ pub fn main() -> horizon_client::Result<()> {
                 vehicle: c.get("vehicle").map(|v| LootEntity::new(v)),
                 mob_drops: true,
                 world_seed,
+                raid_at: false,
             };
             // Vanilla's entity tables all name a random sequence: no level random.
-            let mut level = horizon_core::random::LegacyRandom::new(0);
+            let mut level = horizon_core::random::LevelRandom::for_level(LegacyRandom::new(0));
             let (items, _) = drops::die(&mut m, &death, &mut sequences, &mut level);
             for d in items {
                 let _ = match d {
                     drops::Drop::Item(s) => writeln!(out, "{}", line(&s)),
-                    // The fixture's mobs keep no whole stacks.
-                    drops::Drop::Stack(s) => writeln!(out, "drop {} {}", s.item, s.count),
+                    drops::Drop::Stack(s) => writeln!(out, "{}", stack_line(&s)),
                     drops::Drop::CarriedBlock(state) => {
-                        let stacks = enderman::carried_block_drops(
+                        // The oracle uses NORMAL at day zero with no inhabited time.
+                        let tool = enderman::carried_block_tool(
+                            &block_items.enchantments,
                             &block_items,
+                            &mut m.random,
+                            0.0,
+                        );
+                        let stacks = block_items.block_drops(
                             registry,
                             state,
+                            enderman::carried_block_roll(&tool),
                             &mut level_random,
                             Some((&mut sequences, world_seed)),
                         );
-                        for s in stacks {
+                        let stacks = block_items.split_stacks(stacks);
+                        for s in stacks
+                            .iter()
+                            .filter(|s| enderman::carried_block_drop_kept(s))
+                        {
                             let _ = write!(out, "drop {} {}", s.item, s.count);
                             if s.damage != 0 {
                                 let _ = write!(out, " damage={}", s.damage);
@@ -317,9 +417,16 @@ pub fn main() -> horizon_client::Result<()> {
                         }
                         Ok(())
                     }
-                    drops::Drop::Orb(v) => writeln!(out, "orb {v}"),
-                    // The star's `setExtendedLifetime` is no part of the loot.
                     drops::Drop::Aged(s, _) => writeln!(out, "{}", line(&s)),
+                    drops::Drop::Experience(amount) => {
+                        let mut left = amount.max(0) as u32;
+                        while left > 0 {
+                            let v = horizon_world::level::removal::orb_value(left);
+                            left -= v;
+                            let _ = writeln!(out, "orb {v}");
+                        }
+                        Ok(())
+                    }
                 };
             }
         }

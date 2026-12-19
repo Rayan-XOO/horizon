@@ -1,0 +1,2 @@
+ids = ["method:DrawContext::player_profile", "type:GuiPlayerProfile", "type:GuiPlayerProfileError"]
+why = "Adds player skin previews for the local account and Minecraft profiles by name or UUID. The existing GUI methods and wire values keep their layouts."

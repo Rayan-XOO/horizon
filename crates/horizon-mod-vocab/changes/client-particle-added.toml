@@ -1,0 +1,3 @@
+ids = ["hook:client_particle_added", "type:ClientParticleAddedEvent"]
+why = "Adds a cancellable client hook where vanilla's ParticleEngine.createParticle runs: mods see each particle's options, position and velocity before it is created and may set cancelled to keep it from being created, as particle limiters and no-explosion-particles mods do. It fires from the particle engine with the client's LoopContext, after the distance and Particles-setting thinning; a mod's own add_particle is asked too."
+migrate = "Additive. Listen on the client and answer fast; it is asked for every particle the game creates. Recolouring or resizing a particle is not in this cut."

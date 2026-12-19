@@ -4,10 +4,10 @@
 //! goes as its persistent Codec's NBT, `ByteBufCodecs.fromCodecWithRegistries`).
 //! Item data has no length prefix, so a component read short or long makes
 //! everything after it unreadable.
-use super::{Component, Nested, Template};
+use super::{Nested, Template, component};
 use crate::{
     Error, Result,
-    buf::{Codec, Reader},
+    buf::{Codec, Reader, Writer},
 };
 
 type Read = fn(&mut Reader) -> Result<()>;
@@ -17,36 +17,51 @@ type Read = fn(&mut Reader) -> Result<()>;
 pub(super) fn component(kind: i32, r: &mut Reader) -> Result<()> {
     match kind {
         // Unit.STREAM_CODEC: glider, waxed.
-        34 | 120 => Ok(()),
+        component::GLIDER | component::WAXED => Ok(()),
         // Components without a network codec go as their NBT: intangible_projectile,
         // map_decorations, debug_stick_state, recipes, lock, container_loot.
-        22 | 49 | 59 | 68 | 81 | 82 => nbt(r),
+        component::INTANGIBLE_PROJECTILE
+        | component::MAP_DECORATIONS
+        | component::DEBUG_STICK_STATE
+        | component::RECIPES
+        | component::LOCK
+        | component::CONTAINER_LOOT => nbt(r),
         // A VarInt (VAR_INT, an idMapper, a registry or holderRegistry id): damage_type,
         // enchantable, additional_trade_cost, block_transformer, villager_food, dye,
         // ominous_bottle_amplifier, base_color, the mob variants and colours, the pottery
         // pattern and cushion_color.
-        8 | 31 | 42 | 43 | 44 | 46 | 65 | 75 | 88..=108 | 110..=117 | 121 => varint(r),
+        component::DAMAGE_TYPE
+        | component::ENCHANTABLE
+        | component::ADDITIONAL_TRADE_COST
+        | component::BLOCK_TRANSFORMER
+        | component::VILLAGER_FOOD
+        | component::DYE
+        | component::OMINOUS_BOTTLE_AMPLIFIER
+        | component::BASE_COLOR
+        | component::VILLAGER_VARIANT..=component::HORSE_VARIANT
+        | component::LLAMA_VARIANT..=component::PROVIDES_POTTERY_PATTERN
+        | component::CUSHION_COLOR => varint(r),
         // FLOAT: minimum_attack_charge, potion_duration_scale.
-        7 | 54 => f32(r),
+        component::MINIMUM_ATTACK_CHARGE | component::POTION_DURATION_SCALE => f32(r),
         // Identifier.STREAM_CODEC: tooltip_style, note_block_sound.
-        35 | 73 => ident(r),
+        component::TOOLTIP_STYLE | component::NOTE_BLOCK_SOUND => ident(r),
         // UseEffects: canSprint, interactVibrations, speedMultiplier.
-        5 => {
+        component::USE_EFFECTS => {
             r.bool()?;
             r.bool()?;
             f32(r)
         }
         // AdventureModePredicate: can_place_on, can_break.
-        14 | 15 => list(r, block_predicate),
-        16 => list(r, attribute_modifier),
+        component::CAN_PLACE_ON | component::CAN_BREAK => list(r, block_predicate),
+        component::ATTRIBUTE_MODIFIERS => list(r, attribute_modifier),
         // FoodProperties.DIRECT_STREAM_CODEC: nutrition, saturation, canAlwaysEat.
-        23 => {
+        component::FOOD => {
             varint(r)?;
             f32(r)?;
             boolean(r)
         }
         // Consumable: consumeSeconds, animation, sound, hasConsumeParticles, onConsumeEffects.
-        24 => {
+        component::CONSUMABLE => {
             f32(r)?;
             varint(r)?;
             sound(r)?;
@@ -54,46 +69,48 @@ pub(super) fn component(kind: i32, r: &mut Reader) -> Result<()> {
             list(r, consume_effect)
         }
         // UseRemainder, SulfurCubeContent: one template.
-        25 | 80 => template(r),
+        component::USE_REMAINDER | component::SULFUR_CUBE_CONTENT => template(r),
         // UseCooldown: seconds, cooldownGroup.
-        26 => {
+        component::USE_COOLDOWN => {
             f32(r)?;
             optional(r, ident)
         }
         // DamageResistant, Repairable, provides_banner_patterns: a holder set.
-        27 | 33 | 67 => holder_set(r),
-        28 => tool(r),
+        component::DAMAGE_RESISTANT
+        | component::REPAIRABLE
+        | component::PROVIDES_BANNER_PATTERNS => holder_set(r),
+        component::TOOL => tool(r),
         // Weapon: itemDamagePerAttack, disableBlockingForSeconds.
-        29 => {
+        component::WEAPON => {
             varint(r)?;
             f32(r)
         }
-        32 => equippable(r),
+        component::EQUIPPABLE => equippable(r),
         // DeathProtection: deathEffects.
-        36 => list(r, consume_effect),
-        37 => blocks_attacks(r),
+        component::DEATH_PROTECTION => list(r, consume_effect),
+        component::BLOCKS_ATTACKS => blocks_attacks(r),
         // PiercingWeapon: dealsKnockback, dismounts, sound, hitSound.
-        38 => {
+        component::PIERCING_WEAPON => {
             boolean(r)?;
             boolean(r)?;
             optional(r, sound)?;
             optional(r, sound)
         }
-        39 => kinetic_weapon(r),
+        component::KINETIC_WEAPON => kinetic_weapon(r),
         // SwingAnimation: type, duration.
-        40 | 41 => {
+        component::ATTACK_ANIMATION | component::INTERACT_ANIMATION => {
             varint(r)?;
             varint(r)
         }
         // BundleContents: templates.
-        52 => list(r, template),
+        component::BUNDLE_CONTENTS => list(r, template),
         // SuspiciousStewEffects: effect, duration.
-        55 => list(r, |r| {
+        component::SUSPICIOUS_STEW_EFFECTS => list(r, |r| {
             varint(r)?;
             varint(r)
         }),
         // ArmorTrim: material, then Holder<TrimPattern> (assetId, description, decal).
-        58 => {
+        component::TRIM => {
             trim_material(r)?;
             holder(r, |r| {
                 ident(r)?;
@@ -102,46 +119,46 @@ pub(super) fn component(kind: i32, r: &mut Reader) -> Result<()> {
             })
         }
         // TypedEntityData (entity_data, block_entity_data): the type id, then a compound.
-        60 | 62 => {
+        component::ENTITY_DATA | component::BLOCK_ENTITY_DATA => {
             varint(r)?;
             nbt(r)
         }
         // CustomData: bucket_entity_data.
-        61 => nbt(r),
+        component::BUCKET_ENTITY_DATA => nbt(r),
         // InstrumentComponent: Holder<Instrument> (soundEvent, useDuration, range,
         // durabilityDamage, description).
-        63 => holder(r, |r| {
+        component::INSTRUMENT => holder(r, |r| {
             sound(r)?;
             f32(r)?;
             f32(r)?;
             varint(r)?;
             nbt(r)
         }),
-        64 => trim_material(r),
+        component::PROVIDES_TRIM_MATERIAL => trim_material(r),
         // JukeboxPlayable: Holder<JukeboxSong> (soundEvent, description, lengthInSeconds,
         // comparatorOutput).
-        66 => holder(r, |r| {
+        component::JUKEBOX_PLAYABLE => holder(r, |r| {
             sound(r)?;
             nbt(r)?;
             f32(r)?;
             varint(r)
         }),
         // LodestoneTracker: target (GlobalPos: dimension, BlockPos), tracked.
-        69 => {
+        component::LODESTONE_TRACKER => {
             optional(r, |r| {
                 ident(r)?;
                 r.i64().map(drop)
             })?;
             boolean(r)
         }
-        70 => firework_explosion(r),
+        component::FIREWORK_EXPLOSION => firework_explosion(r),
         // Fireworks: flightDuration, explosions.
-        71 => {
+        component::FIREWORKS => {
             varint(r)?;
             list(r, firework_explosion)
         }
         // BannerPatternLayers: Holder<BannerPattern> (assetId, translationKey), colour.
-        74 => list(r, |r| {
+        component::BANNER_PATTERNS => list(r, |r| {
             holder(r, |r| {
                 ident(r)?;
                 string(r)
@@ -149,36 +166,36 @@ pub(super) fn component(kind: i32, r: &mut Reader) -> Result<()> {
             varint(r)
         }),
         // PotDecorations: back, left, right, front.
-        76 => (0..4).try_for_each(|_| optional(r, template)),
+        component::POT_DECORATIONS => (0..4).try_for_each(|_| optional(r, template)),
         // ItemContainerContents: optional templates.
-        77 => list(r, |r| optional(r, template)),
+        component::CONTAINER => list(r, |r| optional(r, template)),
         // BlockItemStateProperties: a string to string map.
-        78 => list(r, |r| {
+        component::BLOCK_STATE => list(r, |r| {
             string(r)?;
             string(r)
         }),
         // Bees: Occupant (entity type and data, ticksInHive, minTicksInHive).
-        79 => list(r, |r| {
+        component::BEES => list(r, |r| {
             varint(r)?;
             nbt(r)?;
             varint(r)?;
             varint(r)
         }),
-        83 => sound(r),
+        component::BREAK_SOUND => sound(r),
         // Compostable: layers.
-        84 => resolvable(r, i32),
+        component::COMPOSTABLE => resolvable(r, i32),
         // CookingFuel (burnTime, speedMultiplier), BrewingFuel (uses, speedMultiplier).
-        85 | 86 => {
+        component::COOKING_FUEL | component::BREWING_FUEL => {
             resolvable(r, i32)?;
             resolvable(r, f32)
         }
         // MobVisibility: targetingEntityTypes, visibility.
-        87 => {
+        component::MOB_VISIBILITY => {
             holder_set(r)?;
             f32(r)
         }
         // Holder<PaintingVariant>: width, height, assetId, title, author.
-        109 => holder(r, |r| {
+        component::PAINTING_VARIANT => holder(r, |r| {
             varint(r)?;
             varint(r)?;
             ident(r)?;
@@ -186,7 +203,7 @@ pub(super) fn component(kind: i32, r: &mut Reader) -> Result<()> {
             optional(r, nbt)
         }),
         // SignText: four messages, four optional filtered ones, colour, hasGlowingText.
-        118 | 119 => {
+        component::SIGN_TEXT_FRONT | component::SIGN_TEXT_BACK => {
             (0..4).try_for_each(|_| nbt(r))?;
             optional(r, |r| (0..4).try_for_each(|_| nbt(r)))?;
             varint(r)?;
@@ -258,7 +275,7 @@ fn holder_set(r: &mut Reader) -> Result<()> {
     }
 }
 /// SoundEvent.STREAM_CODEC: a holder of a location and an optional fixed range.
-fn sound(r: &mut Reader) -> Result<()> {
+pub(super) fn sound(r: &mut Reader) -> Result<()> {
     holder(r, |r| {
         ident(r)?;
         optional(r, f32)
@@ -338,9 +355,15 @@ pub(super) fn block_properties_and_nbt(r: &mut Reader) -> Result<()> {
 pub(super) fn component_matchers(r: &mut Reader) -> Result<()> {
     // DataComponentExactPredicate: TypedDataComponents, a component type id and its value.
     list(r, |r| {
+        // Both guards stay: `read_added`'s frame alone overflows the network
+        // stack before the depth limit on deeply nested matchers (CI
+        // overflowed at one level per matcher; two levels refuse cleanly).
         let _nested = Nested::enter()?;
-        let kind = r.varint()?;
-        Component::read(kind, r).map(drop)
+        // As a stack's added components are (`read_added`): the kind is
+        // the sender's numbering, renumbered for the pinned codecs (and
+        // skipped whole when the pinned version dropped the type).
+        let raw = r.varint()?;
+        super::read_added(raw, r).map(drop)
     })?;
     // DataComponentPredicate.STREAM_CODEC: an Either of a predicate type id or a component
     // type id, then the predicate as NBT (fromCodecWithRegistries).
@@ -392,6 +415,13 @@ fn equippable(r: &mut Reader) -> Result<()> {
 /// BlocksAttacks: blockDelaySeconds, disableCooldownScale, damageReductions (angle, type,
 /// base, factor), itemDamage (threshold, base, factor), bypassedBy, blockSound, disableSound.
 fn blocks_attacks(r: &mut Reader) -> Result<()> {
+    blocks_attacks_head(r)?;
+    optional(r, holder_set)?;
+    optional(r, sound)?;
+    optional(r, sound)
+}
+/// The BlocksAttacks fields before bypassedBy, the same in every layout.
+fn blocks_attacks_head(r: &mut Reader) -> Result<()> {
     f32(r)?;
     f32(r)?;
     list(r, |r| {
@@ -400,10 +430,40 @@ fn blocks_attacks(r: &mut Reader) -> Result<()> {
         f32(r)?;
         f32(r)
     })?;
-    (0..3).try_for_each(|_| f32(r))?;
-    optional(r, holder_set)?;
+    (0..3).try_for_each(|_| f32(r))
+}
+/// BlocksAttacks of 1.21.5 to 1.21.11, whose bypassedBy is a bare tag (TagKey.streamCodec).
+pub(super) fn blocks_attacks_tag(r: &mut Reader) -> Result<()> {
+    blocks_attacks_head(r)?;
+    optional(r, ident)?;
     optional(r, sound)?;
     optional(r, sound)
+}
+/// Converts one whole BlocksAttacks between the pinned layout and 1.21.5 to 1.21.11's, where bypassedBy
+/// is a bare tag: a named HolderSet (0, then the tag) becomes the tag when `up` is false, and the tag
+/// becomes the named HolderSet when `up` is true. A direct HolderSet has no tag form and is refused.
+pub(super) fn blocks_attacks_bypass(bytes: &[u8], up: bool) -> Result<Vec<u8>> {
+    let mut r = Reader::new(bytes);
+    blocks_attacks_head(&mut r)?;
+    let mut w = Writer::new();
+    w.bytes(&bytes[..r.position()]);
+    if !r.bool()? {
+        w.bool(false);
+    } else if up {
+        let tag = r.string(32767)?;
+        w.bool(true);
+        w.varint(0);
+        w.string(&tag);
+    } else {
+        if r.varint()? != 0 {
+            return Err(Error::new("a direct bypassedBy holder set has no tag form"));
+        }
+        let tag = r.string(32767)?;
+        w.bool(true);
+        w.string(&tag);
+    }
+    w.bytes(r.rest());
+    Ok(w.data)
 }
 /// KineticWeapon: contactCooldownTicks, delayTicks, the dismount, knockback and damage
 /// conditions (maxDurationTicks, minSpeed, minRelativeSpeed), forwardMovement,

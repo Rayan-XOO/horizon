@@ -14,14 +14,13 @@ again as a spectator. Ops, spectating, sees Pat's.
 
 The server and the games run in fresh folders with fresh HORIZON_HOME and XDG folders (lab.game_env), on a free
 port. Build first:
-    cargo build --profile fast -p horizon-client -p horizon-client-lib --bin horizon-client --bin horizon-ctl
+    cargo build --profile fast -p horizon-game -p horizon-client-lib --bin horizon-client -p horizon-ctl --bin horizon-ctl
 """
 import argparse
 import os
 from pathlib import Path
 import shutil
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -148,7 +147,7 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     os.environ.update(lab.game_env())
-    with tempfile.TemporaryDirectory(prefix='server-spectator-e2e-') as scratch:
+    with lab.temp_folder('server-spectator-e2e-') as scratch:
         run = Run(bins, Path(scratch) / 'server', out)
         try:
             check(run)

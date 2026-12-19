@@ -5,7 +5,7 @@ mod slot_sources;
 
 use super::args::{Registries, is_id_char, parse_identifier, slot_ranges};
 use super::{CmdResult, CommandError, Reader};
-use horizon_world::nbt::{Compound, JavaString, Tag};
+use horizon_core::nbt::{Compound, JavaString, Tag};
 
 pub fn snbt(t: &Tag) -> String {
     horizon_client_core::snbt::to_snbt(t)
@@ -290,9 +290,12 @@ pub fn decode(registry: &str, t: &Tag, reg: &Registries) -> Result<(), String> {
                 predicate_fields(id, map, t, reg)
             })
         }
-        "minecraft:item_modifier" => element_or_list(t, &|x| {
-            dispatch(x, reg, "minecraft:loot_function_type", &|_, _, _| Ok(()))
-        }),
+        "minecraft:item_modifier" => {
+            element_or_list(t, &|x| {
+                dispatch(x, reg, "minecraft:loot_function_type", &|_, _, _| Ok(()))
+            })?;
+            validate_modifier_patches(t, reg)
+        }
         "minecraft:slot_source" => slot_sources::decode(t, reg),
         // Dialog types: CommonDialogData's title, then each type's own.
         "minecraft:dialog" => dispatch(t, reg, "minecraft:dialog_type", &|id, map, t| {
@@ -321,6 +324,51 @@ pub fn decode(registry: &str, t: &Tag, reg: &Registries) -> Result<(), String> {
         },
         _ => Ok(()),
     }
+}
+
+/// Check inline component patches before the modifier can change any slots,
+/// including when it is part of a sequence.
+fn validate_modifier_patches(tag: &Tag, reg: &Registries) -> Result<(), String> {
+    if let Tag::List(list) = tag {
+        return list
+            .iter()
+            .try_for_each(|child| validate_modifier_patches(child, reg));
+    }
+    let ty = tag.get("type").and_then(as_string);
+    match ty
+        .as_deref()
+        .map(|id| id.strip_prefix("minecraft:").unwrap_or(id))
+    {
+        Some("set_components") => {
+            // `SetComponentsFunction`'s patch field is the dispatched
+            // component-map codec, which reads a map.
+            match tag.get("components") {
+                Some(Tag::Compound(patch)) => {
+                    horizon_items::item_data::component_values::validate_modifier_patch(
+                        patch, reg,
+                    )?;
+                }
+                Some(other) => return Err(not_map(other)),
+                // `SetComponentsFunction`'s patch field is required.
+                None => return Err(no_key("components", tag)),
+            }
+        }
+        Some("sequence") => {
+            if let Some(functions @ Tag::List(_)) = tag.get("functions") {
+                validate_modifier_patches(functions, reg)?;
+            }
+        }
+        Some("filtered") => {
+            for child in ["on_pass", "on_fail"]
+                .into_iter()
+                .filter_map(|key| tag.get(key))
+            {
+                validate_modifier_patches(child, reg)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// A partial check of `LootTable.DIRECT_CODEC`: only the holders of its
@@ -374,6 +422,29 @@ fn loot_entry_references(t: &Tag, reg: &Registries) -> Result<(), String> {
         _ => Ok(()),
     }
 }
+/// `Identifier.read`'s error: `Not a valid resource location: {raw}`
+/// followed by the `IdentifierException` naming the side that failed (the
+/// namespace, as written or as `minecraft` when it is empty or absent, is
+/// checked before the path; an empty path is valid).
+fn identifier_read_error(raw: &str) -> String {
+    let (ns, path) = match raw.split_once(':') {
+        Some(("", path)) => ("minecraft", path),
+        Some((ns, path)) => (ns, path),
+        None => ("minecraft", raw),
+    };
+    let ns_ok = ns != ".."
+        && ns.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+        });
+    if !ns_ok {
+        return format!(
+            "Not a valid resource location: {raw} Non [a-z0-9_.-] character in namespace of identifier: {ns}:{path}"
+        );
+    }
+    format!(
+        "Not a valid resource location: {raw} Non [a-z0-9/._-] character in path of location: {ns}:{path}"
+    )
+}
 /// `HolderSetCodec`: either a `TagKey.hashedCodec` or `compactListCodec`,
 /// itself either a list or one `RegistryFileCodec` holder: an identifier the
 /// registry holds, or an inline table.
@@ -381,9 +452,23 @@ fn loot_table_holder_set(t: &Tag, reg: &Registries) -> Result<(), String> {
     match t {
         Tag::String(_) => {
             let name = as_string(t).unwrap_or_default();
-            // A tag's contents are not checked here.
-            if name.starts_with('#') {
-                return Ok(());
+            if let Some(tag) = name.strip_prefix('#') {
+                // `TagKey.hashedCodec` reads the tag name with
+                // `Identifier.read`; a name that is not an identifier
+                // fails the first half of the either, whose second half
+                // is a list or one inline table. A readable name the
+                // loot-table registry does not hold as a tag fails with
+                // `Missing tag` (no either: measured on vanilla 26.3 by
+                // tools/test_inline_loot_reference_parity.py).
+                if parse_identifier(tag).is_none() {
+                    let first = identifier_read_error(tag);
+                    return Err(either(first, either(not_list(t), not_map(t))));
+                }
+                let id = parse_identifier(tag).unwrap();
+                if reg.tags("minecraft:loot_table").contains(&id) {
+                    return Ok(());
+                }
+                return Err(format!("Missing tag: '{id}' in 'minecraft:loot_table'"));
             }
             // A string that is not an identifier would decode inline: not checked here.
             let Some(id) = parse_identifier(&name) else {
@@ -429,12 +514,23 @@ fn read_non_empty(reader: &mut Reader) -> Option<String> {
 /// ResourceOrIdArgument.parse: a registry id (checked) or an inline SNBT
 /// value decoded with the registry's codec.
 pub fn resource_or_id(reader: &mut Reader, reg: &Registries, registry: &str) -> CmdResult<()> {
+    parse_resource_or_id(reader, Some((reg, registry)))
+}
+
+/// `ResourceOrIdArgument.parse` without an element lookup on the client.
+pub(crate) fn resource_or_id_syntax(reader: &mut Reader) -> CmdResult<()> {
+    parse_resource_or_id(reader, None)
+}
+
+fn parse_resource_or_id(reader: &mut Reader, lookup: Option<(&Registries, &str)>) -> CmdResult<()> {
     let start = reader.cursor;
     let mut r = reader.clone();
     r.skip_whitespace();
     if let Some(id) = read_non_empty(&mut r) {
         reader.cursor = r.cursor;
-        if !reg.ids(registry).contains(&id) {
+        if let Some((reg, registry)) = lookup
+            && !reg.ids(registry).contains(&id)
+        {
             return Err(CommandError::tr_at(
                 "argument.resource_or_id.no_such_element",
                 &[&id, &registry],
@@ -445,6 +541,9 @@ pub fn resource_or_id(reader: &mut Reader, reg: &Registries, registry: &str) -> 
     }
     reader.cursor = start;
     let tag = super::snbt::parse_tag_argument(reader)?;
+    let Some((reg, registry)) = lookup else {
+        return Ok(());
+    };
     decode(registry, &tag, reg)
         .map_err(|m| CommandError::tr_at("argument.resource_or_id.failed_to_parse", &[&m], reader))
 }
@@ -454,10 +553,341 @@ mod predicate_tests {
     use super::*;
 
     #[test]
+    fn inline_set_components_decodes_typed_stack_size_in_range() {
+        let reg = Registries::default();
+        let decode_modifier = |text: &str| {
+            let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
+            decode("minecraft:item_modifier", &tag, &reg)
+        };
+        for size in ["1b", "16b", "99"] {
+            assert!(
+                decode_modifier(&format!(
+                    r#"{{type:"set_components",components:{{max_stack_size:{size}}}}}"#
+                ))
+                .is_ok()
+            );
+        }
+        for size in [0, 100] {
+            let modifier = format!(
+                r#"{{type:"minecraft:set_components",components:{{"minecraft:max_stack_size":{size}}}}}"#
+            );
+            assert_eq!(
+                decode_modifier(&modifier),
+                Err(format!(
+                    r#"Value must be within range [1;99]: {size} missed input: {{"minecraft:max_stack_size":{size}}}"#
+                ))
+            );
+            assert!(
+                decode_modifier(&format!(
+                    r#"{{type:"minecraft:sequence",functions:[{modifier}]}}"#
+                ))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn inline_set_components_rejects_stack_size_outside_range_in_nested_patches() {
+        let reg = Registries::default();
+        let (tag, _) = horizon_core::nbt::parse_snbt(
+            r#"{type:"set_components",components:{bundle_contents:[{id:"compass",components:{max_stack_size:100}}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            decode("minecraft:item_modifier", &tag, &reg),
+            Err(concat!(
+                "Value must be within range [1;99]: 100 missed input: {max_stack_size:100}",
+                r#" missed input: {bundle_contents:[{components:{max_stack_size:100},id:"compass"}]}"#,
+            ).into())
+        );
+        for size in [99, 100] {
+            let modifier = r#"{
+                type:"set_components",
+                components:{container:[{slot:0,item:{id:"bundle",components:{bundle_contents:[
+                    {id:"compass",components:{max_stack_size:SIZE}}
+                ]}}}]}
+            }"#
+            .replace("SIZE", &size.to_string());
+            let (tag, _) = horizon_core::nbt::parse_snbt(&modifier).unwrap();
+            assert_eq!(
+                decode("minecraft:item_modifier", &tag, &reg).is_ok(),
+                size == 99
+            );
+        }
+    }
+
+    #[test]
+    fn inline_set_components_rejects_transient_map_post_processing() {
+        let reg = Registries::default();
+        for patch in [
+            r#"{map_post_processing:"lock"}"#,
+            r#"{"!minecraft:map_post_processing":{}}"#,
+        ] {
+            let command = format!(r#"{{type:"set_components",components:{patch}}}"#);
+            let (tag, _) = horizon_core::nbt::parse_snbt(&command).unwrap();
+            let error = "'minecraft:map_post_processing' is not a persistent component";
+            assert_eq!(
+                decode("minecraft:item_modifier", &tag, &reg),
+                Err(format!("{error}; {error} missed input: {patch}")),
+            );
+        }
+    }
+
+    #[test]
+    fn inline_set_components_rejects_unknown_components_and_bad_shapes() {
+        let reg = Registries::default();
+        let decode_modifier = |text: &str| {
+            let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
+            decode("minecraft:item_modifier", &tag, &reg)
+        };
+        // `DataComponentPatch.PatchKey.CODEC` refuses an unregistered type,
+        // set or removed, and the dispatched map reports the key twice.
+        for patch in [
+            r#"{"minecraft:map_color":255}"#,
+            r#"{"!minecraft:map_color":{}}"#,
+        ] {
+            let modifier = format!(r#"{{type:"minecraft:set_components",components:{patch}}}"#);
+            assert_eq!(
+                decode_modifier(&modifier),
+                Err(format!(
+                    "No component with type: 'minecraft:map_color'; \
+                     No component with type: 'minecraft:map_color' missed input: {patch}"
+                )),
+                "{patch}"
+            );
+        }
+        // An unknown type inside a nested template's patch fails the same way.
+        let modifier = r#"{type:"set_components",components:{bundle_contents:[{id:"compass",components:{"minecraft:map_color":1}}]}}"#;
+        assert_eq!(
+            decode_modifier(modifier),
+            Err(concat!(
+                "No component with type: 'minecraft:map_color'; ",
+                r#"No component with type: 'minecraft:map_color' missed input: {"minecraft:map_color":1} "#,
+                r#"missed input: {bundle_contents:[{components:{"minecraft:map_color":1},id:"compass"}]}"#,
+            ).to_owned())
+        );
+        // `PotDecorations.CODEC` is a record: a list is not a map.
+        let modifier = r#"{type:"minecraft:set_components",components:{"minecraft:pot_decorations":["minecraft:brick"]}}"#;
+        assert_eq!(
+            decode_modifier(modifier),
+            Err(r#"Not a map: ["minecraft:brick"] missed input: {"minecraft:pot_decorations":["minecraft:brick"]}"#.into())
+        );
+        // `ItemContainerContents.Slot.CODEC` is a record codec: a scalar or
+        // list slot is not a map, while a map slot still decodes.
+        for (patch, rendered) in [
+            (r#"{"minecraft:container":[5]}"#, "5"),
+            (r#"{"minecraft:container":[[1]]}"#, "[1]"),
+        ] {
+            let modifier = format!(r#"{{type:"minecraft:set_components",components:{patch}}}"#);
+            assert_eq!(
+                decode_modifier(&modifier),
+                Err(format!("Not a map: {rendered} missed input: {patch}")),
+                "{patch}"
+            );
+        }
+        assert!(
+            decode_modifier(
+                r#"{type:"minecraft:set_components",components:{"minecraft:container":[{slot:0,item:{id:"compass"}}]}}"#
+            )
+            .is_ok()
+        );
+        // `BundleContents.CODEC` is a list codec.
+        let modifier =
+            r#"{type:"minecraft:set_components",components:{"minecraft:bundle_contents":{}}}"#;
+        assert_eq!(
+            decode_modifier(modifier),
+            Err(r#"Not a list: {} missed input: {"minecraft:bundle_contents":{}}"#.into())
+        );
+        // The patch field itself is required.
+        assert_eq!(
+            decode_modifier(r#"{type:"minecraft:set_components"}"#),
+            Err(r#"No key components in MapLike[{type:"minecraft:set_components"}]"#.into())
+        );
+        // `Removed.CODEC` (a unit map codec) still requires a map value; the
+        // map's contents are ignored.
+        let modifier =
+            r#"{type:"minecraft:set_components",components:{"!minecraft:custom_name":5}}"#;
+        assert_eq!(
+            decode_modifier(modifier),
+            Err(r#"Not a map: 5 missed input: {"!minecraft:custom_name":5}"#.into())
+        );
+        assert!(
+            decode_modifier(
+                r#"{type:"minecraft:set_components",components:{"!minecraft:custom_name":{anything:1}}}"#
+            )
+            .is_ok()
+        );
+        // `ItemStackTemplate.CODEC` is either its record or a bare item id.
+        for (value, rendered) in [(r#"5"#, "5"), (r#"[]"#, "[]")] {
+            let modifier = format!(
+                r#"{{type:"minecraft:set_components",components:{{"minecraft:use_remainder":{value}}}}}"#
+            );
+            assert_eq!(
+                decode_modifier(&modifier),
+                Err(format!(
+                    "Failed to parse either. First: Not a map: {rendered}; Second: Not a string \
+                     missed input: {{\"minecraft:use_remainder\":{rendered}}}"
+                )),
+                "{value}"
+            );
+        }
+        // A valid patch still decodes.
+        assert!(
+            decode_modifier(
+                r#"{type:"minecraft:set_components",components:{"minecraft:pot_decorations":{back:{id:"minecraft:brick"}},"minecraft:max_stack_size":16}}"#
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn inline_set_components_rejects_bad_item_templates_and_container_slots() {
+        let reg = Registries {
+            items: vec!["minecraft:compass".into(), "minecraft:stone".into()],
+            ..Default::default()
+        };
+        let decode_modifier = |text: &str| {
+            let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
+            decode("minecraft:item_modifier", &tag, &reg)
+        };
+        // `ItemStackTemplate.CODEC`: the record needs a registered `id`; a
+        // `count` outside [1;99] reports on its own, and a bad string id
+        // joins the record's failure as the either's second branch.
+        for (patch, error) in [
+            (
+                r#"{bundle_contents:[{}]}"#,
+                "Failed to parse either. First: No key id in MapLike[{}]; Second: Not a string \
+                 missed input: {bundle_contents:[{}]}",
+            ),
+            (
+                r#"{bundle_contents:[{id:"minecraft:not_an_item"}]}"#,
+                "Failed to parse either. First: Unknown registry key in \
+                 ResourceKey[minecraft:root / minecraft:item]: minecraft:not_an_item; \
+                 Second: Not a string missed input: \
+                 {bundle_contents:[{id:\"minecraft:not_an_item\"}]}",
+            ),
+            (
+                r#"{bundle_contents:[{id:"compass",count:0}]}"#,
+                "Value must be within range [1;99]: 0 missed input: \
+                 {bundle_contents:[{count:0,id:\"compass\"}]}",
+            ),
+            (
+                r#"{bundle_contents:[{id:"minecraft:not_an_item",count:0}]}"#,
+                "Failed to parse either. First: Value must be within range [1;99]: 0; \
+                 Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: \
+                 minecraft:not_an_item; Second: Not a string missed input: \
+                 {bundle_contents:[{count:0,id:\"minecraft:not_an_item\"}]}",
+            ),
+            (
+                r#"{bundle_contents:["minecraft:not_an_item"]}"#,
+                "Failed to parse either. First: Not a map: \"minecraft:not_an_item\"; \
+                 Second: Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: \
+                 minecraft:not_an_item missed input: {bundle_contents:[\"minecraft:not_an_item\"]}",
+            ),
+        ] {
+            let modifier = format!(r#"{{type:"set_components",components:{patch}}}"#);
+            assert_eq!(decode_modifier(&modifier), Err(error.into()), "{patch}");
+        }
+        assert!(
+            decode_modifier(
+                r#"{type:"set_components",components:{bundle_contents:["compass",{id:"compass",count:2}]}}"#
+            )
+            .is_ok()
+        );
+        // `ItemContainerContents.Slot.CODEC` is a record: `slot` in [0;255]
+        // and `item` are both required.
+        for (patch, error) in [
+            (
+                r#"{"minecraft:container":[{item:{id:"compass"}}]}"#,
+                "No key slot in MapLike[{item:{id:\"compass\"}}] missed input: \
+                 {\"minecraft:container\":[{item:{id:\"compass\"}}]}",
+            ),
+            (
+                r#"{"minecraft:container":[{slot:0}]}"#,
+                "No key item in MapLike[{slot:0}] missed input: \
+                 {\"minecraft:container\":[{slot:0}]}",
+            ),
+            (
+                r#"{"minecraft:container":[{slot:999,item:{id:"compass"}}]}"#,
+                "Value must be within range [0;255]: 999 missed input: \
+                 {\"minecraft:container\":[{item:{id:\"compass\"},slot:999}]}",
+            ),
+            (
+                r#"{"minecraft:container":[{slot:"x",item:{id:"compass"}}]}"#,
+                "Not a number missed input: \
+                 {\"minecraft:container\":[{item:{id:\"compass\"},slot:\"x\"}]}",
+            ),
+        ] {
+            let modifier = format!(r#"{{type:"minecraft:set_components",components:{patch}}}"#);
+            assert_eq!(decode_modifier(&modifier), Err(error.into()), "{patch}");
+        }
+    }
+
+    #[test]
+    fn inline_set_components_accepts_registered_and_empty_array_components() {
+        // A type the runtime registry holds (a mod's `component_types`
+        // registration lands in `persistent_components`) is registered even
+        // though the static vanilla table lacks it; an unregistered one is not.
+        let mut reg = Registries::default();
+        reg.persistent_components.push("sample:charge".into());
+        let decode_modifier = |text: &str| {
+            let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
+            decode("minecraft:item_modifier", &tag, &reg)
+        };
+        for patch in [
+            r#"{"sample:charge":{enabled:true}}"#,
+            r#"{"!sample:charge":{}}"#,
+            r#"{"minecraft:bundle_contents":[{id:"compass",components:{"sample:charge":1}}]}"#,
+        ] {
+            let modifier = format!(r#"{{type:"minecraft:set_components",components:{patch}}}"#);
+            assert_eq!(decode_modifier(&modifier), Ok(()), "{patch}");
+        }
+        assert!(
+            decode_modifier(r#"{type:"minecraft:set_components",components:{"sample:missing":1}}"#)
+                .is_err()
+        );
+        // NbtOps reads every CollectionTag as a list, so an empty primitive
+        // array is an empty list for the list-valued components; a non-empty
+        // one holds numbers and stays rejected.
+        for component in [
+            "minecraft:container",
+            "minecraft:bundle_contents",
+            "minecraft:charged_projectiles",
+        ] {
+            for empty in [
+                Tag::ByteArray(vec![]),
+                Tag::IntArray(vec![]),
+                Tag::LongArray(vec![]),
+            ] {
+                let tag = Tag::compound([
+                    ("type", Tag::String("minecraft:set_components".into())),
+                    ("components", Tag::compound([(component, empty)])),
+                ]);
+                assert_eq!(
+                    decode("minecraft:item_modifier", &tag, &reg),
+                    Ok(()),
+                    "{component}"
+                );
+            }
+            let tag = Tag::compound([
+                ("type", Tag::String("minecraft:set_components".into())),
+                (
+                    "components",
+                    Tag::compound([(component, Tag::IntArray(vec![1]))]),
+                ),
+            ]);
+            assert!(
+                decode("minecraft:item_modifier", &tag, &reg).is_err(),
+                "{component}"
+            );
+        }
+    }
+
+    #[test]
     fn inline_constant_combinators_require_decodable_children() {
         let reg = Registries::default();
         let decode_text = |text| {
-            let (tag, _) = horizon_world::nbt::parse_snbt(text).unwrap();
+            let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
             decode("minecraft:predicate", &tag, &reg)
         };
         assert!(decode_text(r#"{type:"minecraft:all_of",terms:[{type:"minecraft:inverted",term:{type:"minecraft:any_of",terms:[]}}]}"#).is_ok());
@@ -488,7 +918,7 @@ mod feature_tests {
         // codec; a `config` key is just another unread key.
         let reg = Registries::default();
         let decode_text = |text| {
-            let (tag, _) = horizon_world::nbt::parse_snbt(text).unwrap();
+            let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
             decode("minecraft:worldgen/feature", &tag, &reg)
         };
         assert_eq!(
@@ -573,7 +1003,7 @@ mod slot_range_tests {
                 resource_or_id(&mut reader, &reg, "minecraft:slot_source").is_err(),
                 "{name} crossed argument parsing"
             );
-            let (raw, _) = horizon_world::nbt::parse_snbt(&input).unwrap();
+            let (raw, _) = horizon_core::nbt::parse_snbt(&input).unwrap();
             let message = format!("Unknown element name:{name}");
             assert_eq!(
                 decode("minecraft:slot_source", &raw, &reg),

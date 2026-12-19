@@ -4,12 +4,15 @@ import re
 
 import json
 import subprocess
+import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
+from tools.server_bench import drain, engine_memory, parse_args, spread, spread_points, worker_utilization
 from tools.server_bench import (DONE, PERF, PUMPKIN_READY, RUN_RECORD, TICK_AVERAGE, TICK_PERCENTILES, finish_profile,
-                                pumpkin_config, report_line, start_profile, work)
+                                pumpkin_config, report_line, start_profile, stopped_lines, work)
 
 
 def run(server, bots, sent, new, waited=0.0, behaviour="mixed"):
@@ -48,6 +51,16 @@ class ServerBenchLogTests(unittest.TestCase):
                      '[02:53:58 INFO]: Done (29.649s)! For help, type "help"']:
             self.assertTrue(re.search(DONE, line), line)
         self.assertFalse(re.search(DONE, '[02:53:58 INFO]: Preparing spawn area: Done (12%)'))
+
+    def test_a_game_the_supervisor_restarted_fails_the_run(self):
+        # From a regions run that stopped (the benchmark then measured the empty server it restarted).
+        lines = ["[23:26:08] [Server thread/INFO]: ticking 150 regions for 150 players",
+                 "[23:26:08] [Server thread/ERROR]: entity residency operation did not finish",
+                 "[23:26:08] [Server thread/INFO]: Stopping server",
+                 "[23:26:13] [Supervisor/WARN]: The game stopped unexpectedly (exit status: 1); restarting in 5 s"]
+        [stopped] = stopped_lines(lines)
+        self.assertIn("entity residency operation did not finish", stopped)
+        self.assertEqual(stopped_lines(lines[:3]), [])
 
     def test_paper_answers_tick_query_as_vanilla_does(self):
         # Paper 26.3 build 205, from a smoke run of this tool.
@@ -112,6 +125,73 @@ class PumpkinConfigTests(unittest.TestCase):
         self.assertNotIn('0.0.0.0:25565', text)
         # Only its own section's keys change: Bedrock keeps its (it is off).
         self.assertIn('address = "0.0.0.0:19132"\nonline_mode = true', text)
+
+    def test_settings_absent_from_the_template_are_inserted(self):
+        # A trimmed template lacks encryption, max_players and simulation_distance. Keeping them out would
+        # leave Pumpkin's upstream defaults in place, so all declared values must still land in the output.
+        minimal = '''seed = "old"
+white_list = true
+
+[networking.java]
+address = "0.0.0.0:25565"
+online_mode = true
+view_distance = 16
+
+[telemetry]
+enabled = true
+'''
+        text = pumpkin_config(minimal, 25599, SimpleNamespace(seed=12345))
+        config = tomllib.loads(text)  # Duplicate inserted keys also make parsing fail.
+        java = config['networking']['java']
+        self.assertEqual(config['seed'], '12345')
+        self.assertFalse(config['white_list'])
+        for key, value in {'address': '127.0.0.1:25599', 'online_mode': False, 'encryption': False,
+                           'max_players': 200, 'view_distance': 10, 'simulation_distance': 10}.items():
+            self.assertEqual(java[key], value)
+        self.assertEqual(config['telemetry'], {'enabled': False, 'endpoint': ''})
+
+    def test_a_section_missing_from_the_template_is_created(self):
+        # No [networking.query] or [telemetry] at all: the whole section must be added with every key.
+        minimal = '''seed = "12345"
+
+[networking.java]
+address = "0.0.0.0:25565"
+'''
+        config = tomllib.loads(pumpkin_config(minimal, 25599, SimpleNamespace(seed=12345)))
+        self.assertEqual(config['networking']['java']['address'], '127.0.0.1:25599')
+        self.assertEqual(config['networking']['query'], {'enabled': False, 'address': '127.0.0.1:25600'})
+        self.assertEqual(config['telemetry'], {'enabled': False, 'endpoint': ''})
+        self.assertFalse(config['plugins']['enabled'])
+        self.assertFalse(config['networking']['java']['authentication']['enabled'])
+
+    def test_empty_sections_keep_the_next_header_on_its_own_line(self):
+        minimal = 'seed = "0"\n\n[networking.java]\n[telemetry]\n'
+        config = tomllib.loads(pumpkin_config(minimal, 25599, SimpleNamespace(seed=12345)))
+        self.assertEqual(config['seed'], '12345')
+        self.assertEqual(config['networking']['java']['address'], '127.0.0.1:25599')
+        self.assertEqual(config['networking']['java']['simulation_distance'], 10)
+        self.assertEqual(config['telemetry'], {'enabled': False, 'endpoint': ''})
+
+    def test_existing_keys_with_other_legal_spacing_are_replaced(self):
+        minimal = 'seed\t=\t"0"\n[networking.java]\n\tmax_players=20\n  online_mode\t=\ttrue\n'
+        config = tomllib.loads(pumpkin_config(minimal, 25599, SimpleNamespace(seed=12345)))
+        self.assertEqual(config['seed'], '12345')
+        self.assertEqual(config['networking']['java']['max_players'], 200)
+        self.assertFalse(config['networking']['java']['online_mode'])
+
+    def test_a_leading_table_keeps_inserted_root_settings_at_the_root(self):
+        minimal = '[networking.java]\naddress = "0.0.0.0:25565"\n'
+        config = tomllib.loads(pumpkin_config(minimal, 25599, SimpleNamespace(seed=12345)))
+        self.assertEqual(config['seed'], '12345')
+        self.assertNotIn('seed', config['networking']['java'])
+        self.assertEqual(config['networking']['java']['address'], '127.0.0.1:25599')
+
+    def test_commented_table_headers_are_not_appended_again(self):
+        minimal = ('seed = "0"\n[networking.java] # Java listener\naddress = "0.0.0.0:25565"\n'
+                   '[telemetry]\t# Telemetry\nenabled = true\n')
+        config = tomllib.loads(pumpkin_config(minimal, 25599, SimpleNamespace(seed=12345)))
+        self.assertEqual(config['networking']['java']['address'], '127.0.0.1:25599')
+        self.assertEqual(config['telemetry'], {'enabled': False, 'endpoint': ''})
 
 
 class FakeServer:
@@ -196,5 +276,193 @@ class ServerBenchProfileTests(unittest.TestCase):
         self.assertIn('profile_error', result)
 
 
+class SpreadTests(unittest.TestCase):
+    def test_spread_is_off_unless_asked_and_takes_the_side_of_the_square(self):
+        self.assertEqual(parse_args([]).spread, 0)
+        args = parse_args(['--spread', '2000', '--seed', '7'])
+        self.assertEqual((args.spread, args.seed), (2000, 7))
+        with self.assertRaises(SystemExit):
+            parse_args(['--spread', '-5'])
+
+    def test_the_points_repeat_with_the_seed_and_stay_in_the_square(self):
+        points = spread_points(200, 2000, 12345)
+        self.assertEqual(len(points), 200)
+        self.assertEqual(points, spread_points(200, 2000, 12345))
+        self.assertNotEqual(points, spread_points(200, 2000, 12346))
+        self.assertTrue(all(-1000 <= dx <= 1000 and -1000 <= dz <= 1000 for dx, dz in points))
+        # Spread over the square, not bunched near the spawn: every quarter of it gets bots.
+        self.assertEqual({(dx > 0, dz > 0) for dx, dz in points}, {(False, False), (False, True), (True, False),
+                                                                   (True, True)})
+
+    def test_every_bot_goes_to_its_point_around_the_first_spawn_at_its_flying_height(self):
+        lines = ['{"spawn":[8.5,71.0,-3.5]}\n', '{"t":3,"online":3,"failed":0,"chunks":0}\n']
+        server = FakeServer()
+        self.assertEqual(spread(server, lines, 3, 100, 12345, wait=0, height=24), 3)
+        self.assertEqual(len(server.typed), 3)
+        for i, line in enumerate(server.typed):
+            tp, name, x, y, z = line.split()
+            self.assertEqual((tp, name, float(y)), ('tp', f'Bot{i}', 95.0))
+            self.assertLessEqual(abs(float(x) - 8.5), 50)
+            self.assertLessEqual(abs(float(z) + 3.5), 50)
+
+    def test_no_spawned_bot_fails_the_run(self):
+        server = FakeServer()
+        with self.assertRaises(RuntimeError):
+            spread(server, ['{"t":1,"online":0,"failed":2}\n'], 2, 100, 12345, wait=0)
+        self.assertEqual(server.typed, [])
+
+
+class WorkerUtilizationTests(unittest.TestCase):
+    def sample(self, at, workers, tids, cpu):
+        return {'at': at, 'workers': workers, 'worker_tids': tids, 'worker_cpu': cpu}
+
+    def test_elapsed_worker_seconds_and_retired_workers(self):
+        # 2 workers over 2 s burning 2 CPU s, one retires (its seconds leave the total: that
+        # interval is skipped), then 1 worker over 2 s burning 2 CPU s: 4 used / 6 available.
+        samples = [self.sample(0.0, 2, ('1', '2'), 0.0),
+                   self.sample(2.0, 2, ('1', '2'), 2.0),
+                   self.sample(3.0, 1, ('1',), 3.0),
+                   self.sample(5.0, 1, ('1',), 5.0)]
+        self.assertEqual(worker_utilization(samples), round(4 / 6, 3))
+
+    def test_no_complete_interval_is_unavailable(self):
+        samples = [self.sample(0.0, 1, ('1',), 1.0),
+                   self.sample(1.0, 1, ('2',), 1.0)]
+        self.assertIsNone(worker_utilization(samples))
+
+    def test_negative_linger_is_rejected(self):
+        self.assertEqual(parse_args([]).linger, 0)
+        self.assertEqual(parse_args(['--linger', '3']).linger, 3)
+        with self.assertRaises(SystemExit):
+            parse_args(['--linger', '-1'])
+
+
+class EngineMemoryTests(unittest.TestCase):
+    def test_error_and_bad_auth_replies_are_none(self):
+        import socket
+        import threading
+
+        def serve(replies):
+            listener = socket.socket()
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+
+            def run():
+                conn, _ = listener.accept()
+                with conn.makefile('rw', encoding='utf-8') as stream:
+                    for reply in replies:
+                        stream.readline()
+                        stream.write(json.dumps(reply) + '\n')
+                        stream.flush()
+                conn.close()
+                listener.close()
+
+            threading.Thread(target=run, daemon=True).start()
+            return port
+
+        def directory(port):
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            root = Path(folder.name)
+            (root / '.horizon').mkdir()
+            (root / '.horizon/engine.json').write_text(json.dumps({'port': port, 'token': 't'}))
+            return root
+
+        report = {'process': {}, 'job_pool': {}, 'named_mb': 1.0}
+        self.assertEqual(engine_memory(directory(serve([{'ok': True}, report]))), report)
+        self.assertIsNone(engine_memory(directory(serve([{'ok': True}, {'error': 'game exited'}]))))
+        self.assertIsNone(engine_memory(directory(serve([{'error': 'bad token'}]))))
+
+
+class BotStderrTests(unittest.TestCase):
+    def test_a_chatty_process_never_blocks_and_its_last_lines_stay(self):
+        # Far more than a pipe holds: unread, the child blocks on its stderr and never exits.
+        code = "import sys\nfor i in range(20000):\n    print(f'line {i}', file=sys.stderr)\n"
+        process = subprocess.Popen([sys.executable, '-I', '-c', code], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.stderr.close)
+        self.addCleanup(process.kill)
+        tail, reader = drain(process.stderr, keep=3)
+        self.assertEqual(process.wait(timeout=30), 0)
+        reader.join(timeout=30)
+        self.assertEqual(list(tail), ['line 19997', 'line 19998', 'line 19999'])
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerBenchWorldTests(unittest.TestCase):
+    def test_region_windows_sum_the_profile_windows(self):
+        from tools.server_bench import region_windows
+        line = ('[20:37:12] [Server thread/INFO]: regions: region ticks 0 (avg 0.0 p95 0.0 p99 0.0 max 0.0 ms), global 2.0 ms, '
+                'regions 30.0 ms (avg), split ticks {n} (avg 91.0 ms, 1154.7 ms max); tick avg 91.0 p50 60.0 p95 245.5 '
+                'p99 1142.8 max 1154.7 ms; per tick: split 25.5, other 1.0; landed for: {why}')
+        lines = [line.format(n=199, why='no host 7'), 'unrelated', line.format(n=1, why='no host 3'),
+                 line.format(n=0, why='')]
+        got = region_windows(lines)
+        self.assertEqual((got['windows'], got['ticks'], got['split_ticks'], got['split_share']), (3, 600, 200, 0.333))
+        self.assertEqual(got['reasons'], {'no host': 10})
+        self.assertIsNone(region_windows(['no profile here']))
+
+    def test_region_events_are_independent_of_server_split_ticks(self):
+        from tools.server_bench import region_windows
+        got = region_windows(['regions: region 2 split off region 3 in 15.250 ms',
+                              'regions: region 2 split off region 4 in 52.125 ms',
+                              'regions: region 5 merged into region 6',
+                              'regions: region ticks 40 (avg 1.0 p95 1.0 p99 1.0 max 1.0 ms), '
+                              'split ticks 0 (avg 0.0 ms, 0.0 ms max); landed for: '])
+        self.assertEqual(got['split_ticks'], 0)
+        self.assertEqual(got['splits'], {'count': 2, 'timed': 2, 'p99_ms': 52.125, 'max_ms': 52.125})
+        self.assertEqual(got['merges'], {'count': 1, 'timed': 0})
+
+    def test_region_windows_read_the_regions_own_ticks(self):
+        from tools.server_bench import region_windows
+        line = ('regions: region ticks {n} (avg {avg} p95 40.0 p99 {p99} max 90.0 ms), global 2.0 ms, regions 0.0 ms (avg), '
+                'split ticks 0 (avg 0.0 ms, 0.0 ms max); tick avg 3.0 p50 2.0 p95 5.0 p99 9.0 max 12.0 ms; per tick: '
+                'split 0.0, other 1.0; landed for: ')
+        got = region_windows([line.format(n=300, avg='10.0', p99='60.0'), line.format(n=100, avg='30.0', p99='45.0')])
+        self.assertEqual(got['region_ticks'], {'ticks': 400, 'average': 15.0, 'p95': 40.0, 'p99': 60.0, 'max': 90.0})
+        self.assertEqual(got['windows'], 2)
+
+    def test_problems_count_only_those_that_appear(self):
+        from tools.server_bench import problems
+        lines = ['x entity ids exhausted: 1', 'entity ids exhausted again', 'fine', 'Horizon crashed: entity pass is lifted']
+        self.assertEqual(problems(lines), {'entity_ids_exhausted': 2, 'entity_pass_lifted': 1})
+
+    def test_a_copied_server_toml_is_local_without_backups_or_a_webhook(self):
+        from tools.server_bench import harden_toml
+        text = ('[server]\nbind = ""\nonline_mode = true\n\n[backups]\nevery = "6h"\nkeep = 2\n\n[panel]\nbind = "127.0.0.1:8130"\n\n'
+                '[discord]\nwebhook = "https://example.invalid/hook"\nenabled = true\n\n[regions]\nenabled = true\n')
+        out = tomllib.loads(harden_toml(text))
+        self.assertEqual((out['server']['bind'], out['server']['online_mode']), ('127.0.0.1', False))
+        self.assertEqual((out['backups']['every'], out['backups']['keep']), ('0', 2))
+        self.assertNotIn('discord', out)
+        self.assertTrue(out['regions']['enabled'])
+        # Bots on another machine need the server to listen beyond this one.
+        self.assertEqual(tomllib.loads(harden_toml(text, bots_via=True))['server']['bind'], '')
+
+    def test_a_world_is_copied_whole_and_without_its_lock(self):
+        from tools.server_bench import copy_world
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'source'
+            (source / 'region').mkdir(parents=True)
+            (source / 'level.dat').write_bytes(b'level')
+            (source / 'region' / 'r.0.0.mca').write_bytes(b'chunks')
+            (source / 'session.lock').write_bytes(b'lock')
+            target = Path(tmp) / 'run' / 'world'
+            target.parent.mkdir()
+            copy_world(source, target)
+            self.assertEqual((target / 'region' / 'r.0.0.mca').read_bytes(), b'chunks')
+            self.assertFalse((target / 'session.lock').exists())
+            (target / 'level.dat').write_bytes(b'changed by the run')
+            self.assertEqual((source / 'level.dat').read_bytes(), b'level')
+            with self.assertRaises(RuntimeError):
+                copy_world(Path(tmp) / 'region', Path(tmp) / 'elsewhere')
+
+    def test_regions_alternate_in_the_opposite_order_every_second_round(self):
+        from tools.server_bench import sides
+        self.assertEqual([sides('horizon', 'alternate', r) for r in range(3)], [[False, True], [True, False], [False, True]])
+        self.assertEqual(sides('horizon', 'on', 0), [None])
+        self.assertEqual(sides('vanilla', 'alternate', 0), [None])

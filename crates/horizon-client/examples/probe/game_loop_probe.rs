@@ -188,6 +188,8 @@ fn mouse(c: &Value, out: &mut impl Write) -> Result<()> {
         scoping: b(&c["scoping"]),
         invert_x: b(&c["ix"]),
         invert_y: b(&c["iy"]),
+        // Vanilla's turn, which is what the oracle plays: no driver asks for a yaw scale.
+        yaw_scale: 1.0,
     };
     let (active, grabbed) = (b(&c["active"]), b(&c["grabbed"]));
     let mut handler = MouseLook::default();
@@ -291,6 +293,33 @@ fn key(c: &Value, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
+fn reload(c: &Value, out: &mut impl Write) -> Result<()> {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let mut overlay = horizon_client::level_loading::ReloadOverlay::default();
+    let mut callbacks = 0;
+    for op in c["ops"].as_array().unwrap() {
+        let ms = op[0].as_u64().unwrap();
+        let now = start + Duration::from_millis(ms);
+        if ms >= c["done"].as_u64().unwrap() && overlay.ready_to_finish(now) {
+            callbacks += 1;
+            overlay.finish(now);
+        }
+        let frame = overlay.frame(now, fl(&op[1]));
+        writeln!(
+            out,
+            "reload {ms} {callbacks} {} {} {} {} {}",
+            fb(frame.progress),
+            frame.background_alpha,
+            frame.logo_alpha,
+            frame.bar_alpha.map_or(-1, i32::from),
+            overlay.complete(now)
+        )?;
+    }
+    Ok(())
+}
+
 pub fn main() -> Result<()> {
     let args: Vec<_> = crate::args().skip(1).collect();
     let mut out = BufWriter::new(File::create(&args[1])?);
@@ -304,6 +333,7 @@ pub fn main() -> Result<()> {
             "mouse" => mouse(&c, &mut out)?,
             "scroll" => scroll(&c, &mut out)?,
             "key" => key(&c, &mut out)?,
+            "reload" => reload(&c, &mut out)?,
             other => panic!("{other}"),
         }
     }

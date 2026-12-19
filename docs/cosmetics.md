@@ -3,9 +3,13 @@
 Small items Horizon players wear: a hat, something on the back, a shirt, a pet on the shoulder, a
 style for their name tag. They are drawn by Horizon clients only and change nothing in the game.
 **On by default** (Ludovic, 2026-11-04: on when the shop opens), your own shown. Other players'
-show by default only if your account owns a cosmetic: a player who owns none sees a vanilla game,
-and the game asks the service nothing about other players (CONTRIBUTING.md: Horizon-only features
-that change the look are off by default). The settings below change both.
+show by default only if your account owns a cosmetic: a player who owns none sees no cosmetics
+(CONTRIBUTING.md: Horizon-only features that change the look are off by default). The settings
+below change both. The game sends the UUIDs of the players it draws or lists to the cosmetics
+service unless both *Horizon logos* and *Other players' cosmetics* are off (*Hidden*): the logos
+setting looks them up to learn who plays Horizon ([Horizon players' mark](#horizon-players-mark)),
+and *Shown* or *Name tags* looks them up for what they wear. *Horizon logos* is on by default, so by
+default the game asks, whether or not your account owns a cosmetic.
 
 ## Rules
 
@@ -251,7 +255,7 @@ the wire to Minecraft servers: which players use Horizon comes from the cosmetic
 same cached `/v1/worn` answers as what they wear (no request of its own, nothing per frame).
 
 - **Who is reported**: a player whose game said "I play Horizon" lately. While *Show me as
-  Horizon* is on, the game signs in (Mojang's `join`, as for *My cosmetics*) and sends
+  Horizon* is on, the game signs in with the v2 challenge (Mojang's `join`, as for *My cosmetics*) and sends
   `POST /v1/presence {"listed": true}` at start, then every hour (`account::PRESENCE_EVERY`); the
   service reports them for 3 hours after the last time (`COSMETICS_PRESENCE_WINDOW`). Off, the game
   sends `{"listed": false}` and the service forgets them at once: it never reports them again until
@@ -271,7 +275,7 @@ same cached `/v1/worn` answers as what they wear (no request of its own, nothing
 
 - **The flag**: `horizon_cosmetics::ON_BY_DEFAULT` is `true`. `HORIZON_COSMETICS=0` turns
   everything off for one run (no thread, no request, no setting, no drawing), `=1` on;
-  `HORIZON_COSMETICS_API=<url>` points the game at another service, and
+  `HORIZON_COSMETICS_API=<url>` points the game and launcher's Wardrobe at another service, and
   `HORIZON_COSMETICS_LOCAL=<folder>` reads items from a folder instead: every player and every
   mannequin wears its first item of each slot, and every mannequin plays the folder's first
   emote over and over (the art and the bench, without the network).
@@ -392,8 +396,8 @@ owns, its purchase history, what each slot wears and whether other players see i
 on the website: the launcher's Shop tab starts the checkout and opens https://playhorizon.dev/shop/pay
 in the browser; no card is ever typed into the launcher.
 
-- **Who the player is**: the service hands out a one-time server id (`POST /v1/auth/start`), the
-  launcher tells Mojang's session server that the account joins it
+- **Who the player is**: the service hands out a one-time challenge (`POST /v1/auth/start`), the
+  launcher derives the v2 value and tells Mojang's session server that the account joins it
   (`account::session::join_server`, the call a client makes before joining an online-mode server),
   and the service asks Mojang (`hasJoined`) before it answers `POST /v1/auth/finish` with a
   session of its own. The Minecraft token goes to Mojang only; the service never sees it.

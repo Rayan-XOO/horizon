@@ -1,7 +1,8 @@
 //! Seeded terracotta bands and the material system's surface-noise queries.
 use crate::registry::{BlockRegistry, BlockStateId};
 use horizon_core::{
-    noise::Noise,
+    noise::{DensityVolume, Noise},
+    position::ChunkPos,
     random::{PositionalRandom, RandomSource},
 };
 use std::sync::Arc;
@@ -128,7 +129,10 @@ impl<P: PositionalRandom> MaterialSurface<P> {
             .at_noise(y, self.clay_offset.get3(f64::from(x), 0., f64::from(z)))
     }
     pub fn surface_depth(&self, x: i32, z: i32) -> i32 {
-        let noise = f64::from(self.surface.get3(f64::from(x), 0., f64::from(z)));
+        self.depth_from_noise(x, z, self.surface.get3(f64::from(x), 0., f64::from(z)))
+    }
+    fn depth_from_noise(&self, x: i32, z: i32, noise: f32) -> i32 {
+        let noise = f64::from(noise);
         ((noise * 2.75 + 3.)
             + self
                 .random
@@ -138,5 +142,89 @@ impl<P: PositionalRandom> MaterialSurface<P> {
     }
     pub fn surface_secondary(&self, x: i32, z: i32) -> f64 {
         f64::from(self.secondary.get3(f64::from(x), 0., f64::from(z)))
+    }
+}
+
+/// Only the full chunk surface pass visits all 256 columns. Keep isolated
+/// carver and far terrain queries on the scalar path.
+pub(super) struct SurfaceGrid {
+    volume: DensityVolume,
+    depth: [f32; 256],
+    secondary: Option<[f32; 256]>,
+}
+impl SurfaceGrid {
+    pub(super) fn new<P: PositionalRandom>(surface: &MaterialSurface<P>, pos: ChunkPos) -> Self {
+        let volume = DensityVolume::new(
+            [16, 1, 16],
+            [pos.x.wrapping_shl(4), 0, pos.z.wrapping_shl(4)],
+            [1; 3],
+        )
+        .unwrap();
+        Self {
+            volume,
+            depth: Self::sample(&*surface.surface, volume),
+            secondary: None,
+        }
+    }
+    fn sample(noise: &dyn Noise, volume: DensityVolume) -> [f32; 256] {
+        let mut values = [0.; 256];
+        noise
+            .add_to_volume(&mut values, volume, 1., 1., 1.)
+            .expect("one noise value per surface column");
+        values
+    }
+    pub(super) fn depth<P: PositionalRandom>(
+        &self,
+        surface: &MaterialSurface<P>,
+        x: i32,
+        z: i32,
+    ) -> i32 {
+        surface.depth_from_noise(x, z, self.depth[((z & 15) * 16 + (x & 15)) as usize])
+    }
+    pub(super) fn secondary<P: PositionalRandom>(
+        &mut self,
+        surface: &MaterialSurface<P>,
+        x: i32,
+        z: i32,
+    ) -> f64 {
+        let grid = self
+            .secondary
+            .get_or_insert_with(|| Self::sample(&*surface.secondary, self.volume));
+        f64::from(grid[((z & 15) * 16 + (x & 15)) as usize])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_core::{noise::NormalNoise, random::XoroshiroRandom};
+
+    #[test]
+    fn surface_grid_matches_individual_columns() {
+        let mut random = XoroshiroRandom::new(42);
+        let noise = NormalNoise::create_parity(-6, &[1., 1., 0., 0.5, 1.]).unwrap();
+        let surface = MaterialSurface {
+            bands: ClayBands([BlockStateId(0); 192]),
+            random: random.fork_positional(),
+            clay_offset: Arc::new(noise.create(&mut random).unwrap()),
+            surface: Arc::new(noise.create(&mut random).unwrap()),
+            secondary: Arc::new(noise.create(&mut random).unwrap()),
+        };
+        for pos in [
+            ChunkPos::new(0, 0),
+            ChunkPos::new(-37, 16),
+            ChunkPos::new(1874999, -1875000),
+        ] {
+            let mut grid = SurfaceGrid::new(&surface, pos);
+            for x in pos.x * 16..pos.x * 16 + 16 {
+                for z in pos.z * 16..pos.z * 16 + 16 {
+                    assert_eq!(grid.depth(&surface, x, z), surface.surface_depth(x, z));
+                    assert_eq!(
+                        grid.secondary(&surface, x, z).to_bits(),
+                        surface.surface_secondary(x, z).to_bits()
+                    );
+                }
+            }
+        }
     }
 }

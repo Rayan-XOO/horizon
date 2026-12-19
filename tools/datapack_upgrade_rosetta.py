@@ -30,13 +30,38 @@ PREFIXES = ("data/minecraft/worldgen/", "data/minecraft/dimension_type/")
 RENAMES = {"configured_carver": "carver", "configured_feature": "feature"}
 
 
+def _safe_target(out, name):
+    """Resolve archive member `name` under `out`, or return None if it escapes.
+
+    Zip members normally use forward slashes, but a crafted or corrupted jar
+    can carry absolute paths, ``..`` components or Windows-style backslashes.
+    Normalise the separators and resolve the whole path (following any
+    symlinked parents) before requiring the result to stay under `out`.
+    """
+    name = name.replace("\\", "/")
+    if (not name or name.startswith("/")
+            or (len(name) >= 2 and name[0].isalpha() and name[1] == ":")):
+        return None
+    root = out.resolve()
+    target = (out / name).resolve()
+    if not target.is_relative_to(root):
+        return None
+    return target
+
+
 def extract(jar, out):
     with zipfile.ZipFile(jar) as z:
         for name in z.namelist():
-            if name.startswith(PREFIXES) and name.endswith(".json"):
-                target = out / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(z.read(name))
+            if not (name.startswith(PREFIXES) and name.endswith(".json")):
+                continue
+            target = _safe_target(out, name)
+            if target is None:
+                # The module promises that nothing is written outside the
+                # scratch folder, so reject members that would escape it.
+                print(f"ignoring unsafe jar member {name!r}", file=sys.stderr)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(z.read(name))
 
 
 def files(root):
@@ -89,17 +114,17 @@ def main():
     parser.add_argument("--show", type=int, default=6, help="diff paths shown per registry")
     parser.add_argument("--keep", type=pathlib.Path, help="copy both trees here to inspect them")
     args = parser.parse_args()
-    new_jar = ROOT / ".local/minecraft/26.3/jars/server-game.jar"
+    new_jar = lab.GAME / 'jars/server-game.jar'
     for jar in (args.jar_26_2, new_jar):
         if not jar.exists():
             sys.exit(f"missing {jar}")
     target = lab.cargo_target()
-    subprocess.run(["cargo", "build", "-q", "-p", "horizon-port-pack", "--target-dir", str(target)],
+    subprocess.run(["cargo", "build", "-q", "-p", "horizon-port-pack-cli", "--target-dir", str(target)],
                    cwd=ROOT, check=True)
     exe = target / "debug" / "horizon-port-pack"
     with tempfile.TemporaryDirectory(prefix="upgrade-rosetta-") as tmp:
         tmp = pathlib.Path(tmp)
-        old, new, out = tmp / "26.2", tmp / "26.3", tmp / "upgraded"
+        old, new, out = tmp / "26.2", tmp / lab.VERSION, tmp / "upgraded"
         extract(args.jar_26_2, old)
         extract(new_jar, new)
         (old / "pack.mcmeta").write_text(json.dumps({"pack": {"description": "vanilla 26.2", "pack_format": 107}}))
@@ -116,7 +141,7 @@ def main():
         if args.keep:
             import shutil
             shutil.copytree(out, args.keep / "upgraded", dirs_exist_ok=True)
-            shutil.copytree(new, args.keep / "26.3", dirs_exist_ok=True)
+            shutil.copytree(new, args.keep / lab.VERSION, dirs_exist_ok=True)
         per =collections.defaultdict(lambda: [0, 0, 0, collections.Counter()])
         for path, p in sorted(got.items()):
             parts = path.split("/")
@@ -138,7 +163,7 @@ def main():
                 paths = set()
                 diff(a, b, "", paths)
                 row[3].update(paths)
-        print(f"{'registry':40} {'same':>5} {'differ':>6} {'not in 26.3':>11}")
+        print(f"{'registry':40} {'same':>5} {'differ':>6} {'not in ' + lab.VERSION:>11}")
         for registry, (same, differ, gone, paths) in sorted(per.items()):
             print(f"{registry:40} {same:5} {differ:6} {gone:11}")
             for p, n in paths.most_common(args.show):

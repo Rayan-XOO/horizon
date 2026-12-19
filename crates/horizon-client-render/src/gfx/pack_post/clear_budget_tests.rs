@@ -73,9 +73,7 @@ fn clear_fixture_loads_the_requested_formats_without_a_gpu() {
 }
 
 fn hdr_clear_case(sized: bool, attachment_limit: u32, byte_budget: u32, format: &str) {
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-        eprintln!("HDR clear-budget test skipped: no GPU adapter");
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         return;
     };
     let mut limits = adapter.limits();
@@ -83,11 +81,15 @@ fn hdr_clear_case(sized: bool, attachment_limit: u32, byte_budget: u32, format: 
         .max_color_attachment_bytes_per_sample
         .min(byte_budget);
     limits.max_color_attachments = limits.max_color_attachments.min(attachment_limit);
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: limits,
-        ..Default::default()
-    }))
-    .expect("GPU device for HDR clear-budget contract");
+    let Some((device, queue)) = crate::gfx::test_gpu::request_device(
+        &adapter,
+        &wgpu::DeviceDescriptor {
+            required_limits: limits,
+            ..Default::default()
+        },
+    ) else {
+        return;
+    };
     eprintln!(
         "HDR clear-budget adapter {:?}, requested attachments {} / bytes {}",
         adapter.get_info(),
@@ -115,26 +117,32 @@ fn hdr_clear_case(sized: bool, attachment_limit: u32, byte_budget: u32, format: 
 
 #[test]
 fn fullsize_hdr_clear_respects_byte_budget() {
+    let _gpu = crate::gfx::test_gpu::lock();
     hdr_clear_case(false, 8, 32, "RGBA16F");
 }
 #[test]
 fn sized_hdr_clear_respects_byte_budget() {
+    let _gpu = crate::gfx::test_gpu::lock();
     hdr_clear_case(true, 8, 32, "RGBA16F");
 }
 #[test]
 fn fullsize_hdr_clear_respects_attachment_count() {
+    let _gpu = crate::gfx::test_gpu::lock();
     hdr_clear_case(false, 2, 64, "RGBA16F");
 }
 #[test]
 fn sized_hdr_clear_respects_attachment_count() {
+    let _gpu = crate::gfx::test_gpu::lock();
     hdr_clear_case(true, 2, 64, "RGBA16F");
 }
 
 #[test]
 fn fullsize_unorm_clear_respects_byte_budget() {
+    let _gpu = crate::gfx::test_gpu::lock();
     hdr_clear_case(false, 8, 32, "RGBA8");
 }
 #[test]
 fn sized_unorm_clear_respects_byte_budget() {
+    let _gpu = crate::gfx::test_gpu::lock();
     hdr_clear_case(true, 8, 32, "RGBA8");
 }

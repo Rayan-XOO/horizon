@@ -18,7 +18,7 @@ Rust function with its line span.
 python3 tools/port_ledger.py build                                   # about 20 s; again after pulling
 python3 tools/port_ledger.py where KineticWeapon.damageEntities       # its ports, callees, callers, gaps
 python3 tools/port_ledger.py where ShulkerBulletRenderer              # every method of a class, with status
-python3 tools/port_ledger.py what crates/horizon-client/src/game/spear.rs:150
+python3 tools/port_ledger.py what crates/horizon-client/src/game/items/spear.rs:150
 python3 tools/port_ledger.py class IronGolem                          # method by method: where, or missing
 python3 tools/port_ledger.py issue 3123                               # a GitHub issue (or the report's text)
 python3 tools/port_ledger.py check --base origin/main                 # what this branch touches
@@ -27,6 +27,7 @@ python3 tools/port_ledger.py gaps --kind seam                         # see the 
 python3 tools/port_ledger.py report                                   # .local/port-ledger/report.{md,html}
 python3 tools/port_ledger.py diff old/ledger.json                     # against another build
 python3 tools/port_ledger.py todo --package world/entity/animal       # the next methods with no answer
+python3 tools/port_ledger.py map-check --rust-only                    # verify verdict-map Rust targets without a built ledger
 ```
 
 `--json` on any query gives machine output for agents.
@@ -91,8 +92,8 @@ type where it is known (`self`, a parameter, a `let`, a struct field, a trait to
 | `float` | A vanilla method widens a float literal to double (`vec.add(0.0, -0.04F, 0.0)`: javac folds it to -0.03999999910593033) and its port spells the literal as a double (`-0.04`) and nowhere as the float (`f64::from(0.04_f32)`, `0.04_f32 as f64`, or the widened value written out). The difference is in the eighth digit: invisible in play, but every exact parity trace that reaches it diverges, and it compounds per tick in motion. | `Blaze.customServerAiStep` rises by `(0.3F - y) * 0.3F`; `blaze_server_ai_step` used `(0.3 - y) * 0.3` |
 | `class` | A whole class nothing ports while most of its package is ported. Renderers, sound instances and goals are reached by registration, so no call graph shows them. | `ShulkerBulletRenderer`, `ElytraOnPlayerSoundInstance` |
 | `callee` | A ported method whose ported callee its port never reaches. Noisier: a port may get the value as an argument instead. | `Projectile.shootFromRotation` without `Entity.getKnownMovement`: throws added a stale server velocity; `ServerPlayer.getKnownMovement` without `getVehicle`: a spear's charge ignored the horse |
-| `stale` | A citation whose class or method the pinned version doesn't have (renamed, removed, or a typo). | |
-| `map` | A verdict-map row whose class, method or Rust fn doesn't exist, or whose verdict isn't one of the above. | |
+| `stale` | A citation whose own vanilla class exists but whose method doesn't (renamed, removed, or a typo). A class the pinned version has never heard of (JDK, JOML, Horizon's own) is skipped. | |
+| `map` | A verdict-map row whose class, method or Rust fn doesn't exist, or whose verdict isn't one of the above. `map-check --rust-only` checks the Rust side standalone in CI. | |
 | `unported` | (`gaps --kind unported`) Vanilla methods with no port, ranked by how many vanilla methods call them. | |
 
 Calls to maths, geometry, randomness and text (`Mth`, `AABB`, `Vec3`, `RandomSource`, `Component`) never make
@@ -118,6 +119,14 @@ Verdicts: `port` (the fn that does the method's job), `inline` (the bigger fn it
 `missing`, `skip:<reason>` with a reason from `java`, `data`, `ui`, `debug`, `service`, `server`, `other`, and on
 a class row `home` with the class's files. `where` names a fn by file, impl type and name, not by line, so rows
 survive edits around them; a row whose class, method or fn doesn't exist shows up as a `map` gap.
+
+`python3 tools/port_ledger.py map-check --rust-only` checks the Rust side of `tools/port_map/*.tsv`
+standalone, without a built ledger: every `port`/`inline` row's file must exist and declare the named
+function (respecting the `Owner::fn` impl or trait owner when given; `file::fn` matches any function of that
+name in the file), and every `home` file must exist. CI runs it on every PR. Existing stale rows that have
+not been repointed yet live in `tools/port_map/known-stale.txt`, which only shrinks: listed rows warn and
+pass, unlisted failures exit non-zero, and baseline entries that now pass or were removed fail too so fixed
+rows are removed from the list.
 
 `todo [--package P] [--limit N] [--after CLASS]` prints the next batch of methods with no answer, whole classes
 at a time, with each class's Java source, home files, and Rust functions in them with similar names: the input

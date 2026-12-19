@@ -1,4 +1,4 @@
-<!-- Generated from crates/horizon-server/src (the help text, config::TEMPLATE, api::ROUTES) by reference.rs; a test fails when this file is out of date. Update it with: HORIZON_WRITE_DOCS=1 cargo test -p horizon-server reference -->
+<!-- Generated from crates/horizon-server/src and crates/horizon-server-launch/src (the help text, config::TEMPLATE, api::ROUTES) by reference.rs; a test fails when this file is out of date. Update it with: HORIZON_WRITE_DOCS=1 cargo test -p horizon-server reference -->
 # Server reference
 
 Everything `horizon-server` offers a host or a tool: its commands, every `server.toml` key and the control API. How to host: [hosting.md](../hosting.md); the design: [server.md](../server.md); stability and versions: [stability.md](stability.md).
@@ -13,8 +13,8 @@ horizon-server: host a Horizon (Minecraft Java Edition 26.3) server
 Usage: horizon-server [--dir DIR] <command>
 
   init        Set up a server here: the EULA, the world, the port, who may join (asks, or takes flags:
-              --eula --world NAME --seed SEED --port N --whitelist/--no-whitelist --player NAME... --op NAME
-              --offline --yes)
+              --eula --world NAME --seed SEED --level-type ID --generator-settings JSON|@FILE --port N
+              --whitelist/--no-whitelist --player NAME... --op NAME --offline --yes)
   run         Run the server in the foreground; type console commands, Ctrl-C stops it cleanly. It
               restarts the game if it crashes.
   start       Run the server in the background, or resume a stopped supervisor (output goes to logs/supervisor.log)
@@ -40,22 +40,25 @@ Usage: horizon-server [--dir DIR] <command>
               Put a backup's world in place (the current one is kept in backups/); a running
               server restarts with it. --dimension (like minecraft:the_nether) brings back only
               that dimension and leaves the rest of the world as it is
+  convert [--world PATH] --into native|anvil [--verify] [--keep-staging]
+              Experimental: convert the stopped server's world (or PATH) between Anvil and native
+              chunk storage using the server's configured game binary and resources; keeps backups
   service install|uninstall|print [--system]
               Start the server at boot or login: a systemd unit on Linux (--system: for every user,
               with sudo), a launchd agent on macOS, a task at logon on Windows
   panel       A one-time login link for the web panel ([panel] in server.toml; 127.0.0.1:8130 by
               default)
   update [--check [--json]] [--version TAG] [--timeout SECONDS]
-              Install the newest release (checked against GitHub's SHA-256), back up the world and
-              restart on it; goes back by itself if the game isn't up within the timeout (300 s).
-              --archive FILE --version NAME installs an archive you have
+              Install the newest release in Horizon's signed list, back up the world and restart on
+              it; goes back by itself if the game isn't up within the timeout (300 s).
+              --archive FILE --version NAME installs an archive you have, unverified
   rollback    Back to the release used before the update
   config [--json]
               The settings in server.toml
   config set KEY=VALUE... [--json]
               Change settings (for example world.difficulty=hard server.max_players=10), checked first;
-              a running server takes the difficulty, default game mode and whitelist at once, the rest
-              at its next start
+              a running server takes the difficulty, default game mode, whitelist, message of the day,
+              player limit and the backup and update settings at once, the rest at its next start
   import FILE Write server.toml from a vanilla server.properties
   import-resources DIR
               Copy game files prepared elsewhere (by the launcher or horizon-prepare) into place, after
@@ -91,8 +94,12 @@ Horizon server settings (docs/server.md). The server writes them into server.pro
 | `view_distance` | `10` | `view-distance` | chunks sent around each player |
 | `simulation_distance` | `10` | `simulation-distance` | chunks around each player where mobs, crops and redstone tick |
 | `max_view_distance` | `0` | `horizon-max-view-distance` | past view_distance, saved chunks only, up to this (never generated; 0: off) |
+| `max_viewed_loaded_chunks` | `2048` | `horizon-max-viewed-loaded-chunks` | chunks a mod may keep loaded for one player in another level (0: none; at most 4489, higher values lowered with a warning; an older Horizon client gets at most 2048) |
+| `max_viewed_ticking_chunks` | `441` | `horizon-max-viewed-ticking-chunks` | of them, ticking (one player's simulation area at distance 10) |
+| `max_viewed_loaded_chunks_per_level` | `16384` | `horizon-max-viewed-loaded-chunks-per-level` | the same for all players together, per level |
+| `max_viewed_ticking_chunks_per_level` | `3528` | `horizon-max-viewed-ticking-chunks-per-level` | ticking, all players together, per level |
 | `admin_feedback_to_ops` | `true` | `horizon-admin-feedback-to-ops` | operators see each other's commands ([name: ...], vanilla); false: only the log |
-| `accept_older_clients` | `false` | `horizon-accept-older-clients` | true: 26.2 clients join too, their packets translated (docs/hosting.md) |
+| `accept_older_clients` | `false` | `horizon-accept-older-clients` | true: clients of 1.20.5 to 26.2 join and play too, their packets translated (docs/hosting.md) |
 
 ### `[world]`
 
@@ -103,10 +110,13 @@ Horizon server settings (docs/server.md). The server writes them into server.pro
 | `game_mode` | `"survival"` | `gamemode` | survival, creative, adventure or spectator |
 | `difficulty` | `"easy"` | `difficulty` | peaceful, easy, normal or hard |
 | `hardcore` | `false` | `hardcore` | one life: a player who dies becomes a spectator |
+| `level_type` | `"minecraft:normal"` | `level-type` | a new world's preset: minecraft:flat, large_biomes, amplified, single_biome_surface |
+| `generator_settings` | `"{}"` | `generator-settings` | a JSON object; minecraft:flat reads its layers and biome from it |
+| `generate_structures` | `true` | `generate-structures` | villages, temples, strongholds and the like in a new world |
 
 ### `[properties]`
 
-Any other server.properties key, spelled as vanilla spells it, for example: spawn-protection = 16
+Any other server.properties key, spelled as vanilla spells it, for example: spawn-protection = 16 RCON (off unless enabled; a password under 16 characters leaves RCON off with a warning, the server still starts): enable-rcon = true "rcon.port" = 25575 "rcon.password" = "a long random string"
 
 ### `[engine]`
 
@@ -116,7 +126,7 @@ Any other server.properties key, spelled as vanilla spells it, for example: spaw
 | `resources` | `""` |  | the prepared game files; empty: resources/ here, else the usual places |
 | `restart_on_crash` | `true` |  | start the game again when it crashes |
 | `low_memory` | `false` |  | true: no transparent huge pages, ~60 MB less idle for ~1 % more tick time |
-| `parallel_tick` | `false` |  | true: the server tick shares its work among helper threads (docs/hosting.md) |
+| `parallel_tick` | `false` |  | true: the tick shares its work among helper threads; "auto": it decides (docs/hosting.md) |
 
 ### `[backups]`
 
@@ -136,7 +146,7 @@ Any other server.properties key, spelled as vanilla spells it, for example: spaw
 | Key | Default | In `server.properties` | What it does |
 | --- | --- | --- | --- |
 | `bind` | `"127.0.0.1:8130"` |  | the web panel: this computer only, or a tailnet address (100.x); "" turns it off |
-| `allow_public` | `false` |  | true lets bind be any address; never put the panel on the open internet |
+| `allow_public` | `false` |  | legacy, ignored: the panel is plain HTTP, so bind stays loopback/tailnet |
 
 ### `[api]`
 
@@ -144,7 +154,7 @@ Any other server.properties key, spelled as vanilla spells it, for example: spaw
 | --- | --- | --- | --- |
 | `bind` | `""` |  | the control API: "" a free port on 127.0.0.1; or a fixed one, like 127.0.0.1:8131 or a tailnet address |
 | `token` | `""` |  | its token (16 characters or more); "" a new random one at every start |
-| `allow_public` | `false` |  | true lets bind be any address; the token is then all that guards the server |
+| `allow_public` | `false` |  | legacy, ignored: the API is plain HTTP, so bind stays loopback/tailnet |
 
 ### `[transfer]`
 
@@ -179,7 +189,7 @@ HTTP and JSON on 127.0.0.1. A running server writes its address and a random tok
 | `GET` | `/api/v1/status` | nothing | `phase`, `version`, `pid`, `uptime_seconds`, `engine_pid`, `engine_uptime_seconds`, `crashes`, `last_crash`, `sample` (TPS, MSPT, players, RAM, CPU), `update` | How the server does |
 | `GET` | `/api/v1/metrics` | `?since=T` (seconds since 1970) | `{"samples": [...]}`: one a second, the last 10 minutes | The samples taken after T, for graphs |
 | `GET` | `/api/v1/logs` | `?since=N` | `{"next": N, "lines": [...]}` | The log lines after the Nth (the last 2000 are kept) |
-| `GET` | `/api/v1/events` | `?since=N` (or `Last-Event-ID`), `?types=join,leave,kick,chat,chat_filtered,death,log,phase` (all by default) | with `Accept: text/event-stream`, server-sent events as they happen (`id`, `event`: the type, `data`: JSON); otherwise `{"next": N, "events": [...]}` | Log lines, the supervisor's phase, and the game's joins, leaves, kicks, chat, messages the chat filter refused (`chat_filtered`, without their text) and deaths (the last 2000 kept) |
+| `GET` | `/api/v1/events` | `?since=N` (or `Last-Event-ID`), `?types=join,leave,kick,chat,chat_filtered,death,log,phase` (all by default; `chat_filtered` is still accepted but no longer sent: chat filtering is the chat_guard server mod's) | with `Accept: text/event-stream`, server-sent events as they happen (`id`, `event`: the type, `data`: JSON); otherwise `{"next": N, "events": [...]}` | Log lines, the supervisor's phase, and the game's joins, leaves, kicks, chat and deaths (the last 2000 kept) |
 | `POST` | `/api/v1/command` | `{"line": "<one command>"}` | the lines the command logged | Run a console command on the running game |
 | `POST` | `/api/v1/stop` | nothing | `{"ok": true}` | Stop the game and the supervisor |
 | `POST` | `/api/v1/start` | nothing | `{"ok": true}` | Start the game while keeping the supervisor and API running |
@@ -190,11 +200,11 @@ HTTP and JSON on 127.0.0.1. A running server writes its address and a random tok
 | `GET` | `/api/v1/backups/download` | `?name=<file>` | the zip | Download a backup |
 | `GET` | `/api/v1/crash-reports` | nothing | `{"reports": [{"name", "bytes"}]}`, newest first (the `.txt` files in `crash-reports/`) | List the game's crash reports |
 | `GET` | `/api/v1/crash-reports/read` | `?name=<file>` (a name `crash-reports` lists) | the report's text (`text/plain`) | Read one crash report |
-| `POST` | `/api/v1/restore` | `{"name": "<backup>", "dimension": "minecraft:the_nether"}` (`dimension` optional) | `{"name": "<backup>", "dimension": "<id>" or null}` | Restart the game with that backup's world, or only one dimension of it (what it replaces is kept in backups/) |
+| `POST` | `/api/v1/restore` | `{"name": "<backup>", "dimension": "minecraft:the_nether"}` (`name` must be a nonblank string; `dimension` is optional) | `{"name": "<backup>", "dimension": "<id>" or null}`; `400` if no backup name is given | Restart the game with that backup's world, or only one dimension of it (what it replaces is kept in backups/) |
 | `POST` | `/api/v1/update` | `{"tag": "...", "timeout": seconds}` (both optional) | `{"ok": true}`; `status` says how it went (`update`) | Restart on that installed release, or download the newest first; goes back if the game isn't up within the timeout |
 | `GET` | `/api/v1/metrics/prometheus` | nothing | the latest sample as Prometheus text: `horizon_up`, `horizon_tps`, `horizon_mspt{stat}`, `horizon_players_online`, `horizon_memory_rss_bytes`, `horizon_loaded_chunks{dimension}` and `horizon_entities{dimension}` (players and block entities apart)... | Metrics for a monitoring tool to scrape |
 | `GET` | `/api/v1/players` | nothing | `online` (name, uuid, address, ping_ms, dimension, position, op_level), `max_players`, `ops`, `whitelist` (`enabled`, `players`), `bans`, `ip_bans` (with reason, source, created, expires) | Who is online, and vanilla's lists |
-| `GET` | `/api/v1/mods` | nothing | `engine` (`found`, `target`, `base`, `horizon`, `hooks`) and `native` (id, version, sha256), from the `native-mods.json` the launcher wrote beside the game program | The native mods the server's game program was built with |
+| `GET` | `/api/v1/mods` | nothing | `mods` (id, version) from the running engine's LoadedMods inventory; `provenance` contains `engine` (found, target, base, horizon, hooks) and `native` (id, version, sha256) from the configured program's native-mods.json. 409 when the runtime inventory is unavailable | The packages loaded by the running server, with build provenance separate |
 | `POST` | `/api/v1/players/kick` | `{"name", "reason"}` (reason optional) | `{"changed": bool, "output": [...]}`: whether the list (or who is online) changed, and the console's lines | Kick an online player |
 | `POST` | `/api/v1/players/ban` | `{"name", "reason"}` (reason optional) | `{"changed": bool, "output": [...]}`: whether the list (or who is online) changed, and the console's lines | Ban a player (kicked if online) |
 | `POST` | `/api/v1/players/pardon` | `{"name"}` | `{"changed": bool, "output": [...]}`: whether the list (or who is online) changed, and the console's lines | Lift a player's ban |

@@ -3,10 +3,11 @@
 struct Params {
     // This frame's test: a test that sees its box stores the number.
     stamp: u32,
-    // Boxes covering more than this share of the screen count as seen.
+    // Boxes covering more than this share of the screen count as seen (raster fallback).
     big: f32,
-    // Up to 16 bytes, as gfx/cull.rs's Params: ANGLE takes no buffer type of another size.
-    _pad: vec2<u32>,
+    // Number of boxes to test this frame (compute Hi-Z pass).
+    count: u32,
+    pad: u32,
 }
 // The leading member of terrain.wgsl's Globals.
 struct Globals {

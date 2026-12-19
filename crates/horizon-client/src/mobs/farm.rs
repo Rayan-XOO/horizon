@@ -9,6 +9,14 @@ use super::{
 use horizon_core::random::RandomSource;
 use std::sync::Arc;
 
+/// The pig's second tempt item (`Pig.registerGoals`'s carrot on a stick):
+/// the same one-item list for every pig, built once.
+fn carrot_on_a_stick() -> Arc<[String]> {
+    static ITEMS: std::sync::OnceLock<Arc<[String]>> = std::sync::OnceLock::new();
+    ITEMS
+        .get_or_init(|| Arc::from(vec!["minecraft:carrot_on_a_stick".to_owned()]))
+        .clone()
+}
 pub fn register(m: &mut Mob) {
     let food = m.kind.food.clone();
     let tempt = m.kind.tempt.clone();
@@ -18,14 +26,7 @@ pub fn register(m: &mut Mob) {
             g.add(0, Float);
             g.add(1, Panic::new(1.25));
             g.add(3, Breed::new(1.0));
-            g.add(
-                4,
-                Tempt::new(
-                    1.2,
-                    Arc::from(vec!["minecraft:carrot_on_a_stick".to_owned()]),
-                    false,
-                ),
-            );
+            g.add(4, Tempt::new(1.2, carrot_on_a_stick(), false));
             g.add(4, Tempt::new(1.2, tempt, false));
             g.add(5, FollowParent::new(1.1));
             g.add(6, Stroll::avoiding_water(1.0));
@@ -154,7 +155,7 @@ pub fn sheep_color(climate: Climate, random: &mut impl RandomSource) -> u8 {
 /// `Codec.BYTE` (any number tag, `Number.byteValue`), then `ByIdMap.continuous`
 /// with `OutOfBoundsStrategy.ZERO` gives white for a byte outside 0..=15; the
 /// old `& 15` wrapped the id instead.
-pub fn saved_color(value: Option<&horizon_world::nbt::Tag>) -> u8 {
+pub fn saved_color(value: Option<&horizon_core::nbt::Tag>) -> u8 {
     value
         .and_then(horizon_world::datafix::dynamic::as_number)
         .map(|n| n.byte_value())
@@ -238,7 +239,7 @@ mod tests {
 #[cfg(test)]
 mod sheep_colour_save_tests {
     use super::*;
-    use horizon_world::nbt::Tag;
+    use horizon_core::nbt::Tag;
 
     /// `Sheep.readAdditionalSaveData` reads `Color` with
     /// `DyeColor.LEGACY_ID_CODEC`, whose out-of-bounds strategy is white;

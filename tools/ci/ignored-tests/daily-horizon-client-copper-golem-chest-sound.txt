@@ -1,0 +1,2 @@
+# The openers recheck closing a double copper chest sounds only from its right half, using prepared vanilla resources.
+horizon-client game::copper_golems::chest_sound_tests::recheck_close_of_a_double_copper_chest_sounds_only_from_its_right_half lib daily resources

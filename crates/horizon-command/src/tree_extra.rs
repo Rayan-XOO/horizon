@@ -2,7 +2,7 @@
 //! `/posteffect`, `/fetchprofile`, `/spectate`, `/publish`, `/unpublish`,
 //! `/waypoint`, `/debug`, `/jfr` and `/test`; on a dedicated server only,
 //! `/op`, `/deop`, `/ban`, `/ban-ip`, `/banlist`, `/pardon`, `/pardon-ip`,
-//! `/setidletimeout`, `/transfer` and `/whitelist`.
+//! `/perf`, `/setidletimeout`, `/transfer` and `/whitelist`.
 use super::{
     Dispatcher, Suggests,
     args::ArgType,
@@ -247,6 +247,14 @@ pub fn register_dedicated(d: &mut Dispatcher, root: usize) {
     d.suggests(t, Suggests::BannedIps);
     d.executes(t, "pardon-ip");
 
+    // PerfCommand: owners only, two argument-free literals.
+    let perf = d.literal(root, "perf");
+    d.requires(perf, OWNERS);
+    for (word, id) in [("start", "perf.start"), ("stop", "perf.stop")] {
+        let n = d.literal(perf, word);
+        d.executes(n, id);
+    }
+
     // SaveAllCommand (`flush` too), SaveOffCommand, SaveOnCommand, StopCommand
     let save_all = d.literal(root, "save-all");
     d.requires(save_all, OWNERS);
@@ -311,4 +319,15 @@ pub fn register_dedicated(d: &mut Dispatcher, root: usize) {
     }
     let reload = d.literal(whitelist, "reload");
     d.executes(reload, "whitelist.reload");
+}
+
+/// Horizon's own commands of every dedicated server, whatever `horizon-pregen` says: the server's health,
+/// `/tps` (TPS, tick times and each region's last tick) and `/mspt`. Vanilla has neither, so they are no part
+/// of [`register_dedicated`].
+pub fn register_horizon_dedicated(d: &mut Dispatcher, root: usize) {
+    for name in ["tps", "mspt"] {
+        let n = d.literal(root, name);
+        d.requires(n, GAMEMASTERS);
+        d.executes(n, name);
+    }
 }

@@ -13,10 +13,13 @@ use std::path::{Component, Path, PathBuf};
 const LAUNCHER_HINT: &str =
     "Horizon does not download the game: play {version} once in the launcher you play \
 Minecraft Java Edition with so it downloads the game's files, then rerun. Horizon reads the \
-official launcher's folder, ATLauncher's and the CurseForge app's; for Prism Launcher, MultiMC, \
-the Modrinth App or GDLauncher, prepare from the Horizon launcher, which finds their files. If your launcher keeps \
+official launcher's folder, ATLauncher's and the CurseForge app's; for Prism Launcher or MultiMC, \
+pass --prism-dir with its folder; for the Modrinth App or GDLauncher, prepare from the Horizon \
+launcher, which finds their files. If your launcher keeps \
 them in another folder, pass --minecraft-dir or set HORIZON_MINECRAFT_DIR, or name the files with \
---version-json, --client-jar, --libraries-dir and --assets-dir.";
+--version-json, --client-jar, --libraries-dir and --assets-dir. Or, signed in with an account that \
+owns the game, prepare with downloading: Download and prepare in the Horizon launcher, or \
+horizon-launcher prepare --download, fetches every file {version} needs from Mojang.";
 const SERVER_HINT: &str = "Horizon does not download the game: download the {version} server jar yourself (minecraft.net/download/server \
 while {version} is the current release, otherwise the downloads.server.url in your launcher's \
 versions/{version}/{version}.json), then pass --server-jar PATH or set HORIZON_SERVER_JAR.";
@@ -180,8 +183,20 @@ impl GameFiles {
             .as_ref()
             .filter(|p| !p.as_os_str().is_empty())
         {
-            if let Some(found) = prism_game_files(&expand_user(prism), version) {
+            let expanded = expand_user(prism);
+            if let Some(found) = prism_game_files(&expanded, version) {
                 self = found;
+            } else {
+                self.folder = expanded.clone();
+                self.manifest = expanded.join(format!("meta/net.minecraft/{version}.json"));
+                self.client = expanded.join(format!(
+                    "libraries/com/mojang/minecraft/{version}/minecraft-{version}-client.jar"
+                ));
+                self.libraries = expanded.join("libraries");
+                self.assets = expanded.join("assets");
+                self.runtimes = expanded.join("runtimes");
+                self.prism = None;
+                self.searched = vec![("Prism Launcher / MultiMC (--prism-dir)", expanded)];
             }
         }
         let pick = |given: &Option<PathBuf>, found: &mut PathBuf| {
@@ -341,6 +356,92 @@ fn has_libraries(files: &GameFiles) -> bool {
                 .and_then(|(path, _)| safe_relative(path))
                 .is_some_and(|relative| library_in(&files.libraries, name, &relative).is_file())
     })
+}
+
+/// The first client library the version JSON at `manifest` lists for this OS that the folder
+/// `libraries` lacks, looked for as [`has_libraries`] does, so a launcher choosing between
+/// Minecraft folders never calls one incomplete that the import would take. A library already
+/// imported, checksum-valid, into `imported` (a version's [`Lock::directory`]) counts as there:
+/// the import keeps that copy without reading the folder. None when every one is there, and
+/// when the file lists none this can read: a caller that can't tell keeps the folder.
+pub fn missing_library(
+    libraries: &Path,
+    manifest: &Path,
+    imported: Option<&Path>,
+) -> Option<PathBuf> {
+    let manifest = read_json(manifest).ok()?;
+    let artifacts = client_library_artifacts(&manifest).ok()?;
+    artifacts.into_iter().find_map(|(name, artifact)| {
+        let (path, sha1) = artifact_fields(artifact).ok()?;
+        let relative = safe_relative(path)?;
+        let found = library_in(libraries, name, &relative);
+        let kept = || {
+            imported
+                .map(|dir| dir.join("libraries/client").join(&relative))
+                .is_some_and(|copy| {
+                    copy.is_file() && digest(&copy, "sha1").ok().as_deref() == Some(sha1)
+                })
+        };
+        (!runs_without(name) && !found.is_file() && !kept()).then_some(found)
+    })
+}
+
+/// A client library to download from the version JSON's own URL.
+#[derive(Debug, PartialEq)]
+pub struct LibraryDownload {
+    pub url: String,
+    pub sha1: String,
+    pub size: Option<u64>,
+    /// Where the import keeps it (`<imported>/libraries/client/<path>`): the import takes a
+    /// checksum-valid copy there without reading the launcher's folder.
+    pub destination: PathBuf,
+}
+
+/// Every client library the version JSON `manifest` (its bytes, which the caller has checked
+/// against the pinned sha1, so the URLs and checksums are the release's) lists for this OS that
+/// the folder `libraries` can't give the import: missing, or there with another sha1 (Prism
+/// Launcher keeps a Mojang-patched LWJGL build, #21403), and not already imported,
+/// checksum-valid, into `imported`. The library is looked for where the import reads it, and a
+/// Netty native transport the import leaves out is left out. Empty when the file lists none this
+/// can read.
+pub fn libraries_to_download(
+    libraries: &Path,
+    manifest: &[u8],
+    imported: &Path,
+) -> Vec<LibraryDownload> {
+    let Some(manifest) = std::str::from_utf8(manifest)
+        .ok()
+        .and_then(|text| pyjson::loads(text).ok())
+    else {
+        return Vec::new();
+    };
+    let Ok(artifacts) = client_library_artifacts(&manifest) else {
+        return Vec::new();
+    };
+    artifacts
+        .into_iter()
+        .filter_map(|(name, artifact)| {
+            let (path, sha1) = artifact_fields(artifact).ok()?;
+            let relative = safe_relative(path)?;
+            let destination = imported.join("libraries/client").join(&relative);
+            let source = library_source(libraries, name, &relative, sha1);
+            if checksum_valid(&destination, sha1)
+                || optional_and_absent(name, Some(&source), &destination, sha1)
+                || checksum_valid(&source, sha1)
+            {
+                return None;
+            }
+            Some(LibraryDownload {
+                url: artifact.get("url").and_then(Value::as_str)?.to_string(),
+                sha1: sha1.to_string(),
+                size: artifact
+                    .get("size")
+                    .and_then(Value::as_i64)
+                    .and_then(|size| u64::try_from(size).ok()),
+                destination,
+            })
+        })
+        .collect()
 }
 
 /// A Maven name's path in a repository: `com.mojang:minecraft:26.3:client` is
@@ -842,7 +943,12 @@ fn library_allowed(library: &Value) -> Result<bool, String> {
     for rule in rules {
         let empty = Value::Object(Vec::new());
         let os = rule.get("os").unwrap_or(&empty);
-        if os.get("name").and_then(Value::as_str).unwrap_or(system) != system {
+        let name = os.get("name").and_then(Value::as_str).unwrap_or(system);
+        // Prism's metadata names an ARM native's OS `osx-arm64` (`linux-arm64`, `windows-arm64`).
+        let arm_name = name
+            .strip_suffix("-arm64")
+            .filter(|_| architectures.contains(&"arm64"));
+        if arm_name.unwrap_or(name) != system {
             continue;
         }
         if let Some(arch) = os.get("arch") {
@@ -883,21 +989,28 @@ fn classifier_ends_with(classifier: &str, names: &[&str]) -> bool {
 }
 
 /// Modern manifests list x64 and ARM natives with OS-only rules; keep this machine's. A plain
-/// natives-<os> jar is the x64 build when the manifest also lists an ARM variant of it.
+/// natives-<os> jar is the x64 build when the manifest also lists an ARM variant of it. Prism's
+/// metadata moves the classifier into the artifact name (`com.mojang:jtracy-natives-macos:1.14.38`).
 fn native_library_matches(library: &Value, names: &[&str]) -> bool {
     let arm = rule_architectures().contains(&"arm64");
     let name = library.get("name").and_then(Value::as_str).unwrap_or("");
-    let classifier = name.split(':').nth(3).unwrap_or("");
+    let (classifier, variant) = match name.split(':').collect::<Vec<_>>()[..] {
+        [group, artifact, version] if artifact.contains("-natives-") => {
+            (artifact, format!("{group}:{artifact}-{{}}:{version}"))
+        }
+        [_, _, _, classifier, ..] => (classifier, format!("{name}-{{}}")),
+        _ => ("", String::new()),
+    };
     if classifier_ends_with(classifier, &["arm64", "aarch64", "aarch_64"]) {
         return arm;
     }
     if classifier_ends_with(classifier, &["x86_64", "x64"]) {
         return !arm;
     }
-    if arm && classifier.starts_with("natives-") {
+    if arm && classifier.contains("natives-") {
         return !["arm64", "aarch64"]
             .iter()
-            .any(|suffix| names.contains(&format!("{name}-{suffix}").as_str()));
+            .any(|suffix| names.contains(&variant.replace("{}", suffix).as_str()));
     }
     true
 }
@@ -948,10 +1061,14 @@ pub(crate) fn safe_relative(path: &str) -> Option<PathBuf> {
         .split('/')
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
-    if parts.contains(&"..") || (cfg!(windows) && parts.first().is_some_and(|p| p.contains(':'))) {
+    // A colon in any part is a Windows drive or alternate data stream, never a Maven path.
+    if parts.is_empty() || parts.iter().any(|p| *p == ".." || p.contains(':')) {
         return None;
     }
-    Some(parts.iter().collect())
+    let path: PathBuf = parts.iter().collect();
+    path.components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then_some(path)
 }
 
 /// A launcher's copy of the library `name`, whose path in the version JSON is `relative`, under
@@ -971,20 +1088,54 @@ fn library_in(libraries: &Path, name: &str, relative: &Path) -> PathBuf {
     if official.is_file() {
         return official;
     }
-    if let [group, artifact, version, classifier] = name.split(':').collect::<Vec<_>>()[..] {
-        let artifact = format!("{artifact}-{classifier}");
-        let path = format!(
-            "{}/{artifact}/{version}/{artifact}-{version}.jar",
-            group.replace('.', "/")
-        );
-        if let Some(prism) = safe_relative(&path)
-            .map(|p| libraries.join(p))
-            .filter(|p| p.is_file())
+    prism_library(libraries, name)
+        .filter(|prism| prism.is_file())
+        .unwrap_or(official)
+}
+
+/// Where Prism Launcher keeps a library with a classifier: at the path of its name with the
+/// classifier moved into the artifact name.
+fn prism_library(libraries: &Path, name: &str) -> Option<PathBuf> {
+    let [group, artifact, version, classifier] = name.split(':').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let artifact = format!("{artifact}-{classifier}");
+    let path = format!(
+        "{}/{artifact}/{version}/{artifact}-{version}.jar",
+        group.replace('.', "/")
+    );
+    safe_relative(&path).map(|p| libraries.join(p))
+}
+
+fn checksum_valid(path: &Path, sha1: &str) -> bool {
+    path.is_file() && digest(path, "sha1").ok().as_deref() == Some(sha1)
+}
+
+/// The copy of a library the import reads: [`library_in`]'s, unless that is a jar at the version
+/// JSON's path whose sha1 differs while Prism's copy at its name's path has the right one.
+fn library_source(libraries: &Path, name: &str, relative: &Path, sha1: &str) -> PathBuf {
+    let found = library_in(libraries, name, relative);
+    match prism_library(libraries, name) {
+        Some(prism)
+            if prism != found
+                && prism.is_file()
+                && !checksum_valid(&found, sha1)
+                && checksum_valid(&prism, sha1) =>
         {
-            return prism;
+            prism
         }
+        _ => found,
     }
-    official
+}
+
+/// A Netty native transport the game runs without, missing from the launcher's folder (`source`;
+/// None once imported) and with no checksum-valid import of it: the download plan, the import
+/// and the check after it all leave it out rather than fail, and never put a corrupt copy on
+/// the classpath.
+fn optional_and_absent(name: &str, source: Option<&Path>, destination: &Path, sha1: &str) -> bool {
+    runs_without(name)
+        && source.is_none_or(|source| !source.is_file())
+        && !checksum_valid(destination, sha1)
 }
 
 fn artifact_fields(artifact: &Value) -> Result<(&str, &str), String> {
@@ -1072,6 +1223,36 @@ fn unpack_server(
     Ok((game, libraries))
 }
 
+/// The import's library step: every client library `manifest` lists for this OS, copied from the
+/// launcher's `libraries` folder into `directory`'s `libraries/client` (a version's
+/// [`Lock::directory`]) and checked against its sha1, where a checksum-valid copy is kept.
+pub fn import_client_libraries(
+    libraries: &Path,
+    manifest: &Value,
+    directory: &Path,
+    hint: &str,
+    log: Log,
+) -> Result<Vec<PathBuf>, String> {
+    let mut imports = Vec::new();
+    for (name, artifact) in client_library_artifacts(manifest)? {
+        let (path, sha1) = artifact_fields(artifact)?;
+        let relative = safe_relative(path).ok_or("Unsafe library path")?;
+        let source = library_source(libraries, name, &relative, sha1);
+        let destination = directory.join("libraries/client").join(&relative);
+        if optional_and_absent(name, Some(&source), &destination, sha1) {
+            log(&format!(
+                "No {name} in {}: the game runs without it",
+                libraries.display()
+            ));
+            continue;
+        }
+        imports.push((source, destination, sha1));
+    }
+    crate::pool::map(&imports, |(source, destination, sha1)| {
+        import_copy(source, destination, sha1, "sha1", hint)
+    })
+}
+
 /// Imports the player's own pinned game files into `.local/minecraft/<version>` and writes the
 /// class inventories and prepared.json (tools/lab.py `prepare`). The decompiler lab.py also
 /// fetches is a development tool, not something preparing needs; `tools/lab.py prepare` gets it.
@@ -1110,25 +1291,13 @@ pub fn import(
         "Imported client {id} from {}",
         files.client.display()
     ));
-    let mut imports = Vec::new();
-    for (name, artifact) in client_library_artifacts(&manifest)? {
-        let (path, sha1) = artifact_fields(artifact)?;
-        let relative = safe_relative(path).ok_or("Unsafe library path")?;
-        let source = library_in(&files.libraries, name, &relative);
-        let destination = lock.directory.join("libraries/client").join(&relative);
-        if runs_without(name) && !source.is_file() && !destination.exists() {
-            log(&format!(
-                "No {name} in {}: the game runs without it",
-                files.libraries.display()
-            ));
-            continue;
-        }
-        imports.push((source, destination, sha1));
-    }
-    let hint = files.hint(&lock.version);
-    let client_libraries = crate::pool::map(&imports, |(source, destination, sha1)| {
-        import_copy(source, destination, sha1, "sha1", &hint)
-    })?;
+    let client_libraries = import_client_libraries(
+        &files.libraries,
+        &manifest,
+        &lock.directory,
+        &files.hint(&lock.version),
+        log,
+    )?;
     // Prism Launcher never downloads the server jar. Its client jar contains every server class
     // (and Prism's libraries are a superset of the server bundle's), so the client jar is the
     // server side of exporters and the data generator instead.
@@ -1362,8 +1531,14 @@ pub fn verify(lock: &Lock) -> Result<Artifacts, String> {
     };
     let manifest_from_prism = source("manifest_source") == Some("prism");
     let server_from_client = source("server_source") == Some("client");
-    let accepted = lock.manifest_accepted(&digest(&manifest_path, "sha1")?);
-    let manifest = read_json(&manifest_path)?;
+    // Hashed and parsed from one read: a file changed between two reads is never half trusted.
+    let bytes = crate::read(&manifest_path)?;
+    let accepted =
+        lock.manifest_accepted(&crate::hex(&<sha1::Sha1 as sha2::Digest>::digest(&bytes)));
+    let manifest = String::from_utf8(bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|text| pyjson::loads(&text))
+        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
     if !accepted && !(manifest_from_prism && manifest_pins_match(lock, &manifest)) {
         return Err("Manifest checksum changed; prepare again with --prepare".into());
     }
@@ -1446,7 +1621,7 @@ pub fn client_libraries(lock: &Lock, manifest: &Value) -> Result<Vec<PathBuf>, S
         let (path, sha1) = artifact_fields(artifact)?;
         let relative = safe_relative(path).ok_or("Unsafe client library path")?;
         let library = lock.directory.join("libraries/client").join(&relative);
-        if runs_without(name) && !library.exists() {
+        if optional_and_absent(name, None, &library, sha1) {
             return Ok(None);
         }
         if !library.exists() || digest(&library, "sha1")? != sha1 {
@@ -1565,6 +1740,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn imported_files_are_reused_without_the_official_install() {
         let fixture = Imports::new();
         fs::write(
@@ -1643,6 +1819,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn reuse_rejects_corrupt_imports() {
         for file in [
             "manifest.json",
@@ -1660,6 +1837,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn reuse_checks_the_target_pins() {
         let fixture = Imports::new();
         let mut lock = Lock::read(&fixture.target).unwrap();
@@ -1676,6 +1854,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn reuse_skips_a_bad_sibling_and_repairs_bad_current_imports() {
         let fixture = Imports::new();
         let bad = fixture.directory.join("a-bad");
@@ -1734,6 +1913,7 @@ mod tests {
     /// id and jars, its own fields, #1772) is refused with what to do, and Mojang's own copy saved
     /// as the imported one is then used.
     #[test]
+    #[ignore = "daily"]
     fn a_rewritten_version_file_falls_back_to_mojangs() {
         let root = std::env::temp_dir().join(format!("horizon-rewritten-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1777,6 +1957,7 @@ mod tests {
     /// Prism Launcher keeps its Minecraft component as `meta/net.minecraft/<version>.json`, not
     /// in a folder of that version. Both are read; the folder's file wins when both exist.
     #[test]
+    #[ignore = "daily"]
     fn the_prism_version_file_is_found_flat_or_in_its_folder() {
         let root = std::env::temp_dir().join(format!("horizon-prism-meta-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1811,6 +1992,7 @@ mod tests {
     /// names and never downloads Netty's native transport, which the game runs without. Preparing
     /// still checks every other library, and the transport whenever the launcher has it.
     #[test]
+    #[ignore = "daily"]
     fn a_prism_install_without_netty_natives_prepares() {
         let fixture = Imports::new();
         let old = fixture.imported(&fixture.source);
@@ -1842,9 +2024,14 @@ mod tests {
         let netty = |arch: &str| {
             library(
                 &format!("io.netty:netty-transport-native-kqueue:1:osx-{arch}"),
-                &format!("io/netty/netty-transport-native-kqueue/1/netty-transport-native-kqueue-1-osx-{arch}.jar"),
+                &format!(
+                    "io/netty/netty-transport-native-kqueue/1/netty-transport-native-kqueue-1-osx-{arch}.jar"
+                ),
                 &sha1(b"kqueue"),
-                &format!(r#","rules":[{{"action":"allow","os":{{"name":"{}"}}}}]"#, rule_system()),
+                &format!(
+                    r#","rules":[{{"action":"allow","os":{{"name":"{}"}}}}]"#,
+                    rule_system()
+                ),
             )
         };
         let client_sha1 = digest(&old.join("jars/client.jar"), "sha1").unwrap();
@@ -1931,6 +2118,7 @@ mod tests {
     /// `minecraft` folder, Maven libraries, assets and the LWJGL component are read as they are;
     /// the client jar stands in for the server side, so nothing is downloaded.
     #[test]
+    #[ignore = "daily"]
     fn a_prism_install_prepares_without_a_server_jar() {
         let fixture = Imports::new();
         let old = fixture.imported(&fixture.source);
@@ -2074,6 +2262,7 @@ mod tests {
     /// a library; its folder, or one of its instances, prepares like the official launcher's,
     /// with the same pins.
     #[test]
+    #[ignore = "daily"]
     fn an_atlauncher_install_prepares() {
         let fixture = Imports::new();
         let old = fixture.imported(&fixture.source);
@@ -2144,6 +2333,7 @@ mod tests {
     /// A launcher with a layout of its own names each file (`--version-json`, `--client-jar`,
     /// `--libraries-dir`): they prepare with the same pins, from no Minecraft folder at all.
     #[test]
+    #[ignore = "daily"]
     fn named_inputs_prepare_without_a_minecraft_folder() {
         let fixture = Imports::new();
         let old = fixture.imported(&fixture.source);
@@ -2207,6 +2397,7 @@ mod tests {
     /// With no launcher's files in the chosen folder, the error names where Horizon looked and
     /// the launchers it reads.
     #[test]
+    #[ignore = "daily"]
     fn the_error_names_the_folders_looked_in() {
         let fixture = Imports::new();
         let empty = fixture.directory.join("instances/empty");
@@ -2234,9 +2425,92 @@ mod tests {
         assert!(error.contains("ATLauncher"));
     }
 
+    /// Prepare stops when a launcher folder lacks a library: the hint names the launcher's
+    /// download, which fetches every file the version lists (#21403).
+    #[test]
+    fn the_missing_file_hint_names_the_download() {
+        let [files, _] = layouts(Path::new("minecraft"), "9.9");
+        let text = files.hint("9.9");
+        assert!(text.contains("Download and prepare"), "{text}");
+        assert!(
+            text.contains("horizon-launcher prepare --download"),
+            "{text}"
+        );
+    }
+
+    /// The import and the launcher's download plan take the same library (#21403): a corrupt jar
+    /// at the version JSON's path doesn't hide Prism's checksum-valid copy at its name's path, and
+    /// a corrupt cached Netty native transport the launcher's folder lacks is left out, as a
+    /// missing one is.
+    #[test]
+    #[ignore = "daily"]
+    fn the_import_and_the_download_plan_take_the_same_library() {
+        let dir = std::env::temp_dir().join(format!("horizon-library-plan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let write = |path: &Path, data: &[u8]| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+        };
+        let sha1 = |data: &[u8]| {
+            let file = dir.join("sha1");
+            write(&file, data);
+            digest(&file, "sha1").unwrap()
+        };
+        let libraries = dir.join("libraries");
+        let directory = dir.join("version");
+        let official = "com/mojang/jtracy/1.14.38/jtracy-1.14.38-natives-linux.jar";
+        let netty = "io/netty/netty-transport-native-epoll/4.2.16.Final/netty-transport-native-epoll-4.2.16.Final-linux.jar";
+        let manifest = format!(
+            r#"{{"libraries": [
+            {{"name": "com.mojang:jtracy:1.14.38:natives-linux", "downloads": {{"artifact": {{
+                "path": "{official}", "sha1": "{}", "url": "https://libraries.minecraft.net/{official}"}}}}}},
+            {{"name": "io.netty:netty-transport-native-epoll:4.2.16.Final:linux", "downloads": {{"artifact": {{
+                "path": "{netty}", "sha1": "{}", "url": "https://libraries.minecraft.net/{netty}"}}}}}}]}}"#,
+            sha1(b"jtracy natives"),
+            sha1(b"epoll")
+        );
+        write(&dir.join("manifest.json"), manifest.as_bytes());
+        write(&libraries.join(official), b"corrupt");
+        write(
+            &libraries
+                .join("com/mojang/jtracy-natives-linux/1.14.38/jtracy-natives-linux-1.14.38.jar"),
+            b"jtracy natives",
+        );
+        write(&directory.join("libraries/client").join(netty), b"corrupt");
+        assert_eq!(
+            libraries_to_download(&libraries, manifest.as_bytes(), &directory),
+            Vec::new()
+        );
+        let imported = import_client_libraries(
+            &libraries,
+            &pyjson::loads(&manifest).unwrap(),
+            &directory,
+            "",
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            imported,
+            [directory.join("libraries/client").join(official)]
+        );
+        assert_eq!(fs::read(&imported[0]).unwrap(), b"jtracy natives");
+        // Prepare's next step checks the import again: the corrupt Netty copy stays off the
+        // exporters' classpath rather than stopping it.
+        let lock = Lock {
+            json: Value::Object(Vec::new()),
+            version: "9.9".into(),
+            java_major: 25,
+            directory: directory.clone(),
+        };
+        let classpath = client_libraries(&lock, &pyjson::loads(&manifest).unwrap()).unwrap();
+        assert_eq!(classpath, imported);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A folder with the version JSON and jar but a library missing loses to a later folder that
     /// has them all, and is still picked, for the error to name the library, when none has (#13872).
     #[test]
+    #[ignore = "daily"]
     fn a_folder_missing_a_library_loses_to_a_complete_one() {
         let fixture = Imports::new();
         let old = fixture.imported(&fixture.source);
@@ -2292,6 +2566,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn natives_follow_the_architecture() {
         let names = ["a:b:1:natives-macos", "a:b:1:natives-macos-arm64"];
         let lib = |name: &str| pyjson::loads(&format!("{{\"name\":\"{name}\"}}")).unwrap();
@@ -2313,6 +2588,28 @@ mod tests {
             !arm
         );
         assert!(native_library_matches(&lib("a:b:1"), &names));
+
+        let prism = ["a:b-natives-macos:1", "a:b-natives-macos-arm64:1"];
+        assert_eq!(
+            native_library_matches(&lib("a:b-natives-macos-arm64:1"), &prism),
+            arm
+        );
+        assert_eq!(
+            native_library_matches(&lib("a:b-natives-macos:1"), &prism),
+            !arm
+        );
+        let rule = |os: &str| {
+            pyjson::loads(&format!(
+                "{{\"name\":\"a:b:1\",\"rules\":[{{\"action\":\"allow\",\"os\":{{\"name\":\"{os}\"}}}}]}}"
+            ))
+            .unwrap()
+        };
+        let system = rule_system();
+        assert!(library_allowed(&rule(system)).unwrap());
+        assert_eq!(
+            library_allowed(&rule(&format!("{system}-arm64"))).unwrap(),
+            arm
+        );
     }
 
     #[test]
@@ -2320,9 +2617,50 @@ mod tests {
         assert!(safe_relative("a/../b").is_none());
         assert!(safe_relative("/a").is_none());
         assert!(safe_relative("a\\b").is_none());
+        // A drive or stream part anywhere, and a path naming nothing.
+        assert!(safe_relative("a/C:b.jar").is_none());
+        assert!(safe_relative("a/b:/c.jar").is_none());
+        assert!(safe_relative("").is_none());
+        assert!(safe_relative("./").is_none());
         assert_eq!(
             safe_relative("a/b.jar").unwrap(),
             Path::new("a").join("b.jar")
         );
+    }
+
+    #[test]
+    fn explicit_prism_dir_does_not_silently_fall_back_when_incomplete() {
+        let base =
+            std::env::temp_dir().join(format!("horizon-prepare-prism-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let prism = base.join("missing-prism");
+        fs::create_dir_all(&prism).unwrap();
+
+        let default_files = GameFiles {
+            folder: base.join("official"),
+            manifest: base.join("official/versions/26.3/26.3.json"),
+            client: base.join("official/versions/26.3/26.3.jar"),
+            libraries: base.join("official/libraries"),
+            assets: base.join("official/assets"),
+            runtimes: base.join("official/runtimes"),
+            prism: None,
+            searched: vec![("the official launcher", base.join("official"))],
+        };
+        let inputs = Inputs {
+            prism_dir: Some(prism.clone()),
+            ..Inputs::default()
+        };
+        let resolved = default_files.with(&inputs, "26.3");
+        assert_eq!(resolved.libraries, prism.join("libraries"));
+        assert_eq!(resolved.assets, prism.join("assets"));
+        assert_eq!(
+            resolved.manifest,
+            prism.join("meta/net.minecraft/26.3.json")
+        );
+        assert_eq!(
+            resolved.searched,
+            vec![("Prism Launcher / MultiMC (--prism-dir)", prism)]
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

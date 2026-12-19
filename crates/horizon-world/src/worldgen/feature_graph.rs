@@ -109,6 +109,8 @@ pub enum FeatureDefinition {
     NoOp,
     Template(Box<super::structure::features::TemplateFeature>),
     Fossil(Box<super::structure::features::FossilFeature>),
+    /// A feature type a mod registered (`super::mod_features`).
+    Mod(Box<super::mod_features::ModFeatureDefinition>),
     WeightedChoice(OptionalWeightedList<PlacedFeatureDefinition>),
     Sequence(Vec<PlacedFeatureDefinition>),
     Overlay(Vec<PlacedFeatureDefinition>),
@@ -937,7 +939,10 @@ impl FeatureDefinition {
                 super::nether::BasaltColumnsFeature::decode(json, bindings, remaining)
                     .map(|f| Self::BasaltColumns(Box::new(f)))
             }
-            _ => BasicFeature::from_json(json).map(Self::Basic),
+            _ => match super::mod_features::ModFeatureDefinition::decode(&kind, json) {
+                Some(feature) => feature.map(|f| Self::Mod(Box::new(f))),
+                None => BasicFeature::from_json(json).map(Self::Basic),
+            },
         }
     }
     pub fn place<W: FeatureWorld + PlacementContext>(
@@ -994,6 +999,7 @@ impl FeatureDefinition {
             Self::TwistingVines(feature) => feature.place(world, random, origin, run.blocks),
             Self::BasaltColumns(feature) => feature.place(world, random, origin, run.blocks),
             Self::NoOp => Ok(true),
+            Self::Mod(feature) => feature.place(world, random, origin),
             Self::Template(feature) => feature
                 .place(world, random, origin)
                 .map_err(FeatureExecutionError::Query),

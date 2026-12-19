@@ -1,0 +1,2 @@
+# A guest's recipe-book placement shows and takes the placed recipe where another matches too, using prepared vanilla resources.
+horizon-client game::lan_crafting::recipe_hint_tests::a_guest_takes_the_placed_recipe_where_another_matches_too lib daily resources

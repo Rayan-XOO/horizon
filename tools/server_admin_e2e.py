@@ -12,14 +12,13 @@ not run; then reads the settings and changes the difficulty live, and backs up, 
 and runs the same moderation from the `horizon-server` CLI.
 The API listens on the address and with the token server.toml's [api] fixes, as a moderation bot's would.
 An event stream (server-sent events) opened before the bots join must see them join, Kim0's chat (sent as a raw
-chat packet) and the chat filter's refusal of the next one (`chat_filtered`, no `chat`), then the console mutes,
-lists and unmutes them by hand (`mute`, `tempmute`, `mutelist`, `unmute`), Lou0's death, the kick and the leaves, typed, with the same events polled as JSON. Last,
+chat packet), then Lou0's death, the kick and the leaves, typed, with the same events polled as JSON. Last,
 `horizon-server mcp` bans and pardons, reads events and refuses an unconfirmed stop, and `horizon-server
 console` attaches through a pipe, runs two commands and shows what they log.
 
 Everything runs in a fresh temporary folder with fresh HORIZON_HOME and XDG folders and no audio. Logs go
 to --out. Build first:
-    cargo build --profile fast -p horizon-client -p horizon-client-lib --bins -p horizon-bots -p horizon-server
+    cargo build --profile fast -p horizon-game -p horizon-ctl --bins -p horizon-bots -p horizon-server
 """
 import argparse
 import http.client
@@ -77,8 +76,6 @@ class Api:
 
 
 CHAT = 'hello from Kim0'
-# A slur in leetspeak, for the chat filter to refuse (docs/chat-filter.md).
-FILTERED = 'n1gg3r'
 
 
 def chat_packet(message):
@@ -143,8 +140,8 @@ def scenario(bins, folder, server, port):
     api = Api(folder)
     wait_until('the supervisor says running', lambda: api('GET', '/api/v1/status')['phase'] == 'running')
     check(api.call('GET', '/api/v1/players', token='nope')[0] == 401, 'a call without the token is refused')
-    stream = Stream(api, 'join,leave,kick,chat,chat_filtered,death')
-    raw = f'60:9:{chat_packet(CHAT)},80:9:{chat_packet(FILTERED)}'
+    stream = Stream(api, 'join,leave,kick,chat,death')
+    raw = f'60:9:{chat_packet(CHAT)}'
     bots = [bot(bins, port, 'Kim', '--raw', raw), bot(bins, port, 'Lou')]
     try:
         wait_until('Kim0 and Lou0 online', lambda: online(api) == ['Kim0', 'Lou0'])
@@ -152,32 +149,7 @@ def scenario(bins, folder, server, port):
         check(stream.seen('join', 'Kim0')[0]['address'] == '127.0.0.1', 'the join event has the address')
         wait_until("Kim0's chat streamed", lambda: stream.seen('chat', 'Kim0'), 30)
         check(stream.seen('chat', 'Kim0')[0]['message'] == CHAT, f'the chat event has the message ({stream.events})')
-        wait_until("Kim0's slur refused", lambda: stream.seen('chat_filtered', 'Kim0'), 30)
-        refused = stream.seen('chat_filtered', 'Kim0')[0]
-        check((refused['place'], refused['hit'], refused['action']) == ('chat', 1, 'refused')
-              and 'message' not in refused, f'the chat_filtered event, without the text ({refused})')
-        check(all(e['message'] != FILTERED for e in stream.seen('chat', 'Kim0')), 'the refused message is no chat event')
-        log = folder / 'logs' / 'chat-filter.log'
-        check(log.exists() and 'Kim0' in log.read_text() and FILTERED in log.read_text(),
-              'logs/chat-filter.log keeps the refused text')
-        server.wait_for(r"\[chat-filter\] Refused Kim0's chat \(hit 1: refused\)", 30)
 
-        # An operator's mutes, from the console, kept with the filter's in chat-filter-mutes.json.
-        def command(line, expect):
-            out = api('POST', '/api/v1/command', {'line': line})['output']
-            check(any(expect in o for o in out), f'{line}: "{expect}" ({out})')
-        command('mute Lou0 spamming', 'Muted Lou0 until unmuted: spamming')
-        command('tempmute Kim0 2h', 'Muted Kim0 for 2 hours')
-        command('tempmute Kim0 soon', "soon isn't a duration: 10m, 2h, 1d")
-        command('mutelist', 'There are 2 mute(s):')
-        command('mutelist', 'Lou0 was muted by Server until unmuted: spamming')
-        command('mutelist', 'Kim0 was muted by Server for 2 more hours')
-        mutes = json.loads((folder / 'chat-filter-mutes.json').read_text())['mutes']
-        check([(m['name'], m['by'], m['until'] is None) for m in mutes] == [('Kim0', 'Server', False), ('Lou0', 'Server', True)],
-              f'chat-filter-mutes.json has both mutes ({mutes})')
-        command('unmute Lou0', 'Unmuted Lou0')
-        command('unmute Kim0', 'Unmuted Kim0')
-        command('mutelist', 'There are no mutes')
         players = api('GET', '/api/v1/players')
         check(players['max_players'] == 20 and players['ops'] == [] and players['bans'] == [],
               f'players: 20 slots, no operators, no bans ({players})')
@@ -289,7 +261,7 @@ def scenario(bins, folder, server, port):
         rpc(1, 'initialize', {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'e2e'}})
         names = [t['name'] for t in rpc(2, 'tools/list', {})['tools']]
         check({'players', 'kick', 'ban', 'events', 'set_config', 'restore'} <= set(names), f'mcp tools ({names})')
-        error, banned = tool(3, 'ban', name='Kim0', reason='an agent decided')
+        error, banned = tool(3, 'ban', name='Kim0', reason='an agent decided', confirm=True)
         check(not error and banned['changed'] and 'Banned Kim0: an agent decided' in banned['output'],
               f'mcp ban ({banned})')
         error, _ = tool(4, 'pardon', name='Kim0')

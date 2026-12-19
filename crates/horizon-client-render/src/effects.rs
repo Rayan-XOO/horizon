@@ -2,13 +2,17 @@
 //! add/update with hidden effects, per-tick application of the periodic
 //! effects (regeneration, poison, wither, hunger, saturation, instant
 //! effects), and the derived flags the movement and damage code read.
+use crate::particles::{ParticleOptions, ParticleType};
 use horizon_client_core::potions;
+use horizon_protocol::entity_data::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectInstance {
     /// Effect id: vanilla's without namespace (`speed`, `poison`, ...), a
     /// content mod's `<ns>:<path>`.
     pub id: &'static str,
+    /// The registry index, resolved at the instance boundary; unknown internal fixtures have none.
+    pub registry_index: Option<usize>,
     /// Remaining ticks; -1 is infinite.
     pub duration: i32,
     pub amplifier: i32,
@@ -17,17 +21,39 @@ pub struct EffectInstance {
     /// `MobEffectInstance.showIcon`: whether the HUD and inventory list it.
     pub show_icon: bool,
     pub hidden: Option<Box<EffectInstance>>,
+    /// Previous and current client blend factors for effects with no blend
+    /// duration. Darkness and nausea use their existing longer fades instead.
+    pub client_blend: (bool, bool),
 }
 impl EffectInstance {
     pub fn new(id: &'static str, duration: i32, amplifier: i32) -> Self {
+        Self::resolved(
+            id,
+            potions::effect(id).map(|def| def.index),
+            duration,
+            amplifier,
+        )
+    }
+    /// Construct from an already resolved registry entry without another name lookup.
+    pub fn from_def(def: &potions::EffectDef, duration: i32, amplifier: i32) -> Self {
+        Self::resolved(def.id, Some(def.index), duration, amplifier)
+    }
+    fn resolved(
+        id: &'static str,
+        registry_index: Option<usize>,
+        duration: i32,
+        amplifier: i32,
+    ) -> Self {
         Self {
             id,
+            registry_index,
             duration,
             amplifier: amplifier.clamp(0, 255),
             ambient: false,
             visible: true,
             show_icon: true,
             hidden: None,
+            client_blend: (false, false),
         }
     }
     /// `new MobEffectInstance(effect, duration, amplifier, ambient, visible)`:
@@ -38,8 +64,25 @@ impl EffectInstance {
         self.show_icon = visible;
         self
     }
+    /// `MobEffectInstance.withScaledDuration`: a copy (`setDetailsFrom`: duration,
+    /// amplifier and the three flags, not the hidden chain) lasting
+    /// [`scaled_duration`].
+    pub fn with_scaled_duration(mut self, scale: f32) -> Self {
+        self.duration = scaled_duration(self.duration, scale);
+        self.hidden = None;
+        self
+    }
     fn infinite(&self) -> bool {
         self.duration == -1
+    }
+    /// This effect as its entity's swirls are computed from.
+    pub fn shown(&self) -> ShownEffect {
+        ShownEffect {
+            effect: self.id,
+            amplifier: self.amplifier,
+            visible: self.visible,
+            ambient: self.ambient,
+        }
     }
     /// `MobEffectInstance.endsWithin`.
     pub fn ends_within(&self, ticks: i32) -> bool {
@@ -89,19 +132,26 @@ impl EffectInstance {
         changed
     }
     /// `MobEffectInstance.tickClient`: a client counts its effects down
-    /// (the server removes them).
+    /// (the server removes them), then advances the zero-duration blend.
     pub fn tick_client(&mut self) {
         if self.infinite() || self.duration > 0 {
             self.tick_down();
             self.downgrade();
         }
+        self.client_blend = (self.client_blend.1, !self.ends_within(0));
     }
-    fn tick_down(&mut self) {
+    /// Counts down this instance and its hidden chain without promoting it.
+    /// `MobEffectInstance.mapDuration` leaves -1 (infinite) and 0 unchanged,
+    /// so a hidden instance that spent its ticks behind a stronger one stays
+    /// at 0 and drops on promotion instead of turning infinite. Saturating:
+    /// a loaded `i32::MIN` duration would wrap to `MAX` (or panic in checked
+    /// builds) on a plain decrement; it stays put for the caller to drop.
+    pub fn tick_down(&mut self) {
         if let Some(h) = self.hidden.as_mut() {
             h.tick_down();
         }
-        if !self.infinite() {
-            self.duration -= 1;
+        if !self.infinite() && self.duration != 0 {
+            self.duration = self.duration.saturating_sub(1);
         }
     }
     fn downgrade(&mut self) {
@@ -177,6 +227,93 @@ pub fn scaled_duration(duration: i32, scale: f32) -> i32 {
         ((duration as f32 * scale).floor() as i32).max(1)
     }
 }
+/// `MobEffect.particleFactory`: the omens and the four effects `MobEffects`
+/// registers with a particle of their own (Wind Charged `SMALL_GUST`,
+/// Weaving `ITEM_COBWEB`, Oozing `ITEM_SLIME`, Infested `INFESTED`) show
+/// that one; any other effect an entity effect in its colour, faint when
+/// ambient.
+pub fn effect_particle(effect: &str, ambient: bool) -> Option<ParticleOptions> {
+    Some(match effect.trim_start_matches("minecraft:") {
+        "trial_omen" => ParticleOptions::simple(ParticleType::TrialOmen),
+        "raid_omen" => ParticleOptions::simple(ParticleType::RaidOmen),
+        "wind_charged" => ParticleOptions::simple(ParticleType::SmallGust),
+        "weaving" => ParticleOptions::simple(ParticleType::ItemCobweb),
+        "oozing" => ParticleOptions::simple(ParticleType::ItemSlime),
+        "infested" => ParticleOptions::simple(ParticleType::Infested),
+        other => {
+            let color = potions::effect(other)?.color;
+            let channel = |shift: u32| ((color >> shift) & 255) as f32 / 255.0;
+            // MobEffect.AMBIENT_ALPHA is 38 of 255.
+            let alpha = if ambient { 38.0 / 255.0 } else { 1.0 };
+            ParticleOptions::colored(
+                ParticleType::EntityEffect,
+                [channel(16), channel(8), channel(0), alpha],
+            )
+        }
+    })
+}
+/// An active effect as `LivingEntity.updateSynchronizedMobEffectParticles`
+/// sees it; vanilla recomputes the particles when one of these changes
+/// (`onEffectAdded`, `onEffectUpdated`, `onEffectsRemoved`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShownEffect {
+    pub effect: &'static str,
+    pub amplifier: i32,
+    pub visible: bool,
+    pub ambient: bool,
+}
+/// `LivingEntity.updateSynchronizedMobEffectParticles` for an entity with
+/// `effects`: the particle of each visible one (`effect_particle`) and
+/// `areAllEffectsAmbient` (true when none is visible).
+pub fn effect_particles(
+    effects: impl IntoIterator<Item = ShownEffect>,
+) -> (Vec<ParticleOptions>, bool) {
+    visible_effect_particles(
+        (effects.into_iter())
+            .filter(|e| e.visible)
+            .map(|e| (e.ambient, effect_particle(e.effect, e.ambient))),
+    )
+}
+/// The swirls of an entity's `visible` effects, each as whether it is ambient
+/// and its particle, if it has one: the particles and
+/// `areAllEffectsAmbient` (true when none is visible).
+pub fn visible_effect_particles(
+    visible: impl IntoIterator<Item = (bool, Option<ParticleOptions>)>,
+) -> (Vec<ParticleOptions>, bool) {
+    let mut all_ambient = true;
+    let particles = (visible.into_iter())
+        .filter_map(|(ambient, particle)| {
+            all_ambient &= ambient;
+            particle
+        })
+        .collect();
+    (particles, all_ambient)
+}
+/// A living entity's `DATA_EFFECT_PARTICLES` and `DATA_EFFECT_AMBIENCE_ID`
+/// as the native mods left them (`effect_particle_modification`), with the
+/// effects they were computed for: sent until those effects change and the
+/// mods are asked again, as vanilla recomputes them only then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModifiedEffectParticles {
+    effects: Vec<ShownEffect>,
+    /// The entries sent, each left out at its default.
+    pub meta: Vec<(u8, i32, Value)>,
+}
+impl ModifiedEffectParticles {
+    pub fn new(
+        effects: impl IntoIterator<Item = ShownEffect>,
+        meta: Vec<(u8, i32, Value)>,
+    ) -> Self {
+        Self {
+            effects: effects.into_iter().collect(),
+            meta,
+        }
+    }
+    /// Whether these were computed for `effects`.
+    pub fn computed_for(&self, effects: impl IntoIterator<Item = ShownEffect>) -> bool {
+        self.effects.iter().copied().eq(effects)
+    }
+}
 /// What an omen's `applyEffectTick` decided.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OmenTick {
@@ -250,6 +387,13 @@ impl PlayerEffects {
     pub fn get(&self, id: &str) -> Option<&EffectInstance> {
         self.list.iter().find(|e| e.id == id)
     }
+    /// Read by the registry identity already resolved at creation, without comparing names.
+    pub fn get_registered(&self, index: usize) -> Option<&EffectInstance> {
+        self.list
+            .iter()
+            .find(|effect| effect.registry_index == Some(index))
+    }
+
     pub fn amplifier(&self, id: &str) -> Option<i32> {
         self.get(id).map(|e| e.amplifier)
     }
@@ -305,8 +449,9 @@ impl PlayerEffects {
     /// ticked; the next tick refreshes Raid Omen and drops Bad Omen.
     pub fn tick_with(
         &mut self,
-        omen: &mut dyn FnMut(&EffectInstance, i32) -> OmenTick,
+        omen: &mut dyn FnMut(&EffectInstance, i32, &mut Vec<EffectAction>, bool) -> OmenTick,
         absorption_empty: bool,
+        keep_expired: &[&'static str],
     ) -> (Vec<EffectAction>, bool) {
         self.tick_count = self.tick_count.wrapping_add(1);
         let mut actions = Vec::new();
@@ -315,7 +460,13 @@ impl PlayerEffects {
         while i < self.list.len() {
             let e = &self.list[i];
             if !(e.infinite() || e.duration > 0) {
-                self.list.remove(i);
+                // `MobEffectEvent.Expired`: a refused expiry keeps the
+                // effect at no ticks, asking again next tick.
+                if keep_expired.contains(&e.id) {
+                    i += 1;
+                } else {
+                    self.list.remove(i);
+                }
                 continue;
             }
             let t = if e.infinite() {
@@ -326,10 +477,11 @@ impl PlayerEffects {
             if let Some(a) = periodic(e.id, t, e.amplifier) {
                 actions.push(a);
             }
+            omen(e, t, &mut actions, false);
             let answer = match e.id {
-                "bad_omen" => omen(e, t),
-                "raid_omen" if t == 1 => omen(e, t),
-                id if potions::is_mod_effect(id) => omen(e, t),
+                "bad_omen" => omen(e, t, &mut actions, true),
+                "raid_omen" if t == 1 => omen(e, t, &mut actions, true),
+                id if potions::is_mod_effect(id) => omen(e, t, &mut actions, true),
                 "absorption" if absorption_empty => OmenTick::Remove,
                 _ => OmenTick::Continue,
             };
@@ -353,7 +505,9 @@ impl PlayerEffects {
             let e = &mut self.list[i];
             e.tick_down();
             e.downgrade();
-            if e.infinite() || e.duration > 0 {
+            // `MobEffectEvent.Expired`: a kept expiry leaves the effect at
+            // no ticks instead of removing it here.
+            if e.infinite() || e.duration > 0 || keep_expired.contains(&e.id) {
                 i += 1;
             } else {
                 self.list.remove(i);
@@ -388,25 +542,27 @@ impl PlayerEffects {
         let effects = potion
             .and_then(potions::potion)
             .map_or(&[][..], |d| d.effects);
-        Self::contents_effects(effects, scale)
+        Self::contents_effects(
+            effects
+                .iter()
+                .map(|(id, duration, amp)| EffectInstance::new(id, *duration, *amp)),
+            scale,
+        )
     }
-    /// `PotionContents.forEachEffect`'s effects, as `potion_effects`.
+    /// `PotionContents.forEachEffect`: an instant effect acts at once, every
+    /// other one is added as `MobEffectInstance.withScaledDuration`'s copy, with
+    /// the instance's ambient, particle and icon flags.
     pub fn contents_effects(
-        effects: &[(&'static str, i32, i32)],
+        effects: impl IntoIterator<Item = EffectInstance>,
         scale: f32,
     ) -> (Vec<EffectInstance>, Vec<EffectAction>) {
         let mut lasting = Vec::new();
         let mut now = Vec::new();
-        for (id, duration, amp) in effects {
-            let id = potions::effect(id).map_or("speed", |e| e.id);
-            if potions::effect(id).is_some_and(|e| e.instant) {
-                now.extend(instant(id, *amp, 1.0));
+        for effect in effects {
+            if potions::effect(effect.id).is_some_and(|e| e.instant) {
+                now.extend(instant(effect.id, effect.amplifier, 1.0));
             } else {
-                lasting.push(EffectInstance::new(
-                    id,
-                    scaled_duration(*duration, scale),
-                    *amp,
-                ));
+                lasting.push(effect.with_scaled_duration(scale));
             }
         }
         (lasting, now)
@@ -421,6 +577,7 @@ impl PlayerEffects {
             fire_resistance: self.get("fire_resistance").is_some(),
             dolphins_grace: self.get("dolphins_grace").is_some(),
             weaving: self.get("weaving").is_some(),
+            infested: self.get("infested").is_some(),
             water_breathing: self.get("water_breathing").is_some()
                 || self.get("conduit_power").is_some(),
             breath_of_the_nautilus: self.get("breath_of_the_nautilus").is_some(),
@@ -431,23 +588,43 @@ impl PlayerEffects {
     pub fn modifiers(&self) -> Vec<(&'static str, &'static str, f64, &'static str)> {
         let mut out = Vec::new();
         for e in &self.list {
-            if let Some((a, id, amount, op)) = effect_modifier(e.id) {
-                out.push((a, id, amount * f64::from(e.amplifier + 1), op));
+            let scale = f64::from(e.amplifier + 1);
+            for (a, id, amount, op) in effect_modifiers(e.id) {
+                out.push((a, id, amount * scale, op));
             }
         }
         out
     }
-    /// `Player.getDestroySpeed` effect factors (haste/conduit, mining fatigue).
-    pub fn mining_speed_factor(&self) -> f32 {
-        let mut f = 1.0;
+    /// Whether [`Self::modifiers`] is `applied`, element for element, without building the list.
+    pub fn modifiers_match(
+        &self,
+        applied: &[(&'static str, &'static str, f64, &'static str)],
+    ) -> bool {
+        let mut applied = applied.iter();
+        for e in &self.list {
+            let scale = f64::from(e.amplifier + 1);
+            for (a, id, amount, op) in effect_modifiers(e.id) {
+                if applied.next() != Some(&(a, id, amount * scale, op)) {
+                    return false;
+                }
+            }
+        }
+        applied.next().is_none()
+    }
+    /// `Player.getDestroySpeed`'s haste factor: `1 + (amplifier + 1) * 0.2`
+    /// for the higher of haste and conduit power
+    /// (`MobEffectUtil.getDigSpeedAmplification`), 1 without either.
+    pub fn haste_mining_factor(&self) -> f32 {
         let haste = self.amplifier("haste").max(self.amplifier("conduit_power"));
-        if let Some(a) = haste {
-            f *= 1.0 + (a + 1) as f32 * 0.2;
-        }
-        if let Some(a) = self.amplifier("mining_fatigue") {
-            f *= horizon_core::jmath::pow(0.3, f64::from(a + 1)) as f32;
-        }
-        f
+        haste.map_or(1.0, |a| 1.0 + (a + 1) as f32 * 0.2)
+    }
+    /// `Player.getDestroySpeed`'s mining fatigue scale:
+    /// `(float) Math.pow(0.3, amplifier + 1)`, 1 without it. Vanilla applies it
+    /// to the speed after the haste factor, not multiplied into it.
+    pub fn mining_fatigue_scale(&self) -> f32 {
+        self.amplifier("mining_fatigue").map_or(1.0, |a| {
+            horizon_core::jmath::pow(0.3, f64::from(a + 1)) as f32
+        })
     }
 }
 /// Effect and equipment facts the movement and damage kernels query.
@@ -461,6 +638,8 @@ pub struct StatusFlags {
     pub dolphins_grace: bool,
     /// Weaving: cobwebs hold half as much (`WebBlock.entityInside`).
     pub weaving: bool,
+    /// Infested: a hit that is not blocked rolls `InfestedMobEffect.onMobHurt`.
+    pub infested: bool,
     pub water_breathing: bool,
     pub breath_of_the_nautilus: bool,
     /// Armor enchantment protection per damage type id (`EnchantmentHelper.getDamageProtection`).
@@ -543,13 +722,68 @@ pub fn effect_modifier(effect: &str) -> Option<(&'static str, &'static str, f64,
             -1.0,
             "add_value",
         )),
+        // MobEffects.INVISIBILITY: MobEffects.java:58-67. -1.0 multiplied
+        // total drops waypoint_transmit_range to zero (+1 per level).
+        "invisibility" => Some((
+            "minecraft:waypoint_transmit_range",
+            "minecraft:effect.waypoint_transmit_range_hide",
+            -1.0,
+            "add_multiplied_total",
+        )),
         _ => None,
     }
+}
+
+/// Every attribute modifier an effect adds at amplifier 0: vanilla's hardcoded
+/// modifier or a content mod effect's declared `attribute_modifiers`.
+pub fn effect_modifiers(
+    effect: &str,
+) -> impl Iterator<Item = (&'static str, &'static str, f64, &'static str)> {
+    let vanilla = effect_modifier(effect.trim_start_matches("minecraft:"));
+    let declared = if vanilla.is_none() {
+        potions::mod_effect_modifiers(effect)
+    } else {
+        &[]
+    };
+    vanilla.into_iter().chain(
+        declared
+            .iter()
+            .map(|m| (m.attribute, m.id, m.amount, m.operation)),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `modifiers_match` says what `applied == modifiers()` says: for the list itself, a changed amount, one entry
+    /// short and one entry over, with effects that give no modifier among them.
+    #[test]
+    fn modifiers_match_is_the_comparison_with_the_list() {
+        let mut fx = PlayerEffects::default();
+        assert!(fx.modifiers_match(&[]));
+        for (id, amplifier) in [
+            ("speed", 1),
+            ("regeneration", 0),
+            ("strength", 2),
+            ("slowness", 0),
+        ] {
+            fx.add(EffectInstance::new(id, 600, amplifier));
+            let applied = fx.modifiers();
+            assert!(fx.modifiers_match(&applied), "{id}");
+            let mut short = applied.clone();
+            if short.pop().is_some() {
+                assert!(!fx.modifiers_match(&short), "{id}: one short");
+            }
+            let mut over = applied.clone();
+            over.push(("minecraft:armor", "minecraft:x", 1.0, "add_value"));
+            assert!(!fx.modifiers_match(&over), "{id}: one over");
+            let mut other = applied.clone();
+            if let Some(first) = other.first_mut() {
+                first.2 += 0.5;
+                assert!(!fx.modifiers_match(&other), "{id}: another amount");
+            }
+        }
+    }
     /// `HealOrHarmMobEffect`: Java's `<<` shifts by the amplifier modulo
     /// 32 and wraps, so amplifier 32 is amplifier 0 again; a ticked heal is
     /// at least 0 (#11386).
@@ -637,19 +871,22 @@ mod tests {
         let mut fx = PlayerEffects::default();
         fx.add(EffectInstance::new("bad_omen", 100, 1));
         fx.add(EffectInstance::new("speed", 50, 0));
-        let mut convert = |e: &EffectInstance, _: i32| match e.id {
-            "bad_omen" => OmenTick::Add(EffectInstance::new("raid_omen", 600, e.amplifier)),
+        let mut convert = |e: &EffectInstance,
+                           _: i32,
+                           _: &mut Vec<EffectAction>,
+                           dispatch: bool| match (dispatch, e.id) {
+            (true, "bad_omen") => OmenTick::Add(EffectInstance::new("raid_omen", 600, e.amplifier)),
             _ => OmenTick::Continue,
         };
         // The first tick adds Raid Omen and stops there (the iterator's
         // ConcurrentModificationException): Bad Omen and Speed stay as they were.
-        let (_, added) = fx.tick_with(&mut convert, false);
+        let (_, added) = fx.tick_with(&mut convert, false, &[]);
         assert!(added);
         assert_eq!(fx.get("bad_omen").unwrap().duration, 100);
         assert_eq!(fx.get("speed").unwrap().duration, 50);
         assert_eq!(fx.get("raid_omen").unwrap().duration, 600);
         // The second refreshes Raid Omen and drops Bad Omen.
-        let (_, added) = fx.tick_with(&mut convert, false);
+        let (_, added) = fx.tick_with(&mut convert, false, &[]);
         assert!(!added);
         assert!(fx.get("bad_omen").is_none());
         assert_eq!(fx.get("speed").unwrap().duration, 49);
@@ -670,14 +907,56 @@ mod tests {
         let poison = loaded.get("poison").expect("level I resumed");
         assert_eq!((poison.amplifier, poison.duration), (0, 480));
     }
+    /// `MobEffectInstance.mapDuration` leaves -1 and 0 unchanged: a weaker
+    /// hidden instance that spends its 20 ticks behind a 100-tick stronger
+    /// one sits at 0 (not -1) and drops when promoted, instead of resuming
+    /// as an infinite effect.
+    #[test]
+    fn a_spent_hidden_instance_does_not_turn_infinite_on_promotion() {
+        let mut fx = PlayerEffects::default();
+        let mut strong = EffectInstance::new("speed", 100, 1);
+        strong.hidden = Some(Box::new(EffectInstance::new("speed", 20, 0)));
+        fx.list.push(strong);
+        for _ in 0..21 {
+            fx.tick();
+        }
+        let speed = fx.get("speed").unwrap();
+        assert_eq!((speed.amplifier, speed.duration), (1, 79));
+        assert_eq!(
+            speed.hidden.as_ref().map(|h| (h.amplifier, h.duration)),
+            Some((0, 0))
+        );
+        for _ in 21..100 {
+            fx.tick();
+        }
+        assert!(fx.get("speed").is_none(), "the spent hidden instance drops");
+    }
     /// The only test here that registers mod effects (once per process).
     #[test]
     fn a_mod_effect_saves_under_its_namespace() {
-        potions::register_mod_effects([(
-            "ruby:glow".to_owned(),
-            0xFF0000,
-            potions::Category::Neutral,
-        )]);
+        potions::register_mod_effects_full([
+            potions::ModEffectRegistration {
+                owner: None,
+                id: "ruby:glow".to_owned(),
+                color: 0xFF0000,
+                category: potions::Category::Neutral,
+                sort_order: None,
+                attribute_modifiers: Vec::new(),
+            },
+            potions::ModEffectRegistration {
+                owner: Some("ruby".to_owned()),
+                id: "ruby:bind".to_owned(),
+                color: 0x333333,
+                category: potions::Category::Harmful,
+                sort_order: None,
+                attribute_modifiers: vec![potions::ModEffectModifier {
+                    attribute: "minecraft:movement_speed".to_owned(),
+                    id: "ruby:effect.bind".to_owned(),
+                    amount: -0.25,
+                    operation: "add_multiplied_total".to_owned(),
+                }],
+            },
+        ]);
         let mut fx = PlayerEffects::default();
         fx.add(EffectInstance::new(
             potions::effect("ruby:glow").unwrap().id,
@@ -687,6 +966,50 @@ mod tests {
         let saved = fx.saved();
         assert_eq!(saved, [SavedEffect::new("ruby:glow", 600, 1)]);
         assert_eq!(PlayerEffects::from_saved(&saved).list, fx.list);
+        assert!(fx.modifiers().is_empty());
+        assert!(fx.modifiers_match(&[]));
+
+        // A content-mod effect's declared attribute modifiers scale by amplifier + 1
+        // while active and disappear when it expires.
+        let bind_id = potions::effect("ruby:bind").unwrap().id;
+        fx.add(EffectInstance::new(bind_id, 2, 1));
+        let expected = [(
+            "minecraft:movement_speed",
+            "ruby:effect.bind",
+            -0.5,
+            "add_multiplied_total",
+        )];
+        assert_eq!(fx.modifiers(), expected);
+        assert!(fx.modifiers_match(&expected));
+        assert!(!fx.modifiers_match(&[]));
+        fx.tick();
+        assert_eq!(fx.modifiers(), expected);
+        fx.tick();
+        assert!(fx.modifiers().is_empty());
+        assert!(fx.modifiers_match(&[]));
+
+        let mut ordered = PlayerEffects::default();
+        ordered.add(EffectInstance::new("regeneration", 50, 0));
+        ordered.add(EffectInstance::new("ruby:glow", 10, 0));
+        ordered.add(EffectInstance::new("wither", 40, 0));
+        let (actions, _) = ordered.tick_with(
+            &mut |_, _, actions, dispatch| {
+                if dispatch {
+                    actions.push(EffectAction::Eat(2, 0.5));
+                }
+                OmenTick::Continue
+            },
+            false,
+            &[],
+        );
+        assert_eq!(
+            actions,
+            [
+                EffectAction::Heal(1.0),
+                EffectAction::Eat(2, 0.5),
+                EffectAction::Hurt("minecraft:wither", 1.0)
+            ]
+        );
         // Without its mod the saved effect is dropped, as an unknown id is.
         assert!(
             PlayerEffects::from_saved(&[SavedEffect::new("gone:glow", 600, 1)])
@@ -702,15 +1025,18 @@ mod tests {
         fx.add(EffectInstance::new("ruby:glow", 3, 1));
         fx.add(EffectInstance::new("ruby:bleed", -1, 0));
         let mut seen = Vec::new();
-        let mut answer = |e: &EffectInstance, t: i32| {
+        let mut answer = |e: &EffectInstance, t: i32, _: &mut Vec<EffectAction>, dispatch: bool| {
+            if !dispatch {
+                return OmenTick::Continue;
+            }
             seen.push((e.id, t));
             match (e.id, t) {
                 ("ruby:glow", 2) => OmenTick::Remove,
                 _ => OmenTick::Continue,
             }
         };
-        fx.tick_with(&mut answer, false);
-        fx.tick_with(&mut answer, false);
+        fx.tick_with(&mut answer, false, &[]);
+        fx.tick_with(&mut answer, false, &[]);
         let ticks = [
             ("ruby:glow", 3),
             ("ruby:bleed", 1),
@@ -726,13 +1052,16 @@ mod tests {
         let mut fx = PlayerEffects::default();
         fx.add(EffectInstance::new("raid_omen", 2, 0));
         let mut seen = Vec::new();
-        let mut watch = |e: &EffectInstance, _: i32| {
+        let mut watch = |e: &EffectInstance, _: i32, _: &mut Vec<EffectAction>, dispatch: bool| {
+            if !dispatch {
+                return OmenTick::Continue;
+            }
             seen.push(e.duration);
             OmenTick::Remove
         };
-        fx.tick_with(&mut watch, false);
+        fx.tick_with(&mut watch, false, &[]);
         assert!(fx.get("raid_omen").is_some());
-        fx.tick_with(&mut watch, false);
+        fx.tick_with(&mut watch, false, &[]);
         assert!(fx.get("raid_omen").is_none());
         assert_eq!(seen, vec![1]);
     }
@@ -790,7 +1119,7 @@ mod tests {
         assert_eq!(lasting.len(), 2);
         let mut fx = PlayerEffects::default();
         fx.add(EffectInstance::new("haste", 100, 1));
-        assert!((fx.mining_speed_factor() - 1.4).abs() < 1e-6);
+        assert!((fx.haste_mining_factor() - 1.4).abs() < 1e-6);
         assert_eq!(fx.modifiers().len(), 1);
     }
 
@@ -817,5 +1146,25 @@ mod tests {
                 "add_value",
             )]
         );
+    }
+
+    /// `MobEffects.INVISIBILITY` hides the player from locator bars through a
+    /// -1.0 multiplied-total modifier on waypoint_transmit_range, scaled by
+    /// amplifier + 1 (`MobEffect.AttributeTemplate.create`).
+    #[test]
+    fn invisibility_modifier_hides_the_waypoint_transmit_range() {
+        let mut fx = PlayerEffects::default();
+        fx.add(EffectInstance::new("invisibility", 600, 0));
+        assert_eq!(
+            fx.modifiers(),
+            vec![(
+                "minecraft:waypoint_transmit_range",
+                "minecraft:effect.waypoint_transmit_range_hide",
+                -1.0,
+                "add_multiplied_total",
+            )]
+        );
+        fx.add(EffectInstance::new("invisibility", 600, 2));
+        assert_eq!(fx.modifiers()[0].2, -3.0);
     }
 }

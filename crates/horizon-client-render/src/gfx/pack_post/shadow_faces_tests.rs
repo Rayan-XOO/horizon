@@ -66,6 +66,7 @@ fn pack() -> Post {
 
 #[test]
 fn shadow_pass_draws_terrain_back_faces() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = Fixture::new() else { return };
     const ATTRS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0=>Float32x3];
     let layouts = [Some(wgpu::VertexBufferLayout {
@@ -111,7 +112,7 @@ fn shadow_pass_draws_terrain_back_faces() {
             usage: wgpu::BufferUsages::VERTEX,
         });
     let size = [8, 8];
-    let pixels = gpu.render_with_terrain(&mut post, size, &mut |rp, list, _, _| {
+    let pixels = gpu.render_with_terrain(&mut post, size, &mut |rp, list, _, _, _| {
         if list == TerrainList::ShadowSolid {
             rp.set_vertex_buffer(0, vertices.slice(..));
             rp.draw(0..12, 0..1);

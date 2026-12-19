@@ -3,7 +3,6 @@
 //! (nothing is ported). The instance's `mod-browser.json` lists them, as for Horizon's folder.
 use super::installed::{self, Entry, Installed, Step};
 use super::{details, Kind, Project, Query, Source, Version};
-use std::fs;
 use std::path::Path;
 
 /// How deep required dependencies are followed.
@@ -46,8 +45,11 @@ impl Target {
     /// A search of `kind` for what runs here: made for its version and, for mods, its loader.
     pub fn query(&self, text: &str, kind: Kind) -> Query {
         let mut query = Query::new(text, kind);
+        // Java's resource packs can use mod features. The explicit version still applies.
+        query.everything = kind == Kind::ResourcePack;
         query.filters = details::Filters {
             game_version: Some(self.minecraft.clone()),
+            works_on: false,
             loader: match kind {
                 Kind::Mod => self.loader.clone(),
                 _ => None,
@@ -162,25 +164,29 @@ pub fn install(
     home: &Path,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<Entry>, String> {
-    let _lock = super::lock_home(home);
+    let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
     let steps = plan(source, target, project)?;
     let folder = |kind| target.folder(kind).expect("plan checks every kind");
-    let was = Installed::load(home).entries;
-    let done = installed::put(source, steps, home, &folder, progress)?;
-    // A mod the player turned off stays off through an update, and its old file goes.
-    for e in &done {
-        let Some(old) = was
-            .iter()
-            .find(|o| o.source == e.source && o.project == e.project && !is_on(home, o))
-        else {
-            continue;
-        };
-        if let Some(file) = off(home, old).filter(|_| old.file != e.file) {
-            let _ = fs::remove_file(file);
+    installed::put(source, steps, home, &folder, progress)
+}
+
+/// Both names at once are ambiguous. Neither can safely be discarded.
+pub(super) fn actual(home: &Path, entry: &Entry) -> Result<String, String> {
+    if entry.kind == Kind::Mod && entry.file.starts_with("mods/") && !is_on(home, entry) {
+        if home
+            .join(&entry.file)
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        {
+            return Err(format!(
+                "{}: {}",
+                entry.file,
+                std::io::ErrorKind::AlreadyExists
+            ));
         }
-        set_on(home, e, false)?;
+        return Ok(format!("{}{OFF}", entry.file));
     }
-    Ok(done)
+    Ok(entry.file.clone())
 }
 
 /// A mod turned off keeps its file under this suffix, which the loaders don't read: they load
@@ -200,21 +206,45 @@ pub fn is_on(home: &Path, entry: &Entry) -> bool {
 
 /// Turns the mod `entry` on or off by renaming its file; it stays installed.
 pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<(), String> {
-    let _lock = super::lock_home(home);
+    let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
+    if !Installed::load(home)?.entries.contains(entry) {
+        return Err(format!("{}: {}", entry.file, std::io::ErrorKind::NotFound));
+    }
     if entry.kind != Kind::Mod {
         return Err(format!(
             "{} isn't a mod: only mods turn on and off.",
             entry.title
         ));
     }
-    let (Some(jar), Some(off)) = (entry.path(home), off(home, entry)) else {
-        return Err(format!("{:?} isn't a plain file name.", entry.file));
-    };
+    switch_jar(home, &entry.file, on)
+}
+
+/// The instance page also switches jars the player installed by hand.
+pub fn switch_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
+    let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
+    Installed::load(home)?;
+    if !installed::in_folders(file)
+        || !file.starts_with("mods/")
+        || Path::new(file).components().count() != 2
+    {
+        return Err(format!("{file}: {}", std::io::ErrorKind::InvalidInput));
+    }
+    // Same parent check install/remove/update run: a symlinked mods/ must
+    // not let a toggle rename a file outside the instance.
+    installed::checked(home, file).map_err(|e| format!("{file}: {e}"))?;
+    let (jar, off) = (home.join(file), home.join(format!("{file}{OFF}")));
     let (from, to) = if on { (off, jar) } else { (jar, off) };
     if !from.exists() && to.is_file() {
         return Ok(());
     }
-    fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))
+    if to.symlink_metadata().is_ok() {
+        return Err(format!(
+            "{}: {}",
+            to.display(),
+            std::io::ErrorKind::AlreadyExists
+        ));
+    }
+    installed::move_new(&from, &to).map_err(|e| format!("{}: {e}", from.display()))
 }
 
 /// The newer version `entry` can be updated to, if any.
@@ -233,23 +263,17 @@ pub fn update_for(
 
 /// Removes what the browser installed in the instance for `name` (a project id or slug).
 pub fn remove(home: &Path, name: &str) -> Result<Entry, String> {
-    let _lock = super::lock_home(home);
-    let mut installed = Installed::load(home);
+    let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
+    let mut installed = Installed::load(home)?;
     let entry = installed
         .lookup(name)
         .cloned()
         .ok_or_else(|| format!("{name} wasn't installed by the browser."))?;
-    for path in [entry.path(home), off(home, &entry)].into_iter().flatten() {
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        }
-    }
+    let file = actual(home, &entry)?;
     installed
         .entries
         .retain(|e| !(e.source == entry.source && e.project == entry.project));
-    installed.save(home)?;
+    installed.publish(home, Some(&file), None, None, false)?;
     Ok(entry)
 }
 

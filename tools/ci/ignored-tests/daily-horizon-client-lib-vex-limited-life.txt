@@ -1,0 +1,3 @@
+# A vex pays for its spent limited life with starve damage, every twenty ticks.
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities.
+horizon-client-lib mobs::vex::owner_save_tests::a_vex_pays_for_its_spent_limited_life_with_starve_damage lib daily resources

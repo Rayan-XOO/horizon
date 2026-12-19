@@ -1,0 +1,2 @@
+# Exploration maps searched from a carried stack (`tick_maps`): the fixture needs the prepared resources and a scratch HORIZON_HOME.
+horizon-client game::maps::command_exploration_map_test_file::added_preservation_tests::a_failed_exploration_search_keeps_the_carried_map lib daily resources

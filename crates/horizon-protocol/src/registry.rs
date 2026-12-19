@@ -7,7 +7,8 @@ use crate::{
     Error, Result,
     packets::configuration::{RegistryData, UpdateTags},
 };
-use horizon_world::nbt::{JavaString, Tag};
+use horizon_core::identifier::Identifier;
+use horizon_core::nbt::{JavaString, Tag};
 use std::{collections::HashMap, path::Path};
 
 /// One registry: names by network id and the reverse lookup.
@@ -60,6 +61,44 @@ impl crate::item::Names for SyncedNames<'_> {
             })
             .map(str::to_owned)
     }
+}
+
+impl SyncedNames<'_> {
+    /// The network id of `name` in `registry`, the reverse of `Names::name`: the built-in
+    /// registries first, then those the server synced, then the custom data component types.
+    /// None for an unknown registry or name. Compares the identifiers' parts in place: nothing is
+    /// allocated, and a gap in a built-in report (an empty name) matches nothing.
+    pub fn id(&self, registry: &Identifier, name: &Identifier) -> Option<i32> {
+        let index = |i: usize| i32::try_from(i).ok();
+        self.builtin
+            .registries
+            .iter()
+            .find(|(r, _)| names(r, registry))
+            .and_then(|(_, ids)| ids.names.iter().position(|n| names(n, name)))
+            .and_then(index)
+            .or_else(|| {
+                self.dynamic
+                    .registries
+                    .iter()
+                    .find(|(r, _)| names(r, registry))
+                    .and_then(|(_, entries)| entries.iter().position(|(n, _)| names(n, name)))
+                    .and_then(index)
+            })
+            .or_else(|| {
+                (self.dynamic.custom_components && names("minecraft:data_component_type", registry))
+                    .then(|| {
+                        crate::item::custom::entries()
+                            .find(|(_, n)| names(n, name))
+                            .map(|(id, _)| id)
+                    })
+                    .flatten()
+            })
+    }
+}
+
+/// Whether the full id `text` (`namespace:path`) is `id`.
+fn names(text: &str, id: &Identifier) -> bool {
+    text.split_once(':') == Some((id.namespace(), id.path()))
 }
 
 impl Builtin {
@@ -128,23 +167,189 @@ pub struct Dynamic {
     pub tags: HashMap<String, HashMap<String, Vec<i32>>>,
     /// The peer confirmed the native component registry identity.
     pub custom_components: bool,
+    /// The `horizon:menu_extra` payload layout the peer serves: the revision its
+    /// configuration query carried, 0 when it never asked (the legacy layout).
+    pub menu_extra_revision: u8,
+    /// Running [`Self::try_add`] accounting for `registries`, so a cap check
+    /// costs the incoming packet, not everything kept so far. Maintained only
+    /// by `add`/`try_add`; `counted` is false until the first call rebuilds the
+    /// totals from the map (a `Dynamic` built by struct literal). Public only
+    /// so those literals can use `..Default::default()`.
+    #[doc(hidden)]
+    pub entry_count: usize,
+    #[doc(hidden)]
+    pub entry_bytes: usize,
+    #[doc(hidden)]
+    pub counted: bool,
 }
+/// The most registries whose tags one connection keeps. Vanilla names well under a hundred; a
+/// server naming more is not a registry list, and the bound keeps a hostile one from growing the
+/// client's memory with every packet.
+pub const MAX_TAG_REGISTRIES: usize = 512;
+/// The most distinct data-driven registries one connection keeps (see
+/// [`Dynamic::try_add`]). Vanilla synchronizes well under a dozen (dimension
+/// types, biomes, chat and damage types, variants), and datapacks add a
+/// handful more, so 512 is generous headroom that still bounds a hostile
+/// server naming a new registry per packet.
+pub const MAX_REGISTRIES: usize = 512;
+/// The most entries across all kept registries. Vanilla's largest synchronized
+/// registry (biomes) has dozens of entries; even a datapack-heavy server
+/// syncing thousands stays far under this.
+pub const MAX_REGISTRY_ENTRIES: usize = 65_536;
+/// The most charged bytes of kept registries (names plus entry NBT, see
+/// [`Dynamic::try_add`]). A vanilla configuration syncs well under a megabyte
+/// of registry data; 32 MiB leaves ample room for datapack registries
+/// while bounding what a hostile server can make the client retain.
+pub const MAX_REGISTRY_BYTES: usize = 32 * 1024 * 1024;
+/// Per-entry overhead charged on top of the entry name and its NBT heap: the
+/// `(String, Option<Tag>)` slot in the vector.
+const REGISTRY_ENTRY_OVERHEAD: usize = 32;
+
 impl Dynamic {
-    /// The tags of a `ClientboundUpdateTagsPacket`, every registry's: a
-    /// registry it names replaces that registry's tags.
+    /// Retained heap charge for a frozen configuration snapshot built by
+    /// [`Self::add`] and [`Self::add_tags`] with insertion/replacement only.
+    ///
+    /// All outer and nested hash tables must be fresh, with no erasure history.
+    /// This method does not enforce that builder precondition on public fields.
+    /// It charges conservative hash table storage plus actual owned string/vector
+    /// capacities and recursive NBT allocations. It excludes inline `Dynamic`
+    /// storage, a containing Arc header and allocator metadata. Builtin registries
+    /// and other global caches are not traversed. This is not an allocator census.
+    pub fn fresh_owned_heap_bytes(&self) -> usize {
+        use crate::retained::{OwnedHeap, fresh_hash_table_bytes};
+        let Self {
+            registries,
+            tags,
+            custom_components: _,
+            menu_extra_revision: _,
+            entry_count: _,
+            entry_bytes: _,
+            counted: _,
+        } = self;
+        let registry_bytes = registries.iter().fold(
+            fresh_hash_table_bytes::<(String, Vec<(String, Option<Tag>)>)>(registries.capacity()),
+            |sum, (name, entries)| {
+                sum.saturating_add(name.owned_heap_bytes())
+                    .saturating_add(entries.owned_heap_bytes())
+            },
+        );
+        tags.iter().fold(
+            registry_bytes
+                .saturating_add(
+                    fresh_hash_table_bytes::<(String, HashMap<String, Vec<i32>>)>(tags.capacity()),
+                ),
+            |sum, (registry, entries)| {
+                entries.iter().fold(
+                    sum.saturating_add(registry.owned_heap_bytes())
+                        .saturating_add(fresh_hash_table_bytes::<(String, Vec<i32>)>(
+                            entries.capacity(),
+                        )),
+                    |sum, (name, ids)| {
+                        sum.saturating_add(name.owned_heap_bytes())
+                            .saturating_add(ids.owned_heap_bytes())
+                    },
+                )
+            },
+        )
+    }
+
+    /// A `ClientboundUpdateTagsPacket`: the registries it names replace their
+    /// tags, the others keep theirs. A registry beyond [`MAX_TAG_REGISTRIES`] is dropped.
     pub fn add_tags(&mut self, packet: &UpdateTags) {
         for r in &packet.registries {
+            if self.tags.len() >= MAX_TAG_REGISTRIES && !self.tags.contains_key(&r.registry) {
+                continue;
+            }
             let tags = r.tags.iter().map(|t| (t.name.clone(), t.ids.clone()));
             self.tags.insert(r.registry.clone(), tags.collect());
         }
     }
-    /// The entries of `registry`'s tag `name` the server sent, by id.
-    pub fn tag(&self, registry: &str, name: &str) -> Option<&[i32]> {
-        self.tags.get(registry)?.get(name).map(Vec::as_slice)
+    /// The entries of a tag by id.
+    pub fn tag(&self, registry: &str, tag: &str) -> Option<&[i32]> {
+        self.tags.get(registry)?.get(tag).map(Vec::as_slice)
     }
+    /// Charged bytes of one registry's entries: each entry name plus its
+    /// NBT heap, with a fixed per-entry overhead for the vector slot.
+    fn entries_charge<'a>(entries: impl Iterator<Item = (&'a str, &'a Option<Tag>)>) -> usize {
+        use crate::retained::OwnedHeap;
+        entries.fold(0usize, |sum, (name, data)| {
+            sum.saturating_add(name.len().saturating_add(REGISTRY_ENTRY_OVERHEAD))
+                .saturating_add(data.as_ref().map_or(0, OwnedHeap::owned_heap_bytes))
+        })
+    }
+    /// Rebuilds the running totals from the map (a struct-literal `Dynamic`
+    /// has none yet).
+    fn recount(&mut self) {
+        self.entry_count = self
+            .registries
+            .values()
+            .map(Vec::len)
+            .fold(0usize, usize::saturating_add);
+        self.entry_bytes = self.registries.iter().fold(0usize, |sum, (name, entries)| {
+            sum.saturating_add(name.len())
+                .saturating_add(Self::entries_charge(
+                    entries.iter().map(|(n, d)| (n.as_str(), d)),
+                ))
+        });
+        self.counted = true;
+    }
+    /// Adds (or replaces) one synchronized registry, refusing past
+    /// [`MAX_REGISTRIES`], [`MAX_REGISTRY_ENTRIES`] or
+    /// [`MAX_REGISTRY_BYTES`] charged bytes (registry and entry names plus
+    /// entry NBT heap). A refused packet changes nothing; replacing the
+    /// registry with a smaller one is always allowed. The network path uses
+    /// this to end the connection on a server past the caps.
+    pub fn try_add(&mut self, packet: RegistryData) -> std::result::Result<(), String> {
+        if !self.counted {
+            self.recount();
+        }
+        let RegistryData { registry, entries } = packet;
+        let new_charge = Self::entries_charge(entries.iter().map(|e| (e.id.as_str(), &e.data)))
+            .saturating_add(registry.len());
+        let (old_len, old_charge) = match self.registries.get(&registry) {
+            Some(old) => (
+                old.len(),
+                Self::entries_charge(old.iter().map(|(n, d)| (n.as_str(), d)))
+                    .saturating_add(registry.len()),
+            ),
+            None => (0, 0),
+        };
+        if old_len == 0
+            && !self.registries.contains_key(&registry)
+            && self.registries.len() >= MAX_REGISTRIES
+        {
+            return Err(format!(
+                "server synchronized more than {MAX_REGISTRIES} registries"
+            ));
+        }
+        let total_entries = self
+            .entry_count
+            .saturating_sub(old_len)
+            .saturating_add(entries.len());
+        if total_entries > MAX_REGISTRY_ENTRIES {
+            return Err(format!(
+                "server synchronized more than {MAX_REGISTRY_ENTRIES} registry entries"
+            ));
+        }
+        let total_bytes = self
+            .entry_bytes
+            .saturating_sub(old_charge)
+            .saturating_add(new_charge);
+        if total_bytes > MAX_REGISTRY_BYTES {
+            return Err(format!(
+                "server synchronized more than {MAX_REGISTRY_BYTES} bytes of registries"
+            ));
+        }
+        self.entry_count = total_entries;
+        self.entry_bytes = total_bytes;
+        let entries = entries.into_iter().map(|e| (e.id, e.data)).collect();
+        self.registries.insert(registry, entries);
+        Ok(())
+    }
+    /// [`Self::try_add`] for callers with no connection to end: a packet past
+    /// the caps is dropped, like a tag registry past [`MAX_TAG_REGISTRIES`].
     pub fn add(&mut self, packet: RegistryData) {
-        let entries = packet.entries.into_iter().map(|e| (e.id, e.data)).collect();
-        self.registries.insert(packet.registry, entries);
+        let _ = self.try_add(packet);
     }
     pub fn name(&self, registry: &str, id: i32) -> Option<&str> {
         let i = usize::try_from(id).ok()?;
@@ -163,11 +368,24 @@ impl Dynamic {
         let i = usize::try_from(id).ok()?;
         self.registries.get(registry)?.get(i)?.1.as_ref()
     }
+    /// The data of entry `id` as the JSON a data pack writes it (see [`Self::dimension_json`]).
+    pub fn entry_json(&self, registry: &str, id: i32) -> Option<serde_json::Value> {
+        self.data(registry, id).map(tag_json)
+    }
     pub fn len(&self, registry: &str) -> usize {
         self.registries.get(registry).map_or(0, Vec::len)
     }
     pub fn is_empty(&self) -> bool {
         self.registries.is_empty()
+    }
+    /// The synchronized dimension type `id` as the JSON a data pack writes it, with its name:
+    /// what `DimensionFacts::patched` reads. None without data. A byte is a flag (every one the
+    /// type has is), and a number with no fraction is an integer, as Horizon's server sends a
+    /// pack's JSON numbers as doubles.
+    pub fn dimension_json(&self, id: i32) -> Option<(String, serde_json::Value)> {
+        let name = self.name("minecraft:dimension_type", id)?.to_owned();
+        let tag = self.data("minecraft:dimension_type", id)?;
+        Some((name, tag_json(tag)))
     }
     /// The dimension type's vertical range and sky light, from its
     /// synchronized data or the vanilla defaults for known names.
@@ -226,6 +444,37 @@ impl Dynamic {
         d
     }
 }
+/// A dimension type's tag as JSON (see `Dynamic::dimension_json`).
+fn tag_json(tag: &Tag) -> serde_json::Value {
+    use serde_json::{Number, Value};
+    let number = |v: f64| {
+        if v.fract() == 0.0 && v.abs() < 9e15 {
+            Value::from(v as i64)
+        } else {
+            Number::from_f64(v).map_or(Value::Null, Value::Number)
+        }
+    };
+    match tag {
+        Tag::End => Value::Null,
+        Tag::Byte(v) => Value::Bool(*v != 0),
+        Tag::Short(v) => Value::from(*v),
+        Tag::Int(v) => Value::from(*v),
+        Tag::Long(v) => Value::from(*v),
+        Tag::Float(v) => number(f64::from(f32::from_bits(*v))),
+        Tag::Double(v) => number(f64::from_bits(*v)),
+        Tag::String(s) => Value::String(s.to_string_lossy()),
+        Tag::List(items) => Value::Array(items.iter().map(tag_json).collect()),
+        Tag::Compound(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.to_string_lossy(), tag_json(v)))
+                .collect(),
+        ),
+        Tag::ByteArray(v) => Value::Array(v.iter().map(|b| Value::from(*b)).collect()),
+        Tag::IntArray(v) => Value::Array(v.iter().map(|n| Value::from(*n)).collect()),
+        Tag::LongArray(v) => Value::Array(v.iter().map(|n| Value::from(*n)).collect()),
+    }
+}
+
 /// The parts of a DimensionType the client needs for chunk layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimensionType {
@@ -296,6 +545,107 @@ mod tests {
     use crate::packets::configuration::RegistryEntry;
 
     #[test]
+    fn tags_replace_only_the_registries_a_packet_names() {
+        let packet = |registry: &str, name: &str, ids: Vec<i32>| UpdateTags {
+            registries: vec![crate::packets::configuration::RegistryTags {
+                registry: registry.into(),
+                tags: vec![crate::packets::configuration::TagEntry {
+                    name: name.into(),
+                    ids,
+                }],
+            }],
+        };
+        let mut dynamic = Dynamic::default();
+        dynamic.add_tags(&packet("minecraft:dialog", "minecraft:a", vec![1, 2]));
+        dynamic.add_tags(&packet("minecraft:item", "minecraft:b", vec![3]));
+        dynamic.add_tags(&packet("minecraft:item", "minecraft:c", vec![4]));
+        assert_eq!(
+            dynamic.tag("minecraft:dialog", "minecraft:a"),
+            Some(&[1, 2][..])
+        );
+        assert_eq!(dynamic.tag("minecraft:item", "minecraft:b"), None);
+        assert_eq!(dynamic.tag("minecraft:item", "minecraft:c"), Some(&[4][..]));
+    }
+
+    #[test]
+    fn tag_registries_are_bounded_and_known_ones_still_update() {
+        let packet = |registry: String, id: i32| UpdateTags {
+            registries: vec![crate::packets::configuration::RegistryTags {
+                registry,
+                tags: vec![crate::packets::configuration::TagEntry {
+                    name: "minecraft:t".into(),
+                    ids: vec![id],
+                }],
+            }],
+        };
+        let mut dynamic = Dynamic::default();
+        dynamic.add_tags(&packet("minecraft:item".into(), 1));
+        for i in 0..2 * MAX_TAG_REGISTRIES {
+            dynamic.add_tags(&packet(format!("attack:registry_{i}"), 0));
+        }
+        assert_eq!(dynamic.tags.len(), MAX_TAG_REGISTRIES);
+        // A registry kept before the bound is still replaced, and the others keep theirs.
+        dynamic.add_tags(&packet("minecraft:item".into(), 7));
+        assert_eq!(dynamic.tag("minecraft:item", "minecraft:t"), Some(&[7][..]));
+        assert_eq!(dynamic.tags.len(), MAX_TAG_REGISTRIES);
+        assert_eq!(
+            dynamic.tag("attack:registry_0", "minecraft:t"),
+            Some(&[0][..])
+        );
+        assert_eq!(dynamic.tag("attack:registry_600", "minecraft:t"), None);
+    }
+
+    #[test]
+    fn synchronized_registries_are_bounded_by_count_entries_and_bytes() {
+        let one = |registry: String| RegistryData {
+            registry,
+            entries: vec![RegistryEntry {
+                id: "minecraft:a".into(),
+                data: None,
+            }],
+        };
+        let mut dynamic = Dynamic::default();
+        for i in 0..MAX_REGISTRIES {
+            dynamic.try_add(one(format!("attack:r{i}"))).unwrap();
+        }
+        assert!(dynamic.try_add(one("attack:extra".into())).is_err());
+        assert_eq!(dynamic.registries.len(), MAX_REGISTRIES);
+        // Replacing a kept registry still works at the cap.
+        dynamic.try_add(one("attack:r0".into())).unwrap();
+
+        let mut dynamic = Dynamic::default();
+        let many: Vec<RegistryEntry> = (0..=MAX_REGISTRY_ENTRIES)
+            .map(|i| RegistryEntry {
+                id: format!("attack:e{i}"),
+                data: None,
+            })
+            .collect();
+        assert!(
+            dynamic
+                .try_add(RegistryData {
+                    registry: "attack:many".into(),
+                    entries: many,
+                })
+                .is_err()
+        );
+        assert!(dynamic.registries.is_empty());
+
+        let mut dynamic = Dynamic::default();
+        assert!(
+            dynamic
+                .try_add(RegistryData {
+                    registry: "attack:big".into(),
+                    entries: vec![RegistryEntry {
+                        id: "attack:big".into(),
+                        data: Some(Tag::ByteArray(vec![0; MAX_REGISTRY_BYTES + 1])),
+                    }],
+                })
+                .is_err()
+        );
+        assert!(dynamic.registries.is_empty());
+    }
+
+    #[test]
     fn synced_names_look_up_builtin_then_synced_registries() {
         use crate::item::Names;
         let report = r#"{"minecraft:item":{"default":"minecraft:air","entries":{"minecraft:stone":{"protocol_id":1},"minecraft:air":{"protocol_id":0}},"protocol_id":5}}"#;
@@ -312,6 +662,49 @@ mod tests {
         assert_eq!(names.name("minecraft:item", 2), None);
         assert_eq!(names.name("minecraft:item", -1), None);
         assert_eq!(names.name("minecraft:unknown", 0), None);
+    }
+
+    #[test]
+    fn synced_ids_are_the_reverse_of_synced_names() {
+        let id = |text: &str| Identifier::parse_namespaced(text).unwrap();
+        // Ids 0, 1, 2 and 4 are gaps: their empty names must not answer an id.
+        let report = r#"{"minecraft:particle_type":{"entries":{"minecraft:flame":{"protocol_id":3},"mymod:spark":{"protocol_id":5}}}}"#;
+        let builtin = Builtin::parse(report).unwrap();
+        let mut dynamic = Dynamic::default();
+        let names = SyncedNames {
+            builtin: &builtin,
+            dynamic: &dynamic,
+        };
+        let particles = id("minecraft:particle_type");
+        let damage = id("minecraft:damage_type");
+        assert_eq!(names.id(&particles, &id("minecraft:flame")), Some(3));
+        assert_eq!(names.id(&particles, &id("mymod:spark")), Some(5));
+        assert_eq!(names.id(&particles, &id("minecraft:unknown")), None);
+        assert_eq!(
+            names.id(&id("minecraft:unknown"), &id("minecraft:flame")),
+            None
+        );
+        // Before the server synced it, a data registry answers nothing.
+        assert_eq!(names.id(&damage, &id("minecraft:cactus")), None);
+        // Synced out of alphabetical order: the ids are the order sent.
+        dynamic.add(RegistryData {
+            registry: "minecraft:damage_type".into(),
+            entries: ["minecraft:in_fire", "minecraft:cactus", "minecraft:arrow"]
+                .into_iter()
+                .map(|name| RegistryEntry {
+                    id: name.into(),
+                    data: None,
+                })
+                .collect(),
+        });
+        let names = SyncedNames {
+            builtin: &builtin,
+            dynamic: &dynamic,
+        };
+        assert_eq!(names.id(&damage, &id("minecraft:in_fire")), Some(0));
+        assert_eq!(names.id(&damage, &id("minecraft:cactus")), Some(1));
+        assert_eq!(names.id(&damage, &id("minecraft:arrow")), Some(2));
+        assert_eq!(names.id(&damage, &id("minecraft:unknown")), None);
     }
 
     #[test]
@@ -422,6 +815,48 @@ mod tests {
         let dim = d.dimension(0);
         assert_eq!(dim.name, "pack:custom");
         assert_eq!(dim.default_clock.as_deref(), Some("minecraft:overworld"));
+    }
+
+    /// The server's dimension type reaches the game's facts through its JSON: a flag byte is a
+    /// bool, a whole double an integer, and the attributes keep their keys.
+    #[test]
+    fn a_synchronized_type_becomes_the_games_facts() {
+        use horizon_world::dimension_type::DimensionFacts;
+        let mut d = Dynamic::default();
+        d.add(RegistryData {
+            registry: "minecraft:dimension_type".into(),
+            entries: vec![RegistryEntry {
+                id: "mymod:pocket".into(),
+                data: Some(Tag::compound([
+                    ("min_y", Tag::Int(0)),
+                    ("height", Tag::Int(128)),
+                    ("logical_height", Tag::Int(128)),
+                    ("has_fixed_time", Tag::Byte(1)),
+                    ("coordinate_scale", Tag::Double(2.0f64.to_bits())),
+                    (
+                        "attributes",
+                        Tag::compound([
+                            ("minecraft:gameplay/fast_lava", Tag::Byte(1)),
+                            (
+                                "minecraft:gameplay/sky_light_level",
+                                Tag::Float(4.0f32.to_bits()),
+                            ),
+                        ]),
+                    ),
+                ])),
+            }],
+        });
+        let (name, json) = d.dimension_json(0).unwrap();
+        assert_eq!(name, "mymod:pocket");
+        assert_eq!(json["has_fixed_time"], true);
+        assert_eq!(json["coordinate_scale"], 2);
+        let facts =
+            DimensionFacts::patched(DimensionFacts::base_for_type(&name), &name, &json).unwrap();
+        assert_eq!(facts.coordinate_scale, 2.0);
+        assert!(facts.has_fixed_time && facts.fast_lava);
+        assert_eq!(facts.sky_light_level, 4.0);
+        assert_eq!(facts.height.height, 128);
+        assert!(Dynamic::default().dimension_json(0).is_none());
     }
 
     #[test]

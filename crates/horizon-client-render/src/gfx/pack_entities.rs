@@ -94,31 +94,33 @@ pub fn inputs() -> horizon_shaders::GbuffersInputs {
         t1 = corner(1, "uv"),
         t2 = corner(2, "uv"),
     );
-    let attributes = [
-        ("at_tangent", "hz_tangent"),
-        ("mc_midTexCoord", "vec4(hz_mid, 0.0, 1.0)"),
-        ("vaPosition", "hz_Vertex.xyz"),
-        ("vaUV0", "hz_v_uv"),
-        ("vaUV1", "ivec2(0, 10)"),
-        ("vaUV2", "ivec2(hz_MultiTexCoord1.xy)"),
-        ("vaColor", "hz_Color"),
-        ("vaNormal", "hz_Normal"),
+    let attributes = vec![
+        ("at_tangent", "vec4", "hz_tangent"),
+        ("mc_midTexCoord", "vec2", "vec4(hz_mid, 0.0, 1.0)"),
+        ("vaPosition", "vec3", "hz_Vertex.xyz"),
+        ("vaUV0", "vec2", "hz_v_uv"),
+        ("vaUV1", "ivec2", "ivec2(0, 10)"),
+        ("vaUV2", "ivec2", "ivec2(hz_MultiTexCoord1.xy)"),
+        ("vaColor", "vec4", "hz_Color"),
+        ("vaNormal", "vec3", "hz_Normal"),
         (
             "at_velocity",
+            "vec3",
             "hz_velocity(gbufferModelView, gbufferPreviousModelView)",
         ),
         // Horizon's own, as for terrain: the HDR tier of a light-giving item, particle or glowing
         // text (`mesher::hdr_tier`, the overlay's high bits), 0 for none, 1 to 4 for low to very
         // bright.
-        ("horizonTier", "float((hz_v_overlay >> 16u) & 255u)"),
+        (
+            "horizonTier",
+            "float",
+            "float((hz_v_overlay >> 16u) & 255u)",
+        ),
     ];
     horizon_shaders::GbuffersInputs {
         declarations,
         body,
-        attributes: attributes
-            .iter()
-            .map(|&(n, v)| (n.to_owned(), v.to_owned()))
-            .collect(),
+        attributes,
         after: String::new(),
         // Cutout, as vanilla's entity types mostly are (OQ-23): the loader's test at 0.1.
         alpha_test: Some(horizon_shaders::AlphaTest {
@@ -177,20 +179,17 @@ pub fn cloud_inputs() -> horizon_shaders::GbuffersInputs {
          hz_Color = hz_cloud_colors[min(hz_v_light.x, 3u)];\n    \
          hz_Normal = dot(hz_v_normal.xyz, hz_v_normal.xyz) > 0.01 ? normalize(hz_v_normal.xyz) : vec3(0.0, 1.0, 0.0);\n"
         .to_owned();
-    let attributes = [
-        ("vaPosition", "hz_Vertex.xyz"),
-        ("vaUV0", "hz_v_uv"),
-        ("vaUV2", "ivec2(240, 240)"),
-        ("vaColor", "hz_Color"),
-        ("vaNormal", "hz_Normal"),
+    let attributes = vec![
+        ("vaPosition", "vec3", "hz_Vertex.xyz"),
+        ("vaUV0", "vec2", "hz_v_uv"),
+        ("vaUV2", "ivec2", "ivec2(240, 240)"),
+        ("vaColor", "vec4", "hz_Color"),
+        ("vaNormal", "vec3", "hz_Normal"),
     ];
     horizon_shaders::GbuffersInputs {
         declarations,
         body,
-        attributes: attributes
-            .iter()
-            .map(|&(n, v)| (n.to_owned(), v.to_owned()))
-            .collect(),
+        attributes,
         after: String::new(),
         alpha_test: None,
         parts: None,
@@ -236,6 +235,12 @@ pub(super) struct Draw {
     /// A boat's water patch (`WATER_MASK_OVERLAY`): depth only, with the program's pipeline that
     /// writes no colour.
     pub water_mask: bool,
+    /// A translucent part drawn after the program's other runs, with its pipeline that writes no
+    /// depth: a beam's glow (`RenderTypes.beaconBeam(true)`) after the cores, or banner patterns
+    /// (`RenderTypes.bannerPattern`) after the flags, which that pipeline of `gbuffers_block` also
+    /// blends.
+    pub no_depth_write: bool,
+    pub text_offset: bool,
 }
 
 /// Which entity runs a pack's shadow pass draws (2.4, 3.2).
@@ -463,15 +468,16 @@ impl PackEntities {
                     pack,
                     casts,
                     overlay,
-                    false,
-                    false,
+                    Part::Plain,
                 );
             }
         }
         let first = spans.first().map_or(entities.len(), |s| s.start as usize);
         extend_without_portals(rest, &entities[..first.min(entities.len())]);
-        let (mut other, mut portal_faces, mut beam_faces) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut other, mut portal_faces) = (Vec::new(), Vec::new());
+        let (mut beam_faces, mut beam_glow) = (Vec::new(), Vec::new());
         let mut water_patches = Vec::new();
+        let mut patterns = Vec::new();
         let mut without_fluids = Vec::new();
         for (span, range, material) in material_runs(entities, spans, drawn) {
             let run_start = range.start as u32;
@@ -479,13 +485,14 @@ impl PackEntities {
             // A native fluid carries sprite-array UVs, not shared-atlas UVs.
             // Keep it in its own material even when a shader pack draws the
             // model in the same block-entity run. Do not corrupt either UV space.
-            let whole: &[Vertex] = if whole
-                .chunks(4)
-                .any(|q| super::is_native_terrain(q[0].layer))
-            {
+            let whole: &[Vertex] = if whole.chunks(4).any(|q| {
+                super::is_native_terrain(q[0].layer) || super::is_dynamic_overlay(q[0].layer)
+            }) {
                 without_fluids.clear();
                 for quad in whole.chunks(4) {
-                    if super::is_native_terrain(quad[0].layer) {
+                    if super::is_native_terrain(quad[0].layer)
+                        || super::is_dynamic_overlay(quad[0].layer)
+                    {
                         if !span.hidden {
                             rest.extend_from_slice(quad);
                         }
@@ -509,18 +516,34 @@ impl PackEntities {
                 // A boat's water patch: depth only (`Part::WaterMask`).
                 || whole
                     .chunks(4)
-                    .any(|q| q[0].layer & 0xffff == super::entity_batch::WATER_MASK_OVERLAY);
-            let parts: [(&[Vertex], Part); 4] = if split {
+                    .any(|q| q[0].layer & 0xffff == super::entity_batch::WATER_MASK_OVERLAY)
+                // Banner patterns blend after the flags (`Part::Pattern`).
+                || (material == Some(BLOCK)
+                    && whole
+                        .chunks(4)
+                        .any(|q| q[0].layer & super::BANNER_PATTERN != 0));
+            let parts: [(&[Vertex], Part); 6] = if split {
                 other.clear();
                 portal_faces.clear();
                 beam_faces.clear();
+                beam_glow.clear();
                 water_patches.clear();
+                patterns.clear();
                 for quad in whole.chunks(4) {
                     match quad[0].layer & 0xffff {
                         9 | 10 => portal_faces.extend_from_slice(quad),
+                        // The glow carries the OIT tag (`block_entity_render::beam`), the core not.
+                        6 if quad[0].layer & super::OIT_ENTITY != 0 => {
+                            beam_glow.extend_from_slice(quad)
+                        }
                         6 => beam_faces.extend_from_slice(quad),
                         super::entity_batch::WATER_MASK_OVERLAY => {
                             water_patches.extend_from_slice(quad)
+                        }
+                        _ if material == Some(BLOCK)
+                            && quad[0].layer & super::BANNER_PATTERN != 0 =>
+                        {
+                            patterns.extend_from_slice(quad)
                         }
                         _ => other.extend_from_slice(quad),
                     }
@@ -529,11 +552,15 @@ impl PackEntities {
                     (&other, Part::Plain),
                     (&portal_faces, Part::Portal),
                     (&beam_faces, Part::Beam),
+                    (&beam_glow, Part::BeamGlow),
                     (&water_patches, Part::WaterMask),
+                    (&patterns, Part::Pattern),
                 ]
             } else {
                 [
                     (whole, Part::Plain),
+                    (&[], Part::Plain),
+                    (&[], Part::Plain),
                     (&[], Part::Plain),
                     (&[], Part::Plain),
                     (&[], Part::Plain),
@@ -545,10 +572,10 @@ impl PackEntities {
                 }
                 let program = match part {
                     Part::Portal => Some(BLOCK),
-                    Part::Beam => Some(BEAM),
+                    Part::Beam | Part::BeamGlow => Some(BEAM),
                     // Drawn by the entity program, whose depth-only pipeline it takes.
                     Part::WaterMask => material.filter(|&p| p == ENTITY),
-                    Part::Plain => material.filter(|&p| {
+                    Part::Plain | Part::Pattern => material.filter(|&p| {
                         plain(run)
                             || (p == DESTROY && run.iter().all(|v| matches!(v.layer, 11 | 12)))
                     }),
@@ -556,7 +583,7 @@ impl PackEntities {
                 let pack = program.is_some_and(|p| drawn[p]) && !span.hidden;
                 // Portal faces cast too (a pack's shadow pass sees block entities whole, as Iris
                 // draws them); beams do not.
-                let casts = !matches!(part, Part::Beam | Part::WaterMask)
+                let casts = !matches!(part, Part::Beam | Part::BeamGlow | Part::WaterMask)
                     && program.is_some_and(|p| shadow.cast(&span, p));
                 if !pack && !span.hidden {
                     extend_without_portals(rest, run);
@@ -566,7 +593,7 @@ impl PackEntities {
                 };
                 let start = self.scratch.len() as u32;
                 match part {
-                    Part::Beam => beam_segments(run, &mut self.scratch),
+                    Part::Beam | Part::BeamGlow => beam_segments(run, &mut self.scratch),
                     _ => self.scratch.extend_from_slice(run),
                 }
                 // A run copied whole keeps its vertices' order, for `at_velocity`; so does the
@@ -585,8 +612,7 @@ impl PackEntities {
                     as_portal_texture(&mut self.scratch[start as usize..]);
                 }
                 let vertices = self.scratch.len() as u32 - start;
-                let overlay = self.scratch[start as usize].layer & 0xffff;
-                let portal = part == Part::Portal;
+                let overlay = self.scratch[start as usize].layer;
                 self.push_draw(
                     span,
                     posed + start,
@@ -595,8 +621,7 @@ impl PackEntities {
                     pack,
                     casts,
                     overlay,
-                    portal,
-                    part == Part::WaterMask,
+                    part,
                 );
             }
         }
@@ -667,8 +692,7 @@ impl PackEntities {
         pack: bool,
         casts: bool,
         overlay: u32,
-        portal: bool,
-        water_mask: bool,
+        part: Part,
     ) {
         let (entity_id, block_id) = match program {
             BLOCK | BLOCK_TRANSLUCENT => (0, span.id),
@@ -692,8 +716,10 @@ impl PackEntities {
             pack,
             shadow: casts,
             slot: self.draws.len() as u32,
-            portal,
-            water_mask,
+            portal: part == Part::Portal,
+            water_mask: part == Part::WaterMask,
+            no_depth_write: matches!(part, Part::BeamGlow | Part::Pattern),
+            text_offset: program == BLOCK && text_offset(overlay),
         });
     }
 }
@@ -717,9 +743,20 @@ pub(super) fn quad_indices(device: &wgpu::Device, quads: u32) -> wgpu::Buffer {
 /// celestial body, cloud, beam, End portal, crack or energy swirl (overlay codes Horizon's entity
 /// shader draws in its own way; entity.wgsl).
 fn plain(run: &[Vertex]) -> bool {
-    run.iter()
-        .step_by(4)
-        .all(|v| !matches!(v.layer & 0xffff, 2 | 4 | 6 | 9 | 10 | 11 | 12 | 34))
+    run.iter().step_by(4).all(|v| {
+        !matches!(
+            v.layer & 0xffff,
+            2 | 4
+                | 6
+                | 9
+                | 10
+                | 11
+                | 12
+                | 34
+                | super::entity_batch::DYNAMIC_OPAQUE_OVERLAY
+                | super::entity_batch::DYNAMIC_TRANSLUCENT_OVERLAY
+        )
+    })
 }
 
 /// What part of a block entity's run goes to which program (`prepare`).
@@ -727,9 +764,14 @@ fn plain(run: &[Vertex]) -> bool {
 enum Part {
     Plain,
     Portal,
+    /// A beam's opaque core.
     Beam,
+    /// A beam's translucent glow (`Draw::no_depth_write`).
+    BeamGlow,
     /// A boat's water patch: depth only (`Draw::water_mask`).
     WaterMask,
+    /// Banner patterns under `gbuffers_block` (`Draw::no_depth_write`).
+    Pattern,
 }
 
 /// Beam faces (`block_entity_render::beam`: layer 6, v counting the sprite's repeats up the
@@ -840,9 +882,12 @@ fn material_program(span: &EntitySpan, layer: u32, drawn: [bool; PROGRAMS]) -> O
             if drawn[BLOCK_TRANSLUCENT]
                 && (span.translucent
                     || layer & super::OIT_ENTITY != 0
+                    || layer & super::BANNER_PATTERN != 0
                     || matches!(
                         layer & 0xffff,
-                        super::TRANSLUCENT_ITEM_OVERLAY | super::TRANSLUCENT_GLINT_ITEM_OVERLAY
+                        super::TRANSLUCENT_ITEM_OVERLAY
+                            | super::TRANSLUCENT_GLINT_ITEM_OVERLAY
+                            | super::FADED_GLINT_ITEM_OVERLAY
                     )) =>
         {
             BLOCK_TRANSLUCENT
@@ -857,6 +902,11 @@ fn material_program(span: &EntitySpan, layer: u32, drawn: [bool; PROGRAMS]) -> O
     })
 }
 
+fn text_offset(layer: u32) -> bool {
+    layer & crate::block_entity_render::SIGN_OFFSET != 0
+        || layer & 0xffff == super::WORLD_TEXT_POLYGON_OFFSET_OVERLAY
+}
+
 /// Split only where an available variant changes a quad's program. Keep contiguous runs,
 /// their vertex order and the original single draw when no material variant is usable.
 fn material_runs<'a>(
@@ -866,7 +916,7 @@ fn material_runs<'a>(
 ) -> impl Iterator<Item = (EntitySpan, Range<usize>, Option<usize>)> + 'a {
     runs(vertices.len(), spans).flat_map(move |(span, range)| {
         let split = match program_of(&span) {
-            Some(BLOCK) => drawn[BLOCK_TRANSLUCENT],
+            Some(BLOCK) => drawn[BLOCK_TRANSLUCENT] || drawn[BLOCK],
             Some(PARTICLE) => drawn[PARTICLE_TRANSLUCENT],
             _ => false,
         };
@@ -880,7 +930,12 @@ fn material_runs<'a>(
                 (start..range.end)
                     .step_by(4)
                     .skip(1)
-                    .find(|&i| material_program(&span, vertices[i].layer, drawn) != program)
+                    .find(|&i| {
+                        material_program(&span, vertices[i].layer, drawn) != program
+                            || (program == Some(BLOCK)
+                                && text_offset(vertices[i].layer)
+                                    != text_offset(vertices[start].layer))
+                    })
                     .unwrap_or(range.end)
             } else {
                 range.end
@@ -1285,12 +1340,12 @@ mod gpu_span_tests {
     use super::*;
     use crate::gfx::entity_skin::{SkinFrame, SkinJob};
     #[test]
-    #[ignore = "requires a Vulkan/Metal/DX12 adapter"]
+    #[ignore = "daily"]
     fn native_fluid_stays_native_while_model_uses_pack() {
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);
         let mut geometry = PackEntities::new(&device, &layout.layout);
         for overlay in [
@@ -1298,6 +1353,7 @@ mod gpu_span_tests {
             super::super::TERRAIN_MODEL_SOLID_OVERLAY,
             super::super::TERRAIN_MODEL_CUTOUT_OVERLAY,
             super::super::TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY,
+            super::super::TERRAIN_MODEL_TRANSLUCENT_OVERLAY,
         ] {
             let mut mixed = vec![
                 Vertex {
@@ -1434,12 +1490,8 @@ mod gpu_span_tests {
 
     #[test]
     fn end_portal_faces_reach_the_shadow_pass_with_their_block_entity() {
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-        else {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);
@@ -1488,12 +1540,8 @@ mod gpu_span_tests {
     /// no shadow; with no pack program for entities, Horizon draws it with the boat.
     #[test]
     fn a_boats_water_patch_draws_depth_only() {
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-        else {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);
@@ -1557,14 +1605,129 @@ mod gpu_span_tests {
         assert_eq!(rest.len(), 8, "the boat and its patch stay Horizon's");
     }
 
+    /// A beacon beam's opaque core and translucent glow (`RenderTypes.beaconBeam(false|true)`)
+    /// are two draws of the beam program; only the glow is drawn without depth writes.
     #[test]
-    fn posed_and_cpu_draws_keep_offsets_uniforms_and_special_fallbacks() {
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    fn a_beams_glow_is_a_draw_of_its_own() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-        else {
+        let layout = super::super::pack_draw::DrawUniforms::new(&device);
+        let mut geometry = PackEntities::new(&device, &layout.layout);
+        // One face of the core, then one of the glow, one sprite copy each.
+        let cpu: Vec<Vertex> = [6, 6 | super::super::OIT_ENTITY]
+            .into_iter()
+            .flat_map(|layer| {
+                [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]].map(|uv| Vertex {
+                    layer,
+                    uv,
+                    ..bytemuck::Zeroable::zeroed()
+                })
+            })
+            .collect();
+        let spans = [EntitySpan {
+            start: 0,
+            id: 3,
+            stage: render_stage("NONE"),
+            ..Default::default()
+        }];
+        let mut rest = Vec::new();
+        geometry.prepare(
+            &device,
+            &queue,
+            &layout.layout,
+            &cpu,
+            &spans,
+            [true; PROGRAMS],
+            ([0.; 4], [1; 2]),
+            Casters::default(),
+            &mut rest,
+            None,
+            (&[], &[]),
+        );
+        assert_eq!(
+            (geometry.draws.iter())
+                .map(|d| (d.program, d.quads, d.no_depth_write))
+                .collect::<Vec<_>>(),
+            [(BEAM, 1, false), (BEAM, 1, true)]
+        );
+        assert!(rest.is_empty());
+    }
+
+    /// A banner's pattern layers (`RenderTypes.bannerPattern`) draw after the flags, apart from
+    /// them, with the block program's pipeline that blends and writes no depth; an authored
+    /// `gbuffers_block_translucent` takes them instead.
+    #[test]
+    fn banner_patterns_blend_after_the_flag() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let layout = super::super::pack_draw::DrawUniforms::new(&device);
+        let mut geometry = PackEntities::new(&device, &layout.layout);
+        // A flag face, its base colour and one pattern, then a second banner's flag.
+        let pattern = super::super::BANNER_PATTERN;
+        let cpu: Vec<Vertex> = [0, pattern, pattern, 0]
+            .into_iter()
+            .flat_map(|layer| {
+                [0; 4].map(|_| Vertex {
+                    layer,
+                    ..bytemuck::Zeroable::zeroed()
+                })
+            })
+            .collect();
+        let span = |start, id| EntitySpan {
+            start,
+            id,
+            stage: render_stage("BLOCK_ENTITIES"),
+            ..Default::default()
+        };
+        let spans = [span(0, 1), span(12, 2)];
+        let mut rest = Vec::new();
+        let mut draws = |drawn| {
+            geometry.prepare(
+                &device,
+                &queue,
+                &layout.layout,
+                &cpu,
+                &spans,
+                drawn,
+                ([0.; 4], [1; 2]),
+                Casters::default(),
+                &mut rest,
+                None,
+                (&[], &[]),
+            );
+            (geometry.draws.iter())
+                .map(|d| (d.program, d.base, d.quads, d.no_depth_write))
+                .collect::<Vec<_>>()
+        };
+        let mut legacy = [true; PROGRAMS];
+        legacy[BLOCK_TRANSLUCENT] = false;
+        assert_eq!(
+            draws(legacy),
+            [
+                (BLOCK, 0, 1, false),
+                (BLOCK, 4, 2, true),
+                (BLOCK, 12, 1, false)
+            ]
+        );
+        assert_eq!(
+            draws([true; PROGRAMS]),
+            [
+                (BLOCK, 0, 1, false),
+                (BLOCK_TRANSLUCENT, 4, 2, false),
+                (BLOCK, 12, 1, false)
+            ]
+        );
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn posed_and_cpu_draws_keep_offsets_uniforms_and_special_fallbacks() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);
@@ -1850,7 +2013,7 @@ mod tier_translate_tests {
             ("entities", super::inputs()),
             ("hand", super::super::pack_hand::inputs()),
         ] {
-            let attribute = inputs.attributes.iter().find(|(n, _)| n == "horizonTier");
+            let attribute = inputs.attributes.iter().find(|a| a.0 == "horizonTier");
             assert!(attribute.is_some(), "{who}");
             horizon_shaders::translate_gbuffers(
                 &vsh,

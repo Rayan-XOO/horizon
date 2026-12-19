@@ -5,7 +5,9 @@
 //! that depend on a later frame (screenshots, benchmarks) arrive when ready.
 //!
 //! Two transports carry the same lines. On Linux and macOS the endpoint is a
-//! Unix domain socket. Where those don't exist (Windows), or when the endpoint
+//! Unix domain socket, chmodded 0600 after bind: its file permissions are the
+//! only thing keeping other users from a connection that takes no auth line.
+//! Where those don't exist (Windows), or when the endpoint
 //! path ends in `.json`, the game listens on a random localhost TCP port and
 //! writes `{"transport":"tcp","port":N,"token":"..."}` to the path, readable
 //! only by its user; a client's first line must then be `auth TOKEN`.
@@ -48,6 +50,13 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(s) => s.set_read_timeout(timeout),
             Self::Tcp(s) => s.set_read_timeout(timeout),
+        }
+    }
+    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(s) => s.set_nonblocking(nonblocking),
+            Self::Tcp(s) => s.set_nonblocking(nonblocking),
         }
     }
 }
@@ -100,6 +109,7 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
     private_dir(path, false)?;
     #[cfg(unix)]
     if !uses_tcp(path) {
+        check_socket_file(path)?;
         return UnixStream::connect(path).map(Stream::Unix);
     }
     let (port, token) = read_endpoint(path)?;
@@ -134,10 +144,22 @@ fn same_token(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-/// One command line from a client, with the channel for its JSON reply.
+/// One command line from a client, with the channel for its JSON reply and a cancellation flag
+/// set when the client disconnects before the reply is sent.
 pub struct Request {
     pub line: String,
     pub reply: mpsc::Sender<String>,
+    pub cancelled: Arc<AtomicBool>,
+}
+
+impl Request {
+    pub fn new(line: String, reply: mpsc::Sender<String>) -> Self {
+        Self {
+            line,
+            reply,
+            cancelled: Arc::default(),
+        }
+    }
 }
 
 pub struct Server {
@@ -150,6 +172,10 @@ pub struct Server {
     closed: Arc<AtomicBool>,
     /// The TCP port, to wake the listener when closing.
     port: Option<u16>,
+    /// `(dev, ino)` of the Unix socket this server bound, so dropping it
+    /// removes only its own socket file, never a replacement bound since.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    socket_id: Option<(u64, u64)>,
 }
 
 /// `$HORIZON_CONTROL`, else `horizon-control.sock` in the user's runtime
@@ -187,22 +213,183 @@ fn fallback_dir() -> Option<PathBuf> {
     None
 }
 
-/// This process's user: the owner of `/proc/self` where there is one, else of the home folder.
+/// This process's user: the effective uid. Never fails open the way reading
+/// `/proc/self` (absent on macOS) or `$HOME` could.
 #[cfg(unix)]
 fn own_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self")
-        .ok()
-        .or_else(|| std::fs::metadata(std::env::var_os("HOME")?).ok())
-        .map(|m| m.uid())
+    Some(rustix::process::geteuid().as_raw())
 }
 
-/// For an endpoint in [`fallback_dir`]: [`check_private`] on that folder. Elsewhere (the user's
-/// `$HORIZON_CONTROL`, the runtime directory) nothing to check.
+/// For an endpoint in [`fallback_dir`]: [`check_private`] on that folder. For every other
+/// endpoint (the user's `$HORIZON_CONTROL`, the runtime directory, an explicit
+/// `--control-socket`): [`check_socket_dir`] on the folder holding it.
 fn private_dir(path: &Path, make: bool) -> io::Result<()> {
     match fallback_dir() {
         Some(dir) if path.parent() == Some(dir.as_path()) => check_private(&dir, make),
-        _ => Ok(()),
+        _ => check_socket_dir(path),
+    }
+}
+
+/// The folder holding an endpoint: a real folder owned by this user (or root, as `/tmp` is),
+/// that other users cannot write to unless the sticky bit keeps them from removing
+/// or replacing another user's endpoint there. The endpoint itself is owner-only (the Unix
+/// socket is chmodded 0600, the TCP file written private), so a merely traversable folder
+/// like a home directory, or a group-writable one under a group umask, is fine: neither lets
+/// anyone else reach the endpoint, and a replacement planted by a group member is caught by
+/// its owner on the client side ([`check_socket_file`]).
+#[cfg(unix)]
+fn check_socket_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // `metadata` follows a link: the folder reached is the one checked.
+    let meta = std::fs::metadata(dir)?;
+    let mode = meta.permissions().mode();
+    if !meta.is_dir()
+        || own_uid().is_none_or(|uid| meta.uid() != 0 && uid != meta.uid())
+        || (mode & 0o002 != 0 && mode & 0o1000 == 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} isn't a folder this user can trust for a control socket (mode {:04o}, owned by {}): it must be owned by this user or root and not world-writable without the sticky bit; set $HORIZON_CONTROL or $XDG_RUNTIME_DIR to a folder of this user's own",
+                dir.display(),
+                mode & 0o7777,
+                meta.uid()
+            ),
+        ));
+    }
+    Ok(())
+}
+#[cfg(not(unix))]
+fn check_socket_dir(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// A Unix socket file a client may talk to: a real socket, owned by this user (or root) and
+/// not world-writable, so another user's process cannot have planted it in a shared
+/// folder for `horizon-ctl` to mistake for the game. An older game's socket (its process
+/// umask made it 0755, or 0775 under a group umask) passes: other users still cannot write
+/// to it, so cannot connect either.
+#[cfg(unix)]
+fn check_socket_file(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    let meta = std::fs::symlink_metadata(path)?;
+    let mode = meta.permissions().mode();
+    if !meta.file_type().is_socket()
+        || mode & 0o002 != 0
+        || own_uid().is_none_or(|uid| meta.uid() != 0 && uid != meta.uid())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} isn't a control socket only this user may use (mode {:04o}, owned by {})",
+                path.display(),
+                mode & 0o7777,
+                meta.uid()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Make a bound socket owner-only (0600) and check it is so. Only ever
+/// called on the staging socket inside the fresh 0700 folder
+/// [`bind_unix_private`] binds in: no other user can traverse that folder,
+/// so nobody can swap the staging path for a symlink between bind and chmod
+/// (a path-based chmod follows symlinks, and on Linux `fchmod` on a socket
+/// fd does not change the pathname mode at all). The socket takes console
+/// commands with no auth line, so its file permissions are the only thing
+/// keeping other users out.
+#[cfg(unix)]
+fn restrict_socket(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("chmod 0600 on control socket {}: {error}", path.display()),
+        )
+    })?;
+    let meta = std::fs::symlink_metadata(path)?;
+    let mode = meta.permissions().mode();
+    if !meta.file_type().is_socket() || mode & 0o777 != 0o600 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "chmod 0600 on control socket {} left mode {:04o}",
+                path.display(),
+                mode & 0o7777
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Bind the Unix listener so it is owner-only before anyone can connect:
+/// bind it inside a fresh 0700 folder of this user's own beside the endpoint
+/// (no other user can traverse in and connect during the window a
+/// bind-then-chmod at the endpoint would leave), chmod it there, then
+/// rename it into place. The listener keeps accepting on the renamed inode.
+#[cfg(unix)]
+fn bind_unix_private(path: &Path) -> io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut dir = None;
+    for _ in 0..100 {
+        let candidate = parent.join(format!(
+            ".horizon-control-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => {
+                dir = Some(candidate);
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let Some(dir) = dir else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free folder for the private control-socket bind",
+        ));
+    };
+    let bound = (|| -> io::Result<UnixListener> {
+        // Our own folder just made: naming its mode here cannot be raced.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        let staging = dir.join("s");
+        let listener = UnixListener::bind(&staging)?;
+        restrict_socket(&staging)?;
+        std::fs::rename(&staging, path)?;
+        Ok(listener)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    bound
+}
+
+/// Whether something is listening at a Unix endpoint, probed with a raw
+/// connect that applies no trust check: trust must not decide liveness, or
+/// a live socket with a permissive mode or another owner looks stale and
+/// gets unlinked from under its game. `Ok(true)` live, `Ok(false)` nothing
+/// there (absent, or a crashed game's socket refusing the connection).
+#[cfg(unix)]
+fn unix_endpoint_live(path: &Path) -> io::Result<bool> {
+    match UnixStream::connect(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        // Anything else (e.g. EACCES to another user's live socket) is
+        // surfaced, never read as stale: only a refused connection is.
+        Err(e) => Err(e),
     }
 }
 
@@ -220,7 +407,7 @@ fn check_private(dir: &Path, make: bool) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.is_dir()
         || meta.permissions().mode() & 0o077 != 0
-        || own_uid().is_some_and(|uid| uid != meta.uid())
+        || own_uid().is_none_or(|uid| uid != meta.uid())
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -261,8 +448,33 @@ impl Server {
         check_path(path)?;
         private_dir(path, true)?;
         // An endpoint left by a crashed game refuses connections; replace it.
-        if path.exists() && connect(path).is_err() {
-            std::fs::remove_file(path)?;
+        // Liveness is probed raw, without the trust check `connect` applies:
+        // a live socket must never be unlinked for its mode or owner, only a
+        // refused (stale) one is removed.
+        #[cfg(unix)]
+        if !uses_tcp(path) && std::fs::symlink_metadata(path).is_ok() {
+            match unix_endpoint_live(path) {
+                Ok(true) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!(
+                            "a game is already listening on {}; quit it first or pass another --control-socket",
+                            path.display()
+                        ),
+                    ));
+                }
+                Ok(false) => std::fs::remove_file(path)?,
+                Err(e) => return Err(e),
+            }
+        }
+        if uses_tcp(path) && connect(path).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!(
+                    "a game is already listening on {}; quit it first or pass another --control-socket",
+                    path.display()
+                ),
+            ));
         }
         let (sender, requests) = mpsc::channel();
         let local = sender.clone();
@@ -270,6 +482,8 @@ impl Server {
         let counted = clients.clone();
         let closed = Arc::new(AtomicBool::new(false));
         let mut tcp_port = None;
+        #[allow(unused_mut)]
+        let mut socket_id = None;
         if uses_tcp(path) {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
             let token = random_token();
@@ -287,19 +501,32 @@ impl Server {
                 move |stream: TcpStream| {
                     let _ = stream.set_nodelay(true);
                     let mut stream = Stream::Tcp(stream);
-                    authenticate(&mut stream, &token).then_some(stream)
+                    authenticate(&mut stream, &token, AUTH_TIMEOUT).then_some(stream)
                 },
+                MAX_UNAUTHENTICATED,
             )?;
         } else {
             #[cfg(unix)]
             {
-                let listener = UnixListener::bind(path)?;
+                // Bound owner-only inside a private folder and renamed into
+                // place: no window where another user can connect to a
+                // umask-mode socket, and no path-based chmod to race.
+                let listener = bind_unix_private(path)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if let Ok(meta) = std::fs::symlink_metadata(path) {
+                        socket_id = Some((meta.dev(), meta.ino()));
+                    }
+                }
                 spawn_listener(
                     move || listener.accept().map(|(s, _)| s),
                     sender,
                     counted,
                     closed.clone(),
                     |s| Some(Stream::Unix(s)),
+                    // The socket's file permissions keep other users out and it takes no auth line.
+                    usize::MAX,
                 )?;
             }
         }
@@ -310,6 +537,7 @@ impl Server {
             clients,
             closed,
             port: tcp_port,
+            socket_id,
         })
     }
     /// Commands from inside the process only (`--benchmark` without `--control`).
@@ -322,6 +550,7 @@ impl Server {
             clients: Arc::default(),
             closed: Arc::default(),
             port: None,
+            socket_id: None,
         }
     }
     /// How many clients are connected.
@@ -340,15 +569,24 @@ impl Server {
     }
 }
 
-/// Accept connections on a thread, one more thread per client.
+/// How long a TCP client has to send its `auth` line, in all.
+const AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How many connections may wait on that line at once; more are closed unread, so a local process
+/// cannot pile up idle threads in the game.
+const MAX_UNAUTHENTICATED: usize = 8;
+
+/// Accept connections on a thread, one more thread per client. At most `max_pending` may be inside
+/// `accept` (still authenticating) at once.
 fn spawn_listener<S: Send + 'static>(
     mut accept_next: impl FnMut() -> io::Result<S> + Send + 'static,
     sender: mpsc::Sender<Request>,
     clients: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
     accept: impl Fn(S) -> Option<Stream> + Send + Sync + 'static,
+    max_pending: usize,
 ) -> io::Result<()> {
     let accept = std::sync::Arc::new(accept);
+    let pending = Arc::new(AtomicUsize::new(0));
     thread::Builder::new()
         .name("horizon-control".into())
         .spawn(move || {
@@ -361,29 +599,45 @@ fn spawn_listener<S: Send + 'static>(
                     thread::sleep(std::time::Duration::from_millis(10));
                     continue;
                 };
+                if pending.fetch_add(1, Ordering::AcqRel) >= max_pending {
+                    pending.fetch_sub(1, Ordering::AcqRel);
+                    continue;
+                }
                 let sender = sender.clone();
                 let accept = accept.clone();
                 let clients = clients.clone();
-                let _ = thread::Builder::new()
+                let counted = pending.clone();
+                let spawned = thread::Builder::new()
                     .name("horizon-control-client".into())
                     .spawn(move || {
-                        if let Some(stream) = accept(stream) {
+                        let accepted = accept(stream);
+                        counted.fetch_sub(1, Ordering::AcqRel);
+                        if let Some(stream) = accepted {
                             clients.fetch_add(1, Ordering::Relaxed);
                             serve(stream, &sender);
                             clients.fetch_sub(1, Ordering::Relaxed);
                         }
                     });
+                if spawned.is_err() {
+                    pending.fetch_sub(1, Ordering::AcqRel);
+                }
             }
         })?;
     Ok(())
 }
 
-/// The first line of a TCP client must be `auth TOKEN`.
-fn authenticate(stream: &mut Stream, token: &str) -> bool {
+/// The first line of a TCP client must be `auth TOKEN`, sent within `timeout` in all.
+fn authenticate(stream: &mut Stream, token: &str, timeout: std::time::Duration) -> bool {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
+    let deadline = std::time::Instant::now() + timeout;
     // Read the line byte by byte so nothing after it is buffered away.
     while line.len() < 256 {
+        // A deadline for the whole line, so a client sending a byte at a time cannot hold on.
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return false;
+        }
         match stream.read(&mut byte) {
             Ok(1) if byte[0] == b'\n' => break,
             Ok(1) => line.push(byte[0]),
@@ -401,7 +655,8 @@ fn authenticate(stream: &mut Stream, token: &str) -> bool {
         r#"{"error":"bad or missing token: the first line must be auth TOKEN"}"#
     };
     let _ = writeln!(stream, "{reply}");
-    ok
+    // An authenticated client may idle between commands.
+    ok && stream.set_read_timeout(None).is_ok()
 }
 
 impl Drop for Server {
@@ -418,6 +673,21 @@ impl Drop for Server {
             #[cfg(not(unix))]
             None => {}
         }
+        // Remove only the socket file this server bound: a replacement bound
+        // at the same path since (this server was unlinked from under a live
+        // listener, or the path was reused) keeps its file.
+        #[cfg(unix)]
+        if self.port.is_none() {
+            use std::os::unix::fs::MetadataExt;
+            let mine = self.socket_id.is_some_and(|id| {
+                std::fs::symlink_metadata(&self.path)
+                    .is_ok_and(|meta| (meta.dev(), meta.ino()) == id)
+            });
+            if mine {
+                let _ = std::fs::remove_file(&self.path);
+            }
+            return;
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -427,11 +697,62 @@ impl Drop for Server {
 /// `player-import` carries a whole player, a few hundred kilobytes at most).
 const MAX_LINE: u64 = 16 << 20;
 
+/// How often `serve` checks whether a client waiting on a slow command (`bench`, `fly`) closed
+/// its connection.
+const DISCONNECT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// A connection's input: what `peer_closed` took off the socket to look past it, then the
+/// socket.
+struct Input {
+    taken: Vec<u8>,
+    stream: Stream,
+}
+
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.taken.is_empty() {
+            return self.stream.read(buf);
+        }
+        let n = buf.len().min(self.taken.len());
+        buf[..n].copy_from_slice(&self.taken[..n]);
+        self.taken.drain(..n);
+        Ok(n)
+    }
+}
+
+/// Whether the client has closed the connection. What it sent after the command (a blank
+/// line, the next commands) is read off the socket to see whether the close comes after it,
+/// and kept for the commands that follow.
+fn peer_closed(reader: &mut BufReader<Input>) -> bool {
+    let input = reader.get_mut();
+    if input.stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut chunk = [0; 4096];
+    let closed = loop {
+        if input.taken.len() as u64 > MAX_LINE {
+            break false;
+        }
+        match input.stream.read(&mut chunk) {
+            Ok(0) => break true,
+            Ok(n) => input.taken.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break false,
+            Err(_) => break true,
+        }
+    };
+    let _ = input.stream.set_nonblocking(false);
+    closed
+}
+
 fn serve(stream: Stream, sender: &mpsc::Sender<Request>) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(Input {
+        taken: Vec::new(),
+        stream,
+    });
     loop {
         let mut bytes = Vec::new();
         match (&mut reader)
@@ -453,13 +774,34 @@ fn serve(stream: Stream, sender: &mpsc::Sender<Request>) {
             continue;
         }
         let (reply, response) = mpsc::channel();
-        if sender.send(Request { line, reply }).is_err() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        if sender
+            .send(Request {
+                line,
+                reply,
+                cancelled: cancelled.clone(),
+            })
+            .is_err()
+        {
             return;
         }
-        // The game dropping the reply sender means it exited mid-command.
-        let text = response
-            .recv()
-            .unwrap_or_else(|_| r#"{"error":"game exited"}"#.to_owned());
+        // The game dropping the reply sender means it exited mid-command; the client closing
+        // its connection cancels any long-running request (`bench`, `fly`) so it never blocks
+        // later callers.
+        let text = loop {
+            match response.recv_timeout(DISCONNECT_POLL) {
+                Ok(text) => break text,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break r#"{"error":"game exited"}"#.to_owned();
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if peer_closed(&mut reader) {
+                        cancelled.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            }
+        };
         if writeln!(writer, "{text}").is_err() {
             return;
         }
@@ -501,6 +843,269 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// A bound Unix socket is owner-only (0600) even in a merely traversable folder, whatever
+    /// the process umask gave bind (0755 under a normal umask): the chmod is what keeps other
+    /// users out, there being no auth line on this transport.
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_control_socket_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hz-sock-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("c.sock");
+        let server = Server::start(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // This user can still reach it.
+        assert!(connect(&path).is_ok());
+        drop(server);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An explicit socket in a world-writable folder others can rename in is refused
+    /// before anything is bound; the sticky bit (as on `/tmp`) is what makes a shared folder
+    /// safe enough, since it keeps others from removing the socket. Group-writable (a
+    /// group umask's 0775) is fine: the socket itself is owner-only there.
+    #[cfg(unix)]
+    #[test]
+    fn a_control_socket_in_a_world_writable_folder_is_refused_unless_sticky() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hz-sock-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.sock");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(Server::start(&path).is_err());
+        assert!(!path.exists(), "a refused folder must bind nothing");
+        for mode in [0o775, 0o1777] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            let server = Server::start(&path).unwrap();
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "mode {mode:04o}"
+            );
+            drop(server);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A client refuses a socket another user could write to (planted in a shared folder, or
+    /// left by an older game under a permissive umask) instead of mistaking it for the game.
+    #[cfg(unix)]
+    #[test]
+    fn connect_refuses_a_world_writable_socket() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hz-sock-client-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("c.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(connect(&path).is_err());
+        // An older game's socket under a group umask (0775) is still this user's own.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(connect(&path).is_ok());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if let Err(error) = connect(&path) {
+            panic!("an owner-only socket of this user must connect: {error:?}");
+        }
+        drop(_listener);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A live socket is never unlinked for failing the trust check: `start`
+    /// probes liveness raw and refuses, leaving the other game's socket (and
+    /// its listener) exactly as it was. A crashed game's stale 0777 socket
+    /// refuses the probe connection and is replaced, owner-only.
+    #[cfg(unix)]
+    #[test]
+    fn start_refuses_a_live_socket_and_replaces_only_a_stale_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hz-sock-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("c.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            Server::start(&path).is_err(),
+            "a live socket refuses a second start"
+        );
+        assert!(path.exists(), "the live socket file was not unlinked");
+        assert!(
+            UnixStream::connect(&path).is_ok(),
+            "the live listener still answers"
+        );
+        drop(listener);
+        // The listener is gone; its file is a stale 0777 socket: replaced.
+        let server = Server::start(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dropping a server removes only the socket file it bound: a
+    /// replacement bound at the same path keeps its file.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_server_keeps_a_replacement_socket_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hz-sock-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("c.sock");
+        let first = Server::start(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let second = Server::start(&path).unwrap();
+        drop(first);
+        assert!(path.exists(), "the replacement's socket file survives");
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(second);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Binding never chmods through a symlink at the endpoint path: the
+    /// socket is made owner-only at its staging path inside the private
+    /// folder, and the rename replaces the symlink itself, leaving its
+    /// target's mode untouched.
+    #[cfg(unix)]
+    #[test]
+    fn binding_a_socket_never_chmods_through_a_symlink() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("hz-sock-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("c.sock");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"x").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        let listener = bind_unix_private(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+            0o644,
+            "the symlink target keeps its mode"
+        );
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(meta.file_type().is_socket(), "the endpoint is the socket");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A listener on 127.0.0.1 as the game runs it, with the given auth timeout and cap.
+    fn silent_listener(timeout: Duration, max_pending: usize) -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, _requests) = mpsc::channel();
+        spawn_listener(
+            move || listener.accept().map(|(s, _)| s),
+            sender,
+            Arc::default(),
+            Arc::default(),
+            move |s: TcpStream| {
+                let mut stream = Stream::Tcp(s);
+                authenticate(&mut stream, "token", timeout).then_some(stream)
+            },
+            max_pending,
+        )
+        .unwrap();
+        port
+    }
+
+    /// Whether the game closed the connection (end of stream or reset), rather than the read timing out.
+    fn closed_by_game(client: &mut TcpStream) -> bool {
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client.read(&mut [0u8; 1]).map_or_else(
+            |e| {
+                !matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                )
+            },
+            |n| n == 0,
+        )
+    }
+
+    #[test]
+    fn a_connection_that_sends_nothing_is_closed_after_the_timeout() {
+        let port = silent_listener(Duration::from_millis(200), 8);
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let start = std::time::Instant::now();
+        assert!(closed_by_game(&mut client));
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_connection_that_drips_bytes_is_closed_at_the_deadline_of_the_whole_line() {
+        // A byte every 100 ms never leaves a 300 ms gap, and never ends the line: only a deadline for
+        // the whole line closes it (a fresh timeout per byte would hold it for the 3 s of dripping).
+        let port = silent_listener(Duration::from_millis(300), 8);
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let mut dripping = client.try_clone().unwrap();
+        let drip = std::thread::spawn(move || {
+            for _ in 0..30 {
+                if dripping.write_all(b"a").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let start = std::time::Instant::now();
+        assert!(closed_by_game(&mut client));
+        assert!(start.elapsed() < Duration::from_millis(1500));
+        drip.join().unwrap();
+    }
+
+    #[test]
+    fn connections_beyond_the_pending_cap_are_closed_at_once() {
+        // Two silent clients fill the cap; with a long timeout only the cap can close the third.
+        let port = silent_listener(Duration::from_secs(60), 2);
+        let _held: Vec<_> = (0..2)
+            .map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap())
+            .collect();
+        let mut third = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        assert!(closed_by_game(&mut third));
+    }
+
+    #[test]
+    fn an_authenticated_client_may_idle_past_the_timeout() {
+        let port = silent_listener(Duration::from_millis(100), 8);
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        writeln!(client, "auth token").unwrap();
+        let mut reply = String::new();
+        BufReader::new(client.try_clone().unwrap())
+            .read_line(&mut reply)
+            .unwrap();
+        assert!(reply.contains("ok"));
+        std::thread::sleep(Duration::from_millis(400));
+        client
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let idle = client.read(&mut [0u8; 1]).unwrap_err();
+        assert!(matches!(
+            idle.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ));
+    }
+
     /// The check agrees with the system at every length around its limit.
     #[cfg(unix)]
     #[test]
@@ -522,6 +1127,7 @@ mod tests {
 
     /// A `.json` endpoint is a file and TCP: the socket limit is not its limit.
     #[test]
+    #[ignore = "daily"]
     fn long_tcp_endpoint_opens() {
         let dir = std::env::temp_dir().join(format!("hz-long-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -533,6 +1139,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn tcp_endpoint_round_trip() {
         let path =
             std::env::temp_dir().join(format!("horizon-ctl-test-{}.json", std::process::id()));
@@ -558,6 +1165,7 @@ mod tests {
 
     /// A request past the limit is answered with an error and never reaches the game.
     #[test]
+    #[ignore = "daily"]
     fn a_request_longer_than_the_limit_is_refused() {
         let path =
             std::env::temp_dir().join(format!("horizon-ctl-long-{}.json", std::process::id()));
@@ -586,6 +1194,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn tcp_refuses_a_wrong_token() {
         let path =
             std::env::temp_dir().join(format!("horizon-ctl-bad-{}.json", std::process::id()));
@@ -603,6 +1212,91 @@ mod tests {
         assert_ne!(random_token(), random_token());
         assert_eq!(random_token().len(), 32);
         assert!(same_token("abc", "abc") && !same_token("abc", "abd") && !same_token("a", "ab"));
+    }
+
+    #[test]
+    fn client_disconnect_marks_pending_request_cancelled() {
+        use std::time::Duration;
+        let path =
+            std::env::temp_dir().join(format!("horizon-ctl-cancel-{}.json", std::process::id()));
+        let server = Server::start(&path).unwrap();
+
+        // A connected client stays uncancelled across multiple disconnect polls and gets its reply.
+        let mut live = connect(&path).unwrap();
+        writeln!(live, "bench 30").unwrap();
+        let req_live = loop {
+            if let Some(req) = server.try_recv() {
+                break req;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        thread::sleep(DISCONNECT_POLL * 2);
+        assert!(!req_live.cancelled.load(Ordering::Relaxed));
+        req_live.reply.send(r#"{"ok":true}"#.to_owned()).unwrap();
+        let mut reply = String::new();
+        BufReader::new(live).read_line(&mut reply).unwrap();
+        assert_eq!(reply.trim(), r#"{"ok":true}"#);
+
+        // A client that disconnects mid-request flips `cancelled` automatically.
+        let mut dropped = connect(&path).unwrap();
+        writeln!(dropped, "bench 30").unwrap();
+        let req_dropped = loop {
+            if let Some(req) = server.try_recv() {
+                break req;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!req_dropped.cancelled.load(Ordering::Relaxed));
+        drop(dropped);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !req_dropped.cancelled.load(Ordering::Relaxed) {
+            assert!(
+                Instant::now() < deadline,
+                "disconnected client request was not marked cancelled"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // So does one that sent more after the command (a blank line) before it closed.
+        let mut trailing = connect(&path).unwrap();
+        write!(trailing, "bench 30\n\n").unwrap();
+        let req_trailing = loop {
+            if let Some(req) = server.try_recv() {
+                break req;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        drop(trailing);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !req_trailing.cancelled.load(Ordering::Relaxed) {
+            assert!(
+                Instant::now() < deadline,
+                "a client that closed after trailing input was not marked cancelled"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // A live client's next command, sent while the first runs, still arrives after it.
+        let mut piped = connect(&path).unwrap();
+        write!(piped, "bench 30\nstatus\n").unwrap();
+        let first = loop {
+            if let Some(req) = server.try_recv() {
+                break req;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        thread::sleep(DISCONNECT_POLL * 2);
+        assert!(!first.cancelled.load(Ordering::Relaxed));
+        first.reply.send(r#"{"ok":true}"#.to_owned()).unwrap();
+        let second = loop {
+            if let Some(req) = server.try_recv() {
+                break req;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(second.line, "status");
+        drop(piped);
+        drop(server);
     }
 
     #[test]

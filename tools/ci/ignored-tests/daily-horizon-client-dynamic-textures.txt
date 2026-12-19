@@ -1,0 +1,4 @@
+# A client mod's dynamic texture drawn through the game needs prepared resources and software Vulkan.
+# PACKAGE TEST TARGET daily REASON
+horizon-client game::native_dynamic_textures_tests::a_mods_dynamic_texture_draws_under_its_id_until_it_is_freed lib daily resources
+horizon-client game::native_dynamic_textures_tests::title_previews_an_owned_skin_with_both_models_and_outer_layers lib daily resources

@@ -1,0 +1,319 @@
+# Drawing on the HUD and in screens
+
+A HUD layer, a screen or a tooltip hook draws through the `DrawContext` it is handed, in GUI pixels. Each call
+is one of vanilla's `GuiGraphics` calls: `fill`, `text`, `sprite`, `item_stack` and the others. `gui_paint`
+takes a buffer of `GuiDraw` ops for the same calls, with `Push` / `Pop` for the pose. Native and wasm mods use
+the same methods and the same ops.
+
+## Active control prompts
+
+Resolve a glyph in the draw hook rather than caching it. `ClientHost::input_glyph` reads the
+current vanilla mapping for the device the player used last; changing Jump in Controls affects the
+next draw. On a controller it uses that player's binding, artwork family and Nintendo letter
+setting. An unknown or unbound mapping returns `None`; a stick tilt is not a button binding.
+
+```rust,ignore
+use mod_api::{ClientHost, ControllerButton, GuiRenderPostEvent, prelude::*};
+
+fn gui_render_post(&self, host: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
+    let mut x = 20.0;
+    for glyph in [
+        host.input_glyph("key.jump"),
+        host.mod_input_glyph("mymod", "zoom"),
+        host.key_input_glyph("key.mouse.left"),
+        host.controller_input_glyph(ControllerButton::South),
+    ].into_iter().flatten() {
+        event.batch.input_glyph(&glyph, [x, 20.0], 0xFFFF_FFFF);
+        x += glyph.size()[0] + 4.0;
+    }
+}
+```
+
+`mod_input_glyph` uses the registered mapping's actual assigned key or mouse button, including
+modifiers. It has no controller binding. Explicit physical queries don't follow the last input
+method: a physical key names itself, and `South` denotes the bottom face button even when Nintendo
+letter mode binds Jump to the right face button instead. A controller must be available for the
+controller query. `glyph.label()` gives the displayed label for text alternatives.
+
+`DrawContext::input_glyph` takes the top-left of the glyph's layout box in GUI pixels and an ARGB
+colour multiplier. Opaque white preserves the artwork or key label's original colours. The game
+draws through its own atlas and the current clip; the mod never needs a sprite name or UV.
+
+## Inventory and hotbar animation
+
+Use `screen_render_background` to draw between the container panel and its slots, or
+`screen_render_foreground` to draw over the slots but under the carried stack and tooltips.
+`screen_render_pre` can cancel stock screen drawing; `screen_render_post` runs after
+tooltips even if Pre cancelled. These are the actual container render stages.
+
+`recipe_book_render` draws on the same batch after the **open stock** recipe book's panel,
+current page and alternatives, before Foreground and deferred tooltips. `event.rect` is
+the panel in GUI pixels (`[x, y, width, height]`); `event.covers_menu` marks the narrow
+mode in which the book owns input over the container slots. A closed book, a cancelled
+screen, or a book supplied by a native mod screen does not fire this hook.
+
+For an item redraw, save the callback's translation with `draw.push_translation()`,
+apply a GUI-pixel offset with `draw.translate([dx, dy])`, and restore it with
+`draw.pop_translation()`. `draw.translation()` reads the cumulative offset. It starts
+at zero for each hook call, and a clip follows the translation **when opened**, then
+stays fixed on screen. Translate the drawing without offsetting its input coordinates again.
+Every listener of a hook call shares the translation and the clips, so pop and close what
+you open: the game discards what is left open only when the hook call returns.
+
+`gui_draw_item_with` draws both the icon and its decorations. Use
+`gui_draw_item_decorations_with` to redraw **only** the bar, cooldown and count over an
+already drawn icon, with `Some(text)` to override the count or `None` for the usual count.
+The decoration-only helper does not re-enter `item_decorations`.
+
+`draw.game_time_delta_ticks()` gives the gameplay timer's advance for the frame, not
+`ScreenView.partial_tick` or the GUI easing delta. While the stock hotbar's items draw,
+and in `gui_layer_post` for `minecraft:hotbar`, `draw.hotbar_origin()` gives the panel's
+absolute GUI top-left. It is absent in other layers, on container slots, and when the
+stock hotbar is hidden, cancelled, or replaced by the spectator hotbar.
+
+On the engine side, `Game::draw_slot_item` and the HUD's `Game::draw_item` use the same
+item-decoration path, with absolute GUI coordinates. `Game::draw_recipe_book` routes an
+open stock book through its own painter, while native screens keep their own book draw
+path. None of these draw stages changes the menu or sends a click.
+
+## Transforming or replacing an item icon
+
+`item_icon_draw` fires before the GUI draws an item's icon: the hotbar, container slots, the carried
+stack on the cursor and the other screens' item icons. Its event carries the `stack`, the icon's top-left
+`at`, the container screen `slot` it is drawn for (`-1` for none) and `carried` (the stack on the
+cursor). Set `cancelled` to skip the stock icon and draw your own with the event's `draw`:
+`draw.item_stack(stack, [at[0] - 2.0, at[1] - 2.0], 20.0)` draws it 25 % larger around its centre. The count, bar,
+cooldown shade and `item_decorations` still follow at the normal place. The hook runs each frame a stack is
+drawn, so keep it cheap; a mod that animates keeps its own state per container `slot` (scoped to the open screen), per `carried`
+stack, and, for the hotbar and other icons that arrive with `slot = -1`, per `at`; it reads
+`draw.game_time_delta_ticks()` for the frame time. `item_stack` called from this hook draws the item model only, so the
+bar and count are not drawn twice. NeoForge has no counterpart.
+
+## Replace the ping bars in the player list
+
+Use the client hooks `tab_list_latency_width` and `tab_list_latency_draw` together. The first runs
+before the visible list is laid out. Set `event.width` to the width your drawing needs in GUI pixels;
+the default is 13, the maximum is 128, and a narrow screen can leave less space.
+
+The second runs at each visible row's ping-icon slot. It provides `player_uuid`, the profile's
+`player_name`, and `latency_ms` (negative means unknown). The game clips your drawing to `bounds`,
+given as `[left, top, right, bottom]` with exclusive right and bottom edges. The rectangle may
+be narrower than requested to keep the name and objective score clear. Return `Flow::Cancel` to
+omit that row's ping bars, or `Flow::Continue` to leave them in place.
+
+```rust,ignore
+fn tab_list_latency_width(&self, _: &dyn ClientHost, event: &mut TabListLatencyWidthEvent) {
+    event.width = 54;
+}
+
+fn tab_list_latency_draw(
+    &self,
+    _: &dyn ClientHost,
+    event: &mut TabListLatencyDrawEvent<'_>,
+) -> Flow {
+    let [left, top, right, _] = event.bounds;
+    if right <= left || event.latency_ms < 0 {
+        return Flow::Continue;
+    }
+    let label = format!("{} ms", event.latency_ms);
+    event.draw.text(&label, [left as f32 + 1.0, top as f32], 0xFFFF_FFFF, false);
+    Flow::Cancel
+}
+```
+
+## Scaled text
+
+`DrawContext::text_scaled(text, at, argb, shadow, scale)` draws a line as `text` does, scaled by
+`scale` about `at`: the glyphs and their shadow grow from the line's top left, as vanilla's pose
+scale draws them. A text-size setting of 1.5 draws the line half again as wide and tall. Scale 1.0
+is the unscaled draw; a scale that is not finite, zero or negative draws nothing. The drawn width
+is `text_width(text) * scale`, which is what centring or right-aligning the line needs. It follows
+the hook call's translation and clip as `text` does. In a `gui_paint` buffer, a `Push` with
+`PoseOp::Scale` around a `GuiDraw::Text` op does the same.
+
+## Gradient fills
+
+`DrawContext::fill_gradient(rect, top, bottom)` is vanilla's `GuiGraphics.fillGradient`, the call screen
+backgrounds and tooltips are drawn with. `rect` is `[x, y, w, h]` in GUI pixels, as `fill` takes it. `top` and
+`bottom` are straight-alpha ARGB colours (`0xAARRGGBB`): `top` at `y`, blending to `bottom` at `y + h`.
+With positive extents these are the visual top and bottom edges. Alpha blends with the colours, so a gradient can
+fade out. The current HUD shader discards interpolated alpha below 0.004, not just exact zero; near-transparent
+fragments can therefore differ from vanilla's exact-zero discard.
+
+```rust,ignore
+fn gui_render_post(&self, _: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
+    // A panel shaded from dark purple at the top to black at the bottom.
+    event.batch.fill_gradient([20.0, 20.0, 120.0, 60.0], 0xF010_0010, 0xF000_0000);
+    // A shade that fades out downwards.
+    event.batch.fill_gradient([20.0, 80.0, 120.0, 10.0], 0x8000_0000, 0x0000_0000);
+}
+```
+
+In a `gui_paint` buffer the same call is the op `GuiDraw::FillGradient { x0, y0, x1, y1, top, bottom }`, with
+vanilla's corner arguments: `top` stays on the `y0` edge and `bottom` on the `y1` edge.
+
+- **Pose and clip.** A gradient follows the current pose (a `gui_paint` buffer's `Push`) and the hook call's
+  clip (`push_clip`), as `fill` does. A clip that cuts the rectangle keeps the colour ramp: the cut edge has the
+  colour that was there.
+- **Empty or inverted.** Zero width or height draws nothing, as does inversion on exactly one axis.
+  Inverting both axes (`w < 0` and `h < 0`, or `x1 < x0` and `y1 < y0`) draws sorted bounds with the
+  colours flipped: the first colour stays on its input y edge, now the lower edge. This preserves vanilla's
+  visible winding and colour placement. A `fill_gradient` rectangle with a NaN or infinite coordinate draws nothing.
+  Zero-area calls are culled here; vanilla can retain their layering bounds without drawing pixels.
+- **Cost.** One quad on the GUI batch, as `fill`; nothing is drawn or kept when a mod doesn't call it.
+- **Wire layout.** `GuiDraw` gained the `FillGradient` variant: rebuild wasm mods against the new SDK.
+
+## Player faces
+
+In a `gui_paint` buffer, `GuiDraw::PlayerFace { uuid, x, y, size, hat, flip, color }` draws a player's skin face
+by UUID (vanilla's `PlayerFaceExtractor.extractRenderState`).
+
+- **Layers and transform.** The face is drawn first, then the hat layer when `hat` is `true`, both `size`×`size`
+  in GUI pixels with ARGB tint `color`, following the buffer's `Push` pose and the hook call's clip (`push_clip`).
+  Setting `flip` draws the face upside down.
+- **Skin lookup.** A UUID with a `PlayerInfo` on the current connection uses the skin drawn in the player list.
+  Any other UUID resolves non-blockingly through the player-head skin cache, drawing that UUID's default skin
+  until the texture is uploaded to the atlas. Nothing is inferred from a player name.
+## Coloured triangles
+
+`DrawContext::triangles(&[[GuiVertex; 3]])` draws untextured triangles for custom shapes that rectangles
+cannot make: discs, rings, rounded panels, line icons and arrows. Each corner is a `GuiVertex { pos, argb }`
+with a position `[x, y]` in GUI pixels and a straight-alpha ARGB colour (`0xAARRGGBB`) that blends across the
+triangle. Either winding draws.
+
+```rust,ignore
+fn gui_render_post(&self, _: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
+    let arrow = [[
+        GuiVertex { pos: [20.0, 10.0], argb: 0xFFFF_CC00 },
+        GuiVertex { pos: [32.0, 26.0], argb: 0xFFFF_4400 },
+        GuiVertex { pos: [8.0, 26.0], argb: 0xFFFF_4400 },
+    ]];
+    event.batch.triangles(&arrow);
+}
+```
+
+In a `gui_paint` buffer the same call is `GuiDraw::Triangles(Vec<[GuiVertex; 3]>)`.
+
+- **Pose and clip.** Triangles follow the current translation / `gui_paint` pose stack (`Push`) and the hook
+  call's clip (`push_clip`), keeping their per-corner colour ramp across clipped edges.
+- **Non-finite corners.** If any corner in a call is NaN or infinite (before or after the active pose or
+  translation), the whole call is refused and draws nothing.
+- **Wire layout.** `GuiDraw` gained the `Triangles` variant: rebuild wasm mods against the new SDK.
+
+## Branded loading overlay (native client)
+
+Implement `ModHooks::loading_overlay_style` to change the branded startup,
+resource-pack reload, or settings preview. `LoadingOverlayStyleEvent` carries the
+phase, normalized progress, and the mutable style for that frame. The hook is
+not called for the unbranded bootstrap or world-joining screens.
+
+```rust,ignore
+fn loading_overlay_style(&self, event: &mut LoadingOverlayStyleEvent<'_>) {
+    event.style.background = 0xFF10_1420;
+    event.style.bar_background = Some(0xFF1A_2234);
+    event.style.bar_fill = 0xFF85_D7FF;
+    event.style.bar_border = 0xFFB4_D8F5;
+    event.style.logo = LoadingOverlayLogo::ChannelDeltas {
+        darken: 0xFF00_0010,
+        lighten: 0xFF50_759B,
+    };
+}
+```
+
+Colors are straight-alpha ARGB. In Horizon builds the logo is Horizon's mark: two
+stems, their reflection, and a line across the screen, drawn as solid fills in
+fixed places. Builds without `horizon-extras` draw no logo on a black background.
+`ChannelDeltas` subtracts RGB first, then adds RGB; each pass is scaled by the
+logo's own color and alpha and by the supplied alpha. `Tint` uses ordinary alpha
+blending, `Hidden` omits the logo, and `Original` leaves it unchanged.
+
+From an in-game settings callback, call `host.preview_loading_overlay(ms)` to
+show the same overlay with synthetic progress. It returns `false` when a preview
+cannot start, for example when a real reload is underway. Its lifetime is
+bounded; Escape or the controller's Back action dismisses it and returns to the
+underlying settings screen. A preview does not reload resources or save settings.
+
+## Drawing over the crosshair
+
+Use `gui_layer_post` with `event.layer == "minecraft:crosshair"` to draw above vanilla's crosshair
+sprite and attack indicator. The event's `DrawContext` uses GUI pixels. The hook runs whenever the
+crosshair layer is dispatched, including when a mod cancels `gui_layer_pre` and the vanilla layer is
+skipped. Keep the same first-person, spectator and debug-crosshair gates as the indicator you are
+adding. `ClientHost::crosshair_living()` is `true` when vanilla sees an alive
+living target inside the current main-hand attack reach. `ClientHost::local_attack_strength_scale(0.0)`
+reads the predicted main-hand charge used by the HUD.
+
+```rust,ignore
+fn gui_layer_post(
+    &self,
+    host: &dyn ClientHost,
+    event: &mut GuiLayerPostEvent<'_>,
+) {
+    if event.layer != "minecraft:crosshair" || !host.crosshair_living() {
+        return;
+    }
+    let [w, h] = event.draw.size();
+    let [cx, cy] = [((w - 15.0) / 2.0).floor() + 7.0, ((h - 15.0) / 2.0).floor() + 7.0];
+    event.draw.fill([cx - 3.0, cy - 3.0, 2.0, 1.0], 0xFFFFFFFF);
+}
+```
+
+Use `gui_layer_pre` when the vanilla crosshair itself must be hidden or replaced. The existing
+`gui_layer_post` surface also fires for a mod layer placed around the vanilla crosshair, so another
+mod can wrap that layer in the same way.
+
+## Which contextual bar is up
+
+The bar above the hotbar is one of the jump bar, the locator bar, the experience bar, or none
+(`Hud.nextContextualInfoState`). `host.current_contextual_bar()` reads that choice as a
+`ContextualBar` (`Empty`, `Experience`, `Locator`, `JumpableVehicle`), the same value the
+`minecraft:contextual_info_bar` layer body branches on. A mod painting in `gui_layer_post` gates
+on it instead of re-deriving the choice from the waypoint, mount and experience reads, which
+cannot see the jump recharge or the experience window's exceptions. It reports the choice, not
+whether the HUD is drawn: F1 still hides the drawing. Outside a client world it is `Empty`.
+
+`host.set_experience_bar_pinned(true)` pins vanilla's own experience bar as the contextual bar for
+your mod, so it stays up over the locator bar with your layer painted over it; `false` releases
+your mod's pin. Each mod holds its own pin, and the bar stays pinned while any enabled mod holds
+one. The pin never beats the jump bar: while the player controls a jumpable mount it is
+suppressed, the vanilla choice stands, and it takes effect again on dismount. In creative and
+spectator there is no experience bar to pin. Set it from a tick or setup when a setting changes,
+not from a draw hook; it returns `false`, recording nothing, when the call is not a mod's.
+
+## Where vanilla's layers drew
+
+A widget that keeps clear of vanilla's HUD reads where a layer drew with
+`ClientHost::hud_layer_bounds(layer)`: the smallest `[x, y, w, h]` rectangle in GUI pixels, as
+`fill` takes one, holding everything that layer drew in the last frame, its pose and clip
+applied. `layer` is an id `gui_layer_pre` lists, or a layer a mod registered
+(`register_gui_layers`).
+
+```rust,ignore
+fn gui_layer_draw(&self, host: &dyn ClientHost, event: &mut GuiLayerDrawEvent<'_>) {
+    if event.layer != "armorhud:pieces" {
+        return;
+    }
+    let [w, h] = event.draw.size();
+    // Above the subtitles while they show, else in their corner.
+    let bottom = match host.hud_layer_bounds("minecraft:subtitle_overlay") {
+        Some([_, y, _, _]) => y - 2.0,
+        None => h - 30.0,
+    };
+    event.draw.fill([w - 82.0, bottom - 20.0, 80.0, 20.0], 0x7800_0000);
+}
+```
+
+- **What counts.** Only the layer's own drawing: what mods draw in its `gui_layer_pre` and
+  `gui_layer_post` is left out. The box is measured from what the layer drew, so the subtitles'
+  box is their background (vanilla's `SubtitleOverlay` box), the boss bars' covers every bar and
+  name, the hotbar's its slots and selection, with the off-hand slot and the attack indicator
+  while they show, the effects' every icon, and the chat's every line shown. A sprite's transparent edges and text
+  shadows are inside it.
+- **None.** A layer that drew nothing that frame reads `None`: a mod hid it (`Flow::Cancel` in
+  `gui_layer_pre`), F1 or a canceled `render_gui_pre` hid the HUD, or it had nothing to show (no
+  boss bar, subtitle, effect or recent chat line). So does an id no layer has.
+- **One frame behind.** Every read in a frame, before or after the HUD draws, gets the boxes of
+  the last frame that drew the HUD (a loading frame keeps them): a box follows its layer one
+  frame late.
+- **Cost.** The HUD keeps one box per layer, measured as it draws; the call is a lookup. Native
+  and wasm mods make the same call.

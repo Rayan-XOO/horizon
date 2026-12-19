@@ -113,6 +113,11 @@ public final class VanillaMenuOracle {
     static final class FakePlayer extends ServerPlayer {
         World world;
         boolean creative;
+        Integer throwsLeft;
+        @Override public boolean canDropItems() { return throwsLeft == null || throwsLeft > 0; }
+        @Override public void handleCreativeModeItemDrop(ItemStack stack) {
+            if (throwsLeft != null && !stack.isEmpty()) throwsLeft--;
+        }
         Inventory inv;
         // No advancements are granted, so criterion triggers find no listeners.
         net.minecraft.server.PlayerAdvancements advancements;
@@ -253,6 +258,36 @@ public final class VanillaMenuOracle {
         return out.toString();
     }
 
+    /**
+     * A click's error line: the exception's simple name, then the
+     * {@code Container click} crash category {@code AbstractContainerMenu.clicked}
+     * puts on its {@code ReportedException} (Menu Type, Menu Class, Slot Count,
+     * Slot, Button, Type), which the Rust fixture prints from
+     * {@code Menu::crash_details}.
+     */
+    static String errorLine(RuntimeException e) throws Exception {
+        Throwable cause = e.getCause() != null ? e.getCause() : e;
+        String line = "error " + cause.getClass().getSimpleName();
+        if (e instanceof net.minecraft.ReportedException reported) {
+            Field details = net.minecraft.CrashReport.class.getDeclaredField("details");
+            details.setAccessible(true);
+            for (Object category : (List<?>) details.get(reported.getReport())) {
+                Field title = category.getClass().getDeclaredField("title");
+                title.setAccessible(true);
+                if (!"Click info".equals(title.get(category))) continue;
+                Field entries = category.getClass().getDeclaredField("entries");
+                entries.setAccessible(true);
+                for (Object entry : (List<?>) entries.get(category)) {
+                    var entryClass = entry.getClass();
+                    String key = (String) entryClass.getMethod("key").invoke(entry);
+                    String value = (String) entryClass.getMethod("value").invoke(entry);
+                    line += " | " + key + "=" + value;
+                }
+            }
+        }
+        return line;
+    }
+
     /** {@link #state} and what was equipped: the menu_click harness's line (place_recipe prints {@code state}). */
     static String clickState(AbstractContainerMenu menu, Inventory inv) throws Exception {
         if (menu instanceof LecternMenu) {
@@ -285,6 +320,7 @@ public final class VanillaMenuOracle {
                     var player = make(FakePlayer.class);
                     player.world = world;
                     player.creative = f.get("creative").getAsBoolean();
+                    if (f.has("throws_left")) player.throwsLeft = f.get("throws_left").getAsInt();
                     player.advancements = make(net.minecraft.server.PlayerAdvancements.class);
                     set(player.advancements, net.minecraft.server.PlayerAdvancements.class, "activeTriggers", new java.util.IdentityHashMap<>());
                     set(player, ServerPlayer.class, "connection", make(Connection.class));
@@ -385,8 +421,8 @@ public final class VanillaMenuOracle {
                         try {
                             menu.clicked(slot, button, input, player);
                         } catch (RuntimeException e) {
+                            out.println(errorLine(e));
                             Throwable cause = e.getCause() != null ? e.getCause() : e;
-                            out.println("error " + cause.getClass().getSimpleName());
                             if (System.getenv("MENU_TRACE") != null) cause.printStackTrace();
                             continue;
                         }

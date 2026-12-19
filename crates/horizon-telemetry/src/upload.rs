@@ -60,12 +60,25 @@ fn agent() -> ureq::Agent {
 
 /// Sends what the player allows to `endpoint` (`https://host`, without a trailing slash).
 pub fn flush(home: &Path, endpoint: &str) -> Flush {
-    let consent = Consent::load(home);
+    let mut consent = Consent::load(home);
     // What was turned off since it was kept never leaves.
     let allowed = outbox::retain_allowed(home);
     if allowed.is_empty() {
         return Flush::Nothing;
     }
+    // An install saved before delete secrets existed gains and keeps one before its first
+    // upgraded upload, so the batch registers its hash and "Delete my data" reuses that same
+    // secret. One that cannot be saved here (or made at all) sends no hash this time, rather
+    // than registering a hash for a secret this machine may not retain.
+    let had_secret = crate::consent::is_delete_secret(&consent.delete_secret);
+    let delete_hash = if consent.ensure_delete_secret() && !had_secret {
+        match consent.save(home) {
+            Ok(()) => consent.delete_hash(),
+            Err(_) => String::new(),
+        }
+    } else {
+        consent.delete_hash()
+    };
     let mut state = load(home);
     let today = crate::today();
     if state.day != today {
@@ -83,7 +96,10 @@ pub fn flush(home: &Path, endpoint: &str) -> Flush {
             break;
         }
         let (paths, list): (Vec<PathBuf>, Vec<crate::Item>) = group.into_iter().unzip();
-        let body = batch::encode(&Batch::new(&consent.install_id, list));
+        let mut batch = Batch::new(&consent.install_id, list);
+        // Only the hash rides along: the server stores it and asks for the secret to delete.
+        batch.delete_hash = delete_hash.clone();
+        let body = batch::encode(&batch);
         let sent = agent
             .post(&url)
             .set("Content-Type", "application/json")
@@ -118,16 +134,31 @@ pub fn flush(home: &Path, endpoint: &str) -> Flush {
     }
 }
 
-/// Asks the server to delete everything sent under `install_id`.
-pub fn delete_remote(endpoint: &str, install_id: &str) -> Result<(), String> {
+/// Asks the server to delete everything sent under `install_id`, proving this machine owns
+/// it with `delete_secret` (the secret itself, never its hash: the server hashes it and
+/// compares against the hash its batches carried).
+pub fn delete_remote(endpoint: &str, install_id: &str, delete_secret: &str) -> Result<(), String> {
     if !crate::consent::is_install_id(install_id) {
         return Err("no install ID: nothing was sent".into());
     }
+    if !crate::consent::is_delete_secret(delete_secret) {
+        return Err("no delete secret: this install cannot prove the data is its".into());
+    }
     agent()
         .delete(&format!("{endpoint}/v1/installs/{install_id}"))
+        .set("Authorization", &format!("Bearer {delete_secret}"))
         .call()
         .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| match e {
+            // Kept distinct from a connection failure: the server is telling this install it
+            // has no valid proof registered, which a retry alone cannot fix.
+            ureq::Error::Status(403, _) => {
+                "the server refused this deletion (403): no valid delete secret is \
+                 registered for this install"
+                    .into()
+            }
+            other => other.to_string(),
+        })
 }
 
 /// The batch the next [`flush`] would send, as readable JSON ("View what would be sent").

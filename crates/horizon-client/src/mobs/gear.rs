@@ -1,5 +1,5 @@
 //! Enchantments on the gear mobs wear and hold (`Mob.populateDefaultEquipmentEnchantments`,
-//! raid buffs): the side table kept beside the plain item ids in `Extra`,
+//! raid buffs): the side table kept beside the stacks in `Extra::equipment`,
 //! its saved form, and the combat numbers the enchantments give (Sharpness,
 //! Smite, Bane of Arthropods, Fire Aspect, Knockback, Power, Punch, Flame,
 //! Quick Charge and the protections).
@@ -21,22 +21,16 @@ pub type Levels = Vec<(Arc<str>, u32)>;
 /// The same named/direct armor-trim holders as the full item stack.
 pub type Trim = crate::item_data::Trim;
 
-/// The enchantments and trims of each equipment slot, and the whole stack of
-/// the ones that have more than an id (a damage value, a name, a count).
+/// The enchantments and trims of each equipment slot.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Gear {
     pub slots: [Levels; 6],
     /// The `minecraft:trim` of each slot's item (a loot table's set_components).
     pub trims: [Option<Trim>; 6],
-    /// The stack in each slot beyond the main hand (that one is
-    /// `Extra::main_hand_stack`), when it is not just one plain item.
-    pub stacks: [Option<crate::items::ItemStack>; 6],
 }
 impl Gear {
     pub fn is_empty(&self) -> bool {
-        self.slots.iter().all(Vec::is_empty)
-            && self.trims.iter().all(Option::is_none)
-            && self.stacks.iter().all(Option::is_none)
+        self.slots.iter().all(Vec::is_empty) && self.trims.iter().all(Option::is_none)
     }
     pub fn level(&self, slot: usize, id: &str) -> u32 {
         self.slots[slot]
@@ -53,6 +47,26 @@ impl Gear {
     }
 }
 
+/// What the worn enchantments' location-based effects (`minecraft:location_changed`:
+/// Frost Walker, Soul Speed) remember of a mob that wears one: `LivingEntity.lastPos`,
+/// the equipment they last saw (`lastEquipmentItems`, by `EquipmentSlot` ordinal) and
+/// Soul Speed's attribute modifiers while they are active
+/// (`activeLocationDependentEnchantments`). None of it is saved, as in vanilla: a
+/// loaded mob runs its effects again on its first tick.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LocationEffects {
+    pub block: Option<[i32; 3]>,
+    pub seen: [Option<crate::items::ItemStack>; 8],
+    /// `checkFallDamage` on the ground with a fall behind it: the mob landed
+    /// since the effects last ran.
+    pub landed: bool,
+    /// Soul Speed's level while its attributes apply, 0 when they don't.
+    pub soul_speed: u32,
+    /// Its `add_value` modifiers of `movement_speed` and `movement_efficiency`.
+    pub speed: f64,
+    pub efficiency: f64,
+}
+
 pub fn gear(m: &Mob) -> Option<&Gear> {
     m.extra.gear.as_deref()
 }
@@ -64,27 +78,48 @@ pub fn level(m: &Mob, slot: usize, id: &str) -> u32 {
 pub fn enchanted(m: &Mob, slot: usize) -> bool {
     gear(m).is_some_and(|g| !g.slots[slot].is_empty())
 }
+/// Whether what `m` wears in `slot` (a `gear` slot) has a trim layer, read
+/// from the effective stack (`finalize::item_stack`: the kept stack with
+/// the gear store's trim and enchantments overlaid), the same stack the
+/// worn layers and their trims are resolved from. A baby's
+/// `humanoid_baby` layers draw no trim (`EquipmentLayerRenderer` forces
+/// `hasTrim` false there), so a baby never reports one — its glint stays
+/// on the base layer.
+pub fn trimmed(m: &Mob, slot: usize) -> bool {
+    if m.is_baby() {
+        return false;
+    }
+    use horizon_items::equipment::{CHEST as ECHEST, FEET as EFEET, HEAD as EHEAD, LEGS as ELEGS};
+    let equipment = match slot {
+        HEAD => EHEAD,
+        CHEST => ECHEST,
+        LEGS => ELEGS,
+        FEET => EFEET,
+        _ => return false,
+    };
+    super::finalize::item_stack(m, equipment)
+        .is_some_and(|s| s.data().and_then(|d| d.trim.as_ref()).is_some())
+}
 /// Replace the enchantments of a slot; an empty list removes them. The slot's
 /// item is new, so its trim goes too (`set_trim` puts one back).
 pub fn set(m: &mut Mob, slot: usize, levels: Levels) {
+    // Clearing a slot of a mob with no gear side table at all (every
+    // `set_item` of a fresh spawn) leaves it without one, as it was.
+    if m.extra.gear.is_none() && levels.is_empty() {
+        return;
+    }
     let g = m.extra.gear.get_or_insert_with(Box::default);
     g.slots[slot] = levels;
     g.trims[slot] = None;
-    g.stacks[slot] = None;
     if g.is_empty() {
         m.extra.gear = None;
     }
 }
-/// Keep the whole `stack` of the item in `slot` (call it after `set`, which
-/// forgets the old one) when it is more than one plain item.
-pub fn set_stack(m: &mut Mob, slot: usize, stack: crate::items::ItemStack) {
-    if stack.damage == 0 && stack.count <= 1 && stack.extra.is_none() {
-        return;
-    }
-    m.extra.gear.get_or_insert_with(Box::default).stacks[slot] = Some(stack);
-}
 /// Set (None removes) the trim of a slot's item.
 pub fn set_trim(m: &mut Mob, slot: usize, trim: Option<Trim>) {
+    if m.extra.gear.is_none() && trim.is_none() {
+        return;
+    }
     let g = m.extra.gear.get_or_insert_with(Box::default);
     g.trims[slot] = trim;
     if g.is_empty() {
@@ -146,30 +181,25 @@ pub fn damage_bonus(levels: &[(Arc<str>, u32)], target: Option<Species>) -> f32 
     bonus
 }
 /// `Mob.doHurtTarget`'s `getAttributeValue(ATTACK_DAMAGE)`: the mob's own
-/// value plus the `attack_damage` modifiers of the item in its main hand
-/// (an iron axe adds 8, a sword 4 to 7, a trident 8), which vanilla applies
-/// to the attribute map when the item is equipped.
+/// value plus the `attack_damage` modifiers of the stack in its main hand
+/// (an iron axe adds 8, a sword 4 to 7, a trident 8) — the stack's own
+/// `attribute_modifiers`, components included, or its item's, as
+/// `item_attribute_modifier` leaves them (arismoko/horizon#941). Vanilla applies them to the
+/// attribute map when the item is equipped; the live map reads the same rows.
 pub fn attack_damage(m: &Mob, items: Option<&crate::items::Items>) -> f32 {
     let base = f64::from(m.attrs.attack_damage);
-    let modifiers = match items {
-        Some(items) => m.extra.main_hand_stack().map_or_else(
-            || {
-                m.extra
-                    .main_hand
-                    .as_deref()
-                    .and_then(|id| items.get(id))
-                    .map(|i| i.modifiers.clone())
-                    .unwrap_or_default()
-            },
-            |stack| items.attribute_modifiers(stack),
-        ),
-        None => Vec::new(),
+    let Some(items) = items else {
+        return base as f32;
+    };
+    let Some(stack) = m.extra.slot_stack(horizon_items::equipment::MAINHAND) else {
+        return base as f32;
     };
     super::equip::attribute_with(
-        &modifiers,
+        &crate::item_attributes::attribute_modifiers(stack, items),
         "minecraft:attack_damage",
         base,
         super::equip::Slot::MainHand,
+        None,
     ) as f32
 }
 /// The extra damage of the mob's held weapon against a target species.
@@ -191,22 +221,24 @@ pub struct ArrowBonus {
     pub damage: f32,
     /// Punch: knockback levels.
     pub punch: u32,
-    /// Flame: sets the target on fire.
-    pub flame: bool,
     /// Piercing: entities an arrow passes through.
     pub pierce: u32,
 }
 pub fn arrow_bonus(m: &Mob) -> ArrowBonus {
-    let power = level(m, MAIN, "minecraft:power");
+    arrow_bonus_in(m, MAIN)
+}
+/// What the weapon in `slot` adds to its arrows: a crossbow fired from the
+/// off hand brings its own Piercing, not the main hand's.
+pub fn arrow_bonus_in(m: &Mob, slot: usize) -> ArrowBonus {
+    let power = level(m, slot, "minecraft:power");
     ArrowBonus {
         damage: if power > 0 {
             1.0 + 0.5 * (power as f32 - 1.0)
         } else {
             0.0
         },
-        punch: level(m, MAIN, "minecraft:punch"),
-        flame: level(m, MAIN, "minecraft:flame") > 0,
-        pierce: level(m, MAIN, "minecraft:piercing"),
+        punch: level(m, slot, "minecraft:punch"),
+        pierce: level(m, slot, "minecraft:piercing"),
     }
 }
 /// Enchantment protection points of the worn armour against a damage kind

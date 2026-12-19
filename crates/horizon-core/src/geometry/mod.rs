@@ -6,40 +6,43 @@
 pub mod border;
 mod movement;
 mod shape;
+mod summed_volume;
 mod sweep;
 mod traversal;
 pub mod trig;
 use crate::position::BlockPos;
 pub use movement::{
     block_floor_height, candidate_step_heights, entity_collision_bounds, resolve_shape_movement,
-    resolve_step_movement, try_resolve_step_movement,
+    resolve_step_movement, try_resolve_step_movement, try_resolve_step_movement_into,
 };
-pub use shape::{ShapeError, ShapeOp, VoxelShape};
+pub use shape::{ShapeError, ShapeOp, ShapeRotation, VoxelShape};
+pub use summed_volume::SummedVolume;
 pub use sweep::sweep_intersected_blocks;
-pub use traversal::{TraversalError, traverse_blocks};
+pub use traversal::{
+    TraversalError, TraversalStep, traverse_blocks, traverse_blocks_in_height,
+    traverse_blocks_skipping,
+};
 
 pub const COLLISION_EPSILON: f64 = 1.0e-7;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One of the three Cartesian coordinate axes (`Direction.Axis`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(usize)]
 pub enum Axis {
+    /// The east-west axis (`+X` is east).
     X,
+    /// The vertical axis (`+Y` is up).
     Y,
+    /// The north-south axis (`+Z` is south).
     Z,
 }
 
 impl Axis {
+    /// All three axes in `[X, Y, Z]` order.
     pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
-    pub fn step_order(movement: Vec3) -> [Self; 3] {
-        if movement.x.abs() < movement.z.abs() {
-            [Self::Y, Self::Z, Self::X]
-        } else {
-            [Self::Y, Self::X, Self::Z]
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Direction {
     Down,
@@ -113,6 +116,13 @@ impl PartialEq for Vec3 {
 }
 impl Vec3 {
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0);
+    pub fn step_order(self) -> [Axis; 3] {
+        if self.x.abs() < self.z.abs() {
+            [Axis::Y, Axis::Z, Axis::X]
+        } else {
+            [Axis::Y, Axis::X, Axis::Z]
+        }
+    }
     #[inline]
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
         Self { x, y, z }
@@ -316,6 +326,12 @@ impl Aabb {
                 java_max(min.z, max.z),
             ),
         }
+    }
+    /// An `Aabb` from corners already ordered (`min` no greater than `max` on
+    /// every axis): stored as given, without `new`'s per-axis Java min/max.
+    #[inline]
+    pub const fn new_ordered(min: Vec3, max: Vec3) -> Self {
+        Self { min, max }
     }
     #[inline]
     pub fn block(pos: BlockPos) -> Self {
@@ -652,19 +668,9 @@ pub(crate) fn clamp(value: f64, min: f64, max: f64) -> f64 {
         java_min(value, max)
     }
 }
-/// `Mth.floor`, which is `(int) Math.floor(v)`: truncate, then step down for
-/// negative fractions. A truncating conversion and a compare, where
-/// `f64::floor` is a libm call on baseline x86-64. Both casts saturate (NaN is
-/// 0), so the step down saturates too: below `i32::MIN` stays `i32::MIN`.
-#[inline]
-pub(crate) fn floor_i32(value: f64) -> i32 {
-    let truncated = value as i32;
-    if value < f64::from(truncated) {
-        truncated.saturating_sub(1)
-    } else {
-        truncated
-    }
-}
+/// `Mth.floor`, which is `(int) Math.floor(v)`: [`crate::jmath::floor_i32`], where `f64::floor` is
+/// a libm call on baseline x86-64.
+pub(crate) use crate::jmath::floor_i32;
 fn lerp(amount: f64, start: f64, end: f64) -> f64 {
     start + amount * (end - start)
 }

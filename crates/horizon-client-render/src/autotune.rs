@@ -6,9 +6,11 @@
 //! GPU, a slow one with a strong GPU and every mix between depend on the scene, the render
 //! distance and the resolution. So Auto watches the frames' own CPU and GPU times, and only
 //! where the CPU is clearly the slower one it tries GPU Culling, measures the frame again, and
-//! keeps it if the frame got faster. A trial that didn't help is undone and not repeated for
-//! minutes of play, then for longer, then not until the next start, so a machine or a scene it
-//! doesn't suit loses a few frames' time a few times, not every half minute.
+//! keeps it if the frame got faster: its busier side, and the whole frame too, which also holds
+//! the waits for the GPU and the display that neither side counts (a submit thread's, say). A
+//! trial that didn't help is undone and not repeated for minutes of play, then for longer, then
+//! not until the next start, so a machine or a scene it doesn't suit loses a few frames' time a
+//! few times, not every half minute.
 //!
 //! A verdict is the medians of a window of frames (`WINDOW`), which a few slow frames (a chunk
 //! load, say) don't move. Nothing here reads the GPU or draws anything: the caller feeds it the
@@ -16,12 +18,19 @@
 
 /// Frames in one verdict.
 pub const WINDOW: usize = 240;
-/// The CPU's time must be this many times the GPU's for a window to count as CPU-bound.
+/// The CPU's time must be this many times the GPU's for a window to count as CPU-bound on discrete GPUs.
 const CPU_BOUND: f32 = 1.3;
+/// On integrated GPUs, CPU and GPU share the SoC's TDP and unified memory bandwidth;
+/// reducing render thread load benefits the frame even when GPU times are comparable.
+const CPU_BOUND_INTEGRATED: f32 = 0.9;
 /// Below this CPU time, in milliseconds, a frame is fast enough that neither matters.
 const WORTH_TRYING_MS: f32 = 1.5;
 /// A trial is kept when the frame's busier side dropped under this share of what it was.
 const KEEP_BELOW: f32 = 0.97;
+/// A trial is kept only when the whole frame stayed within this share of what it was: a busier
+/// side that dropped while the waits grew is no faster frame. 2% is above a 240-frame median's
+/// noise.
+const FRAME_HOLDS: f32 = 1.02;
 /// Windows of CPU-bound frames in a row before a trial.
 const STREAK: u8 = 2;
 /// Windows left out after a switch, while its effects settle.
@@ -45,12 +54,16 @@ enum State {
 pub struct GpuCullingAuto {
     cpu: Vec<f32>,
     gpu: Vec<f32>,
+    frame: Vec<f32>,
     on: bool,
+    integrated: bool,
     state: State,
     /// CPU-bound windows in a row.
     streak: u8,
     /// The frame's busier side before the trial, in milliseconds.
     before: f32,
+    /// The whole frame before the trial, in milliseconds.
+    before_frame: f32,
     /// Windows still left out after a switch.
     settling: u8,
     /// The frames watched so far, in milliseconds of their own time.
@@ -69,13 +82,21 @@ impl Default for GpuCullingAuto {
 
 impl GpuCullingAuto {
     pub fn new() -> Self {
+        Self::with_integrated(false)
+    }
+
+    /// Creates Auto tuning with device topology awareness (integrated SoC vs discrete GPU).
+    pub fn with_integrated(integrated: bool) -> Self {
         Self {
             cpu: Vec::with_capacity(WINDOW),
             gpu: Vec::with_capacity(WINDOW),
+            frame: Vec::with_capacity(WINDOW),
             on: false,
+            integrated,
             state: State::Watching,
             streak: 0,
             before: 0.0,
+            before_frame: 0.0,
             settling: 0,
             clock_ms: 0.0,
             retry_at_ms: 0.0,
@@ -86,6 +107,11 @@ impl GpuCullingAuto {
     /// Whether Auto has GPU Culling on now.
     pub fn on(&self) -> bool {
         self.on
+    }
+
+    /// Sets whether the adapter is an integrated GPU (sharing power/memory with the CPU).
+    pub fn set_integrated(&mut self, integrated: bool) {
+        self.integrated = integrated;
     }
 
     /// Where Auto is, for the status: `watching`, `trial` or `kept`.
@@ -99,7 +125,8 @@ impl GpuCullingAuto {
 
     /// Back to the start: off, with nothing measured (the mode changed, or the world did).
     pub fn reset(&mut self) {
-        *self = Self::new();
+        let integrated = self.integrated;
+        *self = Self::with_integrated(integrated);
     }
 
     /// One frame's CPU time, a GPU time where its timestamps have arrived, and its whole time,
@@ -107,6 +134,7 @@ impl GpuCullingAuto {
     pub fn observe(&mut self, cpu_ms: f32, gpu_ms: Option<f32>, frame_ms: f32) -> Option<bool> {
         self.clock_ms += f64::from(frame_ms);
         self.cpu.push(cpu_ms);
+        self.frame.push(frame_ms);
         if let Some(gpu) = gpu_ms {
             self.gpu.push(gpu);
         }
@@ -116,12 +144,14 @@ impl GpuCullingAuto {
         let cpu = median(&mut self.cpu);
         // A GPU that can't be timed leaves nothing to compare with: Auto stays as it is.
         let gpu = (self.gpu.len() >= WINDOW / 4).then(|| median(&mut self.gpu));
+        let frame = median(&mut self.frame);
         self.cpu.clear();
         self.gpu.clear();
-        self.verdict(cpu, gpu?)
+        self.frame.clear();
+        self.verdict(cpu, gpu?, frame)
     }
 
-    fn verdict(&mut self, cpu: f32, gpu: f32) -> Option<bool> {
+    fn verdict(&mut self, cpu: f32, gpu: f32, frame: f32) -> Option<bool> {
         if self.settling > 0 {
             self.settling -= 1;
             return None;
@@ -132,20 +162,28 @@ impl GpuCullingAuto {
                 if self.clock_ms < self.retry_at_ms {
                     return None;
                 }
-                let bound = cpu >= WORTH_TRYING_MS && cpu > gpu * CPU_BOUND;
+                let ratio = if self.integrated {
+                    CPU_BOUND_INTEGRATED
+                } else {
+                    CPU_BOUND
+                };
+                let bound = cpu >= WORTH_TRYING_MS && cpu > gpu * ratio;
                 self.streak = if bound { self.streak + 1 } else { 0 };
                 if self.streak < STREAK {
                     return None;
                 }
                 self.streak = 0;
                 self.before = cpu.max(gpu);
+                self.before_frame = frame;
                 self.state = State::Trial;
                 self.settling = SETTLE;
                 self.on = true;
                 Some(true)
             }
             State::Trial => {
-                if cpu.max(gpu) < self.before * KEEP_BELOW {
+                if cpu.max(gpu) < self.before * KEEP_BELOW
+                    && frame <= self.before_frame * FRAME_HOLDS
+                {
                     self.state = State::Kept;
                     return None;
                 }
@@ -172,8 +210,13 @@ mod tests {
 
     /// A window of frames at constant times, each as long as its busier side; the last answer.
     fn window(auto: &mut GpuCullingAuto, cpu: f32, gpu: f32) -> Option<bool> {
+        timed(auto, cpu, gpu, cpu.max(gpu))
+    }
+
+    /// A window of frames at constant times whose whole frame is `frame` (the waits included).
+    fn timed(auto: &mut GpuCullingAuto, cpu: f32, gpu: f32, frame: f32) -> Option<bool> {
         (0..WINDOW)
-            .filter_map(|_| auto.observe(cpu, Some(gpu), cpu.max(gpu)))
+            .filter_map(|_| auto.observe(cpu, Some(gpu), frame))
             .last()
     }
 
@@ -197,6 +240,27 @@ mod tests {
         // Kept stays kept, even if a later scene is GPU-bound.
         assert_eq!(window(&mut auto, 1.0, 8.0), None);
         assert!(auto.on());
+    }
+
+    /// A trial that lowers the CPU's time but lengthens the frame (its waits grew, which
+    /// neither side counts) is undone; within 2% the frame counts as no slower.
+    #[test]
+    fn a_trial_whose_frame_got_slower_is_undone_though_the_cpu_got_faster() {
+        let mut auto = GpuCullingAuto::new();
+        timed(&mut auto, 1.8, 1.0, 2.0);
+        assert_eq!(timed(&mut auto, 1.8, 1.0, 2.0), Some(true));
+        timed(&mut auto, 1.8, 1.0, 2.0);
+        // CPU 1.8 to 0.9 ms, GPU as it was, but the frame 2.0 to 2.3 ms.
+        assert_eq!(timed(&mut auto, 0.9, 1.0, 2.3), Some(false));
+        assert!(!auto.on());
+        assert_eq!(auto.state(), "watching");
+
+        let mut auto = GpuCullingAuto::new();
+        timed(&mut auto, 1.8, 1.0, 2.0);
+        timed(&mut auto, 1.8, 1.0, 2.0);
+        timed(&mut auto, 1.8, 1.0, 2.0);
+        assert_eq!(timed(&mut auto, 0.9, 1.0, 2.03), None);
+        assert_eq!(auto.state(), "kept");
     }
 
     /// Where it didn't help, it is undone, and not tried again for 5 minutes, then 20, then
@@ -298,6 +362,28 @@ mod tests {
             assert_eq!(answer, None);
         }
         assert!(!auto.on());
+    }
+
+    /// On integrated GPUs, CPU and GPU share SoC power and memory bandwidth.
+    /// Frames with active CPU rendering (above floor) and comparable GPU times
+    /// trigger a trial to relieve CPU load, and keep it if the frame improves.
+    #[test]
+    fn an_integrated_gpu_tries_culling_at_comparable_cpu_and_gpu_times() {
+        let mut auto = GpuCullingAuto::with_integrated(true);
+        // Discrete GPU threshold (1.3) would require CPU > 2.6 ms here (2.0 * 1.3).
+        // On integrated GPUs, ratio 0.9 allows 1.9 ms CPU with 2.0 ms GPU to be tried.
+        assert_eq!(window(&mut auto, 1.9, 2.0), None);
+        assert_eq!(window(&mut auto, 1.9, 2.0), Some(true));
+        assert!(auto.on());
+        assert_eq!(auto.state(), "trial");
+
+        // The window after the switch settles.
+        assert_eq!(window(&mut auto, 1.9, 2.0), None);
+
+        // Frame improves: kept.
+        assert_eq!(window(&mut auto, 1.4, 1.8), None);
+        assert_eq!(auto.state(), "kept");
+        assert!(auto.on());
     }
 
     #[test]

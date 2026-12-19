@@ -29,15 +29,25 @@ pub use horizon_core::prepared_files;
 /// Vanilla's world files, as tools outside the game read and write them.
 #[cfg(feature = "world")]
 pub mod world {
+    pub use horizon_core::nbt;
     pub use horizon_core::position::ChunkPos;
-    pub use horizon_world::{compression, nbt, region};
+    /// Structure placement on a mod's own terrain: register a provider whose
+    /// terrain answers the biome and height questions structure starts ask.
+    pub use horizon_world::worldgen::structure_terrain;
+    pub use horizon_world::{compression, region, session_lock, world_storage};
 }
 
 /// What a server list and a profile head need of the network protocol.
 #[cfg(feature = "protocol")]
 pub mod protocol {
     pub use horizon_protocol::crypto::offline_uuid;
-    pub use horizon_protocol::server_redirect;
+    /// What a server that logs players in on behalf of another (`horizon-server`'s `[proxy]`) speaks: the
+    /// codecs, packets, ids, connection framing, encryption and the account-service hash; and the
+    /// places a play packet names, for a mod's `connection::ClientboundRewriter`.
+    pub use horizon_protocol::{
+        Error, PROTOCOL_VERSION, buf, connection, crypto, ids, packets, places, rsa,
+    };
+    pub use horizon_protocol::{resolve_server_addresses, server_redirect};
 }
 
 /// The preparer: the game's files from the player's own Minecraft install.
@@ -47,6 +57,10 @@ pub use horizon_prepare as prepare;
 /// A server's own files: `server.properties`, the op, white and ban lists, the user cache.
 #[cfg(feature = "server-files")]
 pub use horizon_server_files as server_files;
+
+/// `java.util.Properties` and the JDK's date text, for the files a server keeps in that format.
+#[cfg(feature = "server-files")]
+pub use horizon_java_properties as java_properties;
 
 /// Plugging into the game (`horizon-hooks`): implement [`hooks::Hooks`] and
 /// [`hooks::register`] it before the game starts (docs/layers.md, "How a Horizon crate plugs
@@ -72,9 +86,19 @@ pub mod settings {
     pub use horizon_hooks::settings::{Store, register};
 }
 
+/// Generic sound controls shared with the engine (`horizon_hooks::sound`).
+pub mod sound {
+    pub use horizon_hooks::sound::{mod_audio_gain, set_mod_audio_gain};
+}
+
 /// Settings pages a crate adds to the options screens (docs/layers.md, "Platform registries").
 pub mod pages {
     pub use horizon_hooks::pages::{Act, Label, Page, Place, Row, connect, register};
+}
+
+/// Key mappings a crate registers (docs/layers.md, "Platform registries").
+pub mod actions {
+    pub use horizon_hooks::actions::{Mappings, register};
 }
 
 /// The lang files with a crate's text, loaded with the game's own (docs/layers.md, "Platform
@@ -83,9 +107,26 @@ pub mod lang {
     pub use horizon_hooks::lang::{Files, register};
 }
 
+/// How the game draws a few things a crate may change, per player (`horizon_hooks::look`):
+/// vanilla's until set.
+pub mod look {
+    pub use horizon_hooks::look::{Chat, Frame, Look, update};
+}
+
 /// Drawing on the HUD (docs/layers.md, "Platform registries").
 pub mod hud {
     pub use horizon_hooks::hud::{Canvas, Corner, Layer, register};
+}
+
+/// Overlay screens a crate registers: opened from a key mapping, closed to play,
+/// drawn over the world (docs/layers.md, "Platform registries").
+pub mod screens {
+    pub use horizon_hooks::screens::{Canvas, Entry, Host, Key, OverlayScreen, register};
+}
+
+/// Buttons a crate adds to the title screen (docs/layers.md, "Platform registries").
+pub mod title {
+    pub use horizon_hooks::title::{Button, Opens, Title, register};
 }
 
 /// The multiplayer server list as vanilla stores it (`servers.dat`): read, write, add, remove,
@@ -96,3 +137,25 @@ pub mod servers {
         ServerEntry, load, lock, parse_address, prepend, remove_where, save,
     };
 }
+
+/// Build-time mod source generation.
+#[cfg(feature = "mod-build")]
+pub mod mod_build {
+    /// The shared mod API and source generator.
+    pub use horizon_mod_api_gen as api_gen;
+}
+
+/// Mod package formats, installation, SDK metadata and registry validation.
+/// Enable `mod-index`, `mod-prebuilt` or `mod-runtime-process` for the corresponding services.
+#[cfg(feature = "mod-package")]
+pub use horizon_mod_package as mod_package;
+
+/// Links supplied by installed products for their built-in mod entries.
+pub mod mod_links {
+    pub use horizon_hooks::mod_links::{Links, register};
+}
+
+/// Establish the executable stack policy before starting the game or supervisor.
+pub use horizon_guest_stack::prepare_main as prepare_main_stack;
+/// Run an executable's whole `main` on a main thread stack the guest fits on.
+pub use horizon_guest_stack::run_main;

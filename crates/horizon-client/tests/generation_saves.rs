@@ -15,7 +15,9 @@ use horizon_client::{
     streaming::{ChunkGenerator, Proto, Streaming, WorkerContext},
     world::World,
 };
-use horizon_world::registry::BlockStateId;
+use horizon_world::{native_load_context::DataLoadOrigin, registry::BlockStateId};
+#[path = "../src/test_resources.rs"]
+mod test_resources;
 use std::{
     collections::HashMap,
     path::Path,
@@ -167,8 +169,26 @@ impl Session {
     }
     fn save(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(120);
-        while !self.streaming.poll_save(&mut self.world) {
+        'save: loop {
             assert!(Instant::now() < deadline, "incremental save never finished");
+            let tick_deadline = Instant::now() + Duration::from_millis(2);
+            loop {
+                match self
+                    .streaming
+                    .prepare_poll_save(&mut self.world, tick_deadline)
+                {
+                    horizon_client::streaming::SaveStep::Pending => break,
+                    horizon_client::streaming::SaveStep::Full(chunk) => {
+                        self.streaming.save_finished(chunk)
+                    }
+                    horizon_client::streaming::SaveStep::Protos(protos) => {
+                        if self.streaming.submit_protos(protos) {
+                            break 'save;
+                        }
+                        break;
+                    }
+                }
+            }
             thread::sleep(Duration::from_millis(1));
         }
         for key in std::mem::take(&mut self.world.modified) {
@@ -181,15 +201,28 @@ impl Session {
 
 fn worker_context(root: &Path) -> Arc<WorkerContext> {
     let assets = Arc::new(Assets::load(root).unwrap());
-    let render = Arc::new(assets.reload(root).unwrap());
+    let render = Arc::new(
+        assets
+            .reload(&horizon_assets::resource_source::ResourceRoot::directory(
+                root.to_path_buf(),
+            ))
+            .unwrap(),
+    );
     let facts = BlockFacts::load(root, assets.registry).unwrap();
     let visibility = models::load_visibility(root, assets.registry).unwrap();
     Arc::new(WorkerContext {
-        tables: Arc::new(MeshTables::new(&assets, &render, &facts, visibility).unwrap()),
+        tables: Arc::new(MeshTables::new(&assets, &render, &facts, visibility, None).unwrap()),
         light: Arc::new(LightTables::load(root, assets.registry, &facts).unwrap()),
-        biomes: Arc::new(Biomes::load(root).unwrap()),
+        biomes: Arc::new(
+            Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+                root.to_path_buf(),
+            ))
+            .unwrap(),
+        ),
         assets,
         render: render.clone(),
+        hidden_states: Arc::from([]),
+        part_tables: Default::default(),
     })
 }
 
@@ -283,15 +316,28 @@ fn proto_chunks_are_viewed_once_per_state() {
         return;
     };
     let assets = Arc::new(Assets::load(&root).unwrap());
-    let render = Arc::new(assets.reload(&root).unwrap());
+    let render = Arc::new(
+        assets
+            .reload(&horizon_assets::resource_source::ResourceRoot::directory(
+                root.to_path_buf(),
+            ))
+            .unwrap(),
+    );
     let facts = BlockFacts::load(&root, assets.registry).unwrap();
     let visibility = models::load_visibility(&root, assets.registry).unwrap();
     let context = Arc::new(WorkerContext {
-        tables: Arc::new(MeshTables::new(&assets, &render, &facts, visibility).unwrap()),
+        tables: Arc::new(MeshTables::new(&assets, &render, &facts, visibility, None).unwrap()),
         light: Arc::new(LightTables::load(&root, assets.registry, &facts).unwrap()),
-        biomes: Arc::new(Biomes::load(&root).unwrap()),
+        biomes: Arc::new(
+            Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+                root.to_path_buf(),
+            ))
+            .unwrap(),
+        ),
         assets,
         render: render.clone(),
+        hidden_states: Arc::from([]),
+        part_tables: Default::default(),
     });
     let generator = Arc::new(Recorder::default());
     let mut session = Session::new(generator.clone(), context);
@@ -327,11 +373,21 @@ fn saved_proto_chunks_restore_exactly() {
         return;
     };
     let assets = Arc::new(Assets::load(&root).unwrap());
-    let biomes = Arc::new(Biomes::load(&root).unwrap());
+    let biomes = Arc::new(
+        Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+            root.to_path_buf(),
+        ))
+        .unwrap(),
+    );
+    let item_data = test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad).unwrap();
     let terrain = VanillaTerrain::for_dimension(
-        &root.join("worldgen"),
-        assets.registry,
-        &biomes,
+        horizon_client::vanillagen::TerrainResources {
+            data: None,
+            dir: &root.join("worldgen"),
+            registry: assets.registry,
+            biomes: &biomes,
+            item_data: &item_data,
+        },
         -1860902098141295193,
         "minecraft:the_nether",
     )
@@ -355,15 +411,62 @@ fn saved_proto_chunks_restore_exactly() {
     generator.decorate(&mut worker, &mut region);
     assert!(generator.is_decorated(&region[4]));
     generator.save_protos(&region.iter().collect::<Vec<_>>());
+    let mut seeded = generator.inner.saved_proto(&region[4]).unwrap();
+    let extras = seeded.column.saved.get_or_insert_with(Default::default);
+    let extras = Arc::make_mut(extras);
+    extras
+        .root
+        .insert("example:unknown".into(), horizon_core::nbt::Tag::Int(42));
+    let attachment = horizon_core::nbt::Compound::from_iter([(
+        "example:data".into(),
+        horizon_core::nbt::Tag::Int(9),
+    )]);
+    extras.attachments =
+        horizon_mod_runtime::attachments::Attachments::from_nbt(attachment.clone());
+    save.save_protos(vec![seeded], assets.registry, &generator.biomes)
+        .unwrap();
     save.flush().unwrap();
-    let restored: Vec<Proto> = keys
-        .iter()
-        .map(|&(x, z)| generator.proto(&mut worker, x, z))
-        .collect();
+    let mut restored: [Proto; 9] = std::array::from_fn(|i| {
+        let (x, z) = keys[i];
+        generator.proto(&mut worker, x, z)
+    });
+    // Decoration mutates the checked-out region after the unknown key is restored.
+    generator.decorate(&mut worker, &mut region);
+    generator.decorate(&mut worker, &mut restored);
+    generator.save_protos(&[&restored[4]]);
+    save.flush().unwrap();
+    let proto = save
+        .load_proto(keys[4].0, keys[4].1, assets.registry, &generator.biomes)
+        .unwrap();
+    assert_eq!(
+        proto
+            .column
+            .saved
+            .as_ref()
+            .unwrap()
+            .root
+            .get(&"example:unknown".into()),
+        Some(&horizon_core::nbt::Tag::Int(42))
+    );
+    assert_eq!(
+        proto.column.saved.as_ref().unwrap().attachments.to_nbt(),
+        attachment
+    );
     for (i, (original, restored)) in region.into_iter().zip(restored).enumerate() {
         assert_eq!(generator.is_decorated(&restored), i == 4);
         let (a, b) = (generator.finish(original), generator.finish(restored));
         let (x, z) = keys[i];
+        if i == 4 {
+            save.save(&[Arc::new(b.clone())], assets.registry, &generator.biomes)
+                .unwrap();
+            let loaded = save.load(x, z, assets.registry, &generator.biomes).unwrap();
+            let extras = loaded.saved.unwrap();
+            assert_eq!(
+                extras.root.get(&"example:unknown".into()),
+                Some(&horizon_core::nbt::Tag::Int(42))
+            );
+            assert_eq!(extras.attachments.to_nbt(), attachment);
+        }
         for y in horizon_client::chunk::MIN_Y..horizon_client::chunk::MIN_Y + 384 {
             for lz in 0..16 {
                 for lx in 0..16 {
@@ -388,6 +491,7 @@ fn saved_proto_chunks_restore_exactly() {
             c.saved
                 .as_ref()
                 .map(|s| (s.block_ticks.clone(), s.fluid_ticks.clone()))
+                .unwrap_or_default()
         };
         assert_eq!(ticks(&a), ticks(&b), "chunk {x} {z}");
     }
@@ -402,19 +506,29 @@ fn saved_proto_block_entities_keep_their_id() {
         save::{Persistent, SaveDir},
         vanillagen::VanillaTerrain,
     };
-    use horizon_world::{
-        nbt::{Limits, Tag},
-        region::RegionFile,
+    use {
+        horizon_core::nbt::{Limits, Tag},
+        horizon_world::region::RegionFile,
     };
     let Some(root) = resources() else {
         return;
     };
     let assets = Arc::new(Assets::load(&root).unwrap());
-    let biomes = Arc::new(Biomes::load(&root).unwrap());
+    let biomes = Arc::new(
+        Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+            root.to_path_buf(),
+        ))
+        .unwrap(),
+    );
+    let item_data = test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad).unwrap();
     let terrain = VanillaTerrain::for_dimension(
-        &root.join("worldgen"),
-        assets.registry,
-        &biomes,
+        horizon_client::vanillagen::TerrainResources {
+            data: None,
+            dir: &root.join("worldgen"),
+            registry: assets.registry,
+            biomes: &biomes,
+            item_data: &item_data,
+        },
         12345,
         "minecraft:overworld",
     )
@@ -487,11 +601,11 @@ fn persistent_forwards_the_block_entities_decoration_made_in_a_final_chunk() {
         }
         fn final_block_entities(
             &self,
-            _: &Proto,
-            writes: &[([i32; 3], u32)],
+            entries: &[(&Proto, &[([i32; 3], u32)])],
         ) -> Vec<((i32, i32, i32), BlockEntity)> {
-            writes
+            entries
                 .iter()
+                .flat_map(|(_, writes)| writes.iter())
                 .map(|([x, y, z], _)| ((*x, *y, *z), BlockEntity::Chest(Vec::new())))
                 .collect()
         }
@@ -500,7 +614,12 @@ fn persistent_forwards_the_block_entities_decoration_made_in_a_final_chunk() {
         return;
     };
     let assets = Arc::new(Assets::load(&root).unwrap());
-    let biomes = Arc::new(Biomes::load(&root).unwrap());
+    let biomes = Arc::new(
+        Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+            root.to_path_buf(),
+        ))
+        .unwrap(),
+    );
     let dir = std::env::temp_dir().join(format!("horizon-final-be-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let generator = Persistent {
@@ -512,7 +631,8 @@ fn persistent_forwards_the_block_entities_decoration_made_in_a_final_chunk() {
         registry: assets,
         biomes,
     };
-    let made = generator.final_block_entities(&(Box::new(()) as Proto), &[([1, 64, 2], 5)]);
+    let proto = Box::new(()) as Proto;
+    let made = generator.final_block_entities(&[(&proto, &[([1, 64, 2], 5)])]);
     assert_eq!(made.len(), 1, "Persistent drops the block entities");
     assert_eq!(made[0].0, (1, 64, 2));
     let _ = std::fs::remove_dir_all(&dir);
@@ -528,16 +648,26 @@ fn the_end_asks_for_no_creature_packs_and_the_overworld_does() {
         return;
     };
     let assets = Arc::new(Assets::load(&root).unwrap());
-    let biomes = Arc::new(Biomes::load(&root).unwrap());
+    let biomes = Arc::new(
+        Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+            root.clone(),
+        ))
+        .unwrap(),
+    );
+    let item_data = test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad).unwrap();
     for (dimension, want) in [
         ("minecraft:overworld", false),
         ("minecraft:the_nether", false),
         ("minecraft:the_end", true),
     ] {
         let terrain = VanillaTerrain::for_dimension(
-            &root.join("worldgen"),
-            assets.registry,
-            &biomes,
+            horizon_client::vanillagen::TerrainResources {
+                data: None,
+                dir: &root.join("worldgen"),
+                registry: assets.registry,
+                biomes: &biomes,
+                item_data: &item_data,
+            },
             12345,
             dimension,
         )
@@ -548,4 +678,243 @@ fn the_end_asks_for_no_creature_packs_and_the_overworld_does() {
             "disable_mob_generation of {dimension}"
         );
     }
+}
+
+/// Streaming asks the wrapper, so a saved world keeps the inner generator's
+/// failed-generation rule: without it a failed proto chunk is decorated,
+/// finished and saved as an empty column, the bug of #18403.
+#[test]
+fn a_saved_world_keeps_the_failed_generation_rule() {
+    use horizon_client::save::{Persistent, SaveDir};
+    /// A proto chunk that knows whether its generation failed.
+    struct Marker {
+        failed: bool,
+    }
+    struct Failing;
+    impl ChunkGenerator for Failing {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), x: i32, _: i32) -> Proto {
+            Box::new(Marker { failed: x == 0 })
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            Chunk::empty(0, 0)
+        }
+        fn generated(&self, proto: &Proto) -> bool {
+            !proto.downcast_ref::<Marker>().unwrap().failed
+        }
+    }
+    let Some(root) = resources() else {
+        return;
+    };
+    let assets = Arc::new(Assets::load(&root).unwrap());
+    let biomes = Arc::new(
+        Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+            root.to_path_buf(),
+        ))
+        .unwrap(),
+    );
+    let dir = std::env::temp_dir().join(format!("horizon-failed-rule-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let persistent = Persistent {
+        inner: Arc::new(Failing),
+        save: Arc::new(SaveDir::new(
+            dir.clone(),
+            horizon_client::save::LevelShape::OVERWORLD,
+        )),
+        registry: assets,
+        biomes,
+    };
+    let failed: Proto = Box::new(Marker { failed: true });
+    let good: Proto = Box::new(Marker { failed: false });
+    assert!(
+        !ChunkGenerator::generated(&persistent, &failed),
+        "the save wraps a failed generation as a generated column"
+    );
+    assert!(
+        ChunkGenerator::generated(&persistent, &good),
+        "the save stops passing on the inner generator's rule"
+    );
+    drop(persistent);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A crash stop (`Streaming::abort_generation`) lets the save through: a
+/// worker that panicked never finishes its decoration, and the crash hook's
+/// 30 s must write the world instead of waiting for it.
+#[test]
+fn an_aborted_streaming_does_not_hold_the_save() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Column {
+        x: i32,
+        z: i32,
+    }
+    struct Slow {
+        decorating: Arc<AtomicBool>,
+    }
+    impl ChunkGenerator for Slow {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+            Box::new(Column { x, z })
+        }
+        fn decorates(&self) -> bool {
+            true
+        }
+        fn decorate(&self, _: &mut (), _region: &mut [Proto; 9]) {
+            // The job a panicked worker never finishes.
+            self.decorating.store(true, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(1500));
+        }
+        fn finish(&self, proto: Proto) -> Chunk {
+            let column = proto.downcast::<Column>().unwrap();
+            Chunk::empty(column.x, column.z)
+        }
+    }
+    let Some(root) = resources() else {
+        return;
+    };
+    let context = worker_context(&root);
+    let decorating = Arc::new(AtomicBool::new(false));
+    let generator = Arc::new(Slow {
+        decorating: decorating.clone(),
+    });
+    let mut streaming = Streaming::new(generator, context, 2);
+    streaming.center = (0, 0);
+    streaming.radius = 2;
+    streaming.forced.insert((40, -40));
+    let mut world = World::new(BlockStateId(0), 0);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !decorating.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "no decoration ever started");
+        let _ = streaming.update(&mut world);
+        thread::sleep(Duration::from_millis(5));
+    }
+    // The crash stop: no job in flight will ever be finished.
+    streaming.abort_generation();
+    let started = Instant::now();
+    let _step = streaming.prepare_save(&mut world, true, started + Duration::from_secs(10));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the save waited {:?} for a decoration the crash stop ended",
+        started.elapsed()
+    );
+}
+
+/// A crash stop gives up on the save jobs too: the worker that panicked in one
+/// never answers it, and the crash hook's 30 s must write the world instead.
+#[test]
+fn a_crash_stop_does_not_wait_for_a_lost_save_job() {
+    use horizon_client::streaming::ProtoSave;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Saving {
+        started: Arc<AtomicBool>,
+    }
+    impl ChunkGenerator for Saving {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+            Box::new(())
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            Chunk::empty(0, 0)
+        }
+        fn save_protos(&self, _: &[&Proto]) {
+            self.started.store(true, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(1500));
+        }
+    }
+    let Some(root) = resources() else {
+        return;
+    };
+    let started = Arc::new(AtomicBool::new(false));
+    let mut streaming = Streaming::new(
+        Arc::new(Saving {
+            started: started.clone(),
+        }),
+        worker_context(&root),
+        2,
+    );
+    let mut world = World::new(BlockStateId(0), 0);
+    streaming.submit_protos(vec![ProtoSave {
+        pos: (0, 0),
+        proto: Box::new(()),
+    }]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !started.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the save job never started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    streaming.abort_generation_for_a_crash();
+    let started_saving = Instant::now();
+    let _step = streaming.prepare_save(&mut world, true, started_saving + Duration::from_secs(10));
+    assert!(
+        started_saving.elapsed() < Duration::from_millis(500),
+        "the save waited {:?} for a save job whose worker is gone",
+        started_saving.elapsed()
+    );
+}
+
+/// A panic that lands while a save already waits on a slow job ends the wait
+/// then: the emergency save must not sit out the job, or the rest of the
+/// deadline, before it writes the world.
+#[test]
+fn an_emergency_during_a_save_wait_ends_it() {
+    use horizon_client::streaming::ProtoSave;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Saving {
+        started: Arc<AtomicBool>,
+    }
+    impl ChunkGenerator for Saving {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+            Box::new(())
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            Chunk::empty(0, 0)
+        }
+        fn save_protos(&self, _: &[&Proto]) {
+            self.started.store(true, Ordering::SeqCst);
+            thread::sleep(Duration::from_secs(5));
+        }
+    }
+    let Some(root) = resources() else {
+        return;
+    };
+    let started = Arc::new(AtomicBool::new(false));
+    let mut streaming = Streaming::new(
+        Arc::new(Saving {
+            started: started.clone(),
+        }),
+        worker_context(&root),
+        2,
+    );
+    let emergency = Arc::new(AtomicBool::new(false));
+    streaming.register_emergency(emergency.clone());
+    let mut world = World::new(BlockStateId(0), 0);
+    streaming.submit_protos(vec![ProtoSave {
+        pos: (0, 0),
+        proto: Box::new(()),
+    }]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !started.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the save job never started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let signal = {
+        let emergency = emergency.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            emergency.store(true, Ordering::SeqCst);
+        })
+    };
+    let waiting = Instant::now();
+    let _step = streaming.prepare_save(&mut world, true, waiting + Duration::from_secs(20));
+    signal.join().unwrap();
+    assert!(
+        waiting.elapsed() < Duration::from_secs(2),
+        "the save waited {:?} after the emergency signal",
+        waiting.elapsed()
+    );
 }

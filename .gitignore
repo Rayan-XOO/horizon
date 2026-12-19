@@ -21,6 +21,7 @@
 .DS_Store
 # What the client writes to its working directory when run from the repo root.
 /options.txt
+/command_history.txt
 /debug-profile.json
 /horizon.txt
 /horizon-graphics.txt
@@ -28,22 +29,21 @@
 /horizon-extras.txt
 /horizon-player.txt
 /servers.dat
-/command_history.txt
 /screenshots/
 /.horizon-cache/
+# The same cache real-Game tests write, from the crate's own directory.
+/crates/horizon-client/.horizon-cache/
+/crates/horizon-client/horizon-player.txt
 /crash-reports/
 /debug/
 
 # Release-only compiled original exporter bundle.
 /exporters/
+# A local build's Microsoft client ID (launcher/build.rs): never committed.
+/launcher/.msa-client-id
 
-# Android release signing keys: never commit.
-keystore
-*.jks
-*.keystore
-keystore.properties
-.horizon-keys/
-/mods/hello-android/target/
-/mods/hello-android/Cargo.lock
-/mods/first-person-demo/target/
-/mods/first-person-demo/Cargo.lock
+# Visual Studio editor state.
+.vs/
+
+# Crowdin's export, read by tools/crowdin_import.py: the lang files are the copy that ships.
+/l10n/

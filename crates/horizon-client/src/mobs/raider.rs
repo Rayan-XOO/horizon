@@ -6,11 +6,11 @@ use super::{
     Mob, MobEvent, MobWorld, Species, Who,
     goals::{Cx, Goal, LOOK, MOVE, goal_clone},
 };
+use horizon_core::nbt::Tag;
 use horizon_core::{
     geometry::{Aabb, Vec3},
     random::RandomSource,
 };
-use horizon_world::nbt::Tag;
 
 /// The ominous banner is a white banner with the raid patterns; raiders wear
 /// it as their head item.
@@ -33,8 +33,9 @@ pub struct State {
     pub celebrating: bool,
     /// The raid is active (`hasActiveRaid`); set by the game every tick.
     pub active_raid: bool,
-    /// A raid is active within 96 blocks (`ServerLevel.isRaided`); set by
-    /// the game every tick for vindicators.
+    /// A raid is active within 96 blocks (`ServerLevel.isRaided`), which
+    /// `Raider.hasRaid` and the vindicator door opening read; set by the
+    /// game every tick for every raider.
     pub raided: bool,
     /// The raid is won or lost (`Raid.isOver`), lost (`isLoss`).
     pub raid_over: bool,
@@ -121,18 +122,31 @@ pub fn in_raid(m: &Mob) -> bool {
 pub fn has_active_raid(m: &Mob) -> bool {
     state(m).is_some_and(|s| s.active_raid)
 }
-/// `Raider.isCaptain`: the banner on the head of a patrol leader.
-///
-/// The worn stack (`extra.armor[0]`) carries the ominous components so a
-/// client that only got `SetEquipment` (no `PatrolLeader` NBT) still draws
-/// the patterned banner (#4567).
+/// `Raid.getOminousBannerInstance` matches the head stack: the same item,
+/// count and components (`ItemStack.matches` in the two places vanilla asks).
+pub fn wears_ominous_banner(m: &Mob) -> bool {
+    m.extra
+        .slot_stack(horizon_items::equipment::HEAD)
+        .is_some_and(|s| &*s.item == BANNER && s.matches(&ominous_banner()))
+}
+
+/// `Raider.isCaptain`: the head matches the ominous banner instance AND the
+/// mob is a patrol leader. This is the host predicate (captain loot).
 pub fn is_captain(m: &Mob) -> bool {
-    if m.extra.head.as_deref() != Some(BANNER) {
+    wears_ominous_banner(m) && state(m).is_some_and(|s| s.patrol_leader)
+}
+
+/// Client display approximation of `isCaptain`: a client that only got
+/// `SetEquipment` (no `PatrolLeader` state) still draws the patterned banner
+/// (#4567), and a patrol leader's plain banner still suppresses the plain
+/// head-item drawing. Rendering only; never the host predicate.
+pub fn is_captain_display(m: &Mob) -> bool {
+    if m.extra.head_id() != Some(BANNER) {
         return false;
     }
     state(m).is_some_and(|s| s.patrol_leader)
-        || m.extra.armor[0]
-            .as_ref()
+        || m.extra
+            .slot_stack(horizon_items::equipment::HEAD)
             .and_then(|s| s.data())
             .is_some_and(|d| d.ominous_banner)
 }
@@ -152,10 +166,20 @@ pub fn register(m: &mut Mob) {
     m.ai.goals.add(5, Celebration);
 }
 
-/// `Raid.getOminousBannerInstance`.
+/// `Raid.getOminousBannerInstance`: the white banner with
+/// `Raid.getBannerComponentPatch`. The layers are on the stack as a loaded
+/// one has them (what draws, washes and decorates a banner reads them);
+/// `ominous_banner` stands for the name, rarity and hidden tooltip.
 pub fn ominous_banner() -> crate::items::ItemStack {
     let mut stack = crate::items::ItemStack::new(BANNER, 1);
-    stack.data_mut().ominous_banner = true;
+    let data = stack.data_mut();
+    data.banner_patterns = crate::item_data::OMINOUS_LAYERS
+        .iter()
+        .map(|(pattern, color)| {
+            crate::banner::BannerLayer::new(&format!("minecraft:{pattern}"), color)
+        })
+        .collect();
+    data.ominous_banner = true;
     stack
 }
 
@@ -190,11 +214,11 @@ pub fn find_patrol_target_from(m: &mut Mob, [x, y, z]: [i32; 3]) {
 }
 /// The leader's ominous banner and saved head drop chance of 2.0.
 ///
-/// Also keeps the full ominous stack in `armor[0]` so `SetEquipment` sends
+/// The head holds the full ominous stack so `SetEquipment` sends
 /// the patterned banner to clients (`Raid.getOminousBannerInstance`).
 pub fn wear_banner(m: &mut Mob) {
-    m.extra.head = Some(BANNER.into());
-    m.extra.armor[0] = Some(ominous_banner());
+    m.extra
+        .set_slot_stack(horizon_items::equipment::HEAD, Some(ominous_banner()));
     // Raid.setLeader and PatrollingMonster.finalizeSpawn: EquipmentSlot.HEAD.
     super::finalize::set_drop_chance(m, 5, 2.0);
 }
@@ -203,7 +227,7 @@ pub fn wear_banner(m: &mut Mob) {
 pub enum Reason {
     /// Natural spawning: one leader in 17, and witches stay out of raids.
     Natural,
-    /// Commands, eggs and other spawns: one leader in 17.
+    /// Commands, eggs, conversions and other spawns: one leader in 17.
     Other,
     Patrol,
     Event,
@@ -389,8 +413,9 @@ pub struct ObtainBanner {
     path_to_banner: Option<super::path::Path>,
 }
 impl ObtainBanner {
-    /// `ObtainRaidLeaderBannerGoal.cannotPickUpBanner`, less the head-banner
-    /// and living-leader checks.
+    /// `ObtainRaidLeaderBannerGoal.cannotPickUpBanner`, less the head's
+    /// ominous-match and living-leader checks (the game supplies `banner_at`
+    /// only when both pass).
     fn can_pick_up_banner(m: &Mob) -> bool {
         state(m).is_some_and(|s| s.active_raid && !s.raid_over && can_be_leader(m.species()))
     }
@@ -707,7 +732,7 @@ impl Goal for HoldGroundAttack {
 }
 
 /// The saved fields (`PatrollingMonster` and `Raider.addAdditionalSaveData`).
-pub fn write_nbt(m: &Mob, map: &mut horizon_world::nbt::Compound) {
+pub fn write_nbt(m: &Mob, map: &mut horizon_core::nbt::Compound) {
     let Some(s) = state(m) else { return };
     match s.patrol_target {
         Some(p) => {
@@ -762,6 +787,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "daily"]
     fn companions_and_shout_range_match_the_full_scan() {
         use crate::mobs::{
             Seen, seen_grid::SeenGrid, sensor_scan_tests::kind, world::with_test_world,
@@ -783,22 +809,28 @@ mod tests {
                 Mob::new(i + 1, mob_kind, at, 0.0)
             })
             .collect();
-        let seen: Vec<Seen> = mobs.iter().map(|m| m.seen(None)).collect();
+        let seen: Vec<Seen> = mobs
+            .iter()
+            .map(|m| m.seen(None, &crate::items::Items::empty()))
+            .collect();
         let grid = SeenGrid::new(seen.iter().map(|s| s.bounds));
-        with_test_world(&seen, |w, _| {
-            let indexed = MobWorld {
-                others_grid: Some(&grid),
-                ..w.clone()
-            };
-            let mut found = 0;
-            for m in mobs.iter().filter(|m| is_raider(m.species())) {
-                let scan = companions(m, w);
-                assert_eq!(companions(m, &indexed), scan);
-                assert_eq!(shout_range(m, &indexed), shout_range(m, w));
-                found += scan.len();
-            }
-            assert!(found > 0);
-        });
+        assert!(
+            with_test_world(&seen, |w, _| {
+                let indexed = MobWorld {
+                    others_grid: Some(&grid),
+                    ..w.clone()
+                };
+                let mut found = 0;
+                for m in mobs.iter().filter(|m| is_raider(m.species())) {
+                    let scan = companions(m, w);
+                    assert_eq!(companions(m, &indexed), scan);
+                    assert_eq!(shout_range(m, &indexed), shout_range(m, w));
+                    found += scan.len();
+                }
+                assert!(found > 0);
+            }),
+            "vanilla data is missing"
+        );
     }
     #[test]
     fn raiders_and_leaders() {
@@ -819,30 +851,53 @@ mod tests {
         state_mut(&mut m).patrol_leader = true;
         super::super::finalize::set_drop_chance(&mut m, 1, 0.65);
         wear_banner(&mut m);
-        assert_eq!(m.extra.head.as_deref(), Some(BANNER));
+        assert_eq!(m.extra.head_id(), Some(BANNER));
         assert!(
-            m.extra.armor[0]
-                .as_ref()
+            m.extra
+                .slot_stack(horizon_items::equipment::HEAD)
                 .and_then(|s| s.data())
                 .is_some_and(|d| d.ominous_banner)
         );
-        assert!(is_captain(&m));
+        assert!(is_captain(&m) && wears_ominous_banner(&m) && is_captain_display(&m));
         let saved = crate::entity_nbt::mob_to_nbt(&m, [0; 4], None, None, |_| None);
         let chances = saved.get("drop_chances").unwrap();
         assert_eq!(
             chances.get("head"),
-            Some(&horizon_world::nbt::Tag::Float(2.0_f32.to_bits()))
+            Some(&horizon_core::nbt::Tag::Float(2.0_f32.to_bits()))
         );
         assert_eq!(
             chances.get("offhand"),
-            Some(&horizon_world::nbt::Tag::Float(0.65_f32.to_bits())),
+            Some(&horizon_core::nbt::Tag::Float(0.65_f32.to_bits())),
             "equipping the banner preserves other slots' explicit chances"
         );
-        // Client that only saw SetEquipment: no PatrolLeader, still a captain.
+        // Client that only saw SetEquipment: no PatrolLeader. The host
+        // predicate (`is_captain`, for loot) is false; the display
+        // approximation still draws the banner.
         state_mut(&mut m).patrol_leader = false;
-        assert!(is_captain(&m));
-        m.extra.armor[0] = None;
-        assert!(!is_captain(&m));
+        assert!(!is_captain(&m) && wears_ominous_banner(&m) && is_captain_display(&m));
+        // A patrol leader given a plain white banner (command/data) is no
+        // captain either: the head must match the ominous instance. The
+        // display approximation still treats the leader's banner as worn.
+        state_mut(&mut m).patrol_leader = true;
+        m.extra.set_slot_stack(
+            horizon_items::equipment::HEAD,
+            Some(crate::items::ItemStack::new(BANNER, 1)),
+        );
+        assert!(!is_captain(&m) && !wears_ominous_banner(&m) && is_captain_display(&m));
+        // Saving writes the stack as worn: the plain banner stays plain, so
+        // the leader does not become a captain across a save/reload.
+        let saved = crate::entity_nbt::mob_to_nbt(&m, [0; 4], None, None, |_| None);
+        let equipment = horizon_items::equipment::Equipment::read(saved.get("equipment").unwrap());
+        let head = equipment.get(horizon_items::equipment::HEAD).unwrap();
+        assert_eq!(&*head.item, BANNER);
+        assert!(
+            !head.matches(&ominous_banner()),
+            "the saved head is the plain banner the raider holds"
+        );
+        state_mut(&mut m).patrol_leader = false;
+        assert!(!is_captain_display(&m));
+        m.extra.set_slot_stack(horizon_items::equipment::HEAD, None);
+        assert!(!is_captain(&m) && !is_captain_display(&m));
     }
     #[test]
     fn long_distance_patrol_turns_by_ninety_radians() {
@@ -861,43 +916,47 @@ mod tests {
 
     /// `RaiderCelebration.tick` jumps only when the raider is not a passenger.
     #[test]
+    #[ignore = "daily"]
     fn a_celebrating_raider_does_not_jump_while_riding() {
         use crate::mobs::world::with_test_world;
-        use horizon_core::random::LegacyRandom;
         use std::sync::Arc;
-        let _ = with_test_world(&[], |w, _| {
-            let jumped = |seed: i64, riding: bool| {
-                let mut k = (*crate::mobs::sensor_scan_tests::kind()).clone();
-                k.id = "minecraft:pillager".into();
-                k.species = Species::Pillager;
-                let mut m = Mob::new(1, Arc::new(k), Vec3::ZERO, 0.0);
-                m.random.set_seed(seed);
-                m.extra.raider = Some(Box::default());
-                if riding {
-                    m.extra.mount = Some(9);
-                }
-                let mut goal = Celebration;
-                let mut lr = LegacyRandom::new(1);
-                let mut events = Vec::new();
-                let mut cx = Cx {
-                    w,
-                    lr: &mut lr,
-                    events: &mut events,
+        assert!(
+            with_test_world(&[], |w, _| {
+                let jumped = |seed: i64, riding: bool| {
+                    let mut k = (*crate::mobs::sensor_scan_tests::kind()).clone();
+                    k.id = "minecraft:pillager".into();
+                    k.species = Species::Pillager;
+                    let mut m = Mob::new(1, Arc::new(k), Vec3::ZERO, 0.0);
+                    m.random.set_seed(seed);
+                    m.extra.raider = Some(Box::default());
+                    if riding {
+                        m.extra.mount = Some(9);
+                    }
+                    let mut goal = Celebration;
+                    let mut test_level = crate::health::TestLevel::new(1);
+                    let mut events = Vec::new();
+                    let mut cx = Cx {
+                        w,
+                        level: &mut test_level.level(),
+                        events: &mut events,
+                    };
+                    goal.tick(&mut m, &mut cx);
+                    m.ai.jumping
                 };
-                goal.tick(&mut m, &mut cx);
-                m.ai.jumping
-            };
-            let seed = (1..500)
-                .find(|seed| jumped(*seed, false))
-                .expect("some seed celebrates with a jump");
-            assert!(jumped(seed, false));
-            assert!(!jumped(seed, true));
-        });
+                let seed = (1..500)
+                    .find(|seed| jumped(*seed, false))
+                    .expect("some seed celebrates with a jump");
+                assert!(jumped(seed, false));
+                assert!(!jumped(seed, true));
+            }),
+            "vanilla data is missing"
+        );
     }
 
     /// `ObtainRaidLeaderBannerGoal.canContinueToUse` ends with
     /// `!cannotPickUpBanner()`: a raid that is over stops the banner chase.
     #[test]
+    #[ignore = "daily"]
     fn a_banner_chase_stops_when_the_raid_ends() {
         use crate::mobs::world::with_built_test_world;
         use std::sync::Arc;
@@ -946,11 +1005,11 @@ mod tests {
                         path_to_banner: None,
                     },
                 );
-                let mut lr = horizon_core::random::LegacyRandom::new(0);
+                let mut lr = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
                 let mut cx = Cx {
                     w,
-                    lr: &mut lr,
+                    level: &mut lr.level(),
                     events: &mut events,
                 };
                 let mut goals = std::mem::take(&mut m.ai.goals);

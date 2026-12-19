@@ -14,8 +14,8 @@ use super::{
     spawner::{self, SpawnData, SpawnDataExt, SpawnerLevel, SpawnerSpawn},
 };
 pub use crate::chunk::block_entity::{ConfigSlot, TrialConfig, TrialSpawner};
+use horizon_core::nbt::{Compound, JavaString, Tag};
 use horizon_core::{position::BlockPos, random::RandomSource};
-use horizon_world::nbt::{Compound, JavaString, Tag};
 use std::{collections::HashMap, path::Path, sync::OnceLock};
 
 /// An entity's UUID as its four ints (`UUIDUtil.CODEC`).
@@ -167,54 +167,138 @@ impl TrialConfigExt for TrialConfig {
     }
 }
 
-static REGISTRY: OnceLock<HashMap<String, TrialConfig>> = OnceLock::new();
+use horizon_client_core::identifier::parse_identifier;
+use serde_json::Value;
+use std::sync::{Arc, RwLock, Weak};
 
-/// `Registries.TRIAL_SPAWNER_CONFIG`: the configs under the resources'
-/// `data/<namespace>/trial_spawner`, read once per process.
-pub fn load_registry(root: &Path) {
-    REGISTRY.get_or_init(|| {
-        let mut out = HashMap::new();
-        let Ok(namespaces) = std::fs::read_dir(root.join("data")) else {
-            return out;
+/// Unlike TagValueInput for saved block entities, registry codecs have no
+/// partial result. Reject invalid optional fields before sharing the decoder.
+fn registry_entry(json: &Value) -> Option<TrialConfig> {
+    json.as_object()?;
+    for (field, range) in [
+        ("spawn_range", 1..=128),
+        ("ticks_between_spawn", 0..=i32::MAX),
+    ] {
+        if let Some(value) = json.get(field)
+            && !range.contains(&i32::try_from(value.as_i64()?).ok()?)
+        {
+            return None;
+        }
+    }
+    for field in [
+        "total_mobs",
+        "simultaneous_mobs",
+        "total_mobs_added_per_player",
+        "simultaneous_mobs_added_per_player",
+    ] {
+        if let Some(value) = json.get(field) {
+            let n = value.as_f64()? as f32;
+            if !n.is_finite() || n < 0.0 {
+                return None;
+            }
+        }
+    }
+    if let Some(id) = json.get("items_to_drop_when_ominous") {
+        parse_identifier(id.as_str()?)?;
+    }
+    let config = TrialConfig::decode(&crate::scoreboard::json_to_tag(json))?;
+    for (field, decoded) in [
+        ("spawn_potentials", config.spawn_potentials.len()),
+        ("loot_tables_to_eject", config.loot_tables_to_eject.len()),
+    ] {
+        let Some(list) = json.get(field) else {
+            continue;
         };
-        for ns in namespaces.flatten() {
-            let base = ns.path().join("trial_spawner");
-            let mut stack = vec![base.clone()];
-            while let Some(dir) = stack.pop() {
-                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        stack.push(path);
-                        continue;
-                    }
-                    let (Ok(rel), Some(ns)) = (
-                        path.with_extension("")
-                            .strip_prefix(&base)
-                            .map(Path::to_path_buf),
-                        ns.file_name().to_str().map(str::to_owned),
-                    ) else {
-                        continue;
-                    };
-                    let config = std::fs::read(&path)
-                        .ok()
-                        .and_then(|b| serde_json::from_slice(&b).ok())
-                        .and_then(|v| TrialConfig::decode(&crate::scoreboard::json_to_tag(&v)));
-                    match config {
-                        Some(c) => {
-                            let id = rel.to_string_lossy().replace('\\', "/");
-                            out.insert(format!("{ns}:{id}"), c);
+        let list = list.as_array()?;
+        if list.len() != decoded {
+            return None;
+        }
+        let mut total = 0i32;
+        for entry in list {
+            let weight = i32::try_from(entry["weight"].as_u64()?).ok()?;
+            total = total.checked_add(weight)?;
+            if field == "loot_tables_to_eject" {
+                parse_identifier(entry["data"].as_str()?)?;
+            } else if let Some(eq) = entry["data"].get("equipment") {
+                parse_identifier(eq["loot_table"].as_str()?)?;
+                if let Some(chances) = eq.get("slot_drop_chances")
+                    && !chances.is_number()
+                {
+                    for (slot, chance) in chances.as_object()? {
+                        if !super::drops::SLOTS.contains(&slot.as_str()) || !chance.is_number() {
+                            return None;
                         }
-                        None => log::warn!("Horizon: bad trial spawner config {}", path.display()),
                     }
                 }
             }
         }
-        out
+    }
+    Some(config)
+}
+
+/// Chunk decoding can happen on a worker; the world owns the frozen registry,
+/// not the process. Dropping its last owner restores standalone probe data.
+#[derive(Default)]
+pub struct Configs(HashMap<String, TrialConfig>);
+static CURRENT: RwLock<Weak<Configs>> = RwLock::new(Weak::new());
+static PREPARED: OnceLock<Arc<Configs>> = OnceLock::new();
+
+impl Configs {
+    pub fn bind(files: &crate::lan::data::world::Definitions) -> Result<Self, String> {
+        let mut out = Self::default();
+        for (id, value) in files.entries("trial_spawner") {
+            let config = registry_entry(value)
+                .ok_or_else(|| format!("trial_spawner {id}: invalid config"))?;
+            out.0.insert(id.to_owned(), config);
+        }
+        Ok(out)
+    }
+
+    pub fn publish(self: &Arc<Self>) {
+        *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(self);
+    }
+}
+
+fn current() -> Option<Arc<Configs>> {
+    CURRENT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .upgrade()
+        .or_else(|| PREPARED.get().cloned())
+}
+
+/// Standalone block entity readers without an open world.
+pub fn load_registry(root: &Path) {
+    PREPARED.get_or_init(|| {
+        let mut out = Configs::default();
+        match crate::lan::data::world::read(
+            root,
+            &horizon_world::loot::PackOverlay::NONE,
+            "trial_spawner",
+        ) {
+            Ok(entries) => {
+                for (id, value, _) in entries {
+                    if let Some(config) = registry_entry(&value) {
+                        out.0.insert(id, config);
+                    } else {
+                        log::warn!("trial_spawner {id}: invalid config");
+                    }
+                }
+            }
+            Err(why) => log::warn!("trial_spawner: {why}"),
+        }
+        Arc::new(out)
     });
 }
-/// A config of the registry by id.
+
 pub fn registry_config(id: &str) -> Option<TrialConfig> {
-    REGISTRY.get()?.get(id).cloned()
+    current()?.0.get(id).cloned()
+}
+pub fn registry_contains(id: &str) -> Option<bool> {
+    Some(current()?.0.contains_key(id))
+}
+pub fn registry_ids() -> Option<Vec<String>> {
+    Some(current()?.0.keys().cloned().collect())
 }
 
 fn float(t: &Tag) -> Option<f32> {
@@ -235,6 +319,21 @@ fn identifier(t: Option<&Tag>) -> Option<String> {
     match t? {
         Tag::String(s) => spawner::normalize_id(&s.to_string_lossy()),
         _ => None,
+    }
+}
+
+#[test]
+fn a_bad_registry_config_cannot_default_or_discard_wave_entries() {
+    use serde_json::json;
+    for value in [
+        json!({"total_mobs":-1}),
+        json!({"spawn_range":129}),
+        json!({"ticks_between_spawn":1.5}),
+        json!({"spawn_potentials":[{"weight":1,"data":{"entity":{"id":"pig"}}},{"weight":2,"data":{}}]}),
+        json!({"spawn_potentials":[{"weight":1,"data":{"entity":{},"equipment":{"loot_table":"INVALID"}}}]}),
+        json!({"loot_tables_to_eject":[{"weight":-1,"data":"example:loot"}]}),
+    ] {
+        assert!(registry_entry(&value).is_none(), "{value}");
     }
 }
 
@@ -468,7 +567,7 @@ pub trait TrialSpawnerExt: Sized {
         pos: [i32; 3],
         state: TrialState,
         ominous: bool,
-        spawn: &mut dyn FnMut(&L, &SpawnerSpawn) -> Option<Uuid>,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<Uuid>,
         eject: &mut dyn FnMut(&str, &mut R) -> bool,
         events: &mut Vec<TrialEvent>,
     ) -> TrialState;
@@ -480,7 +579,7 @@ pub trait TrialSpawnerExt: Sized {
         random: &mut R,
         pos: [i32; 3],
         state: TrialState,
-        spawn: &mut dyn FnMut(&L, &SpawnerSpawn) -> Option<Uuid>,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<Uuid>,
         eject: &mut dyn FnMut(&str, &mut R) -> bool,
         events: &mut Vec<TrialEvent>,
     ) -> TrialState;
@@ -490,7 +589,7 @@ pub trait TrialSpawnerExt: Sized {
         l: &L,
         random: &mut R,
         pos: [i32; 3],
-        spawn: &mut dyn FnMut(&L, &SpawnerSpawn) -> Option<Uuid>,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<Uuid>,
         events: &mut Vec<TrialEvent>,
     ) -> Option<Uuid>;
 }
@@ -516,19 +615,25 @@ impl TrialSpawnerExt for TrialSpawner {
             ..Self::default()
         };
         // FullConfig.MAP_CODEC, partial result kept: a field that fails to
-        // decode takes its default.
+        // decode takes its default, and an inline config equal to
+        // `TrialSpawnerConfig.DEFAULT` is omitted on save (`optionalFieldOf`).
         let slot = |k: &str| -> ConfigSlot {
-            let config = match tag.get(k) {
-                Some(Tag::String(id)) => {
-                    spawner::normalize_id(&id.to_string_lossy()).and_then(|id| registry(&id))
-                }
-                Some(t) => TrialConfig::decode(t),
-                None => None,
-            };
-            config.map_or_else(ConfigSlot::default, |config| ConfigSlot {
-                saved: tag.get(k).cloned(),
-                config,
-            })
+            match tag.get(k) {
+                Some(Tag::String(id)) => spawner::normalize_id(&id.to_string_lossy())
+                    .and_then(|id| {
+                        let config = registry(&id)?;
+                        Some(ConfigSlot {
+                            saved: Some(Tag::String(id.as_str().into())),
+                            config,
+                        })
+                    })
+                    .unwrap_or_default(),
+                Some(t) => TrialConfig::decode(t).map_or_else(ConfigSlot::default, |config| {
+                    let saved = (config != TrialConfig::default()).then(|| config.encode());
+                    ConfigSlot { saved, config }
+                }),
+                None => ConfigSlot::default(),
+            }
         };
         let int = |k: &str, default: i32, lo: i32, hi: i32| {
             spawner::number(tag.get(k))
@@ -887,7 +992,7 @@ impl TrialSpawnerExt for TrialSpawner {
         pos: [i32; 3],
         state: TrialState,
         ominous: bool,
-        spawn: &mut dyn FnMut(&L, &SpawnerSpawn) -> Option<Uuid>,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<Uuid>,
         eject: &mut dyn FnMut(&str, &mut R) -> bool,
         events: &mut Vec<TrialEvent>,
     ) -> TrialState {
@@ -913,7 +1018,7 @@ impl TrialSpawnerExt for TrialSpawner {
         random: &mut R,
         pos: [i32; 3],
         state: TrialState,
-        spawn: &mut dyn FnMut(&L, &SpawnerSpawn) -> Option<Uuid>,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<Uuid>,
         eject: &mut dyn FnMut(&str, &mut R) -> bool,
         events: &mut Vec<TrialEvent>,
     ) -> TrialState {
@@ -1044,7 +1149,7 @@ impl TrialSpawnerExt for TrialSpawner {
         l: &L,
         random: &mut R,
         pos: [i32; 3],
-        spawn: &mut dyn FnMut(&L, &SpawnerSpawn) -> Option<Uuid>,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<Uuid>,
         events: &mut Vec<TrialEvent>,
     ) -> Option<Uuid> {
         let data = self.next_or_create(random, events).clone();
@@ -1062,22 +1167,29 @@ impl TrialSpawnerExt for TrialSpawner {
                 [x, y, z]
             }
         };
-        // Entity types Horizon cannot create spawn nothing.
-        let (species, width, height, _) = l.mob_type(&id)?;
-        let spawn_box = spawn_selection::spawn_aabb(species, at[0], at[1], at[2], width, height);
+        // A mob type's species and dimensions, else the registered entity
+        // dimensions: `TrialSpawner.spawnMob` spawns any entity type, with
+        // `getSpawnAABB` from its dimensions.
+        let (species, width, height) = match l.mob_type(&id) {
+            Some((s, w, h, _)) => (Some(s), w, h),
+            None => {
+                let [w, h] = l.entity_dimensions(&id).unwrap_or([1.0, 1.0]);
+                (None, w, h)
+            }
+        };
+        let spawn_box = match species {
+            Some(s) => spawn_selection::spawn_aabb(s, at[0], at[1], at[2], width, height),
+            None => spawn_selection::spawn_box(at[0], at[1], at[2], width, height),
+        };
         if !l.no_collision(spawn_box) || !in_line_of_sight(l, center(pos), at) {
             return None;
         }
         let block = at.map(|v| v.floor() as i32);
-        if !spawn_rules::check_spawn_rules(
-            species,
-            l,
-            Reason::TrialSpawner,
-            random,
-            block[0],
-            block[1],
-            block[2],
-        ) {
+        // `SpawnPlacements.checkSpawnRules`: no entry for a non-mob type, so
+        // it passes (peaceful is `canSpawnInLevel`'s refusal above this).
+        if let Some(s) = species
+            && !spawn_rules::check_spawn_rules(&id, s, l, Reason::TrialSpawner, random, block)
+        {
             return None;
         }
         if let Some(rules) = data.custom_spawn_rules
@@ -1086,37 +1198,40 @@ impl TrialSpawnerExt for TrialSpawner {
             return None;
         }
         let yaw = random.next_float() * 360.0;
-        let placed = spawner::entity_position(species, at);
-        let own = placed.map(|v| v.floor() as i32);
-        let scale = spawner::cube_scale(&id, &data.entity);
-        let bounds = spawn_selection::spawn_box(
-            placed[0],
-            placed[1],
-            placed[2],
-            width * scale,
-            height * scale,
-        );
-        if !spawn_selection::spawn_obstruction(
-            species,
-            l,
-            bounds,
-            Some(&[]),
-            own[0],
-            own[1],
-            own[2],
-        ) {
-            return None;
+        let placed = species.map_or(at, |s| spawner::entity_position(s, at));
+        if let Some(s) = species {
+            let own = placed.map(|v| v.floor() as i32);
+            let scale = spawner::cube_scale(&id, &data.entity);
+            let bounds = spawn_selection::spawn_box(
+                placed[0],
+                placed[1],
+                placed[2],
+                width * scale,
+                height * scale,
+            );
+            let pending = spawn_selection::Pending {
+                yaw,
+                fresh: data.unconfigured(),
+            };
+            // `Mob.checkSpawnObstruction`: a mob's alone; a non-mob entity
+            // is added as it loaded.
+            if !spawn_selection::position_ok(l, &id, Reason::TrialSpawner, placed, pending, || {
+                spawn_selection::spawn_obstruction(s, l, bounds, Some(&[]), own[0], own[1], own[2])
+            }) {
+                return None;
+            }
         }
         let request = SpawnerSpawn {
             entity: &data.entity,
             id: &id,
             position: placed,
             yaw,
-            finalize: data.unconfigured(),
+            // `finalizeSpawn` runs only on a mob (`hasNoConfiguration`).
+            finalize: species.is_some() && data.unconfigured(),
             equipment: data.equipment.as_ref(),
             trial: true,
         };
-        let uuid = spawn(l, &request)?;
+        let uuid = spawn(l, random, &request)?;
         let flame = i32::from(self.is_ominous);
         events.push(TrialEvent::LevelEvent(3011, pos, flame));
         events.push(TrialEvent::LevelEvent(3012, block, flame));
@@ -1160,7 +1275,7 @@ mod tests {
     use super::*;
 
     fn tag(snbt: &str) -> Tag {
-        horizon_world::nbt::parse_snbt(snbt).expect("snbt").0
+        horizon_core::nbt::parse_snbt(snbt).expect("snbt").0
     }
 
     #[test]
@@ -1239,6 +1354,26 @@ mod tests {
         assert_eq!(c.spawn_range, 4);
         assert_eq!(c.total_mobs, 3.0);
         assert_eq!(c.spawn_potentials.len(), 1);
+    }
+
+    #[test]
+    fn inline_config_omits_default_and_normalizes_non_default() {
+        let default_inline = TrialSpawner::load_with(
+            &tag(r#"{normal_config:{spawn_range:4,total_mobs:6.0f}}"#),
+            &|_| None,
+        );
+        assert_eq!(default_inline.normal, ConfigSlot::default());
+        assert!(default_inline.save().is_empty());
+
+        let custom_inline = TrialSpawner::load_with(
+            &tag(r#"{normal_config:{spawn_range:5,total_mobs:6.0f}}"#),
+            &|_| None,
+        );
+        assert_eq!(custom_inline.normal.config.spawn_range, 5);
+        assert_eq!(
+            custom_inline.save(),
+            vec![("normal_config", tag(r#"{spawn_range:5}"#))]
+        );
     }
 
     #[test]

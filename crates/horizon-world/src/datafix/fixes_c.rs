@@ -7,7 +7,7 @@ use super::fixes_a::{block_rename, component_fix};
 use super::fixes_b::{advancements_rename, attributes_rename, feature_flag_remove};
 use super::schema::{Key, Ty, key};
 use super::{Cx, FixFn, id_is, renamer};
-use crate::nbt::Tag;
+use horizon_core::nbt::Tag;
 
 pub(super) fn register(out: &mut Vec<(Key, FixFn)>) {
     // NamedEntityConvertUncheckedFix: the typed Particle is written as
@@ -837,6 +837,15 @@ fn remove_bed_block_entities(cx: &mut Cx) {
     cx.entity("minecraft:falling_block", |e| {
         if e.get("TileEntityData").is_some_and(is_bed) {
             remove(e, "TileEntityData");
+        }
+    });
+    cx.each(Ty::Structure, |s| {
+        if let Some(Tag::List(blocks)) = s.get_mut("blocks") {
+            for block in blocks {
+                if block.get("nbt").is_some_and(is_bed) {
+                    remove(block, "nbt");
+                }
+            }
         }
     });
     cx.each(Ty::Chunk, |c| {

@@ -123,7 +123,7 @@ impl Goal for Spell {
         self.warmup = reduced(20);
         m.extra.counter = casting;
         self.next = i64::from(m.age) + interval;
-        cx.events.push(MobEvent::Sound(sound, m.center(), 1.0, 1.0));
+        cx.events.extend(m.play_sound(sound, 1.0, 1.0));
         m.extra.variant2 = self.spell;
         if self.spell == BLINDNESS_SPELL {
             self.last_target = m.ai.target;
@@ -140,12 +140,15 @@ impl Goal for Spell {
             // `performSpellCasting` blinds the target whatever it is: a
             // villager or an iron golem as well as the player.
             match m.ai.target {
-                Some(Who::Player) => cx.events.push(MobEvent::EffectPlayer {
-                    effect: BLINDNESS,
-                    ticks: 400,
-                    amplifier: 0,
-                    ambient: false,
-                }),
+                Some(Who::Player) => {
+                    cx.events
+                        .push(cx.w.route_player_event(MobEvent::EffectPlayer {
+                            effect: BLINDNESS,
+                            ticks: 400,
+                            amplifier: 0,
+                            ambient: false,
+                        }))
+                }
                 Some(Who::Mob(target)) => cx.events.push(MobEvent::EffectMob {
                     target,
                     effect: BLINDNESS,
@@ -155,22 +158,17 @@ impl Goal for Spell {
                 None => {}
             }
         }
-        cx.events.push(MobEvent::Sound(
-            "entity.illusioner.cast_spell",
-            m.center(),
-            1.0,
-            1.0,
-        ));
+        cx.events
+            .extend(m.play_sound("entity.illusioner.cast_spell", 1.0, 1.0));
     }
 }
 
 /// `Entity.isInvisible` of an illusioner on a client: the shared flag stands
 /// in for the effect the server holds, which draws the mirror images.
 pub fn set_invisible(m: &mut Mob, on: bool) {
-    m.extra.effects.retain(|e| e.0 != INVISIBILITY);
-    m.extra.effect_fallbacks.retain(|h| h.id != INVISIBILITY);
+    m.retain_effects(|e| e.id != INVISIBILITY);
     if on {
-        m.extra.effects.push((INVISIBILITY, i32::MAX, 0));
+        m.add_effect(INVISIBILITY, i32::MAX, 0);
     }
 }
 
@@ -186,7 +184,10 @@ pub fn tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
             at: [m.position.x, m.position.y + 0.9, m.position.z],
             count: 16,
         });
-        events.push(MobEvent::Sound(
+        // `Illusioner.aiStep`'s client branch: `playLocalSound`, which a
+        // server never sends, so this copy stepping the images is a
+        // `LocalSound` (guests make their own in `client_tick`).
+        events.push(MobEvent::LocalSound(
             "entity.illusioner.mirror_move",
             m.center(),
             1.0,
@@ -196,8 +197,9 @@ pub fn tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
 }
 
 /// `Illusioner.aiStep` on a client of a server: invisible is the synched
-/// shared flag. The puff is drawn here exactly (sixteen `addParticle`s); the
-/// sound comes from the server.
+/// shared flag. The puff is drawn here exactly (sixteen `addParticle`s), and
+/// the mirror sound is this copy's own `playLocalSound`: a server's is empty
+/// and sends nothing, so Horizon guests hear it from here at the jump.
 pub fn client_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
     if !m.invisible || !step(m) {
         return;
@@ -213,6 +215,12 @@ pub fn client_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
             velocity: [0.0; 3],
         });
     }
+    events.push(MobEvent::LocalSound(
+        "entity.illusioner.mirror_move",
+        m.center(),
+        1.0,
+        1.0,
+    ));
 }
 
 /// The image offsets' clock of an invisible illusioner. True when the images
@@ -290,11 +298,46 @@ mod tests {
         assert!(wobble(1, 10.0).iter().all(|c| c.abs() <= 0.025));
     }
 
+    /// `Illusioner.aiStep` on a client: at the once-a-minute jump the puff
+    /// is sixteen clouds and the mirror sound is this copy's local sound —
+    /// a server never sends it. Visible, no jump and no sound.
+    #[test]
+    fn an_invisible_illusioner_plays_its_mirror_jump_locally() {
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        let illusioner = std::sync::Arc::make_mut(&mut kind);
+        illusioner.id = "minecraft:illusioner".into();
+        illusioner.species = Species::Illusioner;
+        let mut m = Mob::new(
+            1,
+            kind,
+            horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+            0.0,
+        );
+        let mut events = Vec::new();
+        client_tick(&mut m, &mut events);
+        assert!(events.is_empty(), "visible: {events:?}");
+        m.invisible = true;
+        client_tick(&mut m, &mut events);
+        let clouds = events
+            .iter()
+            .filter(|e| matches!(e, MobEvent::ParticleAt { kind: "cloud", .. }))
+            .count();
+        assert_eq!(clouds, 16, "{events:?}");
+        assert!(matches!(
+            &events[..],
+            [
+                ..,
+                MobEvent::LocalSound("entity.illusioner.mirror_move", _, 1.0, 1.0)
+            ]
+        ));
+    }
+
     /// `SpellcasterIllager.customServerAiStep` counts a cast down once a
     /// tick for the illusioner as for the evoker (`Illusioner` has no override).
     /// Without it the count stayed at 20 after the first spell, so the
     /// illusioner kept casting: no second spell and no bow.
     #[test]
+    #[ignore = "daily"]
     fn the_cast_counts_down() {
         use crate::mobs::world::with_test_world;
         use std::sync::Arc;
@@ -307,9 +350,13 @@ mod tests {
                 0.0,
             );
             m.extra.counter = 20;
-            let (mut lr, mut events) = (horizon_core::random::LegacyRandom::new(0), Vec::new());
+            m.random =
+                horizon_core::random::EntityRandom::own(horizon_core::random::LegacyRandom::new(0));
+            let mut fixture = crate::health::TestLevel::new(0);
+            let mut level = fixture.level();
+            let mut events = Vec::new();
             for _ in 0..5 {
-                crate::mobs::ai::tick(&mut m, w, &mut lr, &mut events);
+                crate::mobs::ai::tick(&mut m, w, &mut level, &mut events);
             }
             left = Some(m.extra.counter);
         });
@@ -324,6 +371,7 @@ mod tests {
     /// an iron golem (mob 2) gets it as the player does. Without the fix the
     /// cast on a mob sent no effect at all.
     #[test]
+    #[ignore = "daily"]
     fn the_blindness_spell_reaches_a_targeted_mob() {
         use crate::mobs::world::with_test_world;
         use std::sync::Arc;
@@ -339,12 +387,17 @@ mod tests {
                 m.ai.target = Some(target);
                 let mut spell = Spell::new(BLINDNESS_SPELL);
                 spell.warmup = 1;
-                let (mut lr, mut events) = (horizon_core::random::LegacyRandom::new(0), Vec::new());
+                m.random = horizon_core::random::EntityRandom::own(
+                    horizon_core::random::LegacyRandom::new(0),
+                );
+                let mut fixture = crate::health::TestLevel::new(0);
+                let mut level = fixture.level();
+                let mut events = Vec::new();
                 spell.tick(
                     &mut m,
                     &mut Cx {
                         w,
-                        lr: &mut lr,
+                        level: &mut level,
                         events: &mut events,
                     },
                 );

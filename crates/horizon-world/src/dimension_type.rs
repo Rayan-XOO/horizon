@@ -1,10 +1,12 @@
 //! The parts of vanilla's `DimensionType` Horizon reads, and the attributes keyed on the level today.
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, RwLock};
 
 use horizon_core::level_key::LevelKey;
 use serde_json::Value;
 
+use crate::environment_attributes::{Entry, Value as AttributeValue, attribute};
 use crate::worldgen::overrides::LevelHeight;
 use crate::worldgen::value_provider::IntProvider;
 
@@ -39,6 +41,15 @@ impl BedRuleTest {
         }
     }
 
+    /// The name a dimension type's JSON gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::WhenDark => "when_dark",
+            Self::Never => "never",
+        }
+    }
+
     fn parse(name: &str) -> Result<Self, String> {
         match name {
             "always" => Ok(Self::Always),
@@ -49,33 +60,53 @@ impl BedRuleTest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BedRule {
     pub can_sleep: BedRuleTest,
     pub can_set_spawn: BedRuleTest,
     pub destroy_on_use: bool,
     pub destroy_on_leave: bool,
+    /// `BedRule.errorMessage`: the component shown when a bed cannot be
+    /// slept in, and before a bed that destroys on use explodes. Its JSON
+    /// form; absent (vanilla's `DESTROY_ON_USE`) when the rule names none.
+    pub error_message: Option<Value>,
 }
 
 impl BedRule {
-    pub const CAN_SLEEP_WHEN_DARK: Self = Self {
-        can_sleep: BedRuleTest::WhenDark,
-        can_set_spawn: BedRuleTest::Always,
-        destroy_on_use: false,
-        destroy_on_leave: false,
-    };
-    pub const DESTROY_ON_USE: Self = Self {
-        can_sleep: BedRuleTest::Never,
-        can_set_spawn: BedRuleTest::Never,
-        destroy_on_use: true,
-        destroy_on_leave: false,
-    };
-    pub const DESTROY_ON_LEAVE: Self = Self {
-        can_sleep: BedRuleTest::WhenDark,
-        can_set_spawn: BedRuleTest::Never,
-        destroy_on_use: false,
-        destroy_on_leave: true,
-    };
+    /// `BedRule.CAN_SLEEP_WHEN_DARK`.
+    pub fn can_sleep_when_dark() -> Self {
+        Self {
+            can_sleep: BedRuleTest::WhenDark,
+            can_set_spawn: BedRuleTest::Always,
+            destroy_on_use: false,
+            destroy_on_leave: false,
+            error_message: Some(serde_json::json!({
+                "translate": "block.minecraft.bed.no_sleep"
+            })),
+        }
+    }
+    /// `BedRule.DESTROY_ON_USE`: no error message.
+    pub fn destroy_on_use() -> Self {
+        Self {
+            can_sleep: BedRuleTest::Never,
+            can_set_spawn: BedRuleTest::Never,
+            destroy_on_use: true,
+            destroy_on_leave: false,
+            error_message: None,
+        }
+    }
+    /// `BedRule.DESTROY_ON_LEAVE`.
+    pub fn destroy_on_leave() -> Self {
+        Self {
+            can_sleep: BedRuleTest::WhenDark,
+            can_set_spawn: BedRuleTest::Never,
+            destroy_on_use: false,
+            destroy_on_leave: true,
+            error_message: Some(serde_json::json!({
+                "translate": "block.minecraft.bed.no_sleep"
+            })),
+        }
+    }
 
     fn from_json(v: &Value) -> Result<Self, String> {
         let rule = |k: &str| {
@@ -86,9 +117,16 @@ impl BedRule {
             can_set_spawn: rule("can_set_spawn")?,
             destroy_on_use: v["destroy_on_use"].as_bool().unwrap_or(false),
             destroy_on_leave: v["destroy_on_leave"].as_bool().unwrap_or(false),
+            error_message: match &v["error_message"] {
+                Value::Null => None,
+                message => Some(message.clone()),
+            },
         })
     }
 }
+
+/// `DimensionType.MOON_BRIGHTNESS_PER_PHASE`, by `MoonPhase.index()`.
+pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
 /// A dimension type, with the gameplay attributes `EnvironmentAttributes` defaults fill in.
 #[derive(Clone, Debug)]
@@ -103,6 +141,12 @@ pub struct DimensionFacts {
     pub monster_spawn_light_level: IntProvider,
     pub monster_spawn_block_light_limit: i32,
     pub skybox: Skybox,
+    /// Hide the vanilla sun in an Overworld-style sky fallback.
+    pub hide_sun: bool,
+    /// Hide the vanilla moon in an Overworld-style sky fallback.
+    pub hide_moon: bool,
+    /// Hide the vanilla sunrise or sunset glow in an Overworld-style sky fallback.
+    pub hide_sunrise: bool,
     pub cardinal_light: CardinalLight,
     pub default_clock: Option<String>,
     pub timelines: Vec<String>,
@@ -149,6 +193,9 @@ static VANILLA: LazyLock<[DimensionFacts; 4]> = LazyLock::new(|| {
         monster_spawn_light_level: IntProvider::Uniform { min: 0, max: 7 },
         monster_spawn_block_light_limit: 0,
         skybox: Skybox::Overworld,
+        hide_sun: false,
+        hide_moon: false,
+        hide_sunrise: false,
         cardinal_light: CardinalLight::Default,
         default_clock: Some("minecraft:overworld".to_owned()),
         timelines: [
@@ -170,8 +217,8 @@ static VANILLA: LazyLock<[DimensionFacts; 4]> = LazyLock::new(|| {
         // `ARGB.vector4fFromARGB32(ARGB.white(0.8F))` and 192.33.
         cloud_height: 192.33,
         cloud_color_alpha: 0.8,
-        bed_rule: BedRule::CAN_SLEEP_WHEN_DARK,
-        straw_bed_rule: BedRule::DESTROY_ON_LEAVE,
+        bed_rule: BedRule::can_sleep_when_dark(),
+        straw_bed_rule: BedRule::destroy_on_leave(),
     };
     let overworld_type = overworld("minecraft:overworld", false);
     let caves = overworld("minecraft:overworld_caves", true);
@@ -204,8 +251,8 @@ static VANILLA: LazyLock<[DimensionFacts; 4]> = LazyLock::new(|| {
         sky_light_level: 4.0,
         // No cloud colour: no clouds to stand in, though 192.33 stays the height.
         cloud_color_alpha: 0.0,
-        bed_rule: BedRule::DESTROY_ON_USE,
-        straw_bed_rule: BedRule::DESTROY_ON_USE,
+        bed_rule: BedRule::destroy_on_use(),
+        straw_bed_rule: BedRule::destroy_on_use(),
         ..overworld_type.clone()
     };
     let end = DimensionFacts {
@@ -227,14 +274,63 @@ static VANILLA: LazyLock<[DimensionFacts; 4]> = LazyLock::new(|| {
         timelines: vec!["minecraft:villager_schedule".to_owned()],
         nether_portal_spawns_piglin: false,
         cloud_color_alpha: 0.0,
-        bed_rule: BedRule::DESTROY_ON_USE,
-        straw_bed_rule: BedRule::DESTROY_ON_USE,
+        bed_rule: BedRule::destroy_on_use(),
+        straw_bed_rule: BedRule::destroy_on_use(),
         ..overworld_type.clone()
     };
     [overworld_type, caves, nether, end]
 });
 
+/// The levels whose dimension type a data pack or a mod changed or added, by level key: set at each
+/// world load, so a pack-less world reads none.
+static LEVELS: LazyLock<RwLock<HashMap<LevelKey, &'static DimensionFacts>>> =
+    LazyLock::new(Default::default);
+
 impl DimensionFacts {
+    /// A level's dimension type: the one a data pack or a mod gave it (`set_levels`), else a
+    /// built-in level's own, else the Overworld's.
+    pub fn of_level(level: LevelKey) -> &'static Self {
+        let levels = LEVELS.read().unwrap_or_else(|e| e.into_inner());
+        levels
+            .get(&level)
+            .copied()
+            .unwrap_or_else(|| Self::of_builtin_level(level))
+    }
+
+    /// The vanilla type `id` names, or the Overworld's for any other id: what a pack's type for `id`
+    /// changes.
+    pub fn base_for_type(id: &str) -> &'static Self {
+        Self::vanilla(id).unwrap_or_else(Self::overworld)
+    }
+
+    /// Adds the dimension type of one level opened while the world runs (`set_levels` made the
+    /// table at its load). The caller leaks `facts` once and hands the same copy to every open of
+    /// the level, so opening and closing it again and again keeps one copy.
+    pub fn add_level(level: LevelKey, facts: &'static Self) {
+        LEVELS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(level, facts);
+    }
+
+    /// Drops the type of a level opened while the world runs, when it closes.
+    pub fn remove_level(level: LevelKey) {
+        LEVELS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&level);
+    }
+
+    /// Replaces the levels' own dimension types, at a world's load. The table is leaked, as
+    /// `LevelKey`s are: one small entry per level and world load.
+    pub fn set_levels(levels: Vec<(LevelKey, Self)>) {
+        let table = levels
+            .into_iter()
+            .map(|(key, facts)| (key, &*Box::leak(Box::new(facts))))
+            .collect();
+        *LEVELS.write().unwrap_or_else(|e| e.into_inner()) = table;
+    }
+
     /// A vanilla dimension type by id.
     pub fn vanilla(type_id: &str) -> Option<&'static Self> {
         VANILLA_TYPES
@@ -256,6 +352,71 @@ impl DimensionFacts {
         &VANILLA[0]
     }
 
+    /// `EnvironmentAttributeMap.Entry.createCodec`: the dimension layer applies its entries to
+    /// the attribute defaults. An omitted entry leaves Horizon's inherited fact untouched.
+    fn cloud_attributes(attributes: &Value, height: f32, alpha: f32) -> Result<(f32, f32), String> {
+        let parse = |id: &str, inherited: AttributeValue| -> Result<AttributeValue, String> {
+            let entry = attributes
+                .get(id)
+                .or_else(|| attributes.get(id.strip_prefix("minecraft:")?));
+            let Some(entry) = entry.filter(|entry| !entry.is_null()) else {
+                return Ok(inherited);
+            };
+            let attribute = attribute(id).ok_or_else(|| format!("{id} is not registered"))?;
+            let default = attribute
+                .default_value()
+                .expect("cloud attributes have registered defaults");
+            Ok(Entry::parse(attribute, entry)
+                .map_err(|e| format!("{id}: {e}"))?
+                .apply(&default))
+        };
+        let AttributeValue::Float(height) = parse(
+            "minecraft:visual/cloud_height",
+            AttributeValue::Float(height),
+        )?
+        else {
+            unreachable!("cloud height is a float")
+        };
+        let AttributeValue::Argb(color) = parse(
+            "minecraft:visual/cloud_color",
+            AttributeValue::Argb([0.0, 0.0, 0.0, alpha]),
+        )?
+        else {
+            unreachable!("cloud color is ARGB")
+        };
+        Ok((height, color[3]))
+    }
+
+    /// Reads the mod-facing sky fallback flags, which are carried in Horizon's extension object.
+    fn sky_visibility(
+        json: &Value,
+        defaults: (bool, bool, bool),
+    ) -> Result<(bool, bool, bool), String> {
+        let Some(horizon) = json.get("horizon") else {
+            return Ok(defaults);
+        };
+        let Some(horizon) = horizon.as_object() else {
+            return Err("horizon must be an object".into());
+        };
+        let Some(sky) = horizon.get("sky") else {
+            return Ok(defaults);
+        };
+        let Some(sky) = sky.as_object() else {
+            return Err("horizon.sky must be an object".into());
+        };
+        let flag = |name: &str, default: bool| match sky.get(name) {
+            None => Ok(default),
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| format!("horizon.sky.{name} must be a boolean")),
+        };
+        Ok((
+            flag("hide_sun", defaults.0)?,
+            flag("hide_moon", defaults.1)?,
+            flag("hide_sunrise", defaults.2)?,
+        ))
+    }
+
     /// Reads a dimension type's JSON; `timeline_tag` expands a timeline tag id to its timelines.
     pub fn from_json(
         id: &str,
@@ -269,23 +430,7 @@ impl DimensionFacts {
         let attributes = &json["attributes"];
         let attribute = |k: &str| &attributes[format!("minecraft:gameplay/{k}")];
         let bool_attr = |k: &str, default: bool| attribute(k).as_bool().unwrap_or(default);
-        // `EnvironmentAttributes.CLOUD_HEIGHT` and `CLOUD_COLOR`, the two visual
-        // attributes `Entity.isInClouds` reads.
-        let visual = |k: &str| &attributes[format!("minecraft:visual/{k}")];
-        let cloud_height = visual("cloud_height").as_f64().unwrap_or(192.33) as f32;
-        let cloud_color_alpha = match visual("cloud_color") {
-            Value::Null => 0.0,
-            v => {
-                let attribute = crate::environment_attributes::attribute("visual/cloud_color")
-                    .ok_or("visual/cloud_color is not registered")?;
-                match crate::environment_attributes::Entry::parse(attribute, v)?
-                    .apply(&crate::environment_attributes::Value::Argb([0.0; 4]))
-                {
-                    crate::environment_attributes::Value::Argb(c) => c[3],
-                    _ => 0.0,
-                }
-            }
-        };
+        let (cloud_height, cloud_color_alpha) = Self::cloud_attributes(attributes, 192.33, 0.0)?;
         let bed = |k: &str, default: BedRule| match attribute(k) {
             Value::Null => Ok(default),
             v => BedRule::from_json(v),
@@ -308,11 +453,15 @@ impl DimensionFacts {
             Value::Object(o) => o.get("id").and_then(Value::as_str).map(str::to_owned),
             _ => None,
         };
+        let (hide_sun, hide_moon, hide_sunrise) =
+            Self::sky_visibility(json, (false, false, false))?;
         Ok(Self {
             id: id.to_owned(),
             has_fixed_time: flag("has_fixed_time", false),
             has_ender_dragon_fight: flag("has_ender_dragon_fight", false),
-            coordinate_scale: number("coordinate_scale")?,
+            coordinate_scale: Some(number("coordinate_scale")?)
+                .filter(|scale| Self::valid_coordinate_scale(*scale))
+                .ok_or_else(|| format!("{id} coordinate_scale is outside 1.0E-5 to 3.0E7"))?,
             height,
             infiniburn: name("infiniburn")
                 .ok_or_else(|| format!("{id} needs infiniburn"))?
@@ -332,6 +481,9 @@ impl DimensionFacts {
                 "end" => Skybox::End,
                 other => return Err(format!("unknown skybox {other:?}")),
             },
+            hide_sun,
+            hide_moon,
+            hide_sunrise,
             cardinal_light: match name("cardinal_light").unwrap_or("default") {
                 "default" => CardinalLight::Default,
                 "nether" => CardinalLight::Nether,
@@ -349,13 +501,154 @@ impl DimensionFacts {
             sky_light_level: attribute("sky_light_level").as_f64().unwrap_or(15.0) as f32,
             cloud_height,
             cloud_color_alpha,
-            bed_rule: bed("bed_rule", BedRule::CAN_SLEEP_WHEN_DARK)?,
-            straw_bed_rule: bed("straw_bed_rule", BedRule::DESTROY_ON_LEAVE)?,
+            bed_rule: bed("bed_rule", BedRule::can_sleep_when_dark())?,
+            straw_bed_rule: bed("straw_bed_rule", BedRule::destroy_on_leave())?,
         })
+    }
+
+    /// `base` with the fields `json` names over it: a mod's dimension type names only what it
+    /// changes, and a data pack's names them all. Timelines and the clock change when `json` names
+    /// `timelines` as a vanilla tag (`#minecraft:in_overworld`, `in_nether` or `in_end`), a timeline
+    /// id or a list of ids (any other tag stays `base`'s), and a field the codec refuses is an
+    /// error.
+    pub fn patched(base: &Self, id: &str, json: &Value) -> Result<Self, String> {
+        let mut out = base.clone();
+        out.id = id.to_owned();
+        out.height = LevelHeight::of_json(json).ok_or("invalid level height")?;
+        let flag = |k: &str| json[k].as_bool();
+        let attributes = &json["attributes"];
+        let attribute = |k: &str| &attributes[format!("minecraft:gameplay/{k}")];
+        let bool_attr = |k: &str| attribute(k).as_bool();
+        let (hide_sun, hide_moon, hide_sunrise) =
+            Self::sky_visibility(json, (out.hide_sun, out.hide_moon, out.hide_sunrise))?;
+        out.hide_sun = hide_sun;
+        out.hide_moon = hide_moon;
+        out.hide_sunrise = hide_sunrise;
+        if let Some(v) = flag("has_fixed_time") {
+            out.has_fixed_time = v;
+        }
+        if let Some(v) = flag("has_ender_dragon_fight") {
+            out.has_ender_dragon_fight = v;
+        }
+        if let Some(v) = json["coordinate_scale"].as_f64() {
+            if !Self::valid_coordinate_scale(v) {
+                return Err(format!("{id} coordinate_scale is outside 1.0E-5 to 3.0E7"));
+            }
+            out.coordinate_scale = v;
+        }
+        if let Some(v) = json["infiniburn"].as_str() {
+            out.infiniburn = v.to_owned();
+        }
+        if let Some(v) = json["ambient_light"].as_f64() {
+            out.ambient_light = v as f32;
+        }
+        if !json["monster_spawn_light_level"].is_null() {
+            out.monster_spawn_light_level =
+                IntProvider::from_json(&json["monster_spawn_light_level"].to_string())
+                    .map_err(|e| format!("{id} monster_spawn_light_level: {e:?}"))?;
+        }
+        if let Some(v) = json["monster_spawn_block_light_limit"]
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+        {
+            out.monster_spawn_block_light_limit = v;
+        }
+        if let Some(name) = json["skybox"].as_str() {
+            out.skybox = match name {
+                "none" => Skybox::None,
+                "overworld" => Skybox::Overworld,
+                "end" => Skybox::End,
+                other => return Err(format!("unknown skybox {other:?}")),
+            };
+        }
+        if let Some(name) = json["cardinal_light"].as_str() {
+            out.cardinal_light = match name {
+                "default" => CardinalLight::Default,
+                "nether" => CardinalLight::Nether,
+                other => return Err(format!("unknown cardinal light {other:?}")),
+            };
+        }
+        let timelines = match &json["timelines"] {
+            Value::String(tag) => match tag.as_str() {
+                "#minecraft:in_overworld" => Some(VANILLA[0].timelines.clone()),
+                "#minecraft:in_nether" => Some(VANILLA[2].timelines.clone()),
+                "#minecraft:in_end" => Some(VANILLA[3].timelines.clone()),
+                tag if tag.starts_with('#') => None,
+                id => Some(vec![id.to_owned()]),
+            },
+            Value::Array(ids) => Some(
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            _ => None,
+        };
+        if let Some(timelines) = timelines {
+            out.timelines = timelines;
+            // A type with its own timelines has the clock it names, or none.
+            out.default_clock = match &json["default_clock"] {
+                Value::String(s) => Some(s.clone()),
+                Value::Object(o) => o.get("id").and_then(Value::as_str).map(str::to_owned),
+                _ => None,
+            };
+        }
+        for (key, field) in [
+            ("water_evaporates", &mut out.water_evaporates),
+            ("fast_lava", &mut out.fast_lava),
+            ("respawn_anchor_works", &mut out.respawn_anchor_works),
+            (
+                "nether_portal_spawns_piglin",
+                &mut out.nether_portal_spawns_piglin,
+            ),
+            ("piglins_zombify", &mut out.piglins_zombify),
+            ("snow_golem_melts", &mut out.snow_golem_melts),
+            ("can_start_raid", &mut out.can_start_raid),
+        ] {
+            if let Some(v) = bool_attr(key) {
+                *field = v;
+            }
+        }
+        if let Some(v) = attribute("sky_light_level").as_f64() {
+            out.sky_light_level = v as f32;
+        }
+        (out.cloud_height, out.cloud_color_alpha) =
+            Self::cloud_attributes(attributes, base.cloud_height, base.cloud_color_alpha)?;
+        for (key, rule) in [
+            ("bed_rule", &mut out.bed_rule),
+            ("straw_bed_rule", &mut out.straw_bed_rule),
+        ] {
+            if !attribute(key).is_null() {
+                *rule = BedRule::from_json(attribute(key))?;
+            }
+        }
+        Ok(out)
     }
 
     pub fn has_timeline(&self, id: &str) -> bool {
         self.timelines.iter().any(|t| t == id)
+    }
+
+    /// Whether `scale` is a coordinate scale the codec takes: `Codec.doubleRange(1.0E-5F, 3.0E7)`
+    /// (`DimensionType.java:89`, the float widened). Inside it the ratio of two scales is finite.
+    pub fn valid_coordinate_scale(scale: f64) -> bool {
+        (f64::from(1.0e-5_f32)..=3.0e7).contains(&scale)
+    }
+
+    /// `EnvironmentAttributes.MOON_PHASE`'s index at the overworld clock's `total`
+    /// ticks: the `minecraft:moon` timeline's keyframes (`MoonPhase.startTick`), or
+    /// `FULL_MOON` where the dimension's timelines do not have it, as in the Nether
+    /// and the End, where the attribute keeps its default.
+    pub fn moon_phase(&self, total: i64) -> usize {
+        if !self.has_timeline("minecraft:moon") {
+            return 0;
+        }
+        total.div_euclid(24_000).rem_euclid(8) as usize
+    }
+
+    /// `ServerLevel.getMoonBrightness`.
+    pub fn moon_brightness(&self, total: i64) -> f32 {
+        MOON_BRIGHTNESS_PER_PHASE[self.moon_phase(total)]
     }
 
     /// `DimensionType.getTeleportationScale`.
@@ -446,6 +739,28 @@ mod tests {
     }
 
     #[test]
+    fn only_the_overworld_timelines_carry_a_moon() {
+        let facts = |id: &str| DimensionFacts::vanilla(id).expect(id);
+        // The `minecraft:moon` timeline's keyframes: `MoonPhase.startTick`, every
+        // 24000 ticks of the overworld clock, over a period of eight phases.
+        let overworld = facts("minecraft:overworld");
+        assert_eq!(overworld.moon_phase(0), 0);
+        assert_eq!(overworld.moon_phase(24_000), 1);
+        assert_eq!(overworld.moon_phase(102_000), 4);
+        assert_eq!(overworld.moon_phase(191_999), 7);
+        assert_eq!(overworld.moon_phase(192_000), 0);
+        assert_eq!(overworld.moon_brightness(102_000), 0.0);
+        // `#minecraft:in_nether` and `#minecraft:in_end` hold only
+        // `#minecraft:universal`: `visual/moon_phase` keeps its `FULL_MOON` default.
+        for id in ["minecraft:the_nether", "minecraft:the_end"] {
+            for total in [0, 102_000, 4 * 24_000 + 1] {
+                assert_eq!(facts(id).moon_phase(total), 0, "{id} at {total}");
+                assert_eq!(facts(id).moon_brightness(total), 1.0, "{id} at {total}");
+            }
+        }
+    }
+
+    #[test]
     fn portals_scale_by_the_coordinate_scales() {
         let (over, nether) = (
             DimensionFacts::of_builtin_level(LevelKey::OVERWORLD),
@@ -463,11 +778,193 @@ mod tests {
         assert!(!BedRuleTest::Never.test(true));
     }
 
+    /// `BedRule.errorMessage`: a data pack's `destroy_on_use` rule may name
+    /// one (the Nether's built-in names none), and the sleep rules carry
+    /// vanilla's `bed.no_sleep`.
+    #[test]
+    fn a_bed_rule_parses_its_error_message() {
+        let rule = BedRule::from_json(&serde_json::json!({
+            "can_sleep": "never",
+            "can_set_spawn": "never",
+            "destroy_on_use": true,
+            "error_message": {"translate": "test:custom_bed_problem"}
+        }))
+        .unwrap();
+        assert!(rule.destroy_on_use);
+        assert_eq!(
+            rule.error_message,
+            Some(serde_json::json!({"translate": "test:custom_bed_problem"}))
+        );
+        let silent = BedRule::from_json(&serde_json::json!({
+            "can_sleep": "never",
+            "can_set_spawn": "never",
+            "destroy_on_use": true
+        }))
+        .unwrap();
+        assert_eq!(silent.error_message, None);
+        let no_sleep = serde_json::json!({"translate": "block.minecraft.bed.no_sleep"});
+        assert_eq!(
+            BedRule::can_sleep_when_dark().error_message,
+            Some(no_sleep.clone())
+        );
+        assert_eq!(BedRule::destroy_on_leave().error_message, Some(no_sleep));
+        assert_eq!(BedRule::destroy_on_use().error_message, None);
+    }
+
     #[test]
     fn timelines_come_from_the_type() {
         assert!(DimensionFacts::overworld().has_timeline("minecraft:day"));
         let end = DimensionFacts::of_builtin_level(LevelKey::END);
         assert!(!end.has_timeline("minecraft:day"));
         assert!(end.has_timeline("minecraft:villager_schedule"));
+    }
+}
+
+#[cfg(test)]
+mod level_type_tests {
+    use super::*;
+
+    #[test]
+    fn a_partial_type_changes_only_the_fields_it_names() {
+        let json = serde_json::json!({
+            "min_y": -32, "height": 128, "logical_height": 128,
+            "coordinate_scale": 8.0,
+            "has_fixed_time": true,
+            "monster_spawn_light_level": {"type": "minecraft:uniform", "min_inclusive": 0, "max_inclusive": 15},
+            "attributes": {"minecraft:gameplay/fast_lava": true, "minecraft:gameplay/sky_light_level": 4.0},
+        });
+        let facts =
+            DimensionFacts::patched(DimensionFacts::overworld(), "test:pocket", &json).unwrap();
+        assert_eq!(facts.id, "test:pocket");
+        assert_eq!((facts.height.min_y, facts.height.height), (-32, 128));
+        assert_eq!(facts.coordinate_scale, 8.0);
+        assert!(facts.has_fixed_time && facts.fast_lava);
+        assert_eq!(facts.sky_light_level, 4.0);
+        assert!(matches!(
+            facts.monster_spawn_light_level,
+            IntProvider::Uniform { min: 0, max: 15 }
+        ));
+        // untouched fields stay the Overworld's
+        assert_eq!(facts.infiniburn, "#minecraft:infiniburn_overworld");
+        assert!(facts.piglins_zombify && facts.can_start_raid && !facts.respawn_anchor_works);
+    }
+
+    /// Horizon's sky fallback flags inherit through partial dimension types and require booleans.
+    #[test]
+    fn horizon_sky_visibility_flags_are_inherited_and_validated() {
+        let json = serde_json::json!({
+            "min_y": -32,
+            "height": 128,
+            "horizon": {
+                "sky": {
+                    "hide_sun": true,
+                    "hide_sunrise": true,
+                }
+            }
+        });
+        let facts =
+            DimensionFacts::patched(DimensionFacts::overworld(), "test:sky", &json).unwrap();
+        assert!(facts.hide_sun && !facts.hide_moon && facts.hide_sunrise);
+        let inherited = DimensionFacts::patched(
+            &facts,
+            "test:sky_child",
+            &serde_json::json!({"min_y": 0, "height": 64}),
+        )
+        .unwrap();
+        assert!(inherited.hide_sun && !inherited.hide_moon && inherited.hide_sunrise);
+        assert!(
+            DimensionFacts::patched(
+                DimensionFacts::overworld(),
+                "test:bad_sky",
+                &serde_json::json!({
+                    "min_y": 0,
+                    "height": 64,
+                    "horizon": {"sky": {"hide_sun": "yes"}}
+                }),
+            )
+            .is_err()
+        );
+    }
+
+    /// A type that names `timelines` takes them and its clock; one that does not keeps the base's.
+    #[test]
+    fn named_timelines_and_a_clock_replace_the_bases() {
+        let with = |extra: serde_json::Value| {
+            let mut json = serde_json::json!({"min_y": 0, "height": 64});
+            json.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            DimensionFacts::patched(DimensionFacts::overworld(), "test:x", &json).unwrap()
+        };
+        let base = DimensionFacts::overworld();
+        let kept = with(serde_json::json!({}));
+        assert_eq!(
+            (&kept.timelines, &kept.default_clock),
+            (&base.timelines, &base.default_clock)
+        );
+        let nether = with(serde_json::json!({"timelines": "#minecraft:in_nether"}));
+        assert!(!nether.has_timeline("minecraft:day"));
+        assert!(nether.has_timeline("minecraft:villager_schedule"));
+        assert_eq!(nether.default_clock, None);
+        let none = with(serde_json::json!({"timelines": []}));
+        assert!(none.timelines.is_empty() && none.default_clock.is_none());
+        let own = with(serde_json::json!({
+            "timelines": ["test:cycle"], "default_clock": "test:clock",
+        }));
+        assert_eq!(own.timelines, ["test:cycle"]);
+        assert_eq!(own.default_clock.as_deref(), Some("test:clock"));
+        // a tag this table cannot expand leaves the base's
+        let unknown = with(serde_json::json!({"timelines": "#test:cycles"}));
+        assert_eq!(unknown.timelines, base.timelines);
+    }
+
+    #[test]
+    fn a_refused_field_is_an_error_not_a_default() {
+        let bad = |extra: serde_json::Value| {
+            let mut json = serde_json::json!({"min_y": 0, "height": 64});
+            json.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            DimensionFacts::patched(DimensionFacts::overworld(), "test:x", &json).is_err()
+        };
+        assert!(bad(serde_json::json!({"skybox": "moon"})));
+        assert!(bad(serde_json::json!({"cardinal_light": "up"})));
+        // a scale outside the codec's range would make a portal's ratio infinite or NaN
+        for scale in [0.0, f64::from_bits(1), 1.0e-6, 3.1e7, -1.0] {
+            assert!(
+                bad(serde_json::json!({"coordinate_scale": scale})),
+                "{scale}"
+            );
+        }
+        assert!(!bad(
+            serde_json::json!({"coordinate_scale": f64::from(1.0e-5_f32)})
+        ));
+        assert!(!bad(serde_json::json!({"coordinate_scale": 3.0e7})));
+        assert!(
+            DimensionFacts::patched(
+                DimensionFacts::overworld(),
+                "test:x",
+                &serde_json::json!({"min_y": 7, "height": 64}),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn levels_answer_their_own_type_until_the_table_is_replaced() {
+        let key = LevelKey::parse("test:facts_pocket").unwrap();
+        assert_eq!(DimensionFacts::of_level(key).id, "minecraft:overworld");
+        let mut own = DimensionFacts::overworld().clone();
+        own.id = "test:facts_pocket".into();
+        own.coordinate_scale = 4.0;
+        DimensionFacts::set_levels(vec![(key, own)]);
+        assert_eq!(DimensionFacts::of_level(key).coordinate_scale, 4.0);
+        // a built-in level without its own entry still answers its vanilla type
+        assert_eq!(
+            DimensionFacts::of_level(LevelKey::NETHER).coordinate_scale,
+            8.0
+        );
+        DimensionFacts::set_levels(Vec::new());
+        assert_eq!(DimensionFacts::of_level(key).id, "minecraft:overworld");
     }
 }

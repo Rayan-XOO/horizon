@@ -3,14 +3,14 @@ use super::{AquiferField, AquiferSamplers, FluidPicker, FluidStatus};
 use crate::registry::{BlockRegistry, BlockStateId};
 use horizon_core::{
     density::{SampleError, SamplerContext},
+    fast_hash::FxHashMap,
     noise::{DensityError, DensityVolume},
     position::{BlockPos, ChunkPos},
     random::{PositionalRandom, RandomSource},
 };
-use std::collections::HashMap;
 
 const WAY_BELOW_MIN_Y: i32 = -32512;
-const FLOWING_UPDATE_SIMILARITY: f64 = 1.0 - 44.0 / 25.0;
+const FLOWING_UPDATE_GAP: i32 = 44;
 const SURFACE_OFFSETS: [[i32; 2]; 13] = [
     [0, 0],
     [-2, -1],
@@ -135,6 +135,14 @@ struct Cells {
     horizontal: [i32; 12],
 }
 
+/// The same twelve candidates surround every block in a 16×12×16 band.
+#[derive(Clone, Copy)]
+struct FluidBand {
+    grid: [i32; 3],
+    uniform: Option<FluidStatus>,
+    highest: i32,
+}
+
 pub struct NoiseBasedAquifer<P, F, B> {
     samplers: AquiferSamplers,
     picker: P,
@@ -147,12 +155,16 @@ pub struct NoiseBasedAquifer<P, F, B> {
     locations: Vec<i64>,
     /// Each drawn location as `BlockPos.getX/Y/Z` read it back.
     points: Vec<[i32; 3]>,
-    surfaces: HashMap<i64, i32>,
+    surfaces: FxHashMap<i64, i32>,
     /// The anchor `cells` holds, once all 12 of its cells are in the grid.
     anchor: Option<[i32; 3]>,
     /// The column `cells.horizontal` was computed for.
     column: [i32; 2],
     cells: Cells,
+    /// One recent neighborhood per vertical band, reused across columns.
+    /// Only complete, successfully loaded neighborhoods enter this cache.
+    bands: Vec<Option<([i32; 3], Cells)>>,
+    fluid_bands: Vec<Option<FluidBand>>,
     skip_above_y: i32,
     schedule: bool,
 }
@@ -218,7 +230,14 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             statuses,
             locations,
             points,
-            surfaces: HashMap::new(),
+            surfaces: FxHashMap::default(),
+            // The common sea-to-lava sweep spans about ten 12-block bands.
+            // A single-column query has no adjacent columns to reuse them.
+            bands: if volume.sizes()[0] == 1 && volume.sizes()[2] == 1 {
+                Vec::new()
+            } else {
+                vec![None; 16]
+            },
             anchor: None,
             column: [0; 2],
             cells: Cells {
@@ -228,6 +247,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
                 z: [0; 12],
                 horizontal: [0; 12],
             },
+            fluid_bands: Vec::new(),
             skip_above_y: 0,
             schedule: false,
         };
@@ -368,6 +388,18 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
     /// loop where vanilla's index check would, and leaves no anchor cached.
     #[inline(never)]
     fn load_cells(&mut self, grid: [i32; 3], column: [i32; 2]) -> Result<(), AquiferError> {
+        // A band can collide in height or cross an X/Z grid boundary.
+        // The full anchor must match; distances belong to the new column.
+        let slot = (grid[1] & 15) as usize;
+        if let Some(Some((key, cells))) = self.bands.get(slot)
+            && *key == grid
+        {
+            self.anchor = Some(grid);
+            self.cells = *cells;
+            self.column = column;
+            self.measure_column();
+            return Ok(());
+        }
         // The fill walks each column down: one anchor down, the 8 cells at the
         // old anchor's y and the y below stay. Their slots move up by one y
         // (2 slots); the 4 cells below are new, and vanilla's loop meets them
@@ -403,6 +435,9 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             self.column = column;
         }
         self.anchor = Some(grid);
+        if let Some(entry) = self.bands.get_mut(slot) {
+            *entry = Some((grid, self.cells));
+        }
         Ok(())
     }
     #[inline(always)]
@@ -638,24 +673,111 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             self.schedule = false;
             return Ok(Some(self.blocks.lava()));
         }
-        let (distances, indices) = self.closest([x, y, z])?;
-        self.resolve(context, [x, y, z], density, distances, indices)
-    }
-    /// The squared distances to the 4 cell locations closest to the block, and
-    /// their grid indices, closest first.
-    #[inline(always)]
-    fn closest(&mut self, [x, y, z]: [i32; 3]) -> Result<([i32; 4], [usize; 4]), AquiferError> {
         let grid = [
             x.wrapping_sub(5) >> 4,
             y.wrapping_add(1).div_euclid(12),
             z.wrapping_sub(5) >> 4,
         ];
+        if !self.fluid_bands.is_empty() {
+            // A chunk spans two anchors on each horizontal axis. Check the
+            // full key as tall chunks can revisit a slot at a different Y.
+            let slot = ((grid[1] as usize & 31) << 2)
+                | ((grid[0] as usize & 1) << 1)
+                | (grid[2] as usize & 1);
+            let band = match self.fluid_bands[slot] {
+                Some(band) if band.grid == grid => band,
+                _ => {
+                    self.load_cells(grid, [x, z])?;
+                    let band = self.fluid_band(context, grid);
+                    self.fluid_bands[slot] = Some(band);
+                    band
+                }
+            };
+            // Five blocks above the higher level, pressure's edge is at
+            // most -5.5, so q < -2 and the barrier cannot contribute.
+            // Both terrain consumers ignore the update flag for air.
+            if y.saturating_sub(5) >= band.highest {
+                self.schedule = false;
+                return Ok(Some(self.blocks.air()));
+            }
+            if let Some(fluid) = band.uniform {
+                let state = fluid.at(y, self.blocks.air());
+                // Water over lava can request an update depending on the
+                // closest pair's distances even when all statuses agree.
+                if !self.water_over_lava(state, [x, y, z]) {
+                    self.schedule = false;
+                    return Ok(Some(state));
+                }
+            }
+        }
         if self.anchor != Some(grid) {
             self.load_cells(grid, [x, z])?;
         } else if self.column != [x, z] {
             self.column = [x, z];
             self.measure_column();
         }
+        let (distances, indices) = self.closest(y);
+        self.resolve(context, [x, y, z], density, distances, indices)
+    }
+
+    /// Only chunk fill and carving can ignore pending updates for air.
+    /// Standalone queries and custom density callbacks retain lazy sampling.
+    pub(in crate::worldgen) fn for_terrain(mut self) -> Self {
+        if crate::worldgen::mod_density_functions::mod_density_function_types().is_empty() {
+            self.fluid_bands = vec![None; 128];
+        }
+        self
+    }
+
+    #[inline(never)]
+    fn fluid_band(&mut self, context: &mut SamplerContext, grid: [i32; 3]) -> FluidBand {
+        let mut highest = i32::MIN;
+        let mut uniform = None;
+        for i in 0..12 {
+            // A speculative sample can fail where vanilla never needs it.
+            // Defer errors to the exact search. Extreme levels also use that
+            // path because pressure computes wrapping sums and differences.
+            let Ok(status) = self.status(context, self.cells.index[i] as usize) else {
+                return FluidBand {
+                    grid,
+                    uniform: None,
+                    highest: i32::MAX,
+                };
+            };
+            if !(i32::MIN / 2..=i32::MAX / 2).contains(&status.level) {
+                return FluidBand {
+                    grid,
+                    uniform: None,
+                    highest: i32::MAX,
+                };
+            }
+            highest = highest.max(status.level);
+            if i == 0 {
+                uniform = Some(status);
+            } else if uniform != Some(status) {
+                uniform = None;
+            }
+        }
+        FluidBand {
+            grid,
+            uniform,
+            highest,
+        }
+    }
+
+    fn water_over_lava(&self, state: BlockStateId, [x, y, z]: [i32; 3]) -> bool {
+        self.blocks.is_water(state)
+            && self.blocks.is_lava(
+                self.picker
+                    .compute([x, y.wrapping_sub(1), z])
+                    .at(y.wrapping_sub(1), self.blocks.air()),
+            )
+    }
+
+    /// The squared distances to the 4 cell locations closest to the block, and
+    /// their grid indices, closest first.
+    #[inline(always)]
+    fn closest(&self, y: i32) -> ([i32; 4], [usize; 4]) {
         let mut distances = [i32::MAX; 4];
         let mut indices = [0usize; 4];
         for i in 0..12 {
@@ -683,7 +805,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
                 indices[3] = index;
             }
         }
-        Ok((distances, indices))
+        (distances, indices)
     }
     /// The block's substance from its 4 closest cells.
     #[inline(always)]
@@ -696,65 +818,66 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         indices: [usize; 4],
     ) -> Result<Option<BlockStateId>, AquiferError> {
         let a = self.status(context, indices[0])?;
-        let s01 = similarity(distances[0], distances[1]);
+        // Similarity is 1 - gap / 25. Only nearby cells need pressure;
+        // a gap above 44 cannot schedule a fluid update either.
+        let gap = distances[1].wrapping_sub(distances[0]);
         let candidate = a.at(y, self.blocks.air());
-        if s01 <= 0. {
-            self.schedule = if s01 >= FLOWING_UPDATE_SIMILARITY {
-                a != self.status(context, indices[1])?
-            } else {
-                false
-            };
+        if gap >= 25 {
+            self.schedule = gap <= FLOWING_UPDATE_GAP && a != self.status(context, indices[1])?;
             return Ok(Some(candidate));
         }
-        if self.blocks.is_water(candidate)
-            && self.blocks.is_lava(
-                self.picker
-                    .compute([x, y.wrapping_sub(1), z])
-                    .at(y.wrapping_sub(1), self.blocks.air()),
-            )
-        {
+        if self.water_over_lava(candidate, [x, y, z]) {
             self.schedule = true;
             return Ok(Some(candidate));
         }
         let mut memo = f64::NAN;
         let b = self.status(context, indices[1])?;
-        if density + s01 * self.pressure(context, [x, y, z], &mut memo, a, b)? > 0. {
+        // Equal statuses exert zero pressure. Keep the lazy status reads
+        // and the order of vanilla's pressure checks for differing fluids.
+        let s01 = similarity(gap);
+        if a != b && density + s01 * self.pressure(context, [x, y, z], &mut memo, a, b)? > 0. {
             self.schedule = false;
             return Ok(None);
         }
         let c = self.status(context, indices[2])?;
-        let s02 = similarity(distances[0], distances[2]);
-        if s02 > 0.
-            && density + s01 * s02 * self.pressure(context, [x, y, z], &mut memo, a, c)? > 0.
+        let gap02 = distances[2].wrapping_sub(distances[0]);
+        if a != c
+            && gap02 < 25
+            && density
+                + s01 * similarity(gap02) * self.pressure(context, [x, y, z], &mut memo, a, c)?
+                > 0.
         {
             self.schedule = false;
             return Ok(None);
         }
-        let s12 = similarity(distances[1], distances[2]);
-        if s12 > 0.
-            && density + s01 * s12 * self.pressure(context, [x, y, z], &mut memo, b, c)? > 0.
+        let gap12 = distances[2].wrapping_sub(distances[1]);
+        if b != c
+            && gap12 < 25
+            && density
+                + s01 * similarity(gap12) * self.pressure(context, [x, y, z], &mut memo, b, c)?
+                > 0.
         {
             self.schedule = false;
             return Ok(None);
         }
         self.schedule = a != b
-            || (s12 >= FLOWING_UPDATE_SIMILARITY && b != c)
-            || (s02 >= FLOWING_UPDATE_SIMILARITY && a != c)
-            || (s02 >= FLOWING_UPDATE_SIMILARITY
-                && similarity(distances[0], distances[3]) >= FLOWING_UPDATE_SIMILARITY
+            || (gap12 <= FLOWING_UPDATE_GAP && b != c)
+            || (gap02 <= FLOWING_UPDATE_GAP && a != c)
+            || (gap02 <= FLOWING_UPDATE_GAP
+                && distances[3].wrapping_sub(distances[0]) <= FLOWING_UPDATE_GAP
                 && a != self.status(context, indices[3])?);
         Ok(Some(candidate))
     }
 }
-fn similarity(a: i32, b: i32) -> f64 {
-    1. - b.wrapping_sub(a) as f64 / 25.
+fn similarity(gap: i32) -> f64 {
+    1. - gap as f64 / 25.
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nbt::Tag;
     use crate::worldgen::aquifer::GlobalFluidPicker;
+    use horizon_core::nbt::Tag;
     use horizon_core::{density::DensitySampler, random::LegacyPositionalRandom};
     use std::sync::Arc;
 
@@ -886,6 +1009,90 @@ mod tests {
         ])
     }
 
+    #[test]
+    fn water_lava_pressure_and_flow_boundaries() {
+        let registry = registry(&STATES);
+        let air = registry.default_state("minecraft:air").unwrap();
+        let water = registry.default_state("minecraft:water").unwrap();
+        let lava = registry.default_state("minecraft:lava").unwrap();
+        let mut context = SamplerContext::cached();
+        let mut aquifer = NoiseBasedAquifer::new(
+            samplers(),
+            GlobalFluidPicker::new(63, water, lava, air),
+            LegacyPositionalRandom::new(7),
+            RegistryAquiferBlockStates::new(&registry).unwrap(),
+            DensityVolume::new([16, 384, 16], [0, -64, 0], [1; 3]).unwrap(),
+            &mut context,
+        )
+        .unwrap();
+        let wet = Some(FluidStatus {
+            level: 63,
+            state: water,
+        });
+        let hot = Some(FluidStatus {
+            level: 63,
+            state: lava,
+        });
+        // At y=0 both fluids are present. Their pressure of 2 still forms
+        // stone at gap 24 (2/25 > 0.05), but vanishes at 25.
+        for (gap, block, update) in [
+            (24, None, false),
+            (25, Some(water), true),
+            (44, Some(water), true),
+            (45, Some(water), false),
+        ] {
+            aquifer.statuses[..4].copy_from_slice(&[wet, hot, wet, wet]);
+            let result = aquifer
+                .resolve(&mut context, [0; 3], -0.05, [0, gap, 50, 60], [0, 1, 2, 3])
+                .unwrap();
+            assert_eq!(
+                (result, aquifer.should_schedule_fluid_update()),
+                (block, update)
+            );
+        }
+        // Three identical cells still need the fourth for flow updates.
+        aquifer.statuses[..4].copy_from_slice(&[wet, wet, wet, hot]);
+        for (gap, update) in [(44, true), (45, false)] {
+            let result = aquifer
+                .resolve(&mut context, [0; 3], -0.05, [0, 1, 2, gap], [0, 1, 2, 3])
+                .unwrap();
+            assert_eq!(
+                (result, aquifer.should_schedule_fluid_update()),
+                (Some(water), update)
+            );
+        }
+        // A differing third candidate, asserted directly (not via Previous,
+        // which shares this resolver). Air at the same level exerts no
+        // pressure against either fluid, so only the (a, c) water-lava
+        // pressure of 2 can form stone here: at gap02 24 it adds
+        // 2 * (1 - 24/25) = 0.08, and at 25 the check is skipped entirely.
+        let dry = Some(FluidStatus {
+            level: 63,
+            state: air,
+        });
+        aquifer.statuses[..4].copy_from_slice(&[wet, dry, hot, wet]);
+        for (gap02, density, block, update) in [
+            (24, -0.05, None, false),
+            (24, -0.1, Some(water), true),
+            (25, -0.05, Some(water), true),
+        ] {
+            let result = aquifer
+                .resolve(
+                    &mut context,
+                    [0; 3],
+                    density,
+                    [0, 0, gap02, gap02],
+                    [0, 1, 2, 3],
+                )
+                .unwrap();
+            assert_eq!(
+                (result, aquifer.should_schedule_fluid_update()),
+                (block, update),
+                "gap02 {gap02} density {density}"
+            );
+        }
+    }
+
     /// The closest-cell search before the cell arrays, kept verbatim: a
     /// neighbourhood of packed locations, a column cache and a two-array
     /// insertion.
@@ -1014,6 +1221,8 @@ mod tests {
     /// classification answer what the code before them answered, bit for bit:
     /// the same block (or default block), the same pending fluid update and the
     /// same errors, then the same cached locations, statuses and surfaces.
+    /// `Previous` shares the current `resolve`, so its pressure boundaries
+    /// are asserted directly in `water_lava_pressure_and_flow_boundaries`.
     /// Columns are swept top-down as the noise fill does (ocean water, the
     /// lava level below -54, cave air with barriers between aquifers), then
     /// blocks are asked in a scrambled order, then outside the grid.
@@ -1038,6 +1247,16 @@ mod tests {
                 &mut context,
             )
             .unwrap();
+            let mut terrain = NoiseBasedAquifer::new(
+                samplers(),
+                picker,
+                LegacyPositionalRandom::new(seed),
+                RegistryAquiferBlockStates::new(&registry).unwrap(),
+                volume,
+                &mut context,
+            )
+            .unwrap()
+            .for_terrain();
             let mut reference = NoiseBasedAquifer::new(
                 samplers(),
                 picker,
@@ -1108,6 +1327,21 @@ mod tests {
                     reference.should_schedule_fluid_update(),
                     "{position:?} {density}"
                 );
+                // Fill and carving consume the update flag only on fluid
+                // blocks. Compare their observable result to the lazy search.
+                let fast = terrain.compute_substance(&mut context, position, density);
+                assert_eq!(
+                    fast.as_ref().map_err(ToString::to_string),
+                    want.as_ref().map_err(ToString::to_string),
+                    "{position:?} {density}"
+                );
+                if matches!(want, Ok(Some(state)) if state == water || state == lava) {
+                    assert_eq!(
+                        terrain.should_schedule_fluid_update(),
+                        reference.should_schedule_fluid_update(),
+                        "{position:?} {density}"
+                    );
+                }
                 // Errors, barriers, air, water, lava, pending updates.
                 let seen = [
                     got.is_err(),

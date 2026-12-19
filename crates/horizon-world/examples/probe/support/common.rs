@@ -1,38 +1,7 @@
 //! Number formats and JSON readers several probes share.
+use horizon_core::nbt::Tag;
 use horizon_core::position::BlockPos;
-use horizon_world::{nbt::Tag, registry::BlockStateId, worldgen::feature::FeatureBlocks};
 use serde_json::Value;
-use std::{fs, path::Path};
-
-/// The world-writing oracles export the IDs in fixture order.
-pub fn feature_blocks(path: &Path) -> Result<FeatureBlocks, Box<dyn std::error::Error>> {
-    let ids: [u32; 11] = serde_json::from_str(&fs::read_to_string(path)?)?;
-    let [
-        air,
-        stone,
-        cobblestone,
-        end_stone,
-        obsidian,
-        glowstone,
-        netherrack,
-        basalt,
-        blackstone,
-        cave_air,
-        void_air,
-    ] = ids.map(BlockStateId);
-    Ok(FeatureBlocks {
-        air,
-        stone,
-        cobblestone,
-        end_stone,
-        obsidian,
-        glowstone,
-        netherrack,
-        basalt,
-        blackstone,
-        airs: [air, cave_air, void_air],
-    })
-}
 
 /// An f64's bits, every NaN as Java's canonical one (Double.doubleToLongBits).
 pub fn f64_bits(v: f64) -> u64 {

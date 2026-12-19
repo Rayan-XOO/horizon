@@ -213,6 +213,18 @@ fn router_probe(
         ] {
             writeln!(out, "biome {}", resolver.sample(&mut context, position)?)?;
         }
+        // F3's Biome builder line (MultiNoiseBiomeSource.addDebugInfo) at block positions.
+        for feet in [
+            [0, 64, 0],
+            [-17, -64, 32],
+            [1000, 100, -2000],
+            [30000000, 319, -30000000],
+            [i32::MIN, i32::MAX, -1],
+        ] {
+            let target = climate.sample(&mut context, feet.map(|v| v >> 2))?;
+            let line = horizon_world::worldgen::climate::biome_builder_line(target);
+            writeln!(out, "biomedebug {line}")?;
+        }
         for (minimum, extents) in [
             ([-5, -16, 8], [3, 4, 2]),
             ([-4, -16, 8], [3, 4, 2]),
@@ -726,6 +738,42 @@ fn tags_probe(
     }
     Ok(())
 }
+fn tag_layers_probe(
+    fixture: &serde_json::Value,
+    out: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use horizon_world::tag_layers::TagLayers;
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    let mut raw: HashMap<String, TagLayers> = HashMap::new();
+    for file in fixture["files"].as_array().ok_or("files")? {
+        let name = file[0].as_str().ok_or("name")?;
+        let canonical = if name.contains(':') {
+            name.to_owned()
+        } else {
+            format!("minecraft:{name}")
+        };
+        let value: serde_json::Value = serde_json::from_str(file[2].as_str().ok_or("json")?)?;
+        raw.entry(canonical).or_default().push(&value);
+    }
+    let elements = &fixture["elements"];
+    let names: BTreeSet<String> = raw.keys().cloned().collect();
+    let resolved = TagLayers::resolve_all(raw, |id| elements.get(id).is_some());
+    let sorted: BTreeMap<&String, &Vec<String>> = resolved.iter().collect();
+    writeln!(out, "tag_layers built {}", sorted.len())?;
+    for (name, values) in &sorted {
+        writeln!(out, "tag_layers members {name} {}", values.len())?;
+        for value in *values {
+            writeln!(out, "tag_layers member {value}")?;
+        }
+    }
+    for name in &names {
+        if !resolved.contains_key(name) {
+            writeln!(out, "tag_layers missing {name}")?;
+        }
+    }
+    Ok(())
+}
+
 fn tag_registry_probe(path: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let bundle: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
         serde_json::from_str(&std::fs::read_to_string(path)?)?;
@@ -771,6 +819,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if command == "tag_registry" {
             tag_registry_probe(
                 line.strip_prefix("tag_registry ").ok_or("registry")?,
+                &mut out,
+            )?;
+            continue;
+        }
+        if command == "tag_layers" {
+            tag_layers_probe(
+                &serde_json::from_str(line.strip_prefix("tag_layers ").ok_or("tag_layers")?)?,
                 &mut out,
             )?;
             continue;

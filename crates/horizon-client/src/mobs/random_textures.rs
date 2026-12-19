@@ -13,8 +13,12 @@
 //! pick. A texture without rules follows the body's variant, so a sheep wearing `sheep3` has
 //! `sheep_wool3` (ETF), or an even choice when the body has no variants; villagers' layers each
 //! choose their own, as ETF does.
+//!
+//! The same choice picks each custom model layer's random model variant (`models.<n>`,
+//! [`super::cem::CemModels::layer_of`]), before the textures, so a variant's own texture gets
+//! its pick at once.
 
-use super::render::{DYE_NAMES, PROFESSIONS};
+use super::render::DYE_NAMES;
 use super::{Mob, MobData, Species};
 use horizon_optifine::random::{self, Block, Facts, Weather};
 use horizon_optifine::random_textures::RandomTextures;
@@ -45,6 +49,8 @@ pub struct Choice {
     picks: Vec<(usize, u32)>,
     /// The body texture's variant.
     primary: Option<u32>,
+    /// The random model variant each custom model layer picked, by layer key (`creeper#main`).
+    models: Vec<(String, u32)>,
     /// Ticks until the next check of the facts that change.
     countdown: u8,
     /// Drawing found a texture with rules and no pick: choose on the next tick, unless a miss
@@ -64,11 +70,17 @@ impl Clone for Choice {
             generation: self.generation,
             picks: self.picks.clone(),
             primary: self.primary,
+            models: self.models.clone(),
             countdown: self.countdown,
             missed: AtomicBool::new(self.missed.load(Ordering::Relaxed)),
             answered: self.answered,
         }
     }
+}
+
+/// The model variant `models` holds for the layer `key`; 1 when it has none.
+fn picked(models: &[(String, u32)], key: &str) -> u32 {
+    models.iter().find(|(k, _)| k == key).map_or(1, |&(_, n)| n)
 }
 
 /// Ticks between checks of the facts that change.
@@ -78,6 +90,11 @@ impl Choice {
     /// Whether the mob's first sighting is recorded.
     pub fn has_seen(&self) -> bool {
         self.seen.is_some()
+    }
+
+    /// The random model variant the layer `key` draws: 1, the `.jem` itself, until one is picked.
+    pub fn model(&self, key: &str) -> u32 {
+        picked(&self.models, key)
     }
 
     /// Called once a tick: whether [`choose`] should run now. It does on first sight, after the
@@ -116,15 +133,18 @@ pub fn seed(m: &Mob, uuid: Option<[i32; 4]>) -> i32 {
 
 /// Chooses the variant of each texture `m` draws now (its custom models' from `data`).
 /// `seen` describes its surroundings the first time (when [`Choice::has_seen`] is false);
-/// later calls keep that.
+/// later calls keep that. `uuid_of` gives the UUID the world keeps for an entity id (`m`'s own,
+/// and the ones its save names, such as an anger target), as a save writes them into the NBT
+/// that `nbt.<n>` rules read, which is built only when a rule file asks for it.
 pub fn choose(
     m: &mut Mob,
     textures: &RandomTextures,
     data: &MobData,
+    worn: &super::render::WornArmor,
     seen: Option<Seen>,
     seed: i32,
+    uuid_of: &dyn Fn(u32) -> Option<[i32; 4]>,
 ) {
-    let names = super::render::drawn_textures(m, data);
     let mut choice = std::mem::take(&mut m.random_textures);
     if choice.seen.is_none() {
         choice.seen = seen;
@@ -150,9 +170,20 @@ pub fn choose(
         .collect();
     let profession =
         matches!(m.species(), Species::Villager | Species::ZombieVillager).then(|| {
-            let name = PROFESSIONS[m.extra.variant2 as usize % PROFESSIONS.len()];
-            (format!("minecraft:{name}"), i32::from(m.extra.variant3))
+            let name = super::villager::profession(m.extra.profession.index().unwrap_or(0))
+                .id
+                .as_str();
+            (format!("minecraft:{name}"), m.extra.villager_level.max(1))
         });
+    // The mob's save, as `mob_to_nbt` writes it, the first time a rule asks (an unknown UUID is
+    // written as zeros).
+    let saved = std::cell::OnceCell::new();
+    let nbt = |test: &random::NbtTest| {
+        let tag = saved.get_or_init(|| {
+            crate::entity_nbt::mob_to_nbt(m, uuid_of(m.id).unwrap_or_default(), None, None, uuid_of)
+        });
+        crate::cit::entity_nbt_test(test, tag)
+    };
     let facts = Facts {
         biome: seen.biome.as_deref(),
         y: Some(seen.y),
@@ -166,7 +197,25 @@ pub fn choose(
         day_time: Some(seen.day_time),
         weather: Some(seen.weather),
         size: size(m),
+        nbt: Some(random::Nbt(&nbt)),
     };
+    // The model variants first: the textures drawn depend on them.
+    choice.models.clear();
+    {
+        let cem = data
+            .cem
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for key in m.kind.layers.keys() {
+            if let Some(rules) = cem.model_rules(key) {
+                choice
+                    .models
+                    .push((key.clone(), rules.select(&facts, seed)));
+            }
+        }
+    }
+    let names =
+        super::render::drawn_textures_picking(m, data, worn, &|key| picked(&choice.models, key));
     for (i, name) in names.iter().enumerate() {
         let Some(entry) = textures.get(name) else {
             continue;
@@ -268,6 +317,8 @@ mod tests {
             entity_tags: Default::default(),
             pois: Default::default(),
             species_placements: Default::default(),
+            mod_spawns: Default::default(),
+            resolved: Default::default(),
         }
     }
 
@@ -301,7 +352,9 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let textures = RandomTextures::scan(&root);
+        let textures = RandomTextures::scan(
+            &horizon_assets::resource_source::ResourceSource::directory(root.to_owned()),
+        );
         let _ = std::fs::remove_dir_all(&root);
         textures
     }
@@ -333,7 +386,15 @@ mod tests {
         // Entity 1: chosen at first sight, then 1 tick later (the stagger), then every 20.
         assert!(m.random_textures.due(&t, m.id));
         m.extra.color = 14; // red
-        choose(&mut m, &t, &data, Some(seen("minecraft:plains")), 0);
+        choose(
+            &mut m,
+            &t,
+            &data,
+            &Default::default(),
+            Some(seen("minecraft:plains")),
+            0,
+            &|_| None,
+        );
         let sheep3 = variant("entity/sheep/sheep3");
         assert_eq!(texture(&m, &t, SHEEP), Some(sheep3.as_str()));
         let wool3 = variant("entity/sheep/sheep_wool3");
@@ -342,7 +403,7 @@ mod tests {
         let due: Vec<usize> = (0..23).filter(|&i| ticks[i]).collect();
         assert_eq!(due, [1, 21]);
         m.extra.color = 0;
-        choose(&mut m, &t, &data, None, 0);
+        choose(&mut m, &t, &data, &Default::default(), None, 0, &|_| None);
         let sheep2 = variant("entity/sheep/sheep2");
         assert_eq!(texture(&m, &t, SHEEP), Some(sheep2.as_str()));
         // Another scan (a pack reload): nothing until chosen again, at once, from the same
@@ -356,7 +417,15 @@ mod tests {
         );
         assert_eq!(texture(&m, &reloaded, SHEEP), None);
         assert!(m.random_textures.due(&reloaded, m.id));
-        choose(&mut m, &reloaded, &data, None, 0);
+        choose(
+            &mut m,
+            &reloaded,
+            &data,
+            &Default::default(),
+            None,
+            0,
+            &|_| None,
+        );
         assert_eq!(texture(&m, &reloaded, SHEEP), Some(sheep2.as_str()));
     }
 
@@ -379,7 +448,15 @@ mod tests {
         let data = data();
         for biome in ["minecraft:plains", "minecraft:forest"] {
             let mut m = mob(Species::Sheep);
-            choose(&mut m, &t, &data, Some(seen(biome)), 0);
+            choose(
+                &mut m,
+                &t,
+                &data,
+                &Default::default(),
+                Some(seen(biome)),
+                0,
+                &|_| None,
+            );
             assert_eq!(texture(&m, &t, SHEEP), None, "{biome}");
             assert_eq!(texture(&m, &t, WOOL), None, "{biome}");
         }
@@ -396,16 +473,117 @@ mod tests {
         );
         let data = data();
         let mut m = mob(Species::Sheep);
-        choose(&mut m, &t, &data, Some(seen("minecraft:desert")), 0);
+        choose(
+            &mut m,
+            &t,
+            &data,
+            &Default::default(),
+            Some(seen("minecraft:desert")),
+            0,
+            &|_| None,
+        );
         let sheep2 = variant("entity/sheep/sheep2");
         assert_eq!(texture(&m, &t, SHEEP), Some(sheep2.as_str()));
         // Walking into plains doesn't change it: biomes are read when first seen.
-        choose(&mut m, &t, &data, Some(seen("minecraft:plains")), 0);
+        choose(
+            &mut m,
+            &t,
+            &data,
+            &Default::default(),
+            Some(seen("minecraft:plains")),
+            0,
+            &|_| None,
+        );
         assert_eq!(texture(&m, &t, SHEEP), Some(sheep2.as_str()));
         // Without a first sighting nothing is chosen.
         let mut unseen = mob(Species::Sheep);
-        choose(&mut unseen, &t, &data, None, 0);
+        choose(
+            &mut unseen,
+            &t,
+            &data,
+            &Default::default(),
+            None,
+            0,
+            &|_| None,
+        );
         assert_eq!(texture(&unseen, &t, SHEEP), None);
+    }
+
+    #[test]
+    fn nbt_rules_read_the_mobs_save() {
+        // The wolf's saved `variant` and `CustomName` pick the texture; a rule asking for another
+        // variant doesn't match.
+        let t = pack(
+            "nbt",
+            &[
+                (
+                    "wolf/wolf_chestnut.properties",
+                    "textures.1=4\nnbt.1.CustomName=Rex\n\
+                     textures.2=2\nnbt.2.variant=minecraft:ashen\n\
+                     textures.3=3\nnbt.3.variant=minecraft:chestnut",
+                ),
+                ("wolf/wolf_chestnut2.png", ""),
+                ("wolf/wolf_chestnut3.png", ""),
+                ("wolf/wolf_chestnut4.png", ""),
+            ],
+        );
+        let mut m = mob(Species::Wolf);
+        Arc::make_mut(&mut m.kind).id = "minecraft:wolf".into();
+        m.extra.variant = 7;
+        let body = "entity/wolf/wolf_chestnut";
+        choose(
+            &mut m,
+            &t,
+            &data(),
+            &Default::default(),
+            Some(seen("minecraft:plains")),
+            0,
+            &|_| Some([1, 2, 3, 4]),
+        );
+        let third = variant("entity/wolf/wolf_chestnut3");
+        assert_eq!(texture(&m, &t, body), Some(third.as_str()));
+        m.custom_name = Some("Rex".into());
+        choose(&mut m, &t, &data(), &Default::default(), None, 0, &|_| {
+            Some([1, 2, 3, 4])
+        });
+        let fourth = variant("entity/wolf/wolf_chestnut4");
+        assert_eq!(texture(&m, &t, body), Some(fourth.as_str()));
+    }
+
+    #[test]
+    fn nbt_rules_see_an_anger_target_by_the_worlds_uuid() {
+        // `angry_at` names another mob by the UUID the world keeps for it, as a save writes it.
+        let t = pack(
+            "nbt anger",
+            &[
+                (
+                    "wolf/wolf_chestnut.properties",
+                    "textures.1=2
+nbt.1.angry_at=exists:true",
+                ),
+                ("wolf/wolf_chestnut2.png", ""),
+            ],
+        );
+        let mut m = mob(Species::Wolf);
+        Arc::make_mut(&mut m.kind).id = "minecraft:wolf".into();
+        m.extra.variant = 7;
+        m.extra.angry_at = Some(crate::mobs::Who::Mob(9));
+        let body = "entity/wolf/wolf_chestnut";
+        let uuids = |id| (id == 9).then_some([0, 0, 0, 9]);
+        choose(
+            &mut m,
+            &t,
+            &data(),
+            &Default::default(),
+            Some(seen("minecraft:plains")),
+            0,
+            &uuids,
+        );
+        let angry = variant("entity/wolf/wolf_chestnut2");
+        assert_eq!(texture(&m, &t, body), Some(angry.as_str()));
+        // A target the world has no UUID for isn't written, so the rule doesn't match.
+        choose(&mut m, &t, &data(), &Default::default(), None, 0, &|_| None);
+        assert_ne!(texture(&m, &t, body), Some(angry.as_str()));
     }
 
     #[test]
@@ -421,11 +599,19 @@ mod tests {
         );
         let data = data();
         let mut m = mob(Species::Sheep);
-        choose(&mut m, &t, &data, Some(seen("minecraft:plains")), 4);
+        choose(
+            &mut m,
+            &t,
+            &data,
+            &Default::default(),
+            Some(seen("minecraft:plains")),
+            4,
+            &|_| None,
+        );
         // 4 % 3 + 1 = 2.
         let wool2 = variant("entity/sheep/sheep_wool2");
         assert_eq!(texture(&m, &t, WOOL), Some(wool2.as_str()));
-        choose(&mut m, &t, &data, None, 5);
+        choose(&mut m, &t, &data, &Default::default(), None, 5, &|_| None);
         // 5 % 3 + 1 = 3: there is no sheep_wool3, so the wool is vanilla's.
         let sheep3 = variant("entity/sheep/sheep3");
         assert_eq!(texture(&m, &t, SHEEP), Some(sheep3.as_str()));
@@ -444,7 +630,15 @@ mod tests {
             ],
         );
         let mut m = mob(Species::Warden);
-        choose(&mut m, &t, &data(), Some(seen("minecraft:deep_dark")), 0);
+        choose(
+            &mut m,
+            &t,
+            &data(),
+            &Default::default(),
+            Some(seen("minecraft:deep_dark")),
+            0,
+            &|_| None,
+        );
         let spots = variant("entity/warden/warden_pulsating_spots_2.2");
         assert_eq!(
             texture(&m, &t, "entity/warden/warden_pulsating_spots_2"),
@@ -464,7 +658,15 @@ mod tests {
             ],
         );
         let mut m = mob(Species::Sheep);
-        choose(&mut m, &t, &data(), Some(seen("minecraft:plains")), 0);
+        choose(
+            &mut m,
+            &t,
+            &data(),
+            &Default::default(),
+            Some(seen("minecraft:plains")),
+            0,
+            &|_| None,
+        );
         assert!(m.random_textures.due(&t, 1), "checked, then 19 quiet ticks");
         assert!(!m.random_textures.due(&t, 1));
         // The sheep never drew a cow texture: drawing one asks for a choice at once.
@@ -503,10 +705,26 @@ mod tests {
             ],
         );
         let mut plains = mob(Species::Sheep);
-        choose(&mut plains, &t, &data(), Some(seen("minecraft:plains")), 0);
+        choose(
+            &mut plains,
+            &t,
+            &data(),
+            &Default::default(),
+            Some(seen("minecraft:plains")),
+            0,
+            &|_| None,
+        );
         assert_eq!(texture(&plains, &t, WOOL), None);
         let mut desert = mob(Species::Sheep);
-        choose(&mut desert, &t, &data(), Some(seen("minecraft:desert")), 0);
+        choose(
+            &mut desert,
+            &t,
+            &data(),
+            &Default::default(),
+            Some(seen("minecraft:desert")),
+            0,
+            &|_| None,
+        );
         assert_eq!(
             texture(&desert, &t, WOOL),
             Some("minecraft:etf/random/entity/sheep/sheep_wool2")
@@ -526,12 +744,20 @@ mod tests {
         let plains = "entity/villager/type/plains";
         let mut m = mob(Species::Villager);
         // Seed 2: the body 1 + 2 % 2 = 1 (itself), the plains layer its own 1 + 2 % 3 = 3.
-        choose(&mut m, &t, &data(), Some(seen("minecraft:plains")), 2);
+        choose(
+            &mut m,
+            &t,
+            &data(),
+            &Default::default(),
+            Some(seen("minecraft:plains")),
+            2,
+            &|_| None,
+        );
         assert_eq!(texture(&m, &t, "entity/villager/villager"), None);
         let plains3 = variant("entity/villager/type/plains3");
         assert_eq!(texture(&m, &t, plains), Some(plains3.as_str()));
         // Seed 3: the body's 2 would give plains2; the layer's own 1 + 3 % 3 = 1 is itself.
-        choose(&mut m, &t, &data(), None, 3);
+        choose(&mut m, &t, &data(), &Default::default(), None, 3, &|_| None);
         let villager2 = variant("entity/villager/villager2");
         assert_eq!(
             texture(&m, &t, "entity/villager/villager"),
@@ -568,16 +794,24 @@ mod tests {
             ],
         );
         let mut m = mob(Species::Villager);
-        m.extra.variant2 = PROFESSIONS.iter().position(|&p| p == "librarian").unwrap() as u8;
-        m.extra.variant3 = 3;
-        choose(&mut m, &t, &data(), Some(seen("minecraft:plains")), 0);
+        m.extra.profession = crate::mobs::villager::ProfessionState::from_id("minecraft:librarian");
+        m.extra.villager_level = 3;
+        choose(
+            &mut m,
+            &t,
+            &data(),
+            &Default::default(),
+            Some(seen("minecraft:plains")),
+            0,
+            &|_| None,
+        );
         let villager2 = variant("entity/villager/villager2");
         assert_eq!(
             texture(&m, &t, "entity/villager/villager"),
             Some(villager2.as_str())
         );
-        m.extra.variant3 = 2;
-        choose(&mut m, &t, &data(), None, 0);
+        m.extra.villager_level = 2;
+        choose(&mut m, &t, &data(), &Default::default(), None, 0, &|_| None);
         assert_eq!(texture(&m, &t, "entity/villager/villager"), None);
     }
 

@@ -61,6 +61,7 @@ impl RecipeFilters {
             let dir = root.join("data").join(&ns).join("recipe_filter");
             read_dir(&dir, &format!("{ns}:"), &mut files);
         }
+        files.retain(|id, _| !overlay.hides_id("recipe_filter", id));
         for (id, versions) in overlay.kind("recipe_filter") {
             files.insert(id.to_owned(), PackOverlay::top(versions).to_vec());
         }
@@ -367,7 +368,7 @@ mod tests {
             "recipe_filter/mymod:a".to_owned(),
             vec![json!({"filters": []}).to_string().into_bytes()],
         )];
-        let f = RecipeFilters::load(&root, &PackOverlay { files: &files });
+        let f = RecipeFilters::load(&root, &PackOverlay::new(&files));
         assert!(f.apply("minecraft:stick", &mut json!({})));
         let _ = std::fs::remove_dir_all(&root);
     }

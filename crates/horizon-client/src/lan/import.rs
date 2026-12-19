@@ -27,7 +27,8 @@ use super::{
     playerdata,
 };
 use crate::save::Level;
-use horizon_world::nbt::{Limits, Tag, read_named};
+use horizon_core::nbt::{Limits, Tag, read_named};
+use horizon_world::attributes::{Definition, entity::Catalog};
 use serde_json::Value;
 
 /// The parts of a record, in the order the replies list them.
@@ -53,9 +54,6 @@ pub struct Imported {
     /// asked for: they need the game's tree and its counters.
     pub advancements: Option<Value>,
     pub stats: Option<Value>,
-    /// Whether the mods' attachments came (a whole import): the game's own copy of them is then
-    /// the record's.
-    pub attachments: bool,
     /// Whether the other players are told the player has arrived (when it is placed).
     pub announce: bool,
     /// Whether the request asks the player to be let into the world now. The import never places
@@ -274,10 +272,30 @@ fn read_compound(record: &Value, uuid: u128) -> Result<(Tag, u128), String> {
 const MAX_XZ: f64 = 3.000_051_2e7;
 const MAX_Y: f64 = 2.0e7;
 
+/// The record's saved `Pos` as written: three finite doubles inside the world's
+/// limits. `read_player` clamps the position the way `Entity.load` does, so the
+/// raw values decide whether the record is acceptable at all.
+fn check_raw_position(tag: &Tag) -> Result<(), String> {
+    let Some(raw) = tag.get("Pos") else {
+        return Ok(());
+    };
+    // The same numeric decode `read_player` and vanilla's codec accept.
+    let Some(p) = crate::save::read_doubles::<3>(Some(raw)) else {
+        return Err("the record's position is not a number".into());
+    };
+    if !p.iter().all(|v| v.is_finite()) {
+        return Err("the record's position is not a number".into());
+    }
+    if p[0].abs() > MAX_XZ || p[2].abs() > MAX_XZ || p[1].abs() > MAX_Y {
+        return Err("the record's position is out of the world".into());
+    }
+    Ok(())
+}
+
 /// Refuses a compound whose values no player can have. `Entity.load` throws on a position or
 /// rotation that is not finite; a record comes from another machine, so it is checked rather
 /// than clamped, and a health of zero or less (a dead player) is refused too.
-fn check_values(level: &Level) -> Result<(), String> {
+fn check_values(level: &Level, attributes: &Catalog) -> Result<(), String> {
     let finite = |what: &str, values: &[f64]| {
         if values.iter().all(|v| v.is_finite()) {
             Ok(())
@@ -285,12 +303,6 @@ fn check_values(level: &Level) -> Result<(), String> {
             Err(format!("the record's {what} is not a number"))
         }
     };
-    if let Some(p) = level.position {
-        finite("position", &p)?;
-        if p[0].abs() > MAX_XZ || p[2].abs() > MAX_XZ || p[1].abs() > MAX_Y {
-            return Err("the record's position is out of the world".into());
-        }
-    }
     finite(
         "rotation",
         &[f64::from(level.rotation[0]), f64::from(level.rotation[1])],
@@ -309,12 +321,19 @@ fn check_values(level: &Level) -> Result<(), String> {
     if level.health <= 0.0 {
         return Err("the record's player is dead".into());
     }
-    // The bounds vanilla's own data keeps (26.3's bytecode): `max_health` is at most 1024
-    // (`Attributes.MAX_HEALTH`) and absorption at most 2048 (`MAX_ABSORPTION`), an effect's
+    // The bounds the attribute catalog keeps (vanilla's: `Attributes.MAX_HEALTH` at most 1024,
+    // `MAX_ABSORPTION` 0 to 2048): health is at most `max_health`'s maximum and absorption inside
+    // `max_absorption`'s bounds. The bounds vanilla's own data keeps (26.3's bytecode): an effect's
     // amplifier is 0 to 255 (`MobEffectInstance` clamps it), and food exhaustion is at most 40
     // (`FoodData.addExhaustion`). A stack's count needs nothing here: `item_from_nbt` takes one out of
     // `ItemStack`'s `intRange(1, 99)` as 1.
-    if level.health > 1024.0 || !(0.0..=2048.0).contains(&level.absorption) {
+    let bounds = |name| attributes.definition(name).and_then(Definition::bounds);
+    let health = f64::from(level.health);
+    let absorption = f64::from(level.absorption);
+    if bounds("minecraft:max_health").is_some_and(|(_, max)| health > max)
+        || bounds("minecraft:max_absorption")
+            .is_some_and(|(min, max)| !(min..=max).contains(&absorption))
+    {
         return Err("the record's health is past what a player can have".into());
     }
     if !(0.0..=40.0).contains(&level.food_exhaustion) {
@@ -329,6 +348,12 @@ fn check_values(level: &Level) -> Result<(), String> {
     Ok(())
 }
 
+struct GameMode {
+    mode: i32,
+    previous: Option<i32>,
+    abilities: super::abilities::PlayerAbilities,
+}
+
 /// What the held player has now, for the parts that are not imported.
 struct Kept {
     inventory: Option<(
@@ -337,11 +362,12 @@ struct Kept {
         Option<crate::items::ItemStack>,
         usize,
     )>,
+    equipment: Option<horizon_items::equipment::Equipment>,
     ender: Option<Vec<Option<crate::items::ItemStack>>>,
-    experience: Option<(i32, f32, i32, i32)>,
+    experience: Option<(i32, f32, i32, i32, i32)>,
     health: Option<(f32, Option<f32>, i32, f32)>,
     effects: Option<crate::effects::PlayerEffects>,
-    game_mode: Option<(i32, bool, f32)>,
+    game_mode: Option<GameMode>,
     position: Option<([f64; 3], [f64; 3], f32, f32, f32, bool, Option<[i32; 4]>)>,
     spawn: Option<(Option<[f64; 3]>, Option<(String, [i32; 3], f32, f32, bool)>)>,
     recipes: Option<crate::recipe_book::Settings>,
@@ -350,12 +376,13 @@ struct Kept {
     body: Option<SavedBody>,
     other: Option<(
         Option<Tag>,
+        super::waypoints::Icon,
         Option<(String, [i32; 3])>,
         bool,
         Vec<String>,
-        horizon_world::attachments::Attachments,
+        horizon_mod_runtime::attachments::Attachments,
     )>,
-    dimension: String,
+    dimension: horizon_core::LevelName,
 }
 
 impl Kept {
@@ -371,11 +398,13 @@ impl Kept {
                     g.selected,
                 )
             }),
+            equipment: (!has("inventory")).then(|| g.equipment.clone()),
             ender: (!has("ender_chest")).then(|| g.ender_items.clone()),
             experience: (!has("experience")).then_some((
                 g.xp_level,
                 g.xp_progress,
                 g.xp_total,
+                g.score,
                 g.xp_seed,
             )),
             health: (!has("health")).then_some((
@@ -385,7 +414,11 @@ impl Kept {
                 g.saturation,
             )),
             effects: (!has("effects")).then(|| g.effects.clone()),
-            game_mode: (!has("game_mode")).then_some((g.game_mode, g.flying, g.flying_speed)),
+            game_mode: (!has("game_mode")).then_some(GameMode {
+                mode: g.game_mode,
+                previous: g.previous_game_mode,
+                abilities: g.abilities,
+            }),
             position: (!has("position")).then_some((
                 g.position,
                 g.previous_position,
@@ -401,13 +434,14 @@ impl Kept {
             other: (!all).then(|| {
                 (
                     g.saved.clone(),
+                    g.waypoint_icon.clone(),
                     g.last_death.clone(),
                     g.seen_credits,
                     g.post_effects.clone(),
-                    g.attachments.clone(),
+                    horizon_mod_runtime::attachments::Attachments::clone(&g.attachments),
                 )
             }),
-            dimension: g.dimension.clone(),
+            dimension: g.dimension,
         }
     }
 
@@ -417,11 +451,15 @@ impl Kept {
         if let Some((inventory, armor, offhand, selected)) = self.inventory {
             (g.inventory, g.armor, g.offhand, g.selected) = (inventory, armor, offhand, selected);
         }
+        if let Some(equipment) = self.equipment {
+            g.equipment = equipment;
+        }
         if let Some(ender) = self.ender {
             g.ender_items = ender;
         }
-        if let Some((level, progress, total, seed)) = self.experience {
-            (g.xp_level, g.xp_progress, g.xp_total, g.xp_seed) = (level, progress, total, seed);
+        if let Some((level, progress, total, score, seed)) = self.experience {
+            (g.xp_level, g.xp_progress, g.xp_total, g.score, g.xp_seed) =
+                (level, progress, total, score, seed);
         }
         if let Some((health, absorption, food, saturation)) = self.health {
             (g.health, g.saved_absorption, g.food, g.saturation) =
@@ -430,11 +468,14 @@ impl Kept {
         if let Some(effects) = self.effects {
             g.effects = effects;
         }
-        if let Some((mode, flying, speed)) = self.game_mode {
-            (g.game_mode, g.flying, g.flying_speed) = (mode, flying, speed);
+        if let Some(mode) = self.game_mode {
+            g.game_mode = mode.mode;
+            g.previous_game_mode = mode.previous;
+            g.abilities = mode.abilities;
         }
         if let Some((position, previous, yaw, pitch, head, ground, vehicle)) = self.position {
-            (g.position, g.previous_position) = (position, previous);
+            g.place(position); // loaded before `addEntity`: the tickets start there
+            g.previous_position = previous;
             (g.yaw, g.pitch, g.head_yaw, g.on_ground) = (yaw, pitch, head, ground);
             // The vehicle the player rode goes with where it stands.
             g.saved_vehicle = vehicle;
@@ -453,6 +494,8 @@ impl Kept {
                 if !has("position") {
                     imported.fall_distance = mine.fall_distance;
                     imported.velocity = mine.velocity;
+                    imported.impulse = mine.impulse;
+                    imported.spawn_extra_particles_on_fall = mine.spawn_extra_particles_on_fall;
                 }
                 if !has("health") {
                     imported.fire_ticks = mine.fire_ticks;
@@ -465,14 +508,10 @@ impl Kept {
             (Some(mine), None) => g.loaded_body = Some(mine),
             (None, _) => {}
         }
-        if let Some((saved, death, credits, post, attachments)) = self.other {
-            (
-                g.saved,
-                g.last_death,
-                g.seen_credits,
-                g.post_effects,
-                g.attachments,
-            ) = (saved, death, credits, post, attachments);
+        if let Some((saved, icon, death, credits, post, attachments)) = self.other {
+            g.waypoint_icon = icon;
+            (g.saved, g.last_death, g.seen_credits, g.post_effects) = (saved, death, credits, post);
+            g.attachments.replace_contents(attachments);
         }
         // The client is in one dimension, and only a login can change it.
         g.dimension = self.dimension;
@@ -481,12 +520,21 @@ impl Kept {
 
 /// Applies the request to the held player `uuid` and tells its client, leaving it held
 /// (`Hub::confirm_arrival` places it). The caller gives the player its advancements and
-/// statistics (`Imported::advancements`, `Imported::stats`) and its attachments.
+/// statistics (`Imported::advancements`, `Imported::stats`).
 ///
 /// Nothing changes when it refuses: the record is read and checked first, and the
 /// guest is touched only once everything is known to be well. It refuses everything once
 /// the server has begun to stop.
-pub fn import_player(hub: &mut Hub, uuid: u128, request: &Value) -> Result<Imported, String> {
+/// `attributes`: the game's attribute catalog, whose bounds the record's values are checked
+/// against. `prototypes`: the game's item prototypes, which the record's stacks are
+/// built against (`playerdata::apply`).
+pub fn import_player(
+    hub: &mut Hub,
+    attributes: &Catalog,
+    prototypes: &crate::item_data::ItemPrototypes,
+    uuid: u128,
+    request: &Value,
+) -> Result<Imported, String> {
     if hub.transfers.as_ref().is_some_and(|t| t.stopping) {
         return Err(super::arrivals::STOPPING.into());
     }
@@ -508,9 +556,10 @@ pub fn import_player(hub: &mut Hub, uuid: u128, request: &Value) -> Result<Impor
     {
         return Err("that player's record of another hand-over was imported".into());
     }
+    check_raw_position(&tag)?;
     let mut level = Level::default();
     level.read_player(&tag);
-    check_values(&level)?;
+    check_values(&level, attributes)?;
     // A record with a vehicle still to restore (`RootVehicle`) puts the player back on it, at
     // the vehicle's own saved place: a position named by the request would be undone as soon
     // as the vehicle is restored, so the two cannot be taken together.
@@ -536,31 +585,32 @@ pub fn import_player(hub: &mut Hub, uuid: u128, request: &Value) -> Result<Impor
             ));
         }
     }
+    // Without a position the record's dimension is discarded (`Kept` puts the held one back
+    // below), so it must not reach `apply`, which would intern its name for the process's life.
+    if !request.parts.contains(&"position") {
+        level.dimension.clear();
+    }
     let kept = Kept::of(&hub.guests[i], &request.parts);
     // `apply` fills the slots a record holds and leaves the others as they are, which is right
     // for a player loaded into an empty guest and wrong here: the held player holds what its
     // own file gave it on this server, and an imported inventory REPLACES that, a slot the
     // record leaves empty being empty afterwards.
-    {
-        let g = &mut hub.guests[i];
+    hub.guests.update(i, |g| {
         if request.parts.contains(&"inventory") {
             g.inventory.iter_mut().for_each(|slot| *slot = None);
             g.armor = Default::default();
             g.offhand = None;
+            g.equipment = Default::default();
         }
         if request.parts.contains(&"ender_chest") {
             g.ender_items.iter_mut().for_each(|slot| *slot = None);
         }
-    }
-    playerdata::apply(&mut hub.guests[i], &level);
-    kept.restore(&mut hub.guests[i], &request.parts);
-    // What the request says of where the player stands wins over the record.
-    {
-        let g = &mut hub.guests[i];
+        playerdata::apply(g, &level, prototypes);
+        kept.restore(g, &request.parts);
+        // What the request says of where the player stands wins over the record.
         let a = &request.arrival;
         if let Some(p) = a.position {
-            g.position = p;
-            g.previous_position = p;
+            g.place(p);
         }
         if let Some([yaw, pitch]) = a.rotation {
             g.yaw = yaw;
@@ -575,18 +625,21 @@ pub fn import_player(hub: &mut Hub, uuid: u128, request: &Value) -> Result<Impor
         {
             body.velocity = velocity;
         }
-    }
+    });
     // Everything the import changed reaches the client now, so that a proxy sees the
     // player as it will be; the player stays held until it is placed or dropped.
     let recentered = hub.send_arrival_state(i);
-    let g = &mut hub.guests[i];
-    // A retry of this hand-over's import finds the view already moved: it still answers that
-    // the chunks around the new place are on their way, as the first reply did.
-    let recentered = recentered || (g.arrival_handover == Some(handover) && g.arrival_recentered);
-    g.arrival_recentered = recentered;
-    g.imported = true;
-    g.arrival_announce = request.announce;
-    g.arrival_handover = Some(handover);
+    let recentered = hub.guests.update(i, |g| {
+        // A retry of this hand-over's import finds the view already moved: it still answers that
+        // the chunks around the new place are on their way, as the first reply did.
+        let recentered =
+            recentered || (g.arrival_handover == Some(handover) && g.arrival_recentered);
+        g.arrival_recentered = recentered;
+        g.imported = true;
+        g.arrival_announce = request.announce;
+        g.arrival_handover = Some(handover);
+        recentered
+    });
     let records = |key: &str| {
         request
             .parts
@@ -598,7 +651,6 @@ pub fn import_player(hub: &mut Hub, uuid: u128, request: &Value) -> Result<Impor
     Ok(Imported {
         advancements: records("advancements"),
         stats: records("stats"),
-        attachments: request.parts.len() == PARTS.len(),
         parts: request.parts,
         announce: request.announce,
         place: request.place,
@@ -607,10 +659,43 @@ pub fn import_player(hub: &mut Hub, uuid: u128, request: &Value) -> Result<Impor
     })
 }
 
-/// The dimension a record names, the way `playerdata::apply` places it.
+/// The dimension a record names, the way `playerdata::apply` places it: any level, with the
+/// Overworld for a record that names none.
 fn playerdata_dimension(level: &Level) -> String {
     match level.dimension.as_str() {
-        d @ ("minecraft:the_nether" | "minecraft:the_end") => d.to_owned(),
-        _ => "minecraft:overworld".to_owned(),
+        "" => "minecraft:overworld".to_owned(),
+        d => d.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The raw check reads `Pos` with the same numeric codec the load does,
+    /// and refuses what no player can have.
+    #[test]
+    fn a_raw_position_accepts_numeric_tags_and_refuses_nan_and_the_far_world() {
+        let doubles = |v: [f64; 3]| {
+            Tag::compound([(
+                "Pos",
+                Tag::List(v.map(|v| Tag::Double(v.to_bits())).to_vec()),
+            )])
+        };
+        assert!(check_raw_position(&doubles([8.5, 64.0, -2.5])).is_ok());
+        assert!(
+            check_raw_position(&Tag::compound([(
+                "Pos",
+                Tag::List(vec![
+                    Tag::Int(8),
+                    Tag::Float(64.0f32.to_bits()),
+                    Tag::Long(-2),
+                ]),
+            )]))
+            .is_ok()
+        );
+        assert!(check_raw_position(&doubles([f64::NAN, 64.0, 0.0])).is_err());
+        assert!(check_raw_position(&doubles([40_000_000.0, 64.0, 0.0])).is_err());
+        assert!(check_raw_position(&Tag::Compound(Default::default())).is_ok());
     }
 }

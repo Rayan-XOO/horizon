@@ -13,7 +13,8 @@ does: the server checks then which entities it sees), receives the
 chunks around the spawn (their bytes are compared: the world is loaded from
 the same files), chats, runs /list and commands that fail (`/random value
 7..7`, `/random value x`, `/trigger nope`), trades, is made an operator by
-the console, runs /kill, runs a command while dead, respawns (as vanilla's
+the console (after it set the player's game mode to creative and back),
+runs /kill, runs a command while dead, respawns (as vanilla's
 LevelLoadTracker waits: until the "level chunks load start" event and the
 chunk under the player), sets a furnace
 beside itself, gives itself raw iron and coal, sets and asks its own score
@@ -28,12 +29,16 @@ exactly:
 - the legacy (pre-1.7, 0xFE) ping reply;
 - the login and configuration packets in order (compression, profile,
   brand (Horizon's server says "horizon", vanilla's "vanilla"), features,
-  known packs, every registry, tags);
+  known packs, every registry, tags), allowing only the ordered Horizon
+  build and payload advertisements between enabled features and known packs;
 - the play packets up to the first chunk batch, in order, with entity ids,
   keep-alive ids and times and the anticheat's pings left out (the recipe property sets and
   advancements, which vanilla keeps in hash maps, sorted); the command tree
   node by node; the chunks sent and their bytes; the replies to the chat
   message, /list and the failing commands, as text components;
+- the fresh player's recipe book: an empty replacement at join, then one
+  crafting table unlock after inventory initialization and before the first
+  advancement snapshot; no second unlock in the rest of this fixture;
 - the reply to the command run while dead (ServerGamePacketListenerImpl
   runs a dead player's commands, #973);
 - after /kill, the packets from the death screen to the respawned
@@ -71,11 +76,12 @@ import time
 import zlib
 
 try:
-    from . import lab, oracle_harness as oh, test_rust_parity as base
+    from . import fast_bins, lab, oracle_harness as oh, test_rust_parity as base
     from .integration_env import game_environment, run_game
     from .lab import free_port  # the other server harnesses import it from here
 except ImportError:
     from integration_env import game_environment, run_game
+    import fast_bins
     import lab
     import oracle_harness as oh
     import test_rust_parity as base
@@ -90,7 +96,9 @@ PROPERTIES = {
     'white-list': 'false',
     'level-seed': str(SEED),
     'view-distance': '4',
-    'simulation-distance': '4',
+    # Below the view distance's floor of 2: vanilla takes the simulation distance as written and the
+    # Login packet carries it (PlayerList.getSimulationDistance).
+    'simulation-distance': '1',
     'spawn-protection': '0',
     'max-players': '5',
     'motd': '\\u00a7aHorizon \\u00a7rparity \\u00e9t\\u00e9',
@@ -306,10 +314,27 @@ def server_files(directory):
     return out
 
 
+def forced_chunk_barrier(server, label):
+    # ServerLevel.setChunkForced loads a newly forced column before returning.
+    # A block-region self-comparison first checks FULL chunk presence. Unlike
+    # `execute if loaded`, it does not also require entities to be ticking.
+    # Queue it without waiting for generation or polling readiness.
+    server.console('forceload add 20000 20000')
+    region = '20000 100 20000 20000 100 20000 20000 100 20000 all'
+    server.console(f'execute if blocks {region} run say forced chunk ready')
+    server.console(f'execute unless blocks {region} run say forced chunk missing')
+    server.console('say forced chunk barrier checked')
+    server.wait_for(r'\[Server\] forced chunk barrier checked', timeout=120)
+    assert any('[Server] forced chunk ready' in line for line in server.lines), label
+    assert not any('[Server] forced chunk missing' in line for line in server.lines), label
+    server.console('forceload remove 20000 20000')
+
+
 def run_side(label, command, directory, client):
     server = Server(command, directory, label)
     try:
         server.wait_for(r'Done \(')
+        forced_chunk_barrier(server, label)
         # A librarian beside the spawn for the client to trade with (no AI:
         # it stays put; experience keeps its profession).
         server.console('summon minecraft:villager ~1 ~ ~ {NoAI:1b,Xp:1,VillagerData:'
@@ -343,6 +368,10 @@ def run_side(label, command, directory, client):
                 break
             time.sleep(0.2)
         if joined.is_alive():
+            # Creative and back first: the Respawn after /kill then carries a previous game mode
+            # (ServerPlayer.createCommonSpawnInfo), creative where none would be empty.
+            server.console(f'gamemode creative {PLAYER}')
+            server.console(f'gamemode survival {PLAYER}')
             server.console(f'op {PLAYER}')
         joined.join()
         if failure:
@@ -361,6 +390,27 @@ def run_side(label, command, directory, client):
     transcript = [l for l in transcript if not PLAY_PING.match(l)]
     return (['legacy-ping ' + legacy] + transcript + ['console ' + l for l in console_lines(server.lines)]
             + ['file ' + l for l in server_files(directory)])
+
+
+def comparable_horizon(lines):
+    """Keep the raw transcript intact; allow only the dedicated join's config advertisements."""
+    brand = 'config minecraft:custom_payload BrandPayload[brand={}]'
+    if brand.format('horizon') not in lines:
+        return lines, ['error: Horizon\'s server did not send the brand "horizon"']
+    out = [brand.format('vanilla') if line == brand.format('horizon') else line for line in lines]
+    # A vanilla client discards these. The server advertises its build before the payload
+    # query, immediately after enabled features and before the known-packs barrier.
+    extensions = [
+        'config minecraft:custom_payload DiscardedPayload[id=horizon:build]',
+        'config minecraft:custom_payload DiscardedPayload[id=horizon:payloads]',
+    ]
+    for i in range(1, len(out) - 2):
+        if (out[i - 1].startswith('config minecraft:update_enabled_features ')
+                and out[i:i + 2] == extensions
+                and out[i + 2].startswith('config minecraft:select_known_packs ')):
+            del out[i:i + 2]
+            break
+    return out, []
 
 
 PROPERTIES_PORTS = {}
@@ -385,6 +435,7 @@ def horizon_client_joins(vanilla_server, binary, world, build, reference):
         env = lab.game_env(HORIZON_NET_REPORT=report)
         with (build / 'horizon-client-run.log').open('w') as log:
             run_game([str(c) for c in [binary, '--resources', lab.RESOURCES, '--render-distance', 2,
+                                             '--game-dir', client_dir,
                                              '--server', f'127.0.0.1:{port}', '--name', PLAYER]],
                            cwd=client_dir, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=300, check=True)
         server.wait_for(r'left the game', timeout=30)
@@ -430,13 +481,13 @@ def main():
     oh.run_logged(['javac', '--release', lock['minecraft']['java_major'], '-proc:none', '-nowarn', '-sourcepath',
                    lab.ROOT / 'mods/horizon/src/test/java', '-cp', dependencies, '-d', classes, oracle],
                   build, 'compile-java')
-    oh.run_logged(['cargo', 'build', '--profile', 'fast', '-p', 'horizon-client', '--bin', 'horizon-client'], build,
+    oh.run_logged(fast_bins.command('horizon-client'), build,
                   'compile-rust')
     metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
                                                   cwd=lab.ROOT, text=True))
     binary = Path(metadata['target_directory']) / 'fast' / ('horizon-client.exe' if os.name == 'nt' else 'horizon-client')
     vanilla_server = ['java', '-Xmx2g', '-Duser.timezone=UTC', '-cp', dependencies, 'net.minecraft.server.Main', 'nogui']
-    horizon_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
+    horizon_server = [binary, '--resources', lab.RESOURCES]
 
     # The world, generated once by vanilla.
     generate = build / 'generate'
@@ -468,8 +519,8 @@ def main():
     def client(port, out):
         try:
             oh.run_logged(['java', '-Xmx1g', '-Duser.timezone=UTC', '-cp', str(classes) + os.pathsep + dependencies,
-                           'dev.horizonlab.parity.VanillaProtocolClient', '127.0.0.1', port, PLAYER, out], build,
-                          out.stem, timeout=300)
+                           'dev.horizonlab.parity.VanillaProtocolClient', '127.0.0.1', port, PLAYER, out, 'dedicated'],
+                          build, out.stem, timeout=300)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             log = (build / f'{out.stem}.log').read_text(encoding='utf-8', errors='replace').splitlines()
             raise AssertionError(f'{out.stem}: {error}:\n' + '\n'.join(log[-30:])) from None
@@ -479,15 +530,14 @@ def main():
         PROPERTIES_PORTS[label] = free_port()
         directory = build / label
         write_server_dir(directory, PROPERTIES_PORTS[label], world)
+        if label == 'horizon':
+            # After --dedicated the game accepts only vanilla server arguments.
+            command = [*command, '--game-dir', directory, '--dedicated', '--nogui']
         results[label] = run_side(label, command, directory, client)
         (build / f'{label}.txt').write_text('\n'.join(results[label]) + '\n', encoding='utf-8')
     client_checks = horizon_client_joins(vanilla_server, binary, world, build, results['vanilla'])
-    vanilla, horizon = results['vanilla'], results['horizon']
-    # The one intended difference: MinecraftServer.getServerModName is "vanilla" there, and Horizon's server names
-    # itself "horizon" as a modded server does (#3756). Check that, then compare the rest as vanilla's.
-    brand = 'config minecraft:custom_payload BrandPayload[brand={}]'
-    errors_brand = [] if brand.format('horizon') in horizon else ['error: Horizon\'s server did not send the brand "horizon"']
-    horizon = [brand.format('vanilla') if l == brand.format('horizon') else l for l in horizon]
+    vanilla = results['vanilla']
+    horizon, errors_brand = comparable_horizon(results['horizon'])
     errors = [l for l in vanilla + horizon if l.startswith('error')] + [l for l in client_checks if not l.endswith(': ok')] + errors_brand
     for line in client_checks:
         print(line)
@@ -506,7 +556,7 @@ def main():
         notes = [line for name in ('vanilla', 'vanilla-client', 'horizon', 'horizon-client')
                  for line in notable_lines(build / f'{name}.log')]
         raise AssertionError(f'{len([d for d in differences if d[:1] in "+-" and d[:3] not in ("+++", "---")])} differing lines '
-                             f'(see {build}/vanilla.txt and horizon.txt):\n' + '\n'.join(differences[:80] + notes))
+                             f'(see {build}/vanilla.txt and horizon.txt):\n' + '\n'.join(errors + differences[:80] + notes))
     lab.write_json(report, dict(
         schema=1, minecraft=lock['minecraft']['version'], platform=platform.platform(),
         java=subprocess.check_output(['java', '--version'], text=True).splitlines()[0],

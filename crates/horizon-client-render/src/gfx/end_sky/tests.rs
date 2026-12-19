@@ -6,7 +6,7 @@ use glam::Mat4;
 #[test]
 fn geometry_matches_pre_residency_vertex_snapshots() {
     use sha2::{Digest, Sha256};
-    // Captured from game/end.rs at 34c3c1cf for full, tiled and non-binary UVs.
+    // Captured from game/world/end.rs at 34c3c1cf for full, tiled and non-binary UVs.
     // Quantize positions only, avoiding platform sin/cos rounding differences;
     // quad order, UVs, tint, material and light retain their exact byte values.
     for (uv, expected) in [
@@ -37,14 +37,14 @@ fn geometry_matches_pre_residency_vertex_snapshots() {
 }
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = crate::gfx::test_gpu::instance();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let adapter = crate::gfx::test_gpu::adapter()?;
     eprintln!("End sky test adapter: {:?}", adapter.get_info());
-    pollster::block_on(adapter.request_device(&Default::default())).ok()
+    crate::gfx::test_gpu::request_device(&adapter, &Default::default())
 }
 
 #[test]
 fn resident_buffer_survives_frames_and_refreshes_with_the_atlas() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, _)) = device() else {
         eprintln!("no GPU adapter: skipped");
         return;
@@ -85,6 +85,7 @@ fn resident_buffer_survives_frames_and_refreshes_with_the_atlas() {
 /// vertex stream with a resident sky draw followed by a separate flash draw.
 #[test]
 fn separate_draws_match_combined_celestial_pixels() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, queue)) = device() else {
         eprintln!("no GPU adapter: skipped");
         return;
@@ -149,6 +150,7 @@ fn separate_draws_match_combined_celestial_pixels() {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             pixels,
@@ -200,7 +202,7 @@ fn separate_draws_match_combined_celestial_pixels() {
             },
         ],
     });
-    let indices = Renderer::quad_indices(&device, VERTICES / 4 + 1);
+    let indices = Renderer::quad_indices(&device, VERTICES / 4 + 1).expect("quad indices");
     let mut resident = EndSky::default();
     let uv = [0.125, 0.25, 0.375, 0.5];
     resident.prepare(&device, Some(uv));
@@ -219,6 +221,7 @@ fn separate_draws_match_combined_celestial_pixels() {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&Default::default());
         let mut vertices = if combined { vertices(uv) } else { Vec::new() };

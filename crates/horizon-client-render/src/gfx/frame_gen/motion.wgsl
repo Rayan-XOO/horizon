@@ -9,6 +9,15 @@ struct Params {
     jittered: mat4x4<f32>,
     current: mat4x4<f32>,
     previous: mat4x4<f32>,
+    // The world warp (`Globals.world_warp`): moving things are drawn bent this frame.
+    world_warp: array<vec4<f32>, 2>,
+    // Where they were drawn last frame through a warp (gfx/world_warp.rs `WarpedMotion`): the
+    // previous position moved to the previous camera, bent and projected as that frame did.
+    unproject: mat4x4<f32>,
+    previous_view_proj: mat4x4<f32>,
+    offset: vec4<f32>,
+    warp: array<vec4<f32>, 2>,
+    previous_warp: array<vec4<f32>, 2>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -23,33 +32,48 @@ struct Out {
     @location(0) current: vec4<f32>,
     @location(1) previous: vec4<f32>,
     @location(2) uv: vec2<f32>,
-    // 1: a translucent item.
-    @location(3) @interpolate(flat) translucent: u32,
+    // TRANSLUCENT, NEW.
+    @location(3) @interpolate(flat) flags: u32,
 };
 
+// A translucent item, whose texture says where it shows.
+const TRANSLUCENT: u32 = 1u;
+// Nothing to match last frame: drawn as w = 1 only.
+const NEW: u32 = 2u;
+
 @vertex fn vs_motion(@location(0) position: vec3<f32>, @location(1) previous: vec3<f32>,
-    @location(2) uv: vec2<f32>, @location(3) translucent: u32) -> Out {
+    @location(2) uv: vec2<f32>, @location(3) flags: u32) -> Out {
     var out: Out;
     out.uv = uv;
-    out.translucent = translucent;
-    out.clip = params.jittered * vec4(position, 1.0);
-    out.current = params.current * vec4(position, 1.0);
-    out.previous = params.previous * vec4(previous, 1.0);
+    out.flags = flags;
+    let now = horizon_warp(position, params.world_warp);
+    out.clip = params.jittered * vec4(now, 1.0);
+    out.current = params.current * vec4(now, 1.0);
+    if params.warp[0].x != 0.0 || params.previous_warp[0].x != 0.0 {
+        let there = previous + params.offset.xyz;
+        out.previous = params.previous_view_proj * vec4(horizon_warp(there, params.previous_warp), 1.0);
+    } else {
+        out.previous = params.previous * vec4(previous, 1.0);
+    }
     return out;
 }
 
-// xy: the motion vector in UV (to where the pixel was last frame, FSR's convention), z: 1.
+// xy: the motion vector in UV (to where the pixel was last frame, FSR's convention), z: 1;
+// w: 1 alone for NEW.
 @fragment fn fs_motion(in: Out) -> @location(0) vec4<f32> {
     let stored = textureLoad(depth, vec2<i32>(in.clip.xy), 0).r;
     let tolerance = stored * 1e-3 + 1e-7;
     // Not what the world shows here: a transparent texel, or behind something.
-    if in.translucent != 0u {
+    if (in.flags & TRANSLUCENT) != 0u {
         let alpha = textureSampleLevel(atlas, atlas_sampler, in.uv, 0.0).a;
         if alpha < 0.1 || in.clip.z < stored - tolerance {
             discard;
         }
     } else if abs(in.clip.z - stored) > tolerance {
         discard;
+    }
+    if (in.flags & NEW) != 0u {
+        return vec4(0.0, 0.0, 0.0, 1.0);
     }
     if in.previous.w <= 0.0 {
         discard;

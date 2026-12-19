@@ -1,9 +1,13 @@
 //! LevelLoadingScreen: "Loading terrain..." over the chunk status map and
 //! the server's load progress while a world opens or a portal is crossed.
+use mod_api::{LoadingOverlayLogo, LoadingOverlayStyle};
+
 use crate::{
-    hud::{HudAtlas, HudBatch},
+    hud::{Blend, HudAtlas, HudBatch},
     text::Text,
 };
+use mod_api::DimensionTransitionCause;
+use std::time::{Duration, Instant};
 
 /// `Minecraft.doWorldLoad`: `max(5, 3) + ChunkLevel.RADIUS_AROUND_FULL_CHUNK + 1`.
 pub const STATUS_RADIUS: i32 = 8;
@@ -102,6 +106,8 @@ pub struct PlayerCheck {
 #[derive(Clone, Copy, Debug)]
 pub struct LevelLoadTracker {
     state: Option<ClientState>,
+    transition_screen: Option<usize>,
+    transition_cause: Option<DimensionTransitionCause>,
     close_delay_ms: u64,
     /// `LevelLoadingScreen.reason`.
     pub reason: Reason,
@@ -110,6 +116,8 @@ impl LevelLoadTracker {
     pub fn new(close_delay_ms: u64) -> Self {
         Self {
             state: None,
+            transition_screen: None,
+            transition_cause: None,
             close_delay_ms,
             reason: Reason::Other,
         }
@@ -120,15 +128,50 @@ impl LevelLoadTracker {
             timeout_after: now + CLIENT_WAIT_TIMEOUT_MS,
         });
         self.reason = reason;
+        self.transition_screen = None;
+        self.transition_cause = None;
     }
     /// The tracker's work is over and the screen has closed
     /// (`ClientPacketListener.tick` drops it once the level is ready).
     pub fn finish(&mut self) {
         self.state = None;
+        self.transition_screen = None;
+        self.transition_cause = None;
+    }
+    /// Retain the presentation selected once at dimension entry, until this load finishes.
+    pub fn set_transition_screen(&mut self, screen: Option<usize>) {
+        if self.is_active() {
+            self.transition_screen = screen;
+        }
+    }
+    /// The selected presentation, absent for vanilla or after completion.
+    pub fn transition_screen(&self) -> Option<usize> {
+        self.transition_screen
+    }
+    /// Retain the packet's cause for the life of this load.
+    pub fn set_transition_cause(&mut self, cause: DimensionTransitionCause) {
+        if self.is_active() {
+            self.transition_cause = Some(cause);
+        }
+    }
+    /// The cause of the active client load, once its packet has been handled.
+    pub fn transition_cause(&self) -> Option<DimensionTransitionCause> {
+        self.transition_cause
     }
     /// A load is under way, so its screen is up.
     pub fn is_active(&self) -> bool {
         self.state.is_some()
+    }
+    /// Whether a recorded load needs more packets before it can settle locally.
+    pub fn needs_load_packets(&self, has_player_column: bool) -> bool {
+        match self.state {
+            Some(ClientState::WaitingForServer { .. }) => true,
+            Some(ClientState::WaitingForPlayerChunk {
+                player_section_ready,
+                ..
+            }) => !player_section_ready && !has_player_column,
+            _ => false,
+        }
     }
     /// `loadingPacketsReceived`: `LEVEL_CHUNKS_LOAD_START` came.
     pub fn loading_packets_received(&mut self) {
@@ -176,6 +219,20 @@ impl LevelLoadTracker {
             }
         }
     }
+    /// Poll completion independently of the simulation clock. The player's
+    /// compiled section can arrive while the simulation waits for loading.
+    pub fn poll_client_load(&mut self, now: u64, section_ready: bool, player: PlayerCheck) -> bool {
+        if section_ready && self.wants_player_section() {
+            self.player_section_ready();
+        }
+        self.tick_client_load(now, player);
+        if !self.is_level_ready(now) {
+            return false;
+        }
+        self.finish();
+        true
+    }
+
     /// `isLevelReady`.
     pub fn is_level_ready(&self, now: u64) -> bool {
         matches!(self.state, Some(ClientState::Ready { ready_at }) if now >= ready_at + self.close_delay_ms)
@@ -266,6 +323,11 @@ pub struct ServerLoadView {
 impl ServerLoadView {
     /// `LevelLoadListener.start`.
     pub fn start(&self, stage: Stage, total_chunks: usize) {
+        // `LoggingLevelLoadListener.start` announces the global-spawn stage
+        // in the log; the tracker ignores the stage, so progress is unmoved.
+        if stage == Stage::PrepareGlobalSpawn {
+            log::info!("Selecting global world spawn...");
+        }
         Self::lock(&self.tracker).start(stage, total_chunks);
         // `serverStage = stage`, whatever the stage.
         self.has_progress
@@ -325,21 +387,6 @@ pub const fn opaque(rgb: u32) -> u32 {
     0xFF00_0000 | (rgb & 0xFF) << 16 | (rgb & 0xFF00) | (rgb >> 16 & 0xFF)
 }
 
-/// `LoadingOverlay.LOGO_BACKGROUND_COLOR` (RGB: 239, 50, 61).
-pub const LOGO_BACKGROUND_COLOR: u32 = opaque(0xEF323D);
-/// `LoadingOverlay.LOGO_BACKGROUND_COLOR_DARK` (black).
-pub const LOGO_BACKGROUND_COLOR_DARK: u32 = opaque(0x000000);
-
-/// `LoadingOverlay.BRAND_BACKGROUND`: black when `darkMojangStudiosBackground` is set,
-/// Mojang red otherwise.
-pub fn brand_background(dark: bool) -> u32 {
-    if dark {
-        LOGO_BACKGROUND_COLOR_DARK
-    } else {
-        LOGO_BACKGROUND_COLOR
-    }
-}
-
 /// `LevelLoadingScreen.extractRenderState` over its background: the text,
 /// the progress bar and the chunk map, `status(x, z)` for x and z in
 /// `0..=2 * STATUS_RADIUS` from the map's north-west corner.
@@ -385,8 +432,17 @@ pub fn draw(
     }
 }
 
-/// `LoadingOverlay.MOJANG_STUDIOS_LOGO_LOCATION`, from the player's own resources.
-pub const MOJANG_STUDIOS_LOGO: &str = "gui/title/mojangstudios";
+/// One solid piece of the overlay's logo: `[x, y, width, height]` on the GUI and its
+/// ARGB color. The engine draws no logo of its own; the game supplies one.
+pub type LogoFill = ([i32; 4], u32);
+
+/// Multiply two ARGB colors channel by channel.
+fn modulate(a: u32, b: u32) -> u32 {
+    (0..4).fold(0, |out, i| {
+        let (x, y) = ((a >> (i * 8)) & 0xFF, (b >> (i * 8)) & 0xFF);
+        out | ((x * y + 127) / 255) << (i * 8)
+    })
+}
 
 /// `LoadingOverlay.extractRenderState`'s logo on a GUI `w` x `h`: the left
 /// half's corner, then each half's width and height.
@@ -412,46 +468,175 @@ fn fill_corners(batch: &mut HudBatch, atlas: &HudAtlas, [x0, y0, x1, y1]: [i32; 
     batch.fill(atlas, left as f32, top as f32, w, h, color);
 }
 
-/// `LoadingOverlay.extractRenderState`: fills the frame with `BRAND_BACKGROUND`
-/// (Mojang red, or black when `darkMojangStudiosBackground` is set), draws the
-/// Mojang Studios logo as its two halves side by side, and the progress bar
-/// at 83.25% of the height (`extractProgressBar`, unfaded), with the stage's
-/// line above it. The logo's `MOJANG_LOGO` pipeline adds it (`SRC_ALPHA, ONE`):
-/// its texels are white, which alpha blending matches but for the red channel
-/// of the logo's soft edges, a 16/255 difference at most.
-pub fn draw_loading_overlay(
+/// The overlay's plain style: black, with no logo, in place of `LoadingOverlay`'s
+/// Mojang logo on red. Colors are public ARGB.
+pub fn stock_style() -> LoadingOverlayStyle {
+    LoadingOverlayStyle::new(0xFF00_0000)
+}
+
+/// Convert between public ARGB and the HUD vertex's little-endian RGBA.
+const fn swap_red_blue(color: u32) -> u32 {
+    (color & 0xFF00_FF00) | (color & 0xFF) << 16 | (color >> 16 & 0xFF)
+}
+
+/// Startup and style previews draw immediately, without a reload's transitions:
+/// background, the `logo` fills, the progress bar at 83.25% of the height, then
+/// the stage text above it (`LoadingOverlay.extractRenderState`).
+pub fn draw_loading_overlay_with_style(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
     line: &str,
     progress: f32,
-    dark: bool,
+    style: &LoadingOverlayStyle,
+    logo: &[LogoFill],
 ) {
-    let (w, h) = (batch.width, batch.height);
-    batch.fill(atlas, 0.0, 0.0, w, h, brand_background(dark));
-    let (x, y, half_width, logo_height) = logo_layout(w, h);
-    if let Some(r) = atlas.sprites.get(MOJANG_STUDIOS_LOGO).copied() {
-        // blit(.., u, v, width, height, 120, 60, 120, 120): the left half
-        // samples the texture's top half from u = -0.0625, the right half its
-        // bottom half from u = 0.0625 (clamped, as the logo's sampler is).
-        let at = |u: f32, v: f32| {
-            let (u, v) = ((u / 120.0).clamp(0.0, 1.0), v / 120.0);
-            (r.u0 + (r.u1 - r.u0) * u, r.v0 + (r.v1 - r.v0) * v)
+    let half_width = draw_brand(batch, atlas, style, logo, 255, 255);
+    draw_bar(batch, atlas, half_width, progress, style, 255, line);
+}
+
+/// `LoadingOverlay` with fade-in enabled, for an in-game resource reload.
+#[derive(Default)]
+pub struct ReloadOverlay {
+    started: Option<Instant>,
+    finished: Option<Instant>,
+    progress: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct ReloadFrame {
+    pub progress: f32,
+    pub background_alpha: u8,
+    pub logo_alpha: u8,
+    pub bar_alpha: Option<u8>,
+}
+
+impl ReloadOverlay {
+    /// `LoadingOverlay.isReadyToFadeOut`: measured from the first draw, not worker launch.
+    pub fn ready_to_finish(&self, now: Instant) -> bool {
+        self.finished.is_none()
+            && self
+                .started
+                .is_some_and(|start| now.duration_since(start) >= Duration::from_secs(1))
+    }
+
+    /// `LoadingOverlay.tick`: the completion callback runs before the fade starts.
+    pub fn finish(&mut self, now: Instant) {
+        self.finished = Some(now);
+    }
+
+    pub fn complete(&self, now: Instant) -> bool {
+        self.finished
+            .is_some_and(|end| now.duration_since(end) >= Duration::from_secs(2))
+    }
+
+    /// `LoadingOverlay.extractRenderState`: ease once per draw. After completion the
+    /// bar fades for one second, then the background and logo for another.
+    pub fn frame(&mut self, now: Instant, actual: f32) -> ReloadFrame {
+        let start = *self.started.get_or_insert(now);
+        let elapsed = |at| now.duration_since(at).as_millis() as f32;
+        let fade_out = self.finished.map_or(0.0, |end| elapsed(end) / 1000.0);
+        let (background_alpha, logo) = if fade_out >= 1.0 {
+            let alpha = 1.0 - (fade_out - 1.0).min(1.0);
+            ((alpha * 255.0).ceil() as u8, alpha)
+        } else {
+            let alpha = (elapsed(start) / 500.0).min(1.0);
+            ((f64::from(alpha).max(0.15) * 255.0).ceil() as u8, alpha)
         };
-        for (i, (u, v)) in [(-0.0625, 0.0), (0.0625, 60.0)].into_iter().enumerate() {
-            let (u0, v0) = at(u, v);
-            let (u1, v1) = at(u + 120.0, v + 60.0);
-            let half = crate::hud::Rect {
-                u0,
-                v0,
-                u1,
-                v1,
-                ..r
-            };
-            let left = x + i as i32 * half_width;
-            let (lw, lh) = (half_width as f32, logo_height as f32);
-            batch.rect_uv(left as f32, y as f32, lw, lh, half, u32::MAX);
+        self.progress = (self.progress * 0.95 + actual * (1.0 - 0.95)).clamp(0.0, 1.0);
+        ReloadFrame {
+            progress: self.progress,
+            background_alpha,
+            logo_alpha: (logo * 255.0) as u8,
+            bar_alpha: (fade_out < 1.0).then(|| ((1.0 - fade_out) * 255.0).round() as u8),
         }
     }
+}
+
+impl ReloadFrame {
+    pub fn draw(
+        &self,
+        batch: &mut HudBatch,
+        atlas: &HudAtlas,
+        style: &LoadingOverlayStyle,
+        logo: &[LogoFill],
+    ) {
+        let half_width = draw_brand(
+            batch,
+            atlas,
+            style,
+            logo,
+            self.background_alpha,
+            self.logo_alpha,
+        );
+        if let Some(alpha) = self.bar_alpha {
+            draw_bar(batch, atlas, half_width, self.progress, style, alpha, "");
+        }
+    }
+}
+
+// Preserve the straight alpha of a mod's colors under the overlay's animation.
+fn faded(color: u32, alpha: u8) -> u32 {
+    let opacity = (color >> 24) * u32::from(alpha) / 255;
+    swap_red_blue(color & 0x00ff_ffff | opacity << 24)
+}
+
+/// `LoadingOverlay.extractRenderState`: draw the backdrop and the `logo` fills,
+/// returning the logo area's half-width for the progress bar.
+fn draw_brand(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    style: &LoadingOverlayStyle,
+    logo: &[LogoFill],
+    background_alpha: u8,
+    logo_alpha: u8,
+) -> i32 {
+    let (w, h) = (batch.width, batch.height);
+    batch.fill(
+        atlas,
+        0.0,
+        0.0,
+        w,
+        h,
+        faded(style.background, background_alpha),
+    );
+    let (_, _, half_width, _) = logo_layout(w, h);
+    if logo_alpha != 0 {
+        // Native fills record one run under `blend`; a pack's `core/gui` would add a second.
+        let mut draw_logo = |tint: u32, blend| {
+            for &([x, y, rw, rh], color) in logo {
+                let color = faded(modulate(color, tint), logo_alpha);
+                let rect = [x as f32, y as f32, rw as f32, rh as f32];
+                batch.fill_native(atlas, rect, color, blend);
+            }
+        };
+        match &style.logo {
+            LoadingOverlayLogo::Original => draw_logo(u32::MAX, Blend::Alpha),
+            LoadingOverlayLogo::Hidden => {}
+            LoadingOverlayLogo::Tint(color) => draw_logo(*color, Blend::Alpha),
+            LoadingOverlayLogo::ChannelDeltas { darken, lighten } => {
+                if darken >> 24 != 0 {
+                    draw_logo(*darken, Blend::AlphaSubtract);
+                }
+                if lighten >> 24 != 0 {
+                    draw_logo(*lighten, Blend::AlphaAdd);
+                }
+            }
+        }
+    }
+    half_width
+}
+
+/// `LoadingOverlay.extractProgressBar`: the bar at 83.25% of the height.
+fn draw_bar(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    half_width: i32,
+    progress: f32,
+    style: &LoadingOverlayStyle,
+    alpha: u8,
+    line: &str,
+) {
+    let (w, h) = (batch.width, batch.height);
     let bar_y = (f64::from(h) * 0.8325) as i32;
     let x_center = (w as i32) / 2;
     let [x0, y0, x1, y1] = [
@@ -461,12 +646,30 @@ pub fn draw_loading_overlay(
         bar_y + 5,
     ];
     let filled = (((x1 - x0) - 2) as f32 * progress.clamp(0.0, 1.0)).ceil() as i32;
-    let white = u32::MAX;
-    fill_corners(batch, atlas, [x0 + 2, y0 + 2, x0 + filled, y1 - 2], white);
-    fill_corners(batch, atlas, [x0 + 1, y0, x1 - 1, y0 + 1], white);
-    fill_corners(batch, atlas, [x0 + 1, y1, x1 - 1, y1 - 1], white);
-    fill_corners(batch, atlas, [x0, y0, x0 + 1, y1], white);
-    fill_corners(batch, atlas, [x1, y0, x1 - 1, y1], white);
+    if let Some(background) = style.bar_background
+        && x1 - x0 > 2
+    {
+        fill_corners(
+            batch,
+            atlas,
+            [x0 + 1, y0 + 1, x1 - 1, y1 - 1],
+            faded(background, alpha),
+        );
+    }
+    fill_corners(
+        batch,
+        atlas,
+        [x0 + 2, y0 + 2, x0 + filled, y1 - 2],
+        faded(style.bar_fill, alpha),
+    );
+    let border = faded(style.bar_border, alpha);
+    fill_corners(batch, atlas, [x0 + 1, y0, x1 - 1, y0 + 1], border);
+    fill_corners(batch, atlas, [x0 + 1, y1, x1 - 1, y1 - 1], border);
+    fill_corners(batch, atlas, [x0, y0, x0 + 1, y1], border);
+    fill_corners(batch, atlas, [x1, y0, x1 - 1, y1], border);
+    if line.is_empty() {
+        return;
+    }
     let text = Text::literal(line);
     let tw = atlas.font.width_text(&text) as i32;
     let text_top = (y0 - 9 - 3) as f32;
@@ -475,9 +678,146 @@ pub fn draw_loading_overlay(
         &text,
         (x_center - tw / 2) as f32,
         text_top,
-        white,
+        u32::MAX,
         true,
     );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a software Vulkan adapter"]
+fn styled_loading_overlay_blends_the_logo_fills_on_gpu() {
+    use crate::{gfx::entity_pixel_test::render_hud, resource_source::ResourceSource};
+    use std::fs;
+
+    // A pack that still ships Mojang's logo: the overlay must not draw it.
+    let dir = tempfile::tempdir().unwrap();
+    let title = dir.path().join("assets/minecraft/textures/gui/title");
+    fs::create_dir_all(&title).unwrap();
+    let file = fs::File::create(title.join("mojangstudios.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, 120, 120);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    let mut texels = [200, 100, 50, 128].repeat(120 * 60);
+    texels.extend([100, 200, 250, 255].repeat(120 * 60));
+    writer.write_image_data(&texels).unwrap();
+    writer.finish().unwrap();
+    let atlas = HudAtlas::build(&ResourceSource::directory(dir.path().to_owned())).unwrap();
+    assert!(atlas.sprites.contains_key("gui/title/mojangstudios"));
+
+    let size = [320, 240];
+    let assert_pixel = |pixels: &[u8], x: usize, y: usize, expected: [u8; 4]| {
+        let offset = (y * size[0] as usize + x) * 4;
+        let rgba = &pixels[offset..offset + 4];
+        assert!(
+            rgba.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+            "pixel ({x}, {y}): got {rgba:?}, expected {expected:?}"
+        );
+    };
+    let mut styled = HudBatch::scratch(size);
+    let mut style = LoadingOverlayStyle::new(0xFF18_648C);
+    style.bar_background = Some(0xFF30_4050);
+    style.bar_fill = 0xFFA0_B0C0;
+    style.bar_border = 0xFF01_0203;
+    style.logo = LoadingOverlayLogo::ChannelDeltas {
+        darken: 0xC0FF_80C8,
+        lighten: 0x80A0_C85A,
+    };
+    // A stem-like fill and a translucent one, in the mark's colors.
+    let logo = [
+        ([120, 75, 20, 40], 0xFFEC_EDF3),
+        ([120, 125, 20, 40], 0x5CEC_EDF3),
+    ];
+    draw_loading_overlay_with_style(&mut styled, &atlas, "", 0.5, &style, &logo);
+    let pixels = render_hud(&styled, &atlas, size).expect("styled overlay software Vulkan draw");
+    // Each pass scales the color delta by the fill's color, its alpha, and delta alpha.
+    // On the opaque fill, red and blue darken to zero before the lighten pass adds to them.
+    assert_pixel(&pixels, 130, 95, [74, 104, 43, 255]);
+    assert_pixel(&pixels, 5, 5, [24, 100, 140, 255]);
+    assert_pixel(&pixels, 60, 100, [24, 100, 140, 255]);
+    assert_pixel(&pixels, 200, 199, [48, 64, 80, 255]);
+    assert_pixel(&pixels, 100, 199, [160, 176, 192, 255]);
+    assert_pixel(&pixels, 200, 194, [1, 2, 3, 255]);
+
+    let mut plain = HudBatch::scratch(size);
+    draw_loading_overlay_with_style(&mut plain, &atlas, "", 0.5, &stock_style(), &logo);
+    let pixels = render_hud(&plain, &atlas, size).expect("stock overlay software Vulkan draw");
+    assert_pixel(&pixels, 130, 95, [236, 237, 243, 255]);
+    assert_pixel(&pixels, 130, 145, [85, 86, 88, 255]);
+    // Where Mojang's logo was, only the background shows.
+    assert_pixel(&pixels, 60, 100, [0, 0, 0, 255]);
+    assert_pixel(&pixels, 5, 5, [0, 0, 0, 255]);
+    assert_pixel(&pixels, 200, 199, [0, 0, 0, 255]);
+    assert_pixel(&pixels, 100, 199, [255; 4]);
+    assert_pixel(&pixels, 200, 194, [255; 4]);
+
+    let mut overlay = ReloadOverlay::default();
+    let start = Instant::now();
+    let mut reload = HudBatch::scratch(size);
+    reload.fill(&atlas, 0.0, 0.0, 320.0, 240.0, 0xff00_0000);
+    overlay
+        .frame(start, 1.0)
+        .draw(&mut reload, &atlas, &style, &logo);
+    let pixels = render_hud(&reload, &atlas, size).expect("reload over the previous screen");
+    // First frame: 39/255 background, no logo, opaque bar eased to 5%.
+    assert_pixel(&pixels, 130, 95, [4, 15, 21, 255]);
+    assert_pixel(&pixels, 50, 199, [160, 176, 192, 255]);
+    assert_pixel(&pixels, 52, 199, [48, 64, 80, 255]);
+    let pixels = pixels.as_chunks::<4>().0;
+    for pixel in &pixels[180 * 320..194 * 320] {
+        assert_eq!(pixel, &pixels[0], "no stage text above the bar");
+    }
+}
+
+/// Mods' startup bars under the stage bar, newest first, each with its label above it, as many
+/// as fit and at most four; and their lines in the top left corner (NeoForge's
+/// `StartupNotificationManager`). Labels and lines are cut to one line.
+pub fn draw_mod_progress(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    bars: &[(String, f32)],
+    lines: &[String],
+) {
+    let (w, h) = (batch.width, batch.height);
+    let (_, _, half_width, _) = logo_layout(w, h);
+    let x_center = (w as i32) / 2;
+    let white = u32::MAX;
+    let track = crate::hud::rgba(255, 255, 255, 64);
+    // Under the stage bar's bottom edge: a 9 px label and a 3 px bar for each mod bar.
+    let mut top = (f64::from(h) * 0.8325) as i32 + 8;
+    for (label, done) in bars.iter().take(4) {
+        if top + 13 > h as i32 {
+            break;
+        }
+        let label = crate::hud_kit::fit::ellipsize(atlas, label, (2 * half_width) as f32);
+        let text = Text::literal(label.into_owned());
+        let tw = atlas.font.width_text(&text) as i32;
+        let left = (x_center - tw / 2) as f32;
+        batch.text_styled(atlas, &text, left, top as f32, white, true);
+        let [x0, y0, x1, y1] = [
+            x_center - half_width,
+            top + 10,
+            x_center + half_width,
+            top + 13,
+        ];
+        let filled = ((x1 - x0) as f32 * done.clamp(0.0, 1.0)).ceil() as i32;
+        fill_corners(batch, atlas, [x0, y0, x1, y1], track);
+        fill_corners(batch, atlas, [x0, y0, x0 + filled, y1], white);
+        top += 16;
+    }
+    for (row, line) in lines.iter().enumerate() {
+        let line = crate::hud_kit::fit::ellipsize(atlas, line, w - 8.0);
+        let top = 4.0 + row as f32 * 10.0;
+        batch.text_styled(
+            atlas,
+            &Text::literal(line.into_owned()),
+            4.0,
+            top,
+            white,
+            true,
+        );
+    }
 }
 
 /// The startup loading screen: the stage's line and a progress bar, centred
@@ -519,9 +859,14 @@ pub fn draw_connecting(
 ) {
     let (w, h) = (batch.width, batch.height);
     crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
-    let tw = atlas.font.width_text(status);
-    let (x, y) = (((w - tw) / 2.0).trunc(), (h / 2.0).trunc() - 50.0);
-    batch.text_styled(atlas, status, x, y, u32::MAX, true);
+    centered_line(
+        batch,
+        atlas,
+        status,
+        (w as i32) / 2,
+        (h as i32) / 2 - 50,
+        u32::MAX,
+    );
     if cancel {
         let (x, y) = connect_cancel(w, h);
         let hover = crate::ui::hovered(cursor, x, y, 200.0, 20.0);
@@ -534,6 +879,12 @@ pub fn draw_connecting(
 /// ((width - 200) / 2, height / 2 + 100), 200 x 20.
 pub fn file_fixer_cancel(w: f32, h: f32) -> (f32, f32) {
     (((w as i32 - 200) / 2) as f32, (h as i32 / 2 + 100) as f32)
+}
+
+/// `GuiGraphicsExtractor.centeredText`'s x: `x - font.width/2` in Java
+/// int arithmetic, which truncates toward zero like Rust's `i32` division.
+fn centered_x(x_center: i32, text_width: i32) -> i32 {
+    x_center - text_width / 2
 }
 
 /// `GuiGraphicsExtractor.centeredText` with the screen's grey (`-6250336`) or white.
@@ -549,7 +900,7 @@ fn centered_line(
     batch.text_styled(
         atlas,
         text,
-        (x_center - tw / 2) as f32,
+        centered_x(x_center, tw) as f32,
         y as f32,
         color,
         true,
@@ -647,7 +998,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_mojang_logo_is_a_quarter_of_the_shorter_side_and_four_times_as_wide() {
+    fn mod_bars_draw_under_the_stage_bar_at_most_four() {
+        let atlas = HudAtlas::build(&crate::resource_source::ResourceSource::directory(
+            "/nonexistent/horizon-test-assets".into(),
+        ))
+        .unwrap();
+        let drawn = |bars: usize, lines: &[String]| {
+            let mut batch = HudBatch::scratch([854, 4000]);
+            let bars: Vec<_> = (0..bars).map(|i| (format!("bar {i}"), 0.5)).collect();
+            draw_mod_progress(&mut batch, &atlas, &bars, lines);
+            batch.vertices.len()
+        };
+        assert_eq!(drawn(0, &[]), 0);
+        assert!(drawn(1, &[]) > 0);
+        assert!(drawn(2, &[]) > drawn(1, &[]));
+        // A fifth bar at once is not drawn.
+        assert_eq!(drawn(5, &[]), drawn(4, &[]));
+        // A short screen draws only the bars that fit.
+        let mut batch = HudBatch::scratch([854, 480]);
+        let bars = vec![("bar".to_owned(), 1.0); 4];
+        draw_mod_progress(&mut batch, &atlas, &bars, &[]);
+        let bottom = batch.vertices.iter().map(|v| v.pos[1]).fold(0.0, f32::max);
+        assert!(bottom <= batch.height, "{bottom} > {}", batch.height);
+    }
+
+    #[test]
+    fn the_logo_area_is_a_quarter_of_the_shorter_side_and_four_times_as_wide() {
         // 320x240: min(240, 240) / 4 = 60 high, two halves of 120.
         assert_eq!(logo_layout(320.0, 240.0), (40, 90, 120, 60));
         // A tall frame sizes the logo by three quarters of its width.
@@ -665,11 +1041,17 @@ mod tests {
     }
 
     #[test]
-    fn brand_background_matches_dark_mojang_studios_setting() {
-        assert_eq!(brand_background(true), LOGO_BACKGROUND_COLOR_DARK);
-        assert_eq!(brand_background(false), LOGO_BACKGROUND_COLOR);
-        assert_eq!(LOGO_BACKGROUND_COLOR_DARK, 0xFF00_0000);
-        assert_eq!(LOGO_BACKGROUND_COLOR, crate::hud::rgba(239, 50, 61, 255));
+    fn centred_text_x_divides_the_width_before_subtracting() {
+        // Vanilla oracle, `GuiGraphicsExtractor.centeredText`:
+        // `x - font.width(text) / 2` with Java int division (toward zero).
+        // An odd width therefore sits one pixel right of `((x*2 - width) / 2)`:
+        // a 100-wide screen centred on a 7-wide status starts at 47, not 46.
+        assert_eq!(centered_x(50, 7), 47);
+        assert_eq!(centered_x(50, 8), 46);
+        assert_eq!(centered_x(213, 7), 210);
+        assert_eq!(centered_x(0, 7), -3);
+        assert_eq!(centered_x(0, -7), 3);
+        assert_eq!(centered_x(-50, 7), -53);
     }
 
     #[test]
@@ -719,6 +1101,24 @@ mod tracker_tests {
         view.update(Stage::LoadPlayerChunks, 49, 49);
         view.finish(Stage::LoadPlayerChunks);
         assert_eq!(view.server_progress(), 1.0);
+    }
+
+    /// `LoggingLevelLoadListener.start` logs "Selecting global world spawn..."
+    /// for the stage the progress tracker ignores: the line is emitted and
+    /// progress does not move.
+    #[test]
+    fn starting_the_global_spawn_stage_logs_without_moving_progress() {
+        let view = ServerLoadView::default();
+        let ((), logs) = crate::test_log::capture(|| {
+            view.start(Stage::PrepareGlobalSpawn, 0);
+        });
+        assert!(
+            logs.iter()
+                .any(|line| line == "Selecting global world spawn..."),
+            "{logs:?}"
+        );
+        assert!(view.has_progress());
+        assert_eq!(view.server_progress(), 0.0);
     }
 
     #[test]

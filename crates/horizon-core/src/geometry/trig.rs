@@ -22,6 +22,16 @@ pub fn sin(angle: f64) -> f32 {
 pub fn cos(angle: f64) -> f32 {
     sine_table()[((angle * SCALE + 16384.0) as i64 & 65535) as usize]
 }
+/// `(sin(angle), cos(angle))` from one table fetch, with the same index
+/// arithmetic as `sin` and `cos` applied to the shared scaled angle.
+pub fn sin_cos(angle: f64) -> (f32, f32) {
+    let table = sine_table();
+    let scaled = angle * SCALE;
+    (
+        table[(scaled as i64 & 65535) as usize],
+        table[((scaled + 16384.0) as i64 & 65535) as usize],
+    )
+}
 
 /// `Mth.atan2`: vanilla's table-driven arctangent.
 pub fn atan2(mut y: f64, mut x: f64) -> f64 {
@@ -30,7 +40,7 @@ pub fn atan2(mut y: f64, mut x: f64) -> f64 {
         (0..257)
             .map(|i| {
                 let a = fdlibm_asin(f64::from(i) / 256.0);
-                // HotSpot's x86-64 Math.cos intrinsic rounds entry 61 one ulp
+                // HotSpot's x86-64 cosine intrinsic rounds entry 61 one ulp
                 // above the correctly rounded value the platform cos gives.
                 let c = if i == 61 {
                     f64::from_bits(0x3fef_140a_0a08_6af1)
@@ -116,7 +126,7 @@ impl Mth for f32 {
 // The notice above covers `fdlibm_asin`, `fdlibm_atan` and `fdlibm_atan2` below, Rust ports
 // of fdlibm 5.3's e_asin.c, s_atan.c and e_atan2.c (https://www.netlib.org/fdlibm/).
 
-/// fdlibm `__ieee754_asin`, as `StrictMath.asin` (and so `Math.asin`) computes it.
+/// fdlibm `__ieee754_asin`, as Java's `asin` computes it.
 #[allow(clippy::excessive_precision, clippy::approx_constant, clippy::eq_op)] // fdlibm's constants and NaN, verbatim.
 pub fn fdlibm_asin(x: f64) -> f64 {
     const PIO2_HI: f64 = 1.570_796_326_794_896_558_00e+00;
@@ -169,7 +179,7 @@ pub fn fdlibm_asin(x: f64) -> f64 {
     if hx > 0 { t } else { -t }
 }
 
-/// fdlibm `atan`, as `StrictMath.atan` computes it.
+/// fdlibm `atan`, as Java's `atan` computes it.
 #[allow(clippy::excessive_precision, clippy::approx_constant)] // fdlibm's constants, verbatim.
 pub fn fdlibm_atan(x: f64) -> f64 {
     const ATANHI: [f64; 4] = [
@@ -249,7 +259,7 @@ pub fn fdlibm_atan(x: f64) -> f64 {
     if hx < 0 { -z } else { z }
 }
 
-/// fdlibm `__ieee754_atan2`, as `StrictMath.atan2` (and so `Math.atan2`)
+/// fdlibm `__ieee754_atan2`, as Java's `atan2`
 /// computes it.
 #[allow(clippy::excessive_precision, clippy::approx_constant)] // fdlibm's constants, verbatim.
 pub fn fdlibm_atan2(y: f64, x: f64) -> f64 {
@@ -379,8 +389,26 @@ mod tests {
     }
 
     #[test]
+    fn sin_cos_matches_sin_and_cos() {
+        for angle in [
+            0.0,
+            1.0,
+            -1.0,
+            std::f64::consts::FRAC_PI_2,
+            -std::f64::consts::TAU,
+            100.0,
+            -100.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
+            assert_eq!(sin_cos(angle), (sin(angle), cos(angle)), "angle={angle}");
+        }
+    }
+
+    #[test]
     fn fdlibm_atan2_matches_java_math_atan2() {
-        // (y, x, Math.atan2(y, x)) bits from a HotSpot 25 run.
+        // (y, x, Java's `atan2(y, x)`) bits from a HotSpot 25 run.
         let cases: [(u64, u64, u64); 21] = [
             (0x4036c1a1555ddb90, 0x40b1a89b60fc338e, 0x3f749e66db543fc4),
             (0xbfc9752ac321b894, 0x3f3d80a505d0aa2b, 0xbff918b5f001ade8),

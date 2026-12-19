@@ -94,6 +94,7 @@ fn leftover(home: &Path, item: &Item, name: &str) {
 }
 
 #[test]
+#[ignore = "daily"]
 fn never_asked_sends_nothing() {
     let (url, seen) = mock_server(204);
     let home = home("never");
@@ -110,6 +111,7 @@ fn never_asked_sends_nothing() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn everything_off_sends_nothing_and_deletes_what_waited() {
     let (url, seen) = mock_server(204);
     let home = home("withdrawn");
@@ -123,6 +125,7 @@ fn everything_off_sends_nothing_and_deletes_what_waited() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn an_outdated_consent_sends_nothing() {
     let (url, seen) = mock_server(204);
     let home = home("outdated");
@@ -135,6 +138,7 @@ fn an_outdated_consent_sends_nothing() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn only_the_allowed_kinds_leave_in_one_compressed_batch() {
     let (url, seen) = mock_server(204);
     let home = home("partial");
@@ -169,6 +173,7 @@ fn only_the_allowed_kinds_leave_in_one_compressed_batch() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_failing_server_is_retried_later_and_keeps_the_items() {
     let (url, seen) = mock_server(503);
     let home = home("failing");
@@ -185,6 +190,7 @@ fn a_failing_server_is_retried_later_and_keeps_the_items() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_refused_batch_is_dropped() {
     let (url, seen) = mock_server(400);
     let home = home("refused");
@@ -196,6 +202,7 @@ fn a_refused_batch_is_dropped() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn the_preview_is_what_would_be_sent_and_deletion_names_the_install() {
     let (url, seen) = mock_server(204);
     let home = home("preview");
@@ -220,12 +227,67 @@ fn the_preview_is_what_would_be_sent_and_deletion_names_the_install() {
     assert_eq!(preview["items"].as_array().unwrap().len(), 1);
     assert_eq!(preview["items"][0]["data"]["text"], "The sky is green");
     assert!(seen.lock().unwrap().is_empty(), "previewing sends nothing");
-    upload::delete_remote(&url, &consent.install_id).unwrap();
-    assert!(upload::delete_remote(&url, "").is_err());
+    assert!(
+        !preview.to_string().contains(&consent.delete_secret),
+        "the preview never shows the delete secret"
+    );
+    upload::delete_remote(&url, &consent.install_id, &consent.delete_secret).unwrap();
+    assert!(upload::delete_remote(&url, "", &consent.delete_secret).is_err());
+    assert!(upload::delete_remote(&url, &consent.install_id, "").is_err());
+    assert!(
+        seen.lock().unwrap().len() == 1,
+        "only the proved deletion left"
+    );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(
         seen[0].0,
         format!("DELETE /v1/installs/{}", consent.install_id)
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_upgraded_install_mints_persists_and_reuses_its_delete_secret() {
+    let (url, seen) = mock_server(204);
+    let home = home("legacy-secret");
+    // Saved before delete secrets existed: current version, ID and choices, but no secret,
+    // and the player never re-answers it.
+    let mut consent = answer(&home, Choices::ALL);
+    consent.delete_secret.clear();
+    consent.save(&home).unwrap();
+    let id = consent.install_id.clone();
+    assert!(outbox::push(&home, &crash()).unwrap());
+    assert_eq!(
+        upload::flush(&home, &url),
+        Flush::Sent {
+            items: 1,
+            batches: 1
+        }
+    );
+    let saved = Consent::load(&home);
+    assert!(horizon_telemetry::consent::is_delete_secret(
+        &saved.delete_secret
+    ));
+    assert_eq!(saved.install_id, id, "the existing ID is kept");
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let sent = batch::decode(&seen[0].1).unwrap();
+        assert_eq!(
+            sent.delete_hash,
+            horizon_telemetry::consent::delete_hash_hex(&saved.delete_secret),
+            "the first upgraded batch registers the persisted secret's hash"
+        );
+    }
+    // The next upload reuses that secret instead of minting another the server would refuse.
+    assert!(outbox::push(&home, &crash()).unwrap());
+    assert_eq!(
+        upload::flush(&home, &url),
+        Flush::Sent {
+            items: 1,
+            batches: 1
+        }
+    );
+    assert_eq!(Consent::load(&home).delete_secret, saved.delete_secret);
 }

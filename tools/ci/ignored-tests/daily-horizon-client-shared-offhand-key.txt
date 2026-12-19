@@ -1,0 +1,2 @@
+# A shared keyboard mapping dispatches one swap to an open menu (#21967).
+horizon-client game::key_repeat_tests::a_shared_offhand_key_swaps_the_hovered_stack_once lib daily resources

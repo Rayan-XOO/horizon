@@ -10,28 +10,9 @@ use crate::{
     world::World,
 };
 use horizon_core::random::{LegacyRandom, RandomSource};
+use horizon_world::registry::BlockStateId;
+pub use mod_api::client::fog::{FogData, FogType};
 use std::path::Path;
-
-/// `FogType` of the camera position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FogType {
-    Atmospheric,
-    Water,
-    Lava,
-    PowderSnow,
-}
-
-/// The fog uniform (`FogData`).
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct FogData {
-    pub color: [f32; 4],
-    pub environmental_start: f32,
-    pub environmental_end: f32,
-    pub render_distance_start: f32,
-    pub render_distance_end: f32,
-    pub sky_end: f32,
-    pub cloud_end: f32,
-}
 
 /// Per-biome water fog end multipliers (`visual/water_fog_end_distance`).
 #[derive(Default)]
@@ -132,13 +113,17 @@ impl FogState {
     }
 }
 
-/// `FluidState.getHeightForCamera`.
-fn camera_fluid_height(world: &World, facts: &BlockFacts, b: [i32; 3]) -> Option<(Fluid, f64)> {
-    let s = facts.get(world.block(b[0], b[1], b[2]));
+/// `FluidState.getHeightForCamera`, reading each block's state through `block`.
+fn camera_fluid_height(
+    block: &impl Fn([i32; 3]) -> BlockStateId,
+    facts: &BlockFacts,
+    b: [i32; 3],
+) -> Option<(Fluid, f64)> {
+    let s = facts.get(block(b));
     if s.fluid == Fluid::None {
         return None;
     }
-    let above = facts.get(world.block(b[0], b[1] + 1, b[2]));
+    let above = facts.get(block([b[0], b[1] + 1, b[2]]));
     let source = s.fluid_level >= 8 && !s.fluid_falling;
     let height = if (source && above.full_collision) || above.fluid == s.fluid {
         1.0
@@ -148,13 +133,23 @@ fn camera_fluid_height(world: &World, facts: &BlockFacts, b: [i32; 3]) -> Option
     Some((s.fluid, height))
 }
 /// `Camera.getFluidInCamera`: water at the camera, then lava or powder snow
-/// at the near plane's centre and corners.
-pub fn fog_type(world: &World, facts: &BlockFacts, camera: [f64; 3], near: &NearPlane) -> FogType {
+/// at the near plane's centre and corners. `seen` answers, for the state at each block read,
+/// the state the camera sees there (`IBlockStateExtension.getStateAtViewpoint`); the fluid and
+/// powder snow tests read the answer.
+#[horizon_mod_api_macros::replaceable]
+pub fn fog_type(
+    world: &World,
+    facts: &BlockFacts,
+    camera: [f64; 3],
+    near: &NearPlane,
+    seen: &dyn Fn(BlockStateId, [i32; 3]) -> BlockStateId,
+) -> FogType {
+    let block = |b: [i32; 3]| seen(world.block(b[0], b[1], b[2]), b);
     camera_fog_type(
         camera,
         near,
-        |b| camera_fluid_height(world, facts, b),
-        |b| &*facts.get(world.block(b[0], b[1], b[2])).name == "minecraft:powder_snow",
+        |b| camera_fluid_height(&block, facts, b),
+        |b| &*facts.get(block(b)).name == "minecraft:powder_snow",
     )
 }
 /// `fog_type` over a block lookup: the fluid and its camera height, and
@@ -223,6 +218,11 @@ pub struct FogInputs<'a> {
     pub boss_world_fog: bool,
     /// The camera entity is a spectator (`LavaFogEnvironment`).
     pub spectator: bool,
+    /// The camera entity is the local player itself (`FogRenderer.computeFogColor` and
+    /// `WaterFogEnvironment.setupFog` test `camera.entity() instanceof LocalPlayer`): a
+    /// spectated other entity's water brightens fully at once and its fog ends at the full
+    /// distance, while the local player's own vision ramps up over 600 ticks.
+    pub camera_is_local_player: bool,
     /// The camera entity has Fire Resistance (`LavaFogEnvironment`), or PvP & HUD's clear lava
     /// asks for its fog.
     pub fire_resistance: bool,
@@ -242,7 +242,12 @@ pub fn setup_fog(tables: &FogTables, state: &FogState, input: &FogInputs) -> Fog
     let rd = input.render_distance_chunks as f32 * 16.0;
     let sky = input.sky;
     let eye_in_water = input.fog_type == FogType::Water;
-    let water_vision = if input.full_water_vision && eye_in_water {
+    let water_vision = if eye_in_water && !input.camera_is_local_player {
+        // `FogRenderer.computeFogColor`'s brightenFactor and
+        // `WaterFogEnvironment.setupFog`'s end multiplier for a camera that is not the
+        // local player.
+        1.0
+    } else if input.full_water_vision && eye_in_water {
         1.0
     } else {
         state.water_vision(eye_in_water)
@@ -311,6 +316,8 @@ pub fn setup_fog(tables: &FogTables, state: &FogState, input: &FogInputs) -> Fog
     let env = &input.environment;
     let brighten = if eye_in_water && input.full_water_vision {
         water_vision
+    } else if eye_in_water && !input.camera_is_local_player {
+        env.water_fog_brightening
     } else if eye_in_water {
         state.water_vision_over(true, env.water_fog_brightening_time) * env.water_fog_brightening
     } else {
@@ -511,6 +518,7 @@ mod tests {
             darken_world: 0.0,
             boss_world_fog: false,
             spectator: false,
+            camera_is_local_player: true,
             fire_resistance: false,
             full_water_vision: false,
             night_vision: 0.0,
@@ -830,6 +838,38 @@ mod tests {
         }
         assert_eq!(s.water_vision(true), 1.0);
         assert_eq!(s.water_vision(false), 0.0);
+    }
+    #[test]
+    fn spectating_another_entity_starts_with_full_water_vision() {
+        // `FogRenderer.computeFogColor` / `WaterFogEnvironment.setupFog`: a camera that is
+        // not the local player gets brightenFactor 1.0 and the full fog end at once, while
+        // the local player's (even a spectator's own eye) ramps from 0.
+        let sky = Sky::default();
+        let tables = FogTables {
+            water_fog_end: vec![1.0],
+        };
+        let mut input = inputs(&sky);
+        input.fog_type = FogType::Water;
+        input.water_fog_color = [0.1, 0.2, 0.4];
+        let mut state = FogState::default();
+        state.tick(true, false);
+        let own = setup_fog(&tables, &state, &input);
+        assert_eq!(own.environmental_end, 24.0);
+        input.camera_is_local_player = false;
+        let spectated = setup_fog(&tables, &state, &input);
+        assert_eq!(spectated.environmental_end, 96.0);
+        // The washed-out colour of 600 ticks under water, reached at once.
+        let mut settled = FogState::default();
+        for _ in 0..600 {
+            settled.tick(true, false);
+        }
+        let mut own_input = inputs(&sky);
+        own_input.fog_type = FogType::Water;
+        own_input.water_fog_color = [0.1, 0.2, 0.4];
+        assert_eq!(
+            setup_fog(&tables, &settled, &own_input).color,
+            spectated.color
+        );
     }
     #[test]
     fn clear_water_sees_as_far_as_after_thirty_seconds_under_water() {

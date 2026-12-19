@@ -120,8 +120,18 @@ download can be cancelled and goes on where it stopped. CI, agents, harnesses an
 download or keep Mojang's files.
 
 Refresh: the Minecraft token is renewed from the Microsoft refresh token (steps 2-5 with
-`grant_type=refresh_token`) when it has less than an hour left, before every launch; steps 6-7 run
-at every launch (the owner gate). A refused
+`grant_type=refresh_token`) when it has less than an hour left, before every launch (the game uses
+it for the whole session). The launcher renews it earlier in the background, once less than six
+hours are left: every few minutes it looks whether one is due, and at once after the computer
+wakes from sleep, so Play seldom renews. Play waits for a background renewal only when its own
+token is past the hour.
+
+The owner gate (steps 6-7) trusts the last "owns the game" answer for 24 hours while the token needs
+no renewal: Play then starts without asking the services, and the launcher asks them again once the
+game runs. A "no" from that check is kept and blocks the next Play; it never stops the running
+game. An older answer, or a token that needs renewing, is asked at Play as before. The trust window
+is the same one the offline rule already allows (with no network the last answer stands), shortened
+to a day when the services can be reached; the CLI's `play` uses it too. A refused
 refresh token (`invalid_grant`) asks the player to sign in again. Several accounts can be signed in;
 one is selected. "Sign out" deletes the account's secrets from the keychain.
 
@@ -189,9 +199,9 @@ one is selected. "Sign out" deletes the account's secrets from the keychain.
 Settings shows each account's current authentication status. “Ready for online play” means
 its saved access token is not near expiry and its last ownership check succeeded; service
 revocation can only be discovered by a later request. “Needs refresh” means its access token
-has an hour or less left. On launcher startup these due sessions are renewed in the background;
-Play also keeps its existing ownership and renewal checks. Fresh tokens are not renewed on a
-startup status check.
+has an hour or less left. On launcher startup, every few minutes and after a wake from sleep,
+sessions with less than six hours left are renewed in the background; Play renews only those with
+less than an hour.
 
 **Refresh** explicitly renews an account even when its access token is fresh. Microsoft
 rejecting the refresh credential marks the account **Sign in again** until a successful browser
@@ -315,7 +325,7 @@ player renderer. Until a skin arrives the default skin for the UUID shows (as to
 26.3's dedicated servers default to `enforce-secure-profile=true`. A client without a chat session
 can join and play, but every chat message and signed command argument is refused with "Chat
 disabled due to missing profile public key. Please try reconnecting." (`SignedMessageChain.Decoder.unsigned`).
-To chat on such servers the game (`auth.rs`, `game/remote_chat.rs`, `horizon_protocol::secure_chat`):
+To chat on such servers the game (`auth.rs`, `game/network/remote_chat.rs`, `horizon_protocol::secure_chat`):
 
 - fetches the profile key pair from the services `player/getCertificates` endpoint with the Minecraft
   token, on a background thread at start and on each join (AccountProfileKeyPairManager): the PKCS#8
@@ -337,11 +347,11 @@ To chat on such servers the game (`auth.rs`, `game/remote_chat.rs`, `horizon_pro
 that issues certificates: online mode with `enforce-secure-profile=true` (signed chat logged as secure,
 a `/msg` whisper delivered, a message flushed from Chat Delay still counted as seen, nothing refused) and
 offline mode (unsigned chat, as before). Both also click commands: `sendUnattendedCommand`'s confirmations
-(`game/remote_chat.rs`) ask before anything but a plain command, and a clicked command with a message argument
+(`game/network/remote_chat.rs`) ask before anything but a plain command, and a clicked command with a message argument
 only reaches the chat box, for the player to send.
 
 Chat from other players is checked as vanilla's client does (`ClientPacketListener.handlePlayerChat`,
-`game/remote.rs`, `secure_chat::MessageValidator`): a wrong global chat index disconnects, and a sender
+`game/network/remote/mod.rs`, `secure_chat::MessageValidator`): a wrong global chat index disconnects, and a sender
 with no list entry or a message its validator refuses shows the red, italic `chat.validation_error`. A
 chat session the services' profile-key keys vouch for makes a keyed validator (the key not past its
 expiry plus 8 hours, the signature, the chain); anything else makes the fallback, which accepts unsigned

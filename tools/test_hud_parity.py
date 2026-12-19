@@ -21,7 +21,8 @@ Case kinds (`tools/hud_parity_cases.py`), drawn round-robin:
   sidebar      displayScoreboardSidebar (teams, number formats)
   decor        GuiGraphicsExtractor.itemDecorations (count, bar, cooldown)
   overlays     extractCameraOverlays (vignette, spyglass and scopeScale,
-               pumpkin, powder snow, portal, nausea) and extractSleepOverlay
+               pumpkin, powder snow, portal (vanilla or pack-selected
+               `portalSprite`), nausea) and extractSleepOverlay
   chat         ChatComponent: wrapping (StringSplitter, indents), fades,
                tags, scale, width, height and spacing options, focused
                (the chat screen open: foreground, scrolled, scroll bar)
@@ -57,6 +58,10 @@ def cases(count, kinds):
 
 
 def close(p, q):
+    if isinstance(p, dict) and isinstance(q, dict):
+        return p.keys() == q.keys() and all(close(p[k], q[k]) for k in p)
+    if isinstance(p, (list, tuple)) and isinstance(q, (list, tuple)):
+        return len(p) == len(q) and all(close(a, b) for a, b in zip(p, q))
     if (isinstance(p, float) or isinstance(q, float)) and not isinstance(p, bool) and not isinstance(q, bool):
         return abs(p - q) <= 1e-4 * (1 + abs(p))
     return p == q
@@ -77,16 +82,7 @@ def normal(d):
 
 
 def same(x, y):
-    if x.keys() != y.keys():
-        return False
-    for k in x:
-        p, q = x[k], y[k]
-        if isinstance(p, list) and isinstance(q, list):
-            if len(p) != len(q) or not all(close(a, b) for a, b in zip(p, q)):
-                return False
-        elif not close(p, q):
-            return False
-    return True
+    return close(x, y)
 
 
 def main():

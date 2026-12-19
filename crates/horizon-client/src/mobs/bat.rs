@@ -1,7 +1,7 @@
 //! Bats (`Bat`): hanging upside down under a solid block until a player comes
 //! near, then fluttering about towards random nearby air (`customServerAiStep`),
-//! and `BatModel`'s flying and resting keyframe animations. `extra.flag` is
-//! `isResting`, `extra.positions[0]` the `targetPosition`; animation states:
+//! and `BatModel`'s flying and resting keyframe animations.
+//! `extra.positions[0]` is the `targetPosition`; animation states:
 //! flying, resting.
 use super::{Mob, MobEvent, MobWorld, data::REDSTONE_CONDUCTOR, living::wrap};
 use horizon_core::{
@@ -11,18 +11,21 @@ use horizon_core::{
 
 /// `Bat(EntityType, Level)`: a new bat hangs.
 pub fn register(m: &mut Mob) {
-    m.extra.flag = true;
+    set_resting(m, true);
 }
+/// `Bat.isResting`.
 pub fn resting(m: &Mob) -> bool {
-    m.extra.flag
+    m.extra.bat_flags & 1 != 0
 }
 /// `Bat.setResting`.
 pub fn set_resting(m: &mut Mob, value: bool) {
-    m.extra.flag = value;
+    m.extra.bat_flags = (m.extra.bat_flags & !1) | i8::from(value);
 }
 /// `Bat.hurtServer`: a hit wakes it.
 pub fn hurt(m: &mut Mob) {
-    set_resting(m, false);
+    if resting(m) {
+        set_resting(m, false);
+    }
 }
 /// `levelEvent(1025)`: the take-off flutter, unless silent.
 fn take_off(m: &Mob, p: [i32; 3], events: &mut Vec<MobEvent>) {
@@ -54,8 +57,9 @@ pub fn server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             if m.random.next_int_bound(200).unwrap_or(1) == 0 {
                 m.head_yaw = m.random.next_int_bound(360).unwrap_or(0) as f32;
             }
-            // getNearestPlayer(forNonCombat().range(4.0)).
-            if m.can_see_player(w, 4.0) {
+            // getNearestPlayer(BAT_RESTING_TARGETING = forNonCombat().range(4.0)):
+            // any player of the level, creative ones too.
+            if w.any_player(m, |m, w| m.can_see_player(w, 4.0)) {
                 set_resting(m, false);
                 take_off(m, pos, events);
             }

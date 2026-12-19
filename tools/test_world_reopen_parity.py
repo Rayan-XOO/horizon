@@ -25,10 +25,11 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fast_bins  # noqa: E402
 import lab  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-RESOURCES = ROOT / '.local' / 'horizon-client' / '26.3'
+RESOURCES = lab.RESOURCES
 RUN = ROOT / '.local' / 'world-reopen'
 CYCLES = 3
 
@@ -54,7 +55,7 @@ def main():
     args = parser.parse_args()
     bin_dir = Path(args.bin_dir).resolve() if args.bin_dir else None
     if bin_dir is None:
-        subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'horizon-client', '-p', 'horizon-client-lib', '--bins'], cwd=ROOT, check=True)
+        subprocess.run(fast_bins.command('horizon-client', 'horizon-ctl'), cwd=ROOT, check=True)
         bin_dir = ROOT / os.environ.get('CARGO_TARGET_DIR', 'target') / 'fast'
     shutil.rmtree(RUN, ignore_errors=True)
     RUN.mkdir(parents=True)
@@ -62,7 +63,7 @@ def main():
     env, extra = game_env()
 
     def ctl(*words, check=True):
-        result = subprocess.run([str(bin_dir / 'horizon-ctl'), '--socket', str(socket), '--timeout', '600', *words],
+        result = subprocess.run([str(lab.binary(bin_dir, 'horizon-ctl')), '--socket', str(socket), '--timeout', '600', *words],
                                 cwd=RUN, env=env, capture_output=True, text=True)
         if check and result.returncode:
             sys.exit(f'horizon-ctl {" ".join(words)} failed: {result.stdout}{result.stderr}')
@@ -103,6 +104,9 @@ def main():
             ok = got == expected
             failures += not ok
             print(f'reopen {cycle}: {len(got)} minecarts', 'ok' if ok else f'FAIL (expected {len(expected)})')
+            if not ok:
+                print(f'  before close: {expected}')
+                print(f'  after reopen: {got}')
     finally:
         ctl('quit', check=False)
         if not args.keep and not failures:

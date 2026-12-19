@@ -12,7 +12,7 @@ use super::dynamic::{
 use super::schema::{Key, Ty, key};
 use super::tables as t;
 use super::{Cx, FixFn, items, mark_read, reread, reread_as};
-use crate::nbt::{Compound, JavaString, Tag};
+use horizon_core::nbt::{Compound, JavaString, Tag};
 
 pub(super) fn register(out: &mut Vec<(Key, FixFn)>) {
     out.push((key(1450, 0), |cx| {
@@ -493,6 +493,15 @@ fn remove_block_entity_tags(cx: &mut Cx) {
     cx.entity("minecraft:falling_block", |e| {
         if dropped_block_entity(e.get("TileEntityData")) {
             remove(e, "TileEntityData");
+        }
+    });
+    cx.each(Ty::Structure, |s| {
+        if let Some(Tag::List(blocks)) = s.get_mut("blocks") {
+            for block in blocks {
+                if dropped_block_entity(block.get("nbt")) {
+                    remove(block, "nbt");
+                }
+            }
         }
     });
 }

@@ -103,17 +103,18 @@ const HIDDEN: [&str; 13] = [
 
 /// Names Iris 1.11.7's custom uniforms see (our probe of #8995) that the game doesn't give yet:
 /// such a name alone reads 0, and the expression keeps the rest.
-const NOT_GIVEN_YET: [&str; 2] = ["currentRenderedItemId", "lightningBoltPosition"];
+const NOT_GIVEN_YET: [&str; 1] = ["currentRenderedItemId"];
 
 /// The `int` built-ins of Iris 1.11.7's custom uniforms (an int vector for `eyeBrightness`,
 /// `eyeBrightnessSmooth` and the `...PositionInt`s). Our probe packs of #9126 wrote each name
 /// alone into an `int`, a `float` and a `bool` uniform: Iris kept these in `int` and `float`.
-const INT_NAMES: [&str; 21] = [
+const INT_NAMES: [&str; 22] = [
     "bedrockLevel",
     "biome",
     "biome_category",
     "biome_precipitation",
     "blockEntityId",
+    "bossBattle",
     "cameraPositionInt",
     "currentRenderedItemId",
     "eyeBrightness",
@@ -389,8 +390,6 @@ impl Custom {
             match builtin(n) {
                 _ if n == "pi" => Ty::Float,
                 _ if self.constants.contains_key(n) || n.starts_with("BIOME_") => Ty::Int,
-                // The game doesn't give `lightningBoltPosition` yet: its size is unknown.
-                None if n == "lightningBoltPosition" => Ty::Any,
                 None | Some(Val { n: 1, .. }) if int => Ty::Int,
                 None | Some(Val { n: 1, .. }) if BOOL_NAMES.contains(&n) => Ty::Bool,
                 None | Some(Val { n: 1, .. }) => Ty::Float,
@@ -592,7 +591,15 @@ struct Parser<'a> {
     tokens: Vec<String>,
     at: usize,
     calls: &'a mut usize,
+    nesting: usize,
 }
+
+/// Deepest nesting of brackets, unary operators and call arguments, so that a pack can't
+/// overflow the stack while its expression parses.
+const NESTING: usize = 64;
+/// Most tokens an expression may have. A run like `1+1+1+...` builds a tree as deep as it is
+/// long without nesting, and every walk of the tree (`eval`, `clone`, drop) recurses per level.
+const TOKENS: usize = 512;
 
 const OPERATORS: [&str; 18] = [
     "||", "&&", "==", "!=", "<=", ">=", "<", ">", "+", "-", "*", "/", "%", "!", "(", ")", ",", ".",
@@ -642,6 +649,7 @@ impl<'a> Parser<'a> {
             tokens,
             at: 0,
             calls,
+            nesting: 0,
         }
     }
     fn peek(&self) -> Option<&str> {
@@ -653,6 +661,12 @@ impl<'a> Parser<'a> {
         hit
     }
     fn expr_all(&mut self) -> Result<Expr, String> {
+        if self.tokens.len() > TOKENS {
+            return Err(format!(
+                "the expression is too long: {} tokens",
+                self.tokens.len()
+            ));
+        }
         let e = self.binary(0)?;
         match self.peek() {
             None => Ok(e),
@@ -684,6 +698,16 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
     fn unary(&mut self) -> Result<Expr, String> {
+        // Every nesting (brackets, arguments, repeated operators) passes through here.
+        self.nesting += 1;
+        if self.nesting > NESTING {
+            return Err("the expression is nested too deeply".into());
+        }
+        let e = self.unary_inner();
+        self.nesting -= 1;
+        e
+    }
+    fn unary_inner(&mut self) -> Result<Expr, String> {
         if self.eat("-") {
             return Ok(Expr::Neg(Box::new(self.unary()?)));
         }
@@ -804,7 +828,7 @@ fn smooth_arguments(args: &[Expr]) -> Result<(), String> {
 /// - A matrix counts only through a component (`m.0.1`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ty {
-    /// A name whose type we don't know (`lightningBoltPosition`): it fits anything.
+    /// A name whose type we don't know: it fits anything.
     Any,
     Int,
     Float,
@@ -1095,6 +1119,36 @@ mod tests {
                 "`BIOME_OLD` names no biome; it reads -1"
             ]
         );
+    }
+
+    /// `bossBattle` is an `int` built-in (spec 5.2): a custom uniform reading it keeps its
+    /// value in `int` and `float`, instead of reading 0 as an unknown name.
+    #[test]
+    fn boss_battle_is_an_int_built_in_for_custom_uniforms() {
+        let mut c = custom(
+            "uniform.int.a = bossBattle\n\
+             uniform.float.b = bossBattle + 0.5\n",
+        );
+        let v = c.eval(0.016, &|n| (n == "bossBattle").then(|| Val::scalar(3.0)));
+        assert!(c.notes.is_empty(), "{:?}", c.notes);
+        let x: Vec<f64> = v.iter().map(|v| v.v[0]).collect();
+        assert_eq!(x, [3.0, 3.5]);
+    }
+
+    /// `lightningBoltPosition` is a `vec4` built-in (spec 5.2): a custom uniform reading the
+    /// whole vector or one component keeps its value, instead of reading 0 as an unknown name.
+    #[test]
+    fn lightning_bolt_position_is_a_vec4_built_in_for_custom_uniforms() {
+        let mut c = custom(
+            "uniform.vec4.p = lightningBoltPosition\n\
+             uniform.float.w = lightningBoltPosition.w\n",
+        );
+        let v = c.eval(0.016, &|n| {
+            (n == "lightningBoltPosition").then(|| Val::vector(&[10.0, -2.0, 30.0, 1.0]))
+        });
+        assert!(c.notes.is_empty(), "{:?}", c.notes);
+        assert_eq!(&v[0].v[..4], &[10.0, -2.0, 30.0, 1.0]);
+        assert_eq!(v[1].v[0], 1.0);
     }
 
     /// Iris 1.11.7, read back with probe packs of our own in three scenes: with the lower bound
@@ -1389,12 +1443,12 @@ mod tests {
              uniform.vec3.w = vec3(skyColor.r, entityColor.a, blockEntityId) * 0.0 + 2.0\n\
              uniform.float.r = currentRenderedItemId * 0.0 + lightningBoltPosition.x + 2.0\n",
         );
-        // The game gives every name here but `notAName`, `currentRenderedItemId` and
-        // `lightningBoltPosition`, as Horizon's frame uniforms do.
+        // The game gives every name here but `notAName` and `currentRenderedItemId`, as
+        // Horizon's frame uniforms do (`lightningBoltPosition` included, a vec4 of zeros here).
         let builtin = |n: &str| match n {
-            "notAName" | "currentRenderedItemId" | "lightningBoltPosition" => None,
+            "notAName" | "currentRenderedItemId" => None,
             "fogColor" | "skyColor" => Some(Val::vector(&[0.5, 0.6, 0.7])),
-            "entityColor" => Some(Val::vector(&[0.0; 4])),
+            "entityColor" | "lightningBoltPosition" => Some(Val::vector(&[0.0; 4])),
             _ => Some(Val::scalar(1.0)),
         };
         let x: Vec<f64> = c.eval(0.016, &builtin).iter().map(|v| v.v[0]).collect();
@@ -1403,11 +1457,11 @@ mod tests {
             x,
             [2.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 6.0, 2.0, 0.0, 2.0]
         );
-        assert_eq!(c.notes.len(), 10, "{:?}", c.notes);
+        assert_eq!(c.notes.len(), 9, "{:?}", c.notes);
         // The same on later frames, with no new notes.
         let again: Vec<f64> = c.eval(0.016, &builtin).iter().map(|v| v.v[0]).collect();
         assert_eq!(again, x);
-        assert_eq!(c.notes.len(), 10, "{:?}", c.notes);
+        assert_eq!(c.notes.len(), 9, "{:?}", c.notes);
     }
 
     /// Iris 1.11.7, with our probe packs of #9086 (`final` drew each uniform, a vector's `.y`):
@@ -1643,5 +1697,51 @@ mod tests {
             .map(|n| n[1..].split('`').next().unwrap())
             .collect();
         assert_eq!(noted, warned);
+    }
+
+    #[test]
+    fn deeply_nested_expressions_are_notes_not_a_stack_overflow() {
+        let open = "(".repeat(100_000);
+        for body in [
+            format!("{open}1"),
+            format!("{}1", "-".repeat(100_000)),
+            format!("{}1", "!".repeat(100_000)),
+            format!("{}1", "f(".repeat(100_000)),
+        ] {
+            let c = custom(&format!("uniform.float.x = {body}\n"));
+            assert_eq!(c.notes.len(), 1, "{}", &body[..8]);
+            assert!(c.uniforms().next().is_none());
+        }
+    }
+
+    #[test]
+    fn a_long_chain_is_a_note_and_one_within_the_limit_evaluates_on_a_small_stack() {
+        let chain = |terms: usize| vec!["1"; terms].join("+");
+        let c = custom(&format!("uniform.float.x = {}\n", chain(100_000)));
+        assert_eq!(c.notes.len(), 1);
+        // The longest chain the limit allows must not overflow a 4 MiB stack, debug frames included.
+        let value = std::thread::Builder::new()
+            .stack_size(1 << 22)
+            .spawn(move || {
+                let mut c = custom(&format!("uniform.float.x = {}\n", chain(255)));
+                assert!(c.notes.is_empty(), "{:?}", c.notes);
+                let v = c.eval(0.0, &|_| None)[0].x();
+                drop(c);
+                v
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(value, 255.0);
+    }
+
+    #[test]
+    fn nesting_within_the_limit_still_parses() {
+        let c = custom(&format!(
+            "uniform.float.x = {}1{}\n",
+            "(".repeat(30),
+            ")".repeat(30)
+        ));
+        assert!(c.notes.is_empty(), "{:?}", c.notes);
     }
 }

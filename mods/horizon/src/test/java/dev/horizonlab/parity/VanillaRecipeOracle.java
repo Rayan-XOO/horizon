@@ -42,6 +42,23 @@ public final class VanillaRecipeOracle {
 
     static String run(String[] f) throws Exception {
         switch (f[0]) {
+            case "ingredient": {
+                var registry = BuiltInRegistries.ITEM;
+                var tag = net.minecraft.tags.TagKey.create(registry.key(), net.minecraft.resources.Identifier.parse("test:with_air"));
+                var members = List.<net.minecraft.core.Holder<net.minecraft.world.item.Item>>of(
+                    net.minecraft.world.item.Items.AIR.builtInRegistryHolder(),
+                    net.minecraft.world.item.Items.STONE.builtInRegistryHolder());
+                var pending = registry.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(registry.key(), Map.of(tag, members)));
+                var lookup = net.minecraft.core.HolderLookup.Provider.create(java.util.stream.Stream.of(pending.lookup()));
+                var ops = net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup);
+                var parsed = Ingredient.CODEC.parse(ops, com.google.gson.JsonParser.parseString(f[1])).result();
+                // The pending tag is never bound to the global registry (binding it would drop every
+                // other item tag), so a tag ingredient lists the members the reload was given.
+                if (parsed.isPresent() && f[1].equals("\"#test:with_air\"")) {
+                    return names(members);
+                }
+                return parsed.map(VanillaRecipeOracle::items).orElse("invalid");
+            }
             case "craft": {
                 int n = Integer.parseInt(f[1]);
                 List<ItemStack> items = new ArrayList<>();
@@ -112,8 +129,11 @@ public final class VanillaRecipeOracle {
 
     static String items(Ingredient ingredient) {
         if (ingredient == null) return "[]";
+        return names(ingredient.items().toList());
+    }
+
+    static String names(List<net.minecraft.core.Holder<net.minecraft.world.item.Item>> items) {
         StringBuilder row = new StringBuilder("[");
-        var items = ingredient.items().toList();
         for (int i = 0; i < items.size(); i++) row.append(i > 0 ? "," : "").append('"').append(BuiltInRegistries.ITEM.getKey(items.get(i).value())).append('"');
         return row.append(']').toString();
     }

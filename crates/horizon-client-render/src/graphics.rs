@@ -96,36 +96,16 @@ pub enum Preset {
     Balanced,
     Quality,
     Ultra,
-    /// Phones (Android): a lower render resolution upscaled to the screen, Dynamic Resolution
-    /// holding the target frame rate, GPU Culling's Auto and the look kept (see `preset::table`).
-    MobileBalanced,
-    /// Phones short on GPU: the above with the lowest settings.
-    MobilePerformance,
     #[default]
     Custom,
 }
 impl Preset {
-    /// The presets the in-game graphics screen's stepper offers. The phone presets
-    /// (`MobileBalanced`, `MobilePerformance`) are applied on a phone's first start and read
-    /// from `horizon-graphics.txt` (`parse`), but are not in this list until the screen shows
-    /// them: the launcher's own graphics page picks them.
     pub const ALL: [Preset; 6] = [
         Preset::FullPerformance,
         Preset::Performance,
         Preset::Balanced,
         Preset::Quality,
         Preset::Ultra,
-        Preset::Custom,
-    ];
-    /// Every preset, the phone ones included, in the order a file or a launcher lists them.
-    pub const EVERY: [Preset; 8] = [
-        Preset::FullPerformance,
-        Preset::Performance,
-        Preset::Balanced,
-        Preset::Quality,
-        Preset::Ultra,
-        Preset::MobileBalanced,
-        Preset::MobilePerformance,
         Preset::Custom,
     ];
     pub fn name(self) -> &'static str {
@@ -135,8 +115,6 @@ impl Preset {
             Preset::Balanced => "balanced",
             Preset::Quality => "quality",
             Preset::Ultra => "ultra",
-            Preset::MobileBalanced => "mobile_balanced",
-            Preset::MobilePerformance => "mobile_performance",
             Preset::Custom => "custom",
         }
     }
@@ -147,17 +125,11 @@ impl Preset {
             Preset::Balanced => "Balanced",
             Preset::Quality => "Quality",
             Preset::Ultra => "Ultra",
-            Preset::MobileBalanced => "Mobile Balanced",
-            Preset::MobilePerformance => "Mobile Performance",
             Preset::Custom => "Custom",
         }
     }
-    /// Whether this preset is one of the phone presets.
-    pub fn is_mobile(self) -> bool {
-        matches!(self, Preset::MobileBalanced | Preset::MobilePerformance)
-    }
     fn parse(s: &str) -> Self {
-        Self::EVERY
+        Self::ALL
             .into_iter()
             .find(|p| p.name() == s)
             .unwrap_or_default()
@@ -248,7 +220,7 @@ impl ParticleCullingMode {
 pub enum PresentMode {
     /// Vanilla's choice: Fifo with VSync on, else the first of Immediate,
     /// Mailbox and Fifo the surface supports. The other modes apply only
-    /// with VSync off: VSync on always presents with Fifo.
+    /// with VSync off: VSync on presents with Fifo first.
     #[default]
     Auto,
     Fifo,
@@ -348,12 +320,15 @@ impl GraphicsApi {
             .into_iter()
             .find(|api| api.name().eq_ignore_ascii_case(s.trim()))
     }
-    /// `HORIZON_GRAPHICS_API` (auto, vulkan, dx12 or opengl) if set, else the setting.
-    pub fn with_env(self) -> Self {
+    /// `HORIZON_GRAPHICS_API` (auto, vulkan, dx12 or opengl) if set, else `None`.
+    pub fn from_env() -> Option<Self> {
         std::env::var("HORIZON_GRAPHICS_API")
             .ok()
             .and_then(|v| Self::from_name(&v))
-            .unwrap_or(self)
+    }
+    /// `HORIZON_GRAPHICS_API` (auto, vulkan, dx12 or opengl) if set, else the setting.
+    pub fn with_env(self) -> Self {
+        Self::from_env().unwrap_or(self)
     }
 }
 
@@ -443,7 +418,6 @@ impl FrameGeneration {
         }
     }
     fn parse(s: &str) -> Self {
-        // Old `fsr3.1` files map to timewarp, as they did when only timewarp was offered.
         match s {
             "timewarp" | "on" | "fsr3.1" => Self::Timewarp,
             "interpolation" => Self::Interpolation,
@@ -572,16 +546,6 @@ impl Upscaling {
     }
 }
 
-static REDUCED_SUGGESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Whether the settings suggest Reduced far detail: set when the renderer
-/// starts, on the GPUs `lod_capped` names (far terrain slows them most).
-pub fn suggest_reduced_far_detail(on: bool) {
-    REDUCED_SUGGESTED.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-pub fn reduced_far_detail_suggested() -> bool {
-    REDUCED_SUGGESTED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// The Screenshot Quality choices, times the game's resolution.
 pub const SCREENSHOT_QUALITIES: [u32; 4] = [1, 2, 4, 8];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -614,6 +578,65 @@ impl HdrMode {
             "auto" => Self::Auto,
             _ => default,
         }
+    }
+}
+
+/// What Horizon does with HDR's range above paper white, where no shader pack lights the world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HdrLook {
+    /// Horizon's lift: light sources and the sun shine above paper white; lit surfaces stay at
+    /// it.
+    #[default]
+    Horizon,
+    /// Nothing lifted: HDR output shows the same picture as SDR.
+    Vanilla,
+}
+impl HdrLook {
+    pub const ALL: [Self; 2] = [Self::Horizon, Self::Vanilla];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Horizon => "horizon",
+            Self::Vanilla => "vanilla",
+        }
+    }
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|look| look.name() == value)
+    }
+}
+
+/// When hardware ray queries (`EXPERIMENTAL_RAY_QUERY`) and the ray-tracing acceleration scene
+/// are requested and built (`horizon-graphics.txt` `rayTracing`; `auto` by default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RayTracingMode {
+    /// Follows the picked shader pack: enabled when its manifest declares `[ray_tracing]`.
+    #[default]
+    Auto,
+    /// Always requests ray queries at startup and keeps the ray scene ready.
+    On,
+    /// Disables hardware ray queries and the ray scene even if a pack declares `[ray_tracing]`.
+    Off,
+}
+impl RayTracingMode {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::On, Self::Off];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::On => "On",
+            Self::Off => "Off",
+        }
+    }
+    fn parse(value: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.name() == value)
+            .unwrap_or_default()
     }
 }
 
@@ -778,29 +801,135 @@ pub fn gpu_culling_lost() -> bool {
     GPU_CULLING_LOST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The farthest LOD Distance, in chunks, on integrated GPUs other than
-/// Apple's: they share the CPU's memory bandwidth, and past it far terrain
-/// costs them more frame time than it is worth.
-pub const INTEGRATED_LOD_DISTANCE: u32 = 128;
-/// Whether `INTEGRATED_LOD_DISTANCE` applies to this adapter. Apple's GPUs
-/// are integrated too, with memory and bandwidth enough for every distance.
-pub fn lod_capped(info: &wgpu::AdapterInfo) -> bool {
-    info.device_type == wgpu::DeviceType::IntegratedGpu && !info.name.starts_with("Apple")
+/// Preferred solid-terrain rendering pipeline (`terrainPipeline` in `horizon-graphics.txt`).
+/// Applies at the next start (`HORIZON_MESH_SHADER` overrides when set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TerrainPipelineMode {
+    /// Benchmarked on-device at startup: picks the fastest solid-terrain backend for this GPU
+    /// across MDI, Flat, and (when offered) Mesh Shaders, and caches the profile on disk.
+    #[default]
+    Auto,
+    /// Standard per-section multi-draw indirect (MDI) terrain pipeline.
+    Mdi,
+    /// Single-list flat pulled terrain pipeline (`gfx/flat.rs`).
+    Flat,
+    /// Hardware mesh-shader terrain pipeline (when offered by the adapter).
+    Mesh,
 }
-/// A LOD distance as far terrain uses it on this adapter.
-pub fn lod_distance_capped(distance: u32, info: &wgpu::AdapterInfo) -> u32 {
-    let distance = distance.min(crate::lod::MAX_CHUNKS);
-    if lod_capped(info) {
-        distance.min(INTEGRATED_LOD_DISTANCE)
-    } else {
-        distance
+impl TerrainPipelineMode {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Mdi, Self::Flat, Self::Mesh];
+    /// Choices offered on adapters without hardware mesh shaders (still supports Auto MDI vs Flat).
+    pub const WITHOUT_MESH: [Self; 3] = [Self::Auto, Self::Mdi, Self::Flat];
+    /// Choices offered on adapters with mesh shaders but without Flat storage-buffer support.
+    pub const WITHOUT_FLAT: [Self; 3] = [Self::Auto, Self::Mdi, Self::Mesh];
+    /// Choices offered when neither Flat nor hardware mesh shaders are supported.
+    pub const ONLY_AUTO_MDI: [Self; 2] = [Self::Auto, Self::Mdi];
+    pub fn choices(mesh_offered: bool, flat_offered: bool) -> &'static [Self] {
+        match (mesh_offered, flat_offered) {
+            (true, true) => &Self::ALL,
+            (false, true) => &Self::WITHOUT_MESH,
+            (true, false) => &Self::WITHOUT_FLAT,
+            (false, false) => &Self::ONLY_AUTO_MDI,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Mdi => "mdi",
+            Self::Flat => "flat",
+            Self::Mesh => "mesh",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Mdi => "MDI",
+            Self::Flat => "Flat",
+            Self::Mesh => "Mesh Shaders",
+        }
+    }
+    pub fn parse(value: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.name().eq_ignore_ascii_case(value.trim()))
+            .unwrap_or_default()
     }
 }
+
+/// Whether hardware mesh shaders (`Graphics::terrain_pipeline`) are offered on the active
+/// adapter, and why not. Greyed out in Graphics Settings when unavailable while the saved
+/// choice waits for a mesh-capable GPU/API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshPipelineOffer {
+    Unsupported = 0,
+    Software = 1,
+    Offered = 2,
+}
+impl MeshPipelineOffer {
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Unsupported => Some("Your GPU or graphics API doesn't support mesh shaders."),
+            Self::Software => Some("Not with software rendering, which runs it on the CPU."),
+            Self::Offered => None,
+        }
+    }
+}
+static MESH_PIPELINE_OFFER: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(MeshPipelineOffer::Unsupported as u8);
+pub fn offer_mesh_pipeline(offer: MeshPipelineOffer) {
+    MESH_PIPELINE_OFFER.store(offer as u8, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn mesh_pipeline_offer() -> MeshPipelineOffer {
+    match MESH_PIPELINE_OFFER.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => MeshPipelineOffer::Software,
+        2 => MeshPipelineOffer::Offered,
+        _ => MeshPipelineOffer::Unsupported,
+    }
+}
+
+static FLAT_PIPELINE_OFFERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+pub fn offer_flat_pipeline(offered: bool) {
+    FLAT_PIPELINE_OFFERED.store(offered, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn flat_pipeline_offered() -> bool {
+    FLAT_PIPELINE_OFFERED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Backend selected by the on-device terrain autotuner for `TerrainPipelineMode::Auto`,
+/// displayed as `Auto (MDI)`, `Auto (Flat)`, or `Auto (Mesh)` in Graphics Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshPipelineAutoPick {
+    Unknown = 0,
+    Mdi = 1,
+    Flat = 2,
+    Mesh = 3,
+}
+impl MeshPipelineAutoPick {
+    pub fn auto_label(self) -> &'static str {
+        match self {
+            Self::Unknown => "Auto",
+            Self::Mdi => "Auto (MDI)",
+            Self::Flat => "Auto (Flat)",
+            Self::Mesh => "Auto (Mesh)",
+        }
+    }
+}
+static MESH_PIPELINE_AUTO_PICK: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(MeshPipelineAutoPick::Unknown as u8);
+pub fn set_mesh_pipeline_auto_pick(pick: MeshPipelineAutoPick) {
+    MESH_PIPELINE_AUTO_PICK.store(pick as u8, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn mesh_pipeline_auto_pick() -> MeshPipelineAutoPick {
+    match MESH_PIPELINE_AUTO_PICK.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => MeshPipelineAutoPick::Mdi,
+        2 => MeshPipelineAutoPick::Flat,
+        3 => MeshPipelineAutoPick::Mesh,
+        _ => MeshPipelineAutoPick::Unknown,
+    }
+}
+
 impl Graphics {
-    /// `lod_distance` as far terrain uses it on this adapter.
-    pub fn lod_distance_on(&self, info: &wgpu::AdapterInfo) -> u32 {
-        lod_distance_capped(self.lod_distance, info)
-    }
     /// Whether the selected packs leave vanilla's block models in place.
     /// Horizon's occlusion assumptions (entity and leaf culling) hold only
     /// for those: a pack can replace an opaque cube's model or a leaf's.
@@ -820,25 +949,14 @@ impl Graphics {
             .chain(server_packs)
             .all(|id| id == "vanilla")
     }
-    /// The leaf culling the mesher may apply. A pack that can replace leaf
-    /// models falls back to `Off`, which draws exactly vanilla's leaves.
-    pub fn leaf_culling_effective(&self, resource_packs: &[String]) -> LeafCullingMode {
-        if self.vanilla_models(resource_packs) {
-            self.leaf_culling
-        } else {
+    /// The leaf culling the mesher may apply. Any active resource pack that
+    /// overrides or filters leaf assets (or could not be inspected) falls back
+    /// to `Off`, which draws exactly vanilla's leaves.
+    pub fn leaf_culling_effective(&self, packs_override_leaves: bool) -> LeafCullingMode {
+        if packs_override_leaves {
             LeafCullingMode::Off
-        }
-    }
-    /// The effective mode when local and server resource packs are active.
-    pub fn leaf_culling_effective_with_server_packs<'a>(
-        &self,
-        resource_packs: impl IntoIterator<Item = &'a str>,
-        server_packs: impl IntoIterator<Item = &'a str>,
-    ) -> LeafCullingMode {
-        if self.vanilla_models_with_server_packs(resource_packs, server_packs) {
-            self.leaf_culling
         } else {
-            LeafCullingMode::Off
+            self.leaf_culling
         }
     }
 }
@@ -849,9 +967,6 @@ pub struct Graphics {
     pub lod_distance: u32,
     /// How finely far terrain is drawn; Full unless the player picks Reduced.
     pub far_detail: FarDetail,
-    /// Far terrain from servers' BlueMap web maps; no server has one unless
-    /// the player names it (`blueMap:` lines) or turns on auto-detect.
-    pub blue_map: crate::bluemap::Settings,
     /// Skip sections hidden behind closed ones (vanilla's occlusion graph).
     pub cave_culling: bool,
     /// Near solid terrain culled, and its draws listed, on the GPU (`gfx::gpu_culling`), where it
@@ -893,6 +1008,9 @@ pub struct Graphics {
     /// The block textures' video memory (their top mip level), in MiB; 0 leaves it to
     /// Horizon (`sprites::DEFAULT_TEXTURE_BUDGET`). Applies when resources next load.
     pub texture_budget_mib: u32,
+    /// The LabPBR maps' video memory (their top mip level), in MiB; 0 leaves it to Horizon:
+    /// a quarter of the block textures' budget. Applies when resources next load.
+    pub pbr_budget_mib: u32,
     pub sky: bool,
     pub fog: bool,
     pub weather: bool,
@@ -919,6 +1037,8 @@ pub struct Graphics {
     pub fxaa: bool,
     /// TAA over the world (FXAA is off while it is on).
     pub taa: bool,
+    /// 4x MSAA on opaque and cutout terrain (FXAA and TAA are off while it is on).
+    pub msaa4x: bool,
     /// TAA upscaling; anything but `Native` comes with `taa` on.
     pub upscaling: Upscaling,
     /// How much the upscaled picture is sharpened, 0..=100 (percent of the most).
@@ -941,29 +1061,45 @@ pub struct Graphics {
     /// HDR brightness of the HUD and menus, in nits; 0 is Auto: at paper white
     /// ([`Graphics::ui_nits`]). The first-person hand stays at the world's.
     pub hdr_ui_nits: u32,
-    /// HDR Lighting: Horizon's own HDR look, light sources, the sun and sunlight above paper
-    /// white. Off, HDR output shows the same picture as SDR, for shader packs or the vanilla look.
-    pub hdr_lighting: bool,
+    /// HDR Color Boost, 0..=100 percent: how far HDR output stretches the picture's BT.709
+    /// colours toward the display's own primaries (`gfx::hdr::gamut`), as wide-gamut displays
+    /// often show SDR. 0, the default, shows the colours exactly. scRGB output on Wayland is left
+    /// unboosted (`EffectiveOutput::compositor_stretches`).
+    pub hdr_color_boost: u32,
+    /// HDR's look with no shader pack running.
+    pub hdr_look: HdrLook,
     /// The graphics driver whose last start ended before HDR output showed a frame (the
     /// marker found, [`HDR_MARKER`]): a window on it stays SDR whatever the mode, until the
     /// mode is changed or the window starts on another driver ([`Graphics::hdr_held`]).
     /// Empty for a marker that named no driver: the first one seen holds it.
     pub hdr_failed_start: Option<String>,
+    /// The graphics driver whose last start lost the graphics device with HDR output on
+    /// (`gfx::safe_start`): HDR output is held back on it like [`Graphics::hdr_failed_start`].
+    pub safe_start: Option<String>,
     /// Battery mode: at most 60 frames per second in a world and 30 in menus
-    /// or behind other windows, and half the worker threads. Off by default;
-    /// it changes when frames are drawn, never what they show or the ticks.
+    /// or behind other windows, and half the automatic size of the pools the
+    /// client starts — chunk building, the tick's helpers, chunk decoding, saves,
+    /// network and chunk encoding — which they take at the next start; the frame
+    /// cap applies at once. Off by default; it changes when frames are drawn and
+    /// how many threads run, never what they show or the ticks.
     pub battery: bool,
     /// Reuse the shader pack's last shadow map when sun, view, scene revision and
     /// pack uniforms still match. Off by default: vanilla loaders redraw every frame
     /// (or every `shadowInterval`), and a hit with a stale key shows old shadows.
     pub shadow_cache: bool,
-    /// Opaque terrain drawn apart from cutout terrain (leaves, grass), first
-    /// and with a shader that never discards, so the GPU's early depth test
-    /// stays on. Off by default (0.3.5 had it on under `opaqueSplit`, which is
-    /// now ignored); it changes only how fast terrain draws.
-    pub opaque_split: bool,
+    /// Whether hardware ray tracing (`EXPERIMENTAL_RAY_QUERY` and `RayScene`) follows the pack
+    /// (`auto`), is always requested (`on`), or stays disabled (`off`).
+    pub ray_tracing: RayTracingMode,
     /// The graphics API (Windows only; see `GraphicsApi`).
     pub api: GraphicsApi,
+    /// Preferred solid-terrain rendering pipeline (`TerrainPipelineMode`, next start).
+    pub terrain_pipeline: TerrainPipelineMode,
+    /// Backend hold after a GPU search watchdog timeout (`gfx::safe_start`): applied in memory
+    /// without overwriting [`Graphics::api`] (`graphicsApi`) in `horizon-graphics.txt`, and
+    /// dropped when the graphics driver changes (`watchdog_driver`) or `api` is changed.
+    pub watchdog_api: Option<GraphicsApi>,
+    /// Graphics driver on which [`Graphics::watchdog_api`] settled (`watchdogDriver`).
+    pub watchdog_driver: Option<String>,
     /// Translucent quads in vertex buffers of their own (`gfx`'s translucent arena), so their
     /// back-to-front draws go out in a few calls, for a little more video memory. On by
     /// default (Translucent Batching, Advanced graphics); read when a renderer is made (start,
@@ -971,11 +1107,6 @@ pub struct Graphics {
     /// `batchTranslucent`: `translucentBatching`, which every save wrote as false while it was
     /// off by default and had no switch, stays ignored.
     pub translucent_batching: bool,
-    /// Smooth Gradients (HDR page, on by default): with HDR output on, the frame is drawn in
-    /// 16 bits, so dark gradients don't band (`Renderer::frame_format`). Read when a renderer
-    /// is made (start, resource-pack reload), like `translucent_batching`, where the renderer's
-    /// device draws it (`EffectiveOutput::wide_frame_supported`).
-    pub hdr_smooth_gradients: bool,
     /// The native `horizon:<manifest-id>` or classic filename picked in `shaderpacks/`; empty: none. Its key is
     /// not `shaderPack`, which versions before the clean-room rewrite saved and which stays
     /// ignored.
@@ -987,7 +1118,6 @@ impl Default for Graphics {
             preset: Preset::Custom,
             lod_distance: 0,
             far_detail: FarDetail::Full,
-            blue_map: crate::bluemap::Settings::default(),
             cave_culling: true,
             gpu_culling: GpuCullingMode::Off,
             entity_culling: EntityCullingMode::Off,
@@ -1006,6 +1136,7 @@ impl Default for Graphics {
             chunk_updates: 0,
             upload_budget_kib: 0,
             texture_budget_mib: 0,
+            pbr_budget_mib: 0,
             sky: true,
             fog: true,
             weather: true,
@@ -1021,6 +1152,7 @@ impl Default for Graphics {
             target_fps: 60,
             fxaa: false,
             taa: false,
+            msaa4x: false,
             upscaling: Upscaling::Native,
             upscaling_sharpness: 85,
             screenshot_quality: 1,
@@ -1030,14 +1162,18 @@ impl Default for Graphics {
             hdr_peak: 0,
             hdr_black_level: 0,
             hdr_ui_nits: 0,
-            hdr_lighting: true,
+            hdr_color_boost: 0,
+            hdr_look: HdrLook::Horizon,
             hdr_failed_start: None,
+            safe_start: None,
             battery: false,
             shadow_cache: false,
-            opaque_split: cfg!(target_os = "android"),
+            ray_tracing: RayTracingMode::Auto,
             api: GraphicsApi::Auto,
+            terrain_pipeline: TerrainPipelineMode::Auto,
+            watchdog_api: None,
+            watchdog_driver: None,
             translucent_batching: true,
-            hdr_smooth_gradients: true,
             shader_pack: String::new(),
         }
     }
@@ -1050,14 +1186,6 @@ impl Graphics {
         let mut g: Self = fs::read_to_string(dir.join(FILE))
             .map(|t| Self::parse(&t))
             .unwrap_or_default();
-        g.blue_map.servers = match fs::read_to_string(dir.join(crate::bluemap::SERVERS_FILE)) {
-            Ok(text) => crate::bluemap::Settings::parse_servers(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => {
-                log::warn!("{}: {e}; no BlueMap is named", crate::bluemap::SERVERS_FILE);
-                Vec::new()
-            }
-        };
         let marker = dir.join(HDR_MARKER);
         if let Ok(text) = fs::read_to_string(&marker)
             && fs::remove_file(&marker).is_ok()
@@ -1073,22 +1201,31 @@ impl Graphics {
     }
     /// Whether HDR output is held back on a window whose graphics driver is `driver`
     /// (`gfx::output::window_driver`): the last start on it ended before HDR output
-    /// showed a frame ([`Graphics::hdr_failed_start`]).
+    /// showed a frame ([`Graphics::hdr_failed_start`]), or lost the graphics device
+    /// ([`Graphics::safe_start`]).
     pub fn hdr_held(&self, driver: &str) -> bool {
         self.hdr_failed_start
             .as_deref()
             .is_some_and(|failed| failed.is_empty() || failed == driver)
+            || self.safe_start_holds_hdr(driver)
     }
     /// The window's renderer runs on `driver`: a failed start that named no driver is this
     /// one's now, and another driver's (a driver update, another GPU) is dropped, so HDR output
-    /// is tried again. True when it changed.
+    /// is tried again; the device-loss hold settles too (`settle_safe_start`). True when it
+    /// changed.
     pub fn settle_failed_start(&mut self, driver: &str) -> bool {
+        let lost = self.settle_safe_start(driver);
         match self.hdr_failed_start.as_deref() {
             Some("") => self.hdr_failed_start = Some(driver.to_owned()),
             Some(failed) if failed != driver => self.hdr_failed_start = None,
-            _ => return false,
+            _ => return lost,
         }
         true
+    }
+    /// The graphics API to start the renderer with: any active watchdog step-down hold
+    /// ([`Graphics::watchdog_api`]), else the player's configured [`Graphics::api`].
+    pub fn effective_api(&self) -> GraphicsApi {
+        self.watchdog_api.unwrap_or(self.api)
     }
     /// `before`, as Undo brings it back, but never the hold on a driver HDR output failed to
     /// start on: that stays as it is now, and goes when Undo changes the mode, as any change of
@@ -1099,6 +1236,12 @@ impl Graphics {
                 .hdr_failed_start
                 .clone()
                 .filter(|_| self.hdr == before.hdr),
+            safe_start: self.safe_start.clone().filter(|_| self.hdr == before.hdr),
+            watchdog_api: self.watchdog_api.filter(|_| self.api == before.api),
+            watchdog_driver: self
+                .watchdog_driver
+                .clone()
+                .filter(|_| self.api == before.api),
             ..before.clone()
         }
     }
@@ -1106,6 +1249,8 @@ impl Graphics {
         let mut g = Self::default();
         // UI Brightness: `hdrUiNits`, else an older file's share of Paper White.
         let (mut ui_nits, mut ui_share) = (None, None);
+        // The look: `hdrLook`, else an older file's `hdrLighting`, whose off was Vanilla.
+        let (mut look, mut lighting) = (None, None);
         for line in text.lines() {
             let Some((key, value)) = line.split_once(':') else {
                 continue;
@@ -1123,12 +1268,6 @@ impl Graphics {
                     g.lod_distance = number(g.lod_distance).min(crate::lod::MAX_CHUNKS)
                 }
                 "farDetail" => g.far_detail = FarDetail::parse(value),
-                "blueMapRadius" => {
-                    if let Some(radius) = crate::bluemap::Settings::parse_radius(value) {
-                        g.blue_map.radius = radius;
-                    }
-                }
-                "blueMapAutoDetect" => g.blue_map.auto_detect = flag(g.blue_map.auto_detect),
                 "caveCulling" => g.cave_culling = flag(g.cave_culling),
                 "gpuCulling" => g.gpu_culling = GpuCullingMode::parse(value, g.gpu_culling),
                 "entityCulling" => g.entity_culling = EntityCullingMode::parse(value),
@@ -1167,6 +1306,9 @@ impl Graphics {
                 "textureBudgetMiB" => {
                     g.texture_budget_mib = number(g.texture_budget_mib).min(16384);
                 }
+                "pbrBudgetMiB" => {
+                    g.pbr_budget_mib = number(g.pbr_budget_mib).min(16384);
+                }
                 "sky" => g.sky = flag(g.sky),
                 "fog" => g.fog = flag(g.fog),
                 "weather" => g.weather = flag(g.weather),
@@ -1186,6 +1328,7 @@ impl Graphics {
                 "targetFps" => g.target_fps = number(g.target_fps).clamp(30, 240),
                 "fxaa" => g.fxaa = flag(g.fxaa),
                 "taa" => g.taa = flag(g.taa),
+                "msaa4x" => g.msaa4x = flag(g.msaa4x),
                 "upscaling" => g.upscaling = Upscaling::parse(value),
                 "upscalingSharpness" => {
                     g.upscaling_sharpness = number(g.upscaling_sharpness).min(100)
@@ -1197,7 +1340,8 @@ impl Graphics {
                 }
                 "frameGeneration" => g.frame_generation = FrameGeneration::parse(value),
                 "hdr" => g.hdr = HdrMode::parse(value, g.hdr),
-                "hdrLighting" => g.hdr_lighting = flag(g.hdr_lighting),
+                "hdrLook" => look = HdrLook::parse(value),
+                "hdrLighting" => lighting = Some(flag(lighting.unwrap_or(true))),
                 "hdrPaperWhite" => g.hdr_paper_white = nits_setting(number(g.hdr_paper_white)),
                 "hdrUiNits" => ui_nits = value.parse().ok().map(nits_setting),
                 "hdrUiBrightness" => ui_share = value.parse::<u32>().ok(),
@@ -1208,13 +1352,17 @@ impl Graphics {
                     }
                 }
                 "hdrBlackLevel" => g.hdr_black_level = number(g.hdr_black_level).min(100),
+                "hdrColorBoost" => g.hdr_color_boost = number(g.hdr_color_boost).min(100),
                 "hdrFailedStart" => g.hdr_failed_start = Some(value.to_owned()),
+                "safeStart" => g.safe_start = Some(value.to_owned()),
                 "batteryMode" => g.battery = flag(g.battery),
                 "shadowCache" => g.shadow_cache = flag(g.shadow_cache),
+                "rayTracing" => g.ray_tracing = RayTracingMode::parse(value),
                 "batchTranslucent" => g.translucent_batching = flag(g.translucent_batching),
-                "hdrSmoothGradients" => g.hdr_smooth_gradients = flag(g.hdr_smooth_gradients),
-                "fastOpaquePass" => g.opaque_split = flag(g.opaque_split),
                 "graphicsApi" => g.api = GraphicsApi::from_name(value).unwrap_or_default(),
+                "terrainPipeline" => g.terrain_pipeline = TerrainPipelineMode::parse(value),
+                "watchdogApi" => g.watchdog_api = GraphicsApi::from_name(value),
+                "watchdogDriver" => g.watchdog_driver = Some(value.to_owned()),
                 "pickedShaderPack" => g.shader_pack = value.to_owned(),
                 "overlay" => {
                     g.overlay = match value {
@@ -1235,11 +1383,20 @@ impl Graphics {
             }
             _ => 0,
         });
+        g.hdr_look = look.unwrap_or(match lighting {
+            Some(false) => HdrLook::Vanilla,
+            _ => HdrLook::Horizon,
+        });
+        // 4x MSAA replaces FXAA and TAA, and TAA's upscaling with it: a file naming them too
+        // (edited by hand) keeps it, as the Anti-aliasing button would.
+        if g.msaa4x {
+            (g.fxaa, g.taa, g.upscaling) = (false, false, Upscaling::Native);
+        }
         g
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrLighting:{}\nbatteryMode:{}\nshadowCache:{}\nfastOpaquePass:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\nhdrSmoothGradients:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -1259,6 +1416,7 @@ impl Graphics {
             self.chunk_updates,
             self.upload_budget_kib,
             self.texture_budget_mib,
+            self.pbr_budget_mib,
             bool_text(self.sky),
             bool_text(self.fog),
             bool_text(self.weather),
@@ -1289,25 +1447,38 @@ impl Graphics {
             self.hdr_peak,
             self.hdr_black_level,
             self.hdr_ui_nits,
-            bool_text(self.hdr_lighting),
+            self.hdr_color_boost,
+            self.hdr_look.name(),
             bool_text(self.battery),
             bool_text(self.shadow_cache),
-            bool_text(self.opaque_split),
+            self.ray_tracing.name(),
             self.api.name(),
             self.shader_pack,
             bool_text(self.translucent_batching),
-            bool_text(self.hdr_smooth_gradients),
             self.gpu_culling.key(),
             self.parallel_tick.name(),
         );
         if let Some(driver) = &self.hdr_failed_start {
             text += &format!("hdrFailedStart:{driver}\n");
         }
-        text += &self.blue_map.serialize();
+        if let Some(driver) = &self.safe_start {
+            text += &format!("safeStart:{driver}\n");
+        }
+        if let Some(api) = self.watchdog_api {
+            text += &format!("watchdogApi:{}\n", api.name());
+        }
+        if let Some(driver) = &self.watchdog_driver {
+            text += &format!("watchdogDriver:{driver}\n");
+        }
+        text += &format!("msaa4x:{}\n", bool_text(self.msaa4x));
+        text += &format!("terrainPipeline:{}\n", self.terrain_pipeline.name());
         text
     }
     pub fn save(&self, dir: &Path) {
-        let _ = fs::write(dir.join(FILE), self.serialize());
+        let _ = self.try_save(dir);
+    }
+    pub fn try_save(&self, dir: &Path) -> std::io::Result<()> {
+        fs::write(dir.join(FILE), self.serialize())
     }
     /// Paper white, in nits: the player's, or on Auto the desktop's SDR white as the
     /// system `reported` it for the renderer's display, else 203 (BT.2408's reference white).
@@ -1346,7 +1517,9 @@ impl Graphics {
     pub fn black_level_nits(&self) -> f32 {
         self.hdr_black_level as f32 / 100.0
     }
-    /// Worker threads for chunk generation and meshing.
+    /// Worker threads for chunk generation and meshing: the player's own count, or
+    /// the automatic one, which Battery Mode halves (`horizon_threads::sizing`). The
+    /// pools take their size when they start.
     pub fn worker_threads(&self) -> usize {
         if self.workers > 0 {
             return self.workers as usize;
@@ -1361,8 +1534,7 @@ impl Graphics {
         // raises its server thread). Leaving two idled a core of a 4-thread
         // laptop while a world loaded: a teleport there took ~15% longer. On Apple
         // silicon only the performance cores count (horizon_threads::default_workers).
-        let auto = horizon_threads::jobs::default_threads();
-        if self.battery { auto.div_ceil(2) } else { auto }
+        horizon_threads::sizing::for_pool_with(self.battery, horizon_threads::sizing::Pool::Jobs)
     }
     /// The frame cap battery mode adds: 60 in a world, 30 in menus without a
     /// world or while another window has focus.
@@ -1379,7 +1551,7 @@ impl Graphics {
 
 #[path = "graphics_preset.rs"]
 mod preset;
-pub use preset::apply_preset;
+pub use preset::{HardwareTier, apply_first_launch_tier, apply_preset, detect_hardware_tier};
 
 #[cfg(test)]
 mod tests {
@@ -1433,6 +1605,58 @@ mod tests {
         assert_eq!(g.ui_nits(reported), 120);
         g.hdr_ui_nits = 400;
         assert_eq!((g.ui_nits(None), g.ui_nits(reported)), (400, 400));
+    }
+
+    /// Color Boost is saved as its percentage, 0 when the file has none, kept within 0..=100.
+    #[test]
+    fn color_boost_round_trips_through_the_file() {
+        for (file, boost) in [
+            ("", 0),
+            ("hdrColorBoost:35\n", 35),
+            ("hdrColorBoost:100\n", 100),
+            ("hdrColorBoost:250\n", 100),
+            ("hdrColorBoost:x\n", 0),
+        ] {
+            let g = Graphics::parse(file);
+            assert_eq!(g.hdr_color_boost, boost, "{file}");
+            let saved = g.serialize();
+            assert!(
+                saved.contains(&format!("\nhdrColorBoost:{boost}\n")),
+                "{file}"
+            );
+            assert_eq!(Graphics::parse(&saved), g, "{file}");
+        }
+    }
+
+    /// HDR Lighting's On and Off became the looks Horizon and Vanilla: an older file keeps its
+    /// choice, and only the new key is written.
+    #[test]
+    fn hdr_look_reads_an_older_files_hdr_lighting() {
+        use HdrLook::{Horizon, Vanilla};
+        for (file, look) in [
+            ("", Horizon),
+            ("hdrLighting:true\n", Horizon),
+            ("hdrLighting:false\n", Vanilla),
+            ("hdrLook:vanilla\n", Vanilla),
+            ("hdrLook:horizon\n", Horizon),
+            // The new key wins wherever the old one stands; a look this build doesn't know
+            // doesn't.
+            ("hdrLook:horizon\nhdrLighting:false\n", Horizon),
+            ("hdrLighting:true\nhdrLook:vanilla\n", Vanilla),
+            ("hdrLighting:false\nhdrLook:filmic\n", Vanilla),
+            ("hdrLook:filmic\n", Horizon),
+            // A value that is neither keeps the one before it, as every switch does.
+            ("hdrLighting:false\nhdrLighting:unknown\n", Vanilla),
+        ] {
+            let g = Graphics::parse(file);
+            assert_eq!(g.hdr_look, look, "{file}");
+            let saved = g.serialize();
+            assert!(
+                saved.contains(&format!("hdrLook:{}\n", look.name())),
+                "{file}"
+            );
+            assert!(!saved.contains("hdrLighting"), "{file}");
+        }
     }
 
     #[test]
@@ -1584,12 +1808,6 @@ mod tests {
             preset: Preset::Balanced,
             lod_distance: 256,
             far_detail: FarDetail::Reduced,
-            blue_map: crate::bluemap::Settings {
-                radius: 40,
-                auto_detect: true,
-                // In their own file (`bluemap::SERVERS_FILE`).
-                servers: Vec::new(),
-            },
             cave_culling: false,
             gpu_culling: GpuCullingMode::On,
             entity_culling: EntityCullingMode::Synchronous,
@@ -1607,6 +1825,7 @@ mod tests {
             chunk_updates: 12,
             upload_budget_kib: 4096,
             texture_budget_mib: 1536,
+            pbr_budget_mib: 384,
             sky: false,
             fog: false,
             weather: false,
@@ -1622,6 +1841,7 @@ mod tests {
             target_fps: 60,
             fxaa: true,
             taa: true,
+            msaa4x: false,
             upscaling: Upscaling::Balanced,
             upscaling_sharpness: 40,
             screenshot_quality: 4,
@@ -1631,19 +1851,29 @@ mod tests {
             hdr_peak: 1400,
             hdr_black_level: 12,
             hdr_ui_nits: 160,
-            hdr_lighting: false,
+            hdr_color_boost: 35,
+            hdr_look: HdrLook::Vanilla,
             hdr_failed_start: Some(
                 "Vulkan 10de:2684 NVIDIA GeForce RTX 4090; NVIDIA; 581.57".into(),
             ),
+            safe_start: Some("Dx12 10de:25a9 NVIDIA GeForce RTX 2050; ; 32.0.16.2124".into()),
             battery: true,
             shadow_cache: true,
-            opaque_split: true,
+            ray_tracing: RayTracingMode::On,
             api: GraphicsApi::Dx12,
+            terrain_pipeline: TerrainPipelineMode::Flat,
+            watchdog_api: Some(GraphicsApi::OpenGl),
+            watchdog_driver: Some("Dx12 10de:25a9 NVIDIA GeForce RTX 2050; ; 32.0.16.2124".into()),
             translucent_batching: false,
-            hdr_smooth_gradients: false,
             shader_pack: "Golden Hour".into(),
         };
         assert_eq!(Graphics::parse(&g.serialize()), g);
+        // 4x MSAA replaces FXAA, TAA and its upscaling, in a file that names them too.
+        let msaa = Graphics::parse(&Graphics { msaa4x: true, ..g }.serialize());
+        assert_eq!(
+            (msaa.msaa4x, msaa.fxaa, msaa.taa, msaa.upscaling),
+            (true, false, false, Upscaling::Native)
+        );
         // A legacy marker's hold, which names no driver, round-trips too; none writes no line.
         for failed in [Some(String::new()), None] {
             let graphics = Graphics {
@@ -1670,6 +1900,24 @@ mod tests {
                 mode
             );
         }
+        for mode in TerrainPipelineMode::ALL {
+            let graphics = Graphics {
+                terrain_pipeline: mode,
+                ..Graphics::default()
+            };
+            assert_eq!(
+                Graphics::parse(&graphics.serialize()).terrain_pipeline,
+                mode
+            );
+        }
+        assert_eq!(
+            TerrainPipelineMode::parse("invalid"),
+            TerrainPipelineMode::Auto
+        );
+        assert_eq!(MeshPipelineAutoPick::Unknown.auto_label(), "Auto");
+        assert_eq!(MeshPipelineAutoPick::Mdi.auto_label(), "Auto (MDI)");
+        assert_eq!(MeshPipelineAutoPick::Flat.auto_label(), "Auto (Flat)");
+        assert_eq!(MeshPipelineAutoPick::Mesh.auto_label(), "Auto (Mesh)");
         assert_eq!(
             Graphics::parse("entityCulling:true\n").entity_culling,
             EntityCullingMode::Synchronous
@@ -1678,22 +1926,23 @@ mod tests {
             Graphics::parse("entityCulling:false\n").entity_culling,
             EntityCullingMode::Off
         );
-        // A map named here (a shared instance's, a pack's) is no map.
-        assert!(
-            Graphics::parse("blueMap:play.example.net https://map.example.net\n")
-                .blue_map
-                .servers
-                .is_empty()
-        );
         assert_eq!(Graphics::parse(""), Graphics::default());
         // Translucent Batching is on, in files from before it too; only false turns it off,
         // and only under its key: the old one held the false every save wrote while it was
         // off by default, not a choice.
         assert!(Graphics::default().translucent_batching);
         assert!(!Graphics::parse("batchTranslucent:false\n").translucent_batching);
-        // Smooth Gradients is on; its 16-bit frame needs HDR on too (`output::resolve_frame`).
-        assert!(Graphics::default().hdr_smooth_gradients);
-        assert!(!Graphics::parse("hdr:true\nhdrSmoothGradients:false\n").hdr_smooth_gradients);
+        // Smooth Gradients went with its 16-bit frame: a file that still has its key reads as
+        // one without it, and no save writes the key.
+        assert_eq!(
+            Graphics::parse("hdrSmoothGradients:false\n"),
+            Graphics::default()
+        );
+        assert!(
+            !Graphics::default()
+                .serialize()
+                .contains("hdrSmoothGradients")
+        );
         assert!(Graphics::parse("translucentBatching:false\n").translucent_batching);
         // GPU Culling is opt-in: only the file or its switch turns it on.
         assert_eq!(Graphics::default().gpu_culling, GpuCullingMode::Off);
@@ -1787,6 +2036,20 @@ mod tests {
     }
 
     #[test]
+    fn the_pbr_budget_round_trips_and_clamps_like_the_texture_budget() {
+        let g = Graphics::parse("textureBudgetMiB:256\npbrBudgetMiB:8\n");
+        assert_eq!(g.texture_budget_mib, 256);
+        assert_eq!(g.pbr_budget_mib, 8);
+        assert_eq!(Graphics::parse(&g.serialize()), g);
+        // 0 leaves the maps to Horizon, off the scale it clamps.
+        assert_eq!(Graphics::parse("pbrBudgetMiB:0\n").pbr_budget_mib, 0);
+        assert_eq!(
+            Graphics::parse("pbrBudgetMiB:16385\n").pbr_budget_mib,
+            16384
+        );
+    }
+
+    #[test]
     fn peak_scale_steps_by_50_to_2000_then_by_500_to_10000() {
         let scale: Vec<u32> = (0..=PEAK_STEPS).map(peak_nits_at).collect();
         let fine: Vec<u32> = (200..=2000).step_by(50).collect();
@@ -1842,89 +2105,16 @@ mod tests {
         }
     }
 
-    /// The phone presets render below the screen's size and let Dynamic Resolution hold the
-    /// target frame rate, with GPU Culling's Auto and occlusion culling on: the levers that
-    /// answer BRIEF N's ~34 FPS at full resolution on a phone GPU.
     #[test]
-    fn mobile_presets_render_below_screen_size_and_hold_the_frame_rate() {
-        for preset in [Preset::MobileBalanced, Preset::MobilePerformance] {
-            assert!(preset.is_mobile(), "{preset:?}");
-            let mut s = crate::settings::Settings::default();
-            apply_preset(preset, &mut s);
-            let g = &s.horizon;
-            assert_eq!(g.preset, preset);
-            assert!(g.resolution_scale < 100, "{preset:?} renders below 100%");
-            assert!(g.dynamic_resolution, "{preset:?} holds the frame rate");
-            assert_eq!(g.target_fps, 60, "{preset:?}");
-            assert_eq!(g.gpu_culling, GpuCullingMode::Auto, "{preset:?}");
-            assert!(g.cave_culling, "{preset:?} keeps occlusion culling");
-            // The chosen preset survives a save and load.
-            assert_eq!(Graphics::parse(&g.serialize()), *g);
-        }
-        // The desktop presets still draw at the size the player set, without Dynamic Resolution.
-        for preset in [Preset::Performance, Preset::Balanced, Preset::Quality] {
-            assert!(!preset.is_mobile(), "{preset:?}");
-            let mut s = crate::settings::Settings::default();
-            apply_preset(preset, &mut s);
-            assert!(!s.horizon.dynamic_resolution, "{preset:?}");
-        }
-    }
-
-    /// Host benchmark of the phone preset's Dynamic Resolution against BRIEF N's numbers: on
-    /// the S24 FE a world frame costs ~18 ms on the GPU at full resolution (~34 FPS, the report).
-    /// With the mobile preset's 70% floor, the loop must drive the GPU time under the 60 FPS
-    /// budget and then hold there, not drift up, over thousands of frames.
-    #[test]
-    fn dynamic_resolution_reaches_60_fps_on_the_reported_phone_gpu() {
-        use crate::dynamic_resolution::{DynamicResolution, Pace};
-        let mut d = DynamicResolution::new();
-        let floor = 70;
-        // GPU cost falls with the pixels: 18 ms at 100%, so (scale/100)^2 of it at `scale`.
-        let gpu_at = |scale: u32| 18.0 * (scale as f32 / 100.0).powi(2);
-        let budget = 1000.0 / 60.0;
-        let mut frames = 0u32;
-        // Ten minutes of frames at 60 FPS: the scale must settle and stay, and the frame stay
-        // under budget (no upward drift as it climbs toward 100%).
-        while frames < 36_000 {
-            let scale = d.scale(floor);
-            let gpu = gpu_at(scale);
-            let frame_ms = gpu.max(1000.0 / 120.0);
-            if let Some(next) = d.observe(Some(gpu), frame_ms, floor, 60, Pace::Quick) {
-                assert!(next >= floor && next <= 100, "{next}");
-            }
-            frames += 1;
-        }
-        let settled = d.scale(floor);
-        assert!(settled >= floor, "{settled}");
-        assert!(
-            gpu_at(settled) <= budget * 1.05,
-            "GPU {:.2} ms at {settled}% is over the 60 FPS budget {budget:.2} ms",
-            gpu_at(settled)
-        );
-        // The scale did not creep up to 100% (which would put the frame back over budget).
-        assert!(
-            settled < 100,
-            "settled at {settled}%: the frame would be over budget"
-        );
-    }
-
-    #[test]
-    fn custom_packs_turn_leaf_culling_off() {
+    fn custom_packs_turn_leaf_culling_off_only_when_leaves_are_overridden() {
         let g = Graphics {
             leaf_culling: LeafCullingMode::Hollow,
             ..Graphics::default()
         };
         assert!(g.vanilla_models(&["vanilla".into()]));
-        assert_eq!(
-            g.leaf_culling_effective(&["vanilla".into()]),
-            LeafCullingMode::Hollow
-        );
         assert!(!g.vanilla_models(&["vanilla".into(), "My Pack".into()]));
-        assert_eq!(
-            g.leaf_culling_effective(&["vanilla".into(), "My Pack".into()]),
-            LeafCullingMode::Off
-        );
-        assert_eq!(g.leaf_culling_effective(&[]), LeafCullingMode::Hollow);
+        assert_eq!(g.leaf_culling_effective(false), LeafCullingMode::Hollow);
+        assert_eq!(g.leaf_culling_effective(true), LeafCullingMode::Off);
     }
 
     #[test]
@@ -1937,60 +2127,18 @@ mod tests {
         let applied_server_pack = ["server/0123456789abcdef/model-pack.zip"];
 
         assert_eq!(
-            g.leaf_culling_effective_with_server_packs(selected, applied_server_pack),
+            g.leaf_culling_effective(true),
             LeafCullingMode::Off,
-            "an applied server pack can replace block models"
+            "an applied server pack overriding leaves disables leaf culling"
         );
         assert!(!g.vanilla_models_with_server_packs(selected, applied_server_pack));
 
         assert_eq!(
-            g.leaf_culling_effective_with_server_packs(selected, []),
+            g.leaf_culling_effective(false),
             LeafCullingMode::Solid,
             "removing the server pack restores the selected local mode"
         );
         assert!(g.vanilla_models_with_server_packs(selected, []));
-    }
-
-    #[test]
-    fn integrated_gpus_other_than_apple_cap_the_lod_distance() {
-        let adapter = |name: &str, device_type| wgpu::AdapterInfo {
-            name: name.into(),
-            vendor: 0,
-            device: 0,
-            device_type,
-            device_pci_bus_id: String::new(),
-            driver: String::new(),
-            driver_info: String::new(),
-            backend: wgpu::Backend::Vulkan,
-            subgroup_min_size: 0,
-            subgroup_max_size: 0,
-            transient_saves_memory: None,
-            limit_bucket: None,
-        };
-        let hd620 = adapter(
-            "Intel(R) HD Graphics 620 (KBL GT2)",
-            wgpu::DeviceType::IntegratedGpu,
-        );
-        let m4 = adapter("Apple M4 Pro", wgpu::DeviceType::IntegratedGpu);
-        let discrete = adapter("NVIDIA GeForce RTX 4070", wgpu::DeviceType::DiscreteGpu);
-        for (distance, capped) in [(0, 0), (64, 64), (128, 128), (256, 128), (1024, 128)] {
-            let g = Graphics {
-                lod_distance: distance,
-                ..Graphics::default()
-            };
-            assert_eq!(g.lod_distance_on(&hd620), capped);
-            assert_eq!(g.lod_distance_on(&m4), distance);
-            assert_eq!(g.lod_distance_on(&discrete), distance);
-        }
-        assert!(
-            crate::graphics_ui::rows()
-                .into_iter()
-                .flat_map(|(_, groups)| groups.into_iter().flat_map(|(_, rows)| rows))
-                .any(|r| r
-                    .text
-                    .contains(&format!("{INTEGRATED_LOD_DISTANCE} chunks"))),
-            "the LOD Distance description names the cap"
-        );
     }
 
     #[test]
@@ -2024,6 +2172,22 @@ mod tests {
             let mut s = crate::settings::Settings::default();
             apply_preset(preset, &mut s);
             assert_eq!(s.horizon.far_detail, FarDetail::Full, "{preset:?}");
+        }
+    }
+
+    #[test]
+    fn a_preset_picks_one_anti_aliasing_mode() {
+        // 4x MSAA left on beside a preset's FXAA ran both, FXAA blurring the resolved frame.
+        for preset in Preset::ALL {
+            let mut s = crate::settings::Settings::default();
+            s.horizon.msaa4x = true;
+            apply_preset(preset, &mut s);
+            let g = &s.horizon;
+            let modes = [g.fxaa, g.taa, g.msaa4x]
+                .into_iter()
+                .filter(|on| *on)
+                .count();
+            assert!(modes <= 1, "{preset:?} left {modes} anti-aliasing modes on");
         }
     }
 

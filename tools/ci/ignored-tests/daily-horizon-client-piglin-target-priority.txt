@@ -1,0 +1,23 @@
+# Piglin and piglin-brute attack-target priority, the gold-less-player sensor
+# memory and the can't-reach stop, using prepared vanilla resources.
+horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_picks_its_anger_then_a_nemesis_then_a_goldless_player lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brute_attacks_a_visible_wither_boss lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::the_sensor_remembers_a_goldless_player_only lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brutes_anger_at_a_mob_comes_before_the_player lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::an_unreachable_target_is_given_up_after_200_ticks lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::an_invisible_player_beyond_the_scaled_range_does_not_block_the_nemesis lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::an_unseen_universal_anger_player_does_not_block_the_nemesis lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::an_occluded_angry_player_is_still_attacked lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brutes_nemesis_waits_for_the_visible_player lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_piglins_goldless_player_waits_for_the_nemesis lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::reaching_the_target_erases_the_cant_reach_time_without_a_path lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brute_with_a_crossbow_still_melees_but_a_piglin_does_not lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_goldless_memory_does_not_transfer_to_a_rebound_player lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brute_switches_to_its_anger_behind_a_wall_over_the_visible_player lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brute_switches_from_a_nemesis_to_a_visible_player lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brute_switches_to_a_nearer_wither_boss lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brute_keeps_its_nemesis_over_a_nearer_non_nemesis lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_switches_to_its_anger_behind_a_wall_over_a_nemesis lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_switches_from_a_goldless_player_to_a_nemesis lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_switches_to_a_nearer_wither_boss lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_acquires_the_sensed_nemesis_not_the_eye_nearest lib daily resources

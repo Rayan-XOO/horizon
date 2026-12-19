@@ -9,10 +9,39 @@ pub(super) fn reading() -> bool {
 pub(super) fn writing() -> bool {
     matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.components_before_1_21_5)
 }
-pub(super) const TOOLTIP_FLAGS: &[i32] = &[4, 13, 14, 15, 16, 45, 47, 58, 64];
+// The components whose codec ends in a `show_in_tooltip` boolean until 1.21.4 (26.3 ids; the last is
+// jukebox_playable, whose flag 1.21.5 dropped like the others).
+pub(super) const TOOLTIP_FLAGS: &[i32] = &[
+    component::UNBREAKABLE,
+    component::ENCHANTMENTS,
+    component::CAN_PLACE_ON,
+    component::CAN_BREAK,
+    component::ATTRIBUTE_MODIFIERS,
+    component::STORED_ENCHANTMENTS,
+    component::DYED_COLOR,
+    component::TRIM,
+    component::PROVIDES_TRIM_MATERIAL,
+    component::JUKEBOX_PLAYABLE,
+];
 // The old hide_additional_tooltip hid item-specific tooltip providers.
 pub(super) const ADDITIONAL: &[i32] = &[
-    74, 79, 62, 78, 52, 51, 77, 82, 70, 71, 63, 48, 109, 76, 53, 95, 57,
+    component::BANNER_PATTERNS,
+    component::BEES,
+    component::BLOCK_ENTITY_DATA,
+    component::BLOCK_STATE,
+    component::BUNDLE_CONTENTS,
+    component::CHARGED_PROJECTILES,
+    component::CONTAINER,
+    component::CONTAINER_LOOT,
+    component::FIREWORK_EXPLOSION,
+    component::FIREWORKS,
+    component::INSTRUMENT,
+    component::MAP_ID,
+    component::PAINTING_VARIANT,
+    component::POT_DECORATIONS,
+    component::POTION_CONTENTS,
+    component::TROPICAL_FISH_PATTERN,
+    component::WRITTEN_BOOK_CONTENT,
 ];
 
 pub(super) fn tooltip_ids() -> (i32, i32) {
@@ -102,7 +131,13 @@ pub(super) fn read_added_legacy(raw: i32, r: &mut Reader) -> Result<Option<(i32,
         older_layout(kind, r)?
     };
     let component = match layout {
-        Older::Dropped => return Ok(None),
+        Older::Dropped => {
+            // The component goes, its trailing flag is still on the wire.
+            if TOOLTIP_FLAGS.contains(&kind) {
+                r.bool()?;
+            }
+            return Ok(None);
+        }
         Older::Rewritten(bytes) => {
             let _pinned = ids::pinned();
             Component::read(kind, &mut Reader::new(&bytes))?
@@ -114,7 +149,9 @@ pub(super) fn read_added_legacy(raw: i32, r: &mut Reader) -> Result<Option<(i32,
 
 pub(super) fn read_component(kind: i32, r: &mut Reader) -> Result<Component> {
     match kind {
-        14 | 15 | 28 => Ok(Component::Raw(rewrite(kind, r, true)?)),
+        component::CAN_PLACE_ON | component::CAN_BREAK | component::TOOL => {
+            Ok(Component::Raw(rewrite(kind, r, true)?))
+        }
         component::TRIM => {
             let material = r.varint()?;
             let pattern = r.varint()?;
@@ -124,8 +161,8 @@ pub(super) fn read_component(kind: i32, r: &mut Reader) -> Result<Component> {
                 ));
             }
             Ok(Component::Trim {
-                material: material - 1,
-                pattern: pattern - 1,
+                material: ids::synced_up("minecraft:trim_material", material - 1),
+                pattern: ids::synced_up("minecraft:trim_pattern", pattern - 1),
             })
         }
         _ => Component::read(kind, r),
@@ -150,7 +187,7 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
     let added: Vec<_> = stack
         .added
         .iter()
-        .filter(|(kind, _)| ids::component(*kind) >= 0)
+        .filter(|(kind, value)| sendable_added(*kind, value))
         .collect();
     let additional = hidden.iter().any(|kind| ADDITIONAL.contains(kind));
     let (additional_id, hide_id) = tooltip_ids();
@@ -187,7 +224,10 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
 
 pub(super) fn write_component(kind: i32, value: &Component, w: &mut Writer) {
     match (kind, value) {
-        (14 | 15 | 28, Component::Raw(bytes)) => {
+        (
+            component::CAN_PLACE_ON | component::CAN_BREAK | component::TOOL,
+            Component::Raw(bytes),
+        ) => {
             let rewritten =
                 rewrite(kind, &mut Reader::new(bytes), false).unwrap_or_else(|_| bytes.clone());
             w.bytes(&rewritten);
@@ -202,7 +242,8 @@ fn block_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
     if n == 0 {
         w.string(&r.string(32767)?);
     } else {
-        let n = usize::try_from(n - 1).map_err(|_| Error::new("negative holder set"))?;
+        let n =
+            usize::try_from(n.wrapping_sub(1)).map_err(|_| Error::new("negative holder set"))?;
         if n > r.remaining() {
             return Err(Error::new("holder set past the end"));
         }
@@ -223,7 +264,7 @@ pub(super) fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Vec<u8>> {
     let n = r.count(65536)?;
     w.varint(n as i32);
     for _ in 0..n {
-        if kind == 28 {
+        if kind == component::TOOL {
             block_set(r, &mut w)?;
             let speed = r.bool()?;
             w.bool(speed);
@@ -248,11 +289,15 @@ pub(super) fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Vec<u8>> {
                 w.varint(0);
                 w.varint(0);
             } else {
+                // The bytes are pinned ones being rewritten down: their matcher
+                // kinds are pinned ids, spent here (the matchers are dropped), so
+                // they are read as pinned, not down-mapped first.
+                let _pinned = ids::unrenumbered();
                 skip::component_matchers(r)?;
             }
         }
     }
-    if kind == 28 {
+    if kind == component::TOOL {
         w.f32(r.f32()?);
         w.varint(r.varint()?);
         if up {
@@ -260,6 +305,81 @@ pub(super) fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Vec<u8>> {
         } else {
             r.bool()?;
         }
+    }
+    Ok(w.data)
+}
+
+/// The block ids of a pinned `can_place_on`, `can_break` or `tool` value, renumbered for a client whose block
+/// numbering differs (`Quirks::block_components_renumbered`). The rest keeps the pinned layout, which those
+/// clients share. `None` when nothing is renumbered.
+pub(super) fn block_components_down(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
+    let renumbered = match ids::active() {
+        Some((ids, ids::Way::Down)) => ids.quirks.block_components_renumbered,
+        _ => false,
+    };
+    let block_kind = matches!(
+        kind,
+        component::CAN_PLACE_ON | component::CAN_BREAK | component::TOOL
+    );
+    if !renumbered || !block_kind {
+        return None;
+    }
+    rewrite_blocks(kind, &mut Reader::new(bytes)).ok()
+}
+
+/// The block ids of a `can_place_on`, `can_break` or `tool` value a client of such a version sent, renumbered to
+/// the pinned ones: the reverse of [`block_components_down`], so the stored value and the bytes written back to
+/// that client agree. `None` (nothing read) when nothing is renumbered.
+pub(super) fn block_components_up(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
+    let renumbered = matches!(
+        ids::active(),
+        Some((ids, ids::Way::Up)) if ids.quirks.block_components_renumbered
+    );
+    let block_kind = matches!(
+        kind,
+        component::CAN_PLACE_ON | component::CAN_BREAK | component::TOOL
+    );
+    if !renumbered || !block_kind {
+        return Ok(None);
+    }
+    rewrite_blocks(kind, r).map(Some)
+}
+
+fn rewrite_blocks(kind: i32, r: &mut Reader) -> Result<Vec<u8>> {
+    let mut w = Writer::new();
+    let n = r.count(65536)?;
+    w.varint(n as i32);
+    for _ in 0..n {
+        if kind == component::TOOL {
+            block_set(r, &mut w)?;
+            let speed = r.bool()?;
+            w.bool(speed);
+            if speed {
+                w.f32(r.f32()?);
+            }
+            let correct = r.bool()?;
+            w.bool(correct);
+            if correct {
+                w.bool(r.bool()?);
+            }
+        } else {
+            let blocks = r.bool()?;
+            w.bool(blocks);
+            if blocks {
+                block_set(r, &mut w)?;
+            }
+            let start = r.position();
+            skip::block_properties_and_nbt(r)?;
+            w.bytes(r.since(start));
+            let start = r.position();
+            skip::component_matchers(r)?;
+            w.bytes(r.since(start));
+        }
+    }
+    if kind == component::TOOL {
+        w.f32(r.f32()?);
+        w.varint(r.varint()?);
+        w.bool(r.bool()?);
     }
     Ok(w.data)
 }
@@ -293,6 +413,41 @@ mod tests {
                 Slot::write(&Some(stack), &mut down);
             }
             assert_eq!(down.data, old, "{version:?}");
+        }
+    }
+
+    /// 1.21.4's JukeboxPlayable.STREAM_CODEC (EitherHolder, then `showInTooltip`; read off the 1.21.4 client jar)
+    /// is the pinned holder with the flag after it, which the pinned patch keeps in tooltip_display.
+    #[test]
+    fn a_jukebox_playable_ends_in_its_tooltip_flag_until_1_21_4() {
+        // Item 879, one component (jukebox_playable, 52 in 1.21.4): holder flag 1, entry 1, then shown or hidden.
+        for (old, hidden) in [
+            ([1, 0xef, 6, 1, 0, 52, 1, 2, 1], Vec::new()),
+            (
+                [1, 0xef, 6, 1, 0, 52, 1, 2, 0],
+                vec![component::JUKEBOX_PLAYABLE],
+            ),
+        ] {
+            let mut r = Reader::new(&old);
+            let stack = {
+                let _up = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Up);
+                Slot::read(&mut r).unwrap().unwrap()
+            };
+            assert_eq!(r.remaining(), 0, "{hidden:?}");
+            assert!(stack.component(component::JUKEBOX_PLAYABLE).is_some());
+            assert_eq!(
+                stack.component(component::TOOLTIP_DISPLAY),
+                (!hidden.is_empty()).then_some(&Component::TooltipDisplay {
+                    hide: false,
+                    hidden: hidden.clone()
+                }),
+            );
+            let mut w = Writer::new();
+            {
+                let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+                Slot::write(&Some(stack), &mut w);
+            }
+            assert_eq!(w.data, old, "{hidden:?}");
         }
     }
 
@@ -361,6 +516,39 @@ mod tests {
         }
     }
 
+    /// A pinned can-break whose exact matcher names a component the down
+    /// mapping would renumber to a different pinned kind (dyed_color 47 ->
+    /// 1.21.4's 34, pinned glider): the matcher is spent with the pinned
+    /// codec and dropped, and the block set is renumbered — not the pinned
+    /// bytes verbatim.
+    #[test]
+    fn a_pinned_can_break_matcher_is_spent_as_pinned_when_written_down() {
+        let mut raw = Writer::new();
+        raw.varint(1); // one predicate
+        raw.bool(true); // a block set follows
+        raw.varint(2); // one block, pinned id 24
+        raw.varint(24);
+        raw.bool(false); // no block-state properties
+        raw.bool(false); // no NBT predicate
+        raw.varint(1); // one exact matcher
+        raw.varint(component::DYED_COLOR);
+        raw.i32(0x0102_0304);
+        raw.varint(0); // no component predicates
+        let mut expected = Writer::new();
+        expected.varint(1);
+        expected.bool(true);
+        expected.varint(2);
+        expected.varint(23); // block 24 in 1.21.4's numbering
+        expected.bool(false);
+        expected.bool(false);
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+            write_component(component::CAN_BREAK, &Component::Raw(raw.data), &mut w);
+        }
+        assert_eq!(w.data, expected.data);
+    }
+
     #[test]
     fn deeply_nested_legacy_container_stacks_are_rejected() {
         for (version, container) in [
@@ -404,7 +592,11 @@ mod tests {
                 .component(component::TOOLTIP_DISPLAY),
             Some(&Component::TooltipDisplay {
                 hide: true,
-                hidden: vec![4, 13, 47]
+                hidden: vec![
+                    component::UNBREAKABLE,
+                    component::ENCHANTMENTS,
+                    component::DYED_COLOR
+                ]
             })
         );
         let mut w = Writer::new();
@@ -649,5 +841,96 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn a_1_21_10_can_break_names_obsidian_by_its_own_block_id() {
+        // Obsidian is 237 in the pinned numbering and 192 in 1.21.10's. One predicate: a holder set of it, then
+        // no state properties, no nbt and no component matchers (empty exact and predicate lists).
+        let pinned: [u8; 9] = [1, 1, 2, 0xed, 1, 0, 0, 0, 0];
+        let old: [u8; 9] = [1, 1, 2, 0xc0, 1, 0, 0, 0, 0];
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_10.ids().unwrap(), Way::Down);
+            assert_eq!(
+                block_components_down(component::CAN_BREAK, &pinned),
+                Some(old.to_vec())
+            );
+        }
+        let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+        assert_eq!(block_components_down(component::CAN_BREAK, &pinned), None);
+    }
+
+    #[test]
+    fn a_1_21_10_can_break_read_from_it_names_obsidian_by_the_pinned_id() {
+        // The same value as above, as a 1.21.10 client sends it: obsidian is 192 there and 237 pinned.
+        let old: [u8; 9] = [1, 1, 2, 0xc0, 1, 0, 0, 0, 0];
+        let pinned: [u8; 9] = [1, 1, 2, 0xed, 1, 0, 0, 0, 0];
+        let _up = ids::renumbering(ServerVersion::V1_21_10.ids().unwrap(), Way::Up);
+        let mut r = Reader::new(&old);
+        assert_eq!(
+            block_components_up(component::CAN_BREAK, &mut r).unwrap(),
+            Some(pinned.to_vec())
+        );
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn a_1_21_5_can_break_names_obsidian_by_its_own_block_id() {
+        // The predicate of the 1.21.10 test. Obsidian is 180 in 1.21.5's registry report (237 pinned).
+        let pinned: [u8; 9] = [1, 1, 2, 0xed, 1, 0, 0, 0, 0];
+        let old: [u8; 9] = [1, 1, 2, 0xb4, 1, 0, 0, 0, 0];
+        let _down = ids::renumbering(ServerVersion::V1_21_5.ids().unwrap(), Way::Down);
+        assert_eq!(
+            block_components_down(component::CAN_BREAK, &pinned),
+            Some(old.to_vec())
+        );
+    }
+
+    #[test]
+    fn a_1_21_6_can_break_names_obsidian_by_its_own_block_id() {
+        // Obsidian is 180 in 1.21.6's registry report, as in 1.21.5 (the same predicate as above).
+        let pinned: [u8; 9] = [1, 1, 2, 0xed, 1, 0, 0, 0, 0];
+        let old: [u8; 9] = [1, 1, 2, 0xb4, 1, 0, 0, 0, 0];
+        let _down = ids::renumbering(ServerVersion::V1_21_6.ids().unwrap(), Way::Down);
+        assert_eq!(
+            block_components_down(component::CAN_BREAK, &pinned),
+            Some(old.to_vec())
+        );
+    }
+
+    #[test]
+    fn a_1_21_8_can_break_names_obsidian_by_its_own_block_id() {
+        // 1.21.7 and 1.21.8 share one protocol. Obsidian is 180 in 1.21.8's registry report (237 pinned).
+        let pinned: [u8; 9] = [1, 1, 2, 0xed, 1, 0, 0, 0, 0];
+        let old: [u8; 9] = [1, 1, 2, 0xb4, 1, 0, 0, 0, 0];
+        let _down = ids::renumbering(ServerVersion::V1_21_8.ids().unwrap(), Way::Down);
+        assert_eq!(
+            block_components_down(component::CAN_BREAK, &pinned),
+            Some(old.to_vec())
+        );
+    }
+
+    #[test]
+    fn a_26_1_can_break_names_obsidian_by_its_own_block_id() {
+        // 26.1.1 and 26.1.2 share one protocol. Obsidian is 193 in their registry reports (237 pinned).
+        let pinned: [u8; 9] = [1, 1, 2, 0xed, 1, 0, 0, 0, 0];
+        let old: [u8; 9] = [1, 1, 2, 0xc1, 1, 0, 0, 0, 0];
+        let _down = ids::renumbering(ServerVersion::V26_1.ids().unwrap(), Way::Down);
+        assert_eq!(
+            block_components_down(component::CAN_BREAK, &pinned),
+            Some(old.to_vec())
+        );
+    }
+
+    #[test]
+    fn a_26_2_can_break_names_obsidian_by_its_own_block_id() {
+        // Obsidian is 193 in 26.2's registry report too (237 pinned), so the same bytes as 26.1.
+        let pinned: [u8; 9] = [1, 1, 2, 0xed, 1, 0, 0, 0, 0];
+        let old: [u8; 9] = [1, 1, 2, 0xc1, 1, 0, 0, 0, 0];
+        let _down = ids::renumbering(ServerVersion::V26_2.ids().unwrap(), Way::Down);
+        assert_eq!(
+            block_components_down(component::CAN_BREAK, &pinned),
+            Some(old.to_vec())
+        );
     }
 }

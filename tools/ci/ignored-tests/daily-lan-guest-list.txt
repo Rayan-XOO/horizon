@@ -1,0 +1,3 @@
+# The integrated-LAN guest-command gate test boots a server with prepared resources and
+# plays a guest's `list uuids` through the hub (security/list-gate-open-uri, #21634).
+horizon-client game::lan_actions::admin_feedback::tests::a_guest_without_command_access_cannot_list_players lib daily resources

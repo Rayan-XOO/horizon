@@ -1,13 +1,22 @@
 //! Baked far terrain: the generator's far samples (`LodSampler::grid`), kept
 //! in the dimension's folder (`horizon_lod/`) so the next session draws them
 //! without sampling the noise again. The detail chunks' columns are kept by
-//! `lod::cache`.
+//! `lod::cache`. A server's far tiles (`lod_net`) are sampled from it after a
+//! restart: the generator is most of what a tile costs.
 //!
 //! Only generator output is baked: saved chunks still override it
-//! (`save::SavedLodSampler`), so edits show as before. A fingerprint of the
-//! game build, the world's data packs, the block and biome registries and the
+//! (`save::SavedLodSampler`), so edits show as before and nothing here ever
+//! depends on them. A fingerprint of the game build, the world's data packs,
+//! the world's seed and settings, the block and biome registries and the
 //! level's shape guards the folder; when any of them changes it is emptied.
 //! Reduced far detail's approximate samples are kept apart from full ones.
+//!
+//! One [`LodBake`] serves a folder for as long as any user holds it: the
+//! server's sampling threads, each with a sampler of its own, share it (two
+//! instances appending to the same file overwrite each other's records). The
+//! folder is held to a size: past it the bucket files written longest ago go.
+//! A record that can't be read is forgotten, so the sample that replaces it is
+//! kept.
 use super::{Column, Span, Surface};
 use crate::{chunk::LevelShape, fast_hash::FxHashMap};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
@@ -17,7 +26,10 @@ use std::{
     fs,
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 const FORMAT: &str = "horizon-lod-bake 3";
@@ -140,12 +152,19 @@ impl Bucket {
         }
         Ok(Self { file, index, end })
     }
-    fn read(&mut self, key: Key) -> Option<Vec<u8>> {
+    /// Forgets `key` only while the index still points at the record that was read:
+    /// a fresher sample may have replaced it since, and that one must stay.
+    fn forget_if(&mut self, key: Key, offset: u64, length: u32) {
+        if self.index.get(&key) == Some(&(offset, length)) {
+            self.index.remove(&key);
+        }
+    }
+    fn read(&mut self, key: Key) -> Option<(u64, u32, Vec<u8>)> {
         let &(offset, length) = self.index.get(&key)?;
         let mut body = vec![0; length as usize];
         self.file.seek(SeekFrom::Start(offset)).ok()?;
         self.file.read_exact(&mut body).ok()?;
-        Some(body)
+        Some((offset, length, body))
     }
     fn append(&mut self, key: Key, body: &[u8]) -> std::io::Result<()> {
         let length = (KEY_BYTES + body.len()) as u32;
@@ -162,24 +181,64 @@ impl Bucket {
     }
 }
 
+/// The folders baked in this process, so that a second `open` of one (another sampler of the same
+/// level) gets the instance already appending to its files.
+static OPEN: Mutex<Vec<(PathBuf, Weak<LodBake>)>> = Mutex::new(Vec::new());
+/// What a folder keeps by default, in bytes, per dimension.
+pub const DEFAULT_LIMIT: u64 = 512 << 20;
+/// Past its limit a folder is brought down to this share of it, so that it isn't swept at every record.
+const SWEEP_TO: u64 = 90;
+
 /// A dimension's baked far terrain, shared by the far sampling threads.
 pub struct LodBake {
     dir: PathBuf,
     /// Open buckets by file name; `None` for one that failed to open.
     buckets: Mutex<FxHashMap<String, Option<Bucket>>>,
+    /// Bytes of bucket files in the folder, and what it is held to.
+    size: AtomicU64,
+    limit: AtomicU64,
+    /// The fingerprint the folder was emptied to at open; a second open whose
+    /// arguments make a different one must not be served this instance's records.
+    fingerprint: String,
 }
 impl LodBake {
     /// Opens `dimension/horizon_lod`, emptying it when its fingerprint is not
-    /// this build's, world's, level's and registries'. `None` (no baking) on
-    /// an error.
+    /// this build's, world's (`world` makes what the generator takes from the world's
+    /// settings, as its seed), level's and registries'. The folder is held to `limit` bytes.
+    /// `None` (no baking) on an error, or when `limit` is 0. A folder open already is returned
+    /// only when its fingerprint is this call's too (its limit becomes this call's); while the
+    /// old holders live, a changed fingerprint gets `None` — the folder cannot be emptied
+    /// under them, and their records are not this call's to serve.
     pub fn open(
         dimension: &Path,
         shape: LevelShape,
         block_states: usize,
         biomes: usize,
-    ) -> Option<Self> {
+        world: impl FnOnce() -> String,
+        limit: u64,
+    ) -> Option<Arc<Self>> {
+        if limit == 0 {
+            return None;
+        }
+        let fingerprint = fingerprint(dimension, shape, block_states, biomes, &world());
+        // The same folder spelled two ways (a symlink, a `./`) is one folder.
+        let key_dir = fs::canonicalize(dimension).unwrap_or_else(|_| dimension.to_path_buf());
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        open.retain(|(_, bake)| bake.strong_count() > 0);
+        if let Some(bake) = open
+            .iter()
+            .find(|(dir, _)| dir.as_path() == key_dir.as_path())
+            .and_then(|(_, b)| b.upgrade())
+        {
+            if bake.fingerprint != fingerprint {
+                return None;
+            }
+            bake.limit.store(limit, Ordering::Relaxed);
+            drop(open);
+            bake.sweep();
+            return Some(bake);
+        }
         let dir = dimension.join(FOLDER);
-        let fingerprint = fingerprint(dimension, shape, block_states, biomes);
         let current = fs::read_to_string(dir.join(FINGERPRINT)).ok();
         if current.as_deref() != Some(fingerprint.as_str()) {
             if current.is_some() {
@@ -200,10 +259,43 @@ impl LodBake {
                 return None;
             }
         }
-        Some(Self {
+        let size = bucket_files(&dir).iter().map(|(_, _, len)| len).sum();
+        let bake = Arc::new(Self {
             dir,
             buckets: Mutex::new(FxHashMap::default()),
-        })
+            size: AtomicU64::new(size),
+            limit: AtomicU64::new(limit),
+            fingerprint,
+        });
+        open.push((key_dir, Arc::downgrade(&bake)));
+        drop(open);
+        bake.sweep();
+        Some(bake)
+    }
+    /// Past the limit, drops the bucket files written longest ago (never the newest one) until
+    /// the folder is under [`SWEEP_TO`] percent of it.
+    fn sweep(&self) {
+        let limit = self.limit.load(Ordering::Relaxed);
+        if self.size.load(Ordering::Relaxed) <= limit {
+            return;
+        }
+        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut files = bucket_files(&self.dir);
+        files.sort_by_key(|(modified, ..)| *modified);
+        let mut size: u64 = files.iter().map(|(_, _, len)| len).sum();
+        let target = limit / 100 * SWEEP_TO;
+        for (_, name, len) in files.iter().take(files.len().saturating_sub(1)) {
+            if size <= target {
+                break;
+            }
+            // Its handle first (a file can't go while it is open on some systems).
+            buckets.remove(name);
+            match fs::remove_file(self.dir.join(name)) {
+                Ok(()) => size -= len,
+                Err(e) => log::warn!("Horizon: baked far terrain {name}: {e}"),
+            }
+        }
+        self.size.store(size, Ordering::Relaxed);
     }
     fn with_bucket<T>(&self, key: Key, f: impl FnOnce(&mut Bucket) -> Option<T>) -> Option<T> {
         let name = key.file();
@@ -221,10 +313,22 @@ impl LodBake {
         f(bucket)
     }
     fn get(&self, key: Key, count: usize) -> Option<Vec<Column>> {
-        let body = self.with_bucket(key, |bucket| bucket.read(key))?;
+        let (offset, length, body) = self.with_bucket(key, |bucket| bucket.read(key))?;
         let mut raw = Vec::new();
-        ZlibDecoder::new(&body[..]).read_to_end(&mut raw).ok()?;
-        decode(&raw, count)
+        let columns = ZlibDecoder::new(&body[..])
+            .read_to_end(&mut raw)
+            .ok()
+            .and_then(|_| decode(&raw, count));
+        if columns.is_none() {
+            // Damaged (the deflate stream's own checksum is what tells): sampled again, and the new
+            // sample is kept in its place. Only the record that was read is forgotten, so a
+            // fresher sample kept meanwhile stays.
+            self.with_bucket(key, |bucket| {
+                bucket.forget_if(key, offset, length);
+                Some(())
+            });
+        }
+        columns
     }
     fn put(&self, key: Key, columns: &[Column]) {
         if self.with_bucket(key, |bucket| Some(bucket.index.contains_key(&key))) != Some(false) {
@@ -234,13 +338,20 @@ impl LodBake {
         let _ = encoder.write_all(&encode(columns));
         let Ok(body) = encoder.finish() else { return };
         self.with_bucket(key, |bucket| {
-            if !bucket.index.contains_key(&key)
-                && let Err(e) = bucket.append(key, &body)
-            {
-                log::warn!("Horizon: baking far terrain: {e}");
+            if !bucket.index.contains_key(&key) {
+                match bucket.append(key, &body) {
+                    Ok(()) => {
+                        self.size
+                            .fetch_add((4 + KEY_BYTES + body.len()) as u64, Ordering::Relaxed);
+                    }
+                    Err(e) => log::warn!("Horizon: baking far terrain: {e}"),
+                }
             }
             Some(())
         });
+        if self.size.load(Ordering::Relaxed) > self.limit.load(Ordering::Relaxed) {
+            self.sweep();
+        }
     }
     /// The baked `LodSampler::grid` result, if any.
     pub fn grid(
@@ -290,12 +401,40 @@ impl LodBake {
     }
 }
 
-/// What baked columns depend on besides the world's seed (fixed per world).
-fn fingerprint(dimension: &Path, shape: LevelShape, block_states: usize, biomes: usize) -> String {
+/// The bucket files of a folder: when each was last written, its name and size.
+fn bucket_files(dir: &Path) -> Vec<(std::time::SystemTime, String, u64)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let meta = entry.metadata().ok()?;
+            (name.ends_with(".bin") && meta.is_file()).then(|| {
+                (
+                    meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                    name,
+                    meta.len(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// What baked columns depend on: the game build, the level, the registries, the world's data packs
+/// and `world`, what else the generator takes from the world (its seed and settings).
+fn fingerprint(
+    dimension: &Path,
+    shape: LevelShape,
+    block_states: usize,
+    biomes: usize,
+    world: &str,
+) -> String {
     let build = super::cache::build_key(block_states, biomes);
     let packs = world_packs_digest(dimension);
     format!(
-        "{FORMAT}\nbuild {build:016x}\nlevel {} {}\ndatapacks {packs}\n",
+        "{FORMAT}\nbuild {build:016x}\nlevel {} {}\ndatapacks {packs}\nworld {world}\n",
         shape.min_y, shape.height,
     )
 }
@@ -464,7 +603,8 @@ mod tests {
         let other: Vec<Column> = (1..257).map(sample).collect();
         let shape = LevelShape::OVERWORLD;
         {
-            let bake = LodBake::open(&dimension, shape, 100, 10).unwrap();
+            let bake =
+                LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
             assert_eq!(bake.grid(false, [-64, 32], 4, 16), None);
             bake.put_grid(false, [-64, 32], 4, 16, &grid);
             // A second put of the same key is ignored, not appended.
@@ -481,7 +621,7 @@ mod tests {
                 Some(&other[..])
             );
         }
-        let bake = LodBake::open(&dimension, shape, 100, 10).unwrap();
+        let bake = LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
         assert_eq!(
             bake.grid(false, [-64, 32], 4, 16).as_deref(),
             Some(&grid[..])
@@ -499,13 +639,13 @@ mod tests {
         };
         let file = dimension.join(FOLDER).join(key.file());
         let full = fs::metadata(&file).unwrap().len();
-        let bake = LodBake::open(&dimension, shape, 100, 10).unwrap();
+        let bake = LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
         bake.put_grid(false, [-128, 32], 4, 16, &other);
         drop(bake);
         let f = fs::OpenOptions::new().write(true).open(&file).unwrap();
         f.set_len(fs::metadata(&file).unwrap().len() - 5).unwrap();
         drop(f);
-        let bake = LodBake::open(&dimension, shape, 100, 10).unwrap();
+        let bake = LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
         assert_eq!(bake.grid(false, [-128, 32], 4, 16), None);
         assert_eq!(
             bake.grid(false, [-64, 32], 4, 16).as_deref(),
@@ -514,18 +654,292 @@ mod tests {
         assert_eq!(fs::metadata(&file).unwrap().len(), full);
         drop(bake);
         // Another registry (or data pack, build or level shape) empties the folder.
-        let bake = LodBake::open(&dimension, shape, 101, 10).unwrap();
+        let bake = LodBake::open(&dimension, shape, 101, 10, String::new, DEFAULT_LIMIT).unwrap();
         assert_eq!(bake.grid(false, [-64, 32], 4, 16), None);
         drop(bake);
         fs::remove_dir_all(&world).unwrap();
     }
+    fn world(name: &str) -> (PathBuf, PathBuf) {
+        let world = std::env::temp_dir().join(format!("horizon-lod-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&world);
+        let dimension = world.join("dimensions").join("minecraft").join("overworld");
+        fs::create_dir_all(&dimension).unwrap();
+        (world, dimension)
+    }
+
+    #[test]
+    fn threads_sharing_a_folder_do_not_overwrite_each_others_records() {
+        let (world, dimension) = world("shared");
+        let shape = LevelShape::OVERWORLD;
+        let bake = LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
+        // The same folder asked for again (another sampler of the level) is the same instance.
+        let again = LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
+        assert!(Arc::ptr_eq(&bake, &again));
+        // Tiles of one bucket file (neighbours), baked by several threads at once.
+        let tiles: Vec<(i32, Vec<Column>)> = (0..64)
+            .map(|n| (n * 16, (n..n + 256).map(sample).collect()))
+            .collect();
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                let (bake, tiles) = (&bake, &tiles);
+                scope.spawn(move || {
+                    for (x, grid) in tiles.iter().skip(thread).step_by(4) {
+                        bake.put_grid(false, [*x, 0], 1, 16, grid);
+                    }
+                });
+            }
+        });
+        drop((bake, again));
+        let bake = LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
+        for (x, grid) in &tiles {
+            assert_eq!(
+                bake.grid(false, [*x, 0], 1, 16).as_deref(),
+                Some(&grid[..]),
+                "tile {x}"
+            );
+        }
+        drop(bake);
+        fs::remove_dir_all(&world).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_record_is_forgotten_and_the_sample_that_replaces_it_is_kept() {
+        let (world, dimension) = world("damaged");
+        let shape = LevelShape::OVERWORLD;
+        let grid: Vec<Column> = (0..256).map(sample).collect();
+        let newer: Vec<Column> = (5..261).map(sample).collect();
+        let key = Key::Grid {
+            approximate: false,
+            x: 0,
+            z: 0,
+            stride: 1,
+            side: 16,
+        };
+        let file = dimension.join(FOLDER).join(key.file());
+        {
+            let bake =
+                LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
+            bake.put_grid(false, [0, 0], 1, 16, &grid);
+        }
+        // A byte in the middle of the deflated columns changes.
+        let mut bytes = fs::read(&file).unwrap();
+        let at = 4 + KEY_BYTES + (bytes.len() - 4 - KEY_BYTES) / 2;
+        bytes[at] ^= 0x5a;
+        fs::write(&file, bytes).unwrap();
+        {
+            let bake =
+                LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
+            assert_eq!(bake.grid(false, [0, 0], 1, 16), None);
+            bake.put_grid(false, [0, 0], 1, 16, &newer);
+            assert_eq!(bake.grid(false, [0, 0], 1, 16).as_deref(), Some(&newer[..]));
+        }
+        let bake = LodBake::open(&dimension, shape, 100, 10, String::new, DEFAULT_LIMIT).unwrap();
+        assert_eq!(bake.grid(false, [0, 0], 1, 16).as_deref(), Some(&newer[..]));
+        drop(bake);
+        fs::remove_dir_all(&world).unwrap();
+    }
+
+    #[test]
+    fn past_its_limit_the_bucket_files_written_longest_ago_go() {
+        let (world, dimension) = world("limit");
+        let shape = LevelShape::OVERWORLD;
+        let folder = dimension.join(FOLDER);
+        let one = |n: i32| -> Vec<Column> { (n..n + 256).map(sample).collect() };
+        // Buckets are 8 tiles wide: x = 0, 4096, ... (stride 32 x 16 columns x 8) are separate files.
+        let x = |n: i32| n * 4096;
+        // What a file of one tile weighs.
+        let tile_bytes = {
+            let bake = LodBake::open(&dimension, shape, 100, 10, String::new, u64::MAX).unwrap();
+            bake.put_grid(false, [x(0), 0], 32, 16, &one(0));
+            fs::metadata(
+                folder.join(
+                    Key::Grid {
+                        approximate: false,
+                        x: x(0),
+                        z: 0,
+                        stride: 32,
+                        side: 16,
+                    }
+                    .file(),
+                ),
+            )
+            .unwrap()
+            .len()
+        };
+        let bake = LodBake::open(&dimension, shape, 100, 10, String::new, tile_bytes * 4).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
+        let first = Key::Grid {
+            approximate: false,
+            x: x(0),
+            z: 0,
+            stride: 32,
+            side: 16,
+        };
+        fs::File::options()
+            .write(true)
+            .open(folder.join(first.file()))
+            .unwrap()
+            .set_modified(old - std::time::Duration::from_secs(100))
+            .unwrap();
+        for n in 1..8 {
+            bake.put_grid(false, [x(n), 0], 32, 16, &one(n));
+            // Written longest ago first: file n a while before file n + 1.
+            let key = Key::Grid {
+                approximate: false,
+                x: x(n),
+                z: 0,
+                stride: 32,
+                side: 16,
+            };
+            let when = old + std::time::Duration::from_secs(n as u64 * 100);
+            let _ = fs::File::options()
+                .write(true)
+                .open(folder.join(key.file()))
+                .unwrap()
+                .set_modified(when);
+        }
+        // The newest is the one that was written last, whatever the clock says of the others.
+        bake.put_grid(false, [x(8), 0], 32, 16, &one(8));
+        let weight: u64 = bucket_files(&folder).iter().map(|(_, _, len)| len).sum();
+        assert!(
+            weight <= tile_bytes * 4,
+            "{weight} bytes held to {}",
+            tile_bytes * 4
+        );
+        assert_eq!(
+            bake.grid(false, [x(8), 0], 32, 16).as_deref(),
+            Some(&one(8)[..])
+        );
+        assert_eq!(bake.grid(false, [x(0), 0], 32, 16), None);
+        assert_eq!(bake.grid(false, [x(1), 0], 32, 16), None);
+        // Gone, and baked again when asked for again.
+        bake.put_grid(false, [x(0), 0], 32, 16, &one(0));
+        assert_eq!(
+            bake.grid(false, [x(0), 0], 32, 16).as_deref(),
+            Some(&one(0)[..])
+        );
+        drop(bake);
+        fs::remove_dir_all(&world).unwrap();
+    }
+
+    #[test]
+    fn a_limit_of_nothing_bakes_nothing() {
+        let (world, dimension) = world("none");
+        assert!(LodBake::open(&dimension, LevelShape::OVERWORLD, 1, 1, String::new, 0).is_none());
+        assert!(!dimension.join(FOLDER).exists());
+        fs::remove_dir_all(&world).unwrap();
+    }
+
+    #[test]
+    fn another_seed_or_world_setting_empties_the_folder() {
+        let (world, dimension) = world("seed");
+        let shape = LevelShape::OVERWORLD;
+        let grid: Vec<Column> = (0..256).map(sample).collect();
+        {
+            let bake = LodBake::open(
+                &dimension,
+                shape,
+                100,
+                10,
+                || "seed 1".into(),
+                DEFAULT_LIMIT,
+            )
+            .unwrap();
+            bake.put_grid(false, [0, 0], 4, 16, &grid);
+        }
+        {
+            let bake = LodBake::open(
+                &dimension,
+                shape,
+                100,
+                10,
+                || "seed 1".into(),
+                DEFAULT_LIMIT,
+            )
+            .unwrap();
+            assert_eq!(bake.grid(false, [0, 0], 4, 16).as_deref(), Some(&grid[..]));
+        }
+        let bake = LodBake::open(
+            &dimension,
+            shape,
+            100,
+            10,
+            || "seed 2".into(),
+            DEFAULT_LIMIT,
+        )
+        .unwrap();
+        assert_eq!(bake.grid(false, [0, 0], 4, 16), None);
+        drop(bake);
+        fs::remove_dir_all(&world).unwrap();
+    }
+
+    #[test]
+    fn a_live_folder_is_not_served_to_a_changed_fingerprint() {
+        let (world, dimension) = world("overlap");
+        let shape = LevelShape::OVERWORLD;
+        let grid: Vec<Column> = (0..256).map(sample).collect();
+        let bake = LodBake::open(
+            &dimension,
+            shape,
+            100,
+            10,
+            || "seed 1".into(),
+            DEFAULT_LIMIT,
+        )
+        .unwrap();
+        bake.put_grid(false, [0, 0], 4, 16, &grid);
+        // While the first holders live, a changed seed gets no bake of the old one's
+        // records instead of the shared instance (and the folder is not emptied under them).
+        let changed = LodBake::open(
+            &dimension,
+            shape,
+            100,
+            10,
+            || "seed 2".into(),
+            DEFAULT_LIMIT,
+        );
+        assert!(changed.is_none());
+        let again = LodBake::open(
+            &dimension,
+            shape,
+            100,
+            10,
+            || "seed 1".into(),
+            DEFAULT_LIMIT,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(&bake, &again));
+        drop((bake, again));
+        // Once no holder is left, the new fingerprint empties the folder as usual.
+        let bake = LodBake::open(
+            &dimension,
+            shape,
+            100,
+            10,
+            || "seed 2".into(),
+            DEFAULT_LIMIT,
+        )
+        .unwrap();
+        assert_eq!(bake.grid(false, [0, 0], 4, 16), None);
+        drop(bake);
+        fs::remove_dir_all(&world).unwrap();
+    }
+
     #[test]
     fn empty_samples_are_not_baked() {
         let world = std::env::temp_dir().join(format!("horizon-lod-empty-{}", std::process::id()));
         let _ = fs::remove_dir_all(&world);
         let dimension = world.join("dimensions").join("minecraft").join("overworld");
         fs::create_dir_all(&dimension).unwrap();
-        let bake = LodBake::open(&dimension, LevelShape::OVERWORLD, 1, 1).unwrap();
+        let bake = LodBake::open(
+            &dimension,
+            LevelShape::OVERWORLD,
+            1,
+            1,
+            String::new,
+            DEFAULT_LIMIT,
+        )
+        .unwrap();
         bake.put_grid(false, [0, 0], 16, 16, &vec![Column::default(); 256]);
         assert_eq!(bake.grid(false, [0, 0], 16, 16), None);
         drop(bake);

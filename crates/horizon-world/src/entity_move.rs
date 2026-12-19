@@ -44,6 +44,11 @@ impl MovementHistory {
         }
         self.records.push_back(record);
     }
+    /// `Entity.removeLatestMovementRecording`: a piston has already applied
+    /// the effects of this movement.
+    pub fn remove_latest(&mut self) {
+        self.records.pop_back();
+    }
     pub fn clear(&mut self) {
         self.records.clear();
     }
@@ -83,6 +88,12 @@ pub trait EntityMoveWorld {
     fn legacy_on_position(&mut self) -> Result<BlockPos, Self::Error>;
     fn block_state(&mut self, p: BlockPos) -> Result<BlockStateId, Self::Error>;
     fn on_ground(&mut self) -> Result<bool, Self::Error>;
+    /// `Entity.touchingUnloadedChunk` at the move's end: `Entity.
+    /// doCheckFallDamage` (the move's fall check) is skipped whole while
+    /// the box, inflated by a block, reaches a chunk that is not loaded.
+    fn touching_unloaded_chunk(&mut self) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     fn check_fall_damage(
         &mut self,
         dy: f64,
@@ -114,7 +125,8 @@ pub trait EntityMoveWorld {
 fn java_zero(v: Vec3) -> bool {
     v.x.to_bits() == 0 && v.y.to_bits() == 0 && v.z.to_bits() == 0
 }
-fn different(a: f64, b: f64) -> bool {
+/// `Entity.move`: horizontal collision is the negation of `Mth.equal(double, double)`.
+pub fn horizontal_axis_blocked(a: f64, b: f64) -> bool {
     let delta = (b - a).abs();
     delta >= f64::from(1.0e-5f32) || delta.is_nan()
 }
@@ -167,8 +179,8 @@ pub fn move_entity<W: EntityMoveWorld>(
         world.set_position(to)?;
         world.record_movement(mover, resolved)?;
     }
-    let x = different(movement.x, resolved.x);
-    let z = different(movement.z, resolved.z);
+    let x = horizontal_axis_blocked(movement.x, resolved.x);
+    let z = horizontal_axis_blocked(movement.z, resolved.z);
     let mut flags = world.collision_flags();
     flags.horizontal = x || z;
     world.set_collision_flags(flags);
@@ -190,7 +202,7 @@ pub fn move_entity<W: EntityMoveWorld>(
     world.set_collision_flags(flags);
     let p = world.legacy_on_position()?;
     let state = world.block_state(p)?;
-    if world.locally_authoritative()? {
+    if world.locally_authoritative()? && !world.touching_unloaded_chunk()? {
         let grounded = world.on_ground()?;
         world.check_fall_damage(resolved.y, grounded, state, p)?;
     }

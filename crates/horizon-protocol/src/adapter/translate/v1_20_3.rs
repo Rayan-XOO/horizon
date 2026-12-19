@@ -133,24 +133,70 @@ pub(super) fn clientbound(
     Ok(Some(w.data))
 }
 
+/// The JSON string `s` as a component tag, through the legacy component reader; `None`
+/// when it does not parse as one (the string then stays as it is).
+fn component_from_json(s: &str) -> Option<horizon_core::nbt::Tag> {
+    let mut w = Writer::new();
+    w.string(s);
+    crate::adapter::translate::v1_20_2::text::read_component(&mut Reader::new(&w.data)).ok()
+}
+
+/// A 1.20.6-1.21.4 block entity tag's sign lines and `CustomName`, from JSON strings to
+/// components (the mirror of the session step's `block_entity_text_down`).
+fn sign_text_up(tag: &mut horizon_core::nbt::Tag) {
+    use horizon_core::nbt::{JavaString, Tag};
+    let Tag::Compound(root) = tag else {
+        return;
+    };
+    for side in ["front_text", "back_text"] {
+        let Some(Tag::Compound(text)) = root.get_mut(&JavaString::from(side)) else {
+            continue;
+        };
+        for list in ["messages", "filtered_messages"] {
+            if let Some(Tag::List(lines)) = text.get_mut(&JavaString::from(list)) {
+                for line in lines.iter_mut() {
+                    if let Tag::String(s) = &*line
+                        && let Some(tag) = component_from_json(&s.to_string_lossy())
+                    {
+                        *line = tag;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(name) = root.get_mut(&JavaString::from("CustomName"))
+        && let Tag::String(s) = &*name
+        && let Some(tag) = component_from_json(&s.to_string_lossy())
+    {
+        *name = tag;
+    }
+}
+
 /// Network block entities carry their type outside NBT and need the same forward
 /// data fixes as saved block entities. Only the pre-component releases use this
 /// path; the dedicated 1.8 bridge and current server tags are left alone.
 pub(super) fn upgrade_block_entity(
     session: &Session,
     old_kind: i32,
-    tag: &mut horizon_world::nbt::Tag,
+    tag: &mut horizon_core::nbt::Tag,
 ) {
-    use horizon_world::{
-        datafix::{self, dynamic as d, schema::Ty},
-        nbt::Tag,
-    };
+    use horizon_core::nbt::Tag;
+    use horizon_world::datafix::{self, dynamic as d, schema::Ty};
     if !matches!(tag, Tag::Compound(_)) {
         return;
     }
     let names = match session.version {
         ServerVersion::V1_20_2 => crate::adapter::v1_20_2_ids::BLOCK_ENTITY_TYPE_NAMES,
         ServerVersion::V1_20_3 => crate::adapter::v1_20_3_ids::BLOCK_ENTITY_TYPE_NAMES,
+        // 1.20.6-1.21.4 servers send sign lines and custom names as JSON strings; the
+        // pinned client reads components (the mirror of `block_entity_text_down`).
+        ServerVersion::V1_20_6
+        | ServerVersion::V1_21_1
+        | ServerVersion::V1_21_3
+        | ServerVersion::V1_21_4 => {
+            sign_text_up(tag);
+            return;
+        }
         _ => return,
     };
     let Some(name) = usize::try_from(old_kind)
@@ -199,6 +245,7 @@ fn finish(r: &Reader) -> Result<()> {
 
 /// Normalize the direct sound event, then use the shared explosion conversion exactly once.
 pub(super) fn explosion(session: &Session, payload: &[u8]) -> Result<Vec<u8>> {
+    let _legacy = session.legacy_item_context();
     let mut r = Reader::new(payload);
     crate::buf::Vec3d::read(&mut r)?;
     r.f32()?;
@@ -244,6 +291,7 @@ pub(super) fn merchant_offers(session: &Session, payload: &[u8]) -> Result<Vec<u
     let count = r.count(65536)?;
     let mut offers = Vec::with_capacity(count.min(256));
     {
+        let _legacy = session.legacy_item_context();
         let _up = ids::renumbering(session.version.ids().unwrap(), Way::Up);
         for _ in 0..count {
             let cost_a = crate::item::Slot::read(&mut r)?
@@ -284,6 +332,7 @@ pub(super) fn merchant_offers(session: &Session, payload: &[u8]) -> Result<Vec<u
 pub(super) fn equipment(session: &Session, payload: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let mut packet = {
+        let _legacy = session.legacy_item_context();
         let _up = ids::renumbering(session.version.ids().unwrap(), Way::Up);
         play::SetEquipment::read(&mut r)?
     };
@@ -514,7 +563,7 @@ mod tests {
     // DataVersion5023, from3463/3465/3578/3698/3700. All five source versions gave
     // these exact decoded tags, including typed-field remainders and opaque data.
     // Type IDs were checked independently in the old and pinned registry reports.
-    fn block_entity_oracles() -> Vec<(i32, i32, horizon_world::nbt::Tag, horizon_world::nbt::Tag)> {
+    fn block_entity_oracles() -> Vec<(i32, i32, horizon_core::nbt::Tag, horizon_core::nbt::Tag)> {
         [
             // banner
             (19, 20, "0a08000a437573746f6d4e616d6500147b2274657874223a2251412042616e6e6572227d0a00064f70617175650100066e756d6265720700030001780000000103000179000000400300017a00000002080002696400106d696e6563726166743a62616e6e65720900085061747465726e730a000000020800075061747465726e00026273030005436f6c6f720000000e000800075061747465726e0003637265030005436f6c6f720000000b0000", "0a0a000a437573746f6d4e616d6508000474657874000951412042616e6e6572000a00064f70617175650100066e756d62657207000900087061747465726e730a000000020800077061747465726e00176d696e6563726166743a7374726970655f626f74746f6d080005636f6c6f720003726564000800077061747465726e00116d696e6563726166743a63726565706572080005636f6c6f720004626c756500030001780000000103000179000000400300017a00000002080002696400106d696e6563726166743a62616e6e65720900085061747465726e730a000000020800075061747465726e00026273030005436f6c6f720000000e000800075061747465726e0003637265030005436f6c6f720000000b0000"),
@@ -536,9 +585,65 @@ mod tests {
         &[ServerVersion::V1_20_2, ServerVersion::V1_20_3]
     }
 
-    fn old_block_entity_tag(version: ServerVersion, tag: &horizon_world::nbt::Tag, w: &mut Writer) {
+    fn old_block_entity_tag(version: ServerVersion, tag: &horizon_core::nbt::Tag, w: &mut Writer) {
         let _ = version;
         w.nbt(tag);
+    }
+
+    #[test]
+    fn a_1_21_4_sign_lines_and_custom_name_become_components() {
+        use horizon_core::nbt::{JavaString, Tag};
+        let mut tag = Tag::compound([
+            (
+                "front_text",
+                Tag::compound([(
+                    "messages",
+                    Tag::List(vec![
+                        Tag::String("{\"text\":\"hi\",\"bold\":true}".into()),
+                        Tag::String("\"plain\"".into()),
+                    ]),
+                )]),
+            ),
+            ("CustomName", Tag::String("{\"text\":\"named\"}".into())),
+        ]);
+        upgrade_block_entity(&Session::new(ServerVersion::V1_21_4), 0, &mut tag);
+        let Tag::Compound(root) = &tag else {
+            panic!("compound")
+        };
+        let Tag::List(lines) = root
+            .get(&JavaString::from("front_text"))
+            .unwrap()
+            .get("messages")
+            .unwrap()
+        else {
+            panic!("messages");
+        };
+        assert!(matches!(lines[0], Tag::Compound(_)), "{:?}", lines[0]);
+        assert!(
+            matches!(&lines[1], Tag::String(s) if s.to_string_lossy() == "plain"),
+            "{:?}",
+            lines[1]
+        );
+        // A lone-text component minimises to its bare string.
+        assert!(
+            matches!(
+                root.get(&JavaString::from("CustomName")).unwrap(),
+                Tag::String(s) if s.to_string_lossy() == "named"
+            ),
+            "{:?}",
+            root.get(&JavaString::from("CustomName")).unwrap()
+        );
+        // A pinned (component) tag is left alone.
+        let mut pinned_tag = Tag::compound([(
+            "front_text",
+            Tag::compound([(
+                "messages",
+                Tag::List(vec![Tag::compound([("text", Tag::String("hi".into()))])]),
+            )]),
+        )]);
+        let before = pinned_tag.clone();
+        upgrade_block_entity(&Session::new(ServerVersion::V1_21_5), 0, &mut pinned_tag);
+        assert_eq!(pinned_tag, before);
     }
 
     #[test]
@@ -585,7 +690,8 @@ mod tests {
 
     #[test]
     fn legacy_chunk_block_entities_use_the_same_forward_datafixes() {
-        use horizon_world::{datafix::dynamic as d, nbt::Tag};
+        use horizon_core::nbt::Tag;
+        use horizon_world::datafix::dynamic as d;
         // Synthetic old packet envelopes exercise the full normalization pipeline;
         // their block-entity goldens above come from the independent vanilla DFU.
         for &version in block_entity_versions() {
@@ -648,7 +754,8 @@ mod tests {
 
     #[test]
     fn block_entity_upgrade_preserves_absent_and_current_tags() {
-        use horizon_world::{datafix::dynamic as d, nbt::Tag};
+        use horizon_core::nbt::Tag;
+        use horizon_world::datafix::dynamic as d;
         let (_, _, old, _) = block_entity_oracles().remove(0);
         for version in [
             ServerVersion::V1_20_6,
@@ -657,7 +764,12 @@ mod tests {
         ] {
             let mut actual = old.clone();
             upgrade_block_entity(&Session::new(version), 19, &mut actual);
-            assert_eq!(actual, old, "{version:?}");
+            // 1.20.6-1.21.4: the banner's CustomName JSON string becomes its component.
+            let mut expected = old.clone();
+            if version != ServerVersion::Current {
+                d::set(&mut expected, "CustomName", d::string("QA Banner"));
+            }
+            assert_eq!(actual, expected, "{version:?}");
         }
         for &version in block_entity_versions() {
             for original in [Tag::End, d::string("opaque non-compound")] {
@@ -679,7 +791,7 @@ mod tests {
 
     #[test]
     fn legacy_removed_block_entity_updates_drop_instead_of_reusing_an_id() {
-        use horizon_world::nbt::Tag;
+        use horizon_core::nbt::Tag;
         for &version in block_entity_versions() {
             for (kind, dropped) in [(1, false), (24, true)] {
                 let mut old = Writer::new();
@@ -1033,9 +1145,6 @@ mod tests {
     #[test]
     fn vanilla_trade_and_horse_armor_stacks_are_canonicalized_once() {
         let session = Session::new(ServerVersion::V1_20_3);
-        // These helpers normally run inside Session::clientbound's connection-local NBT context.
-        let _registries = ids::legacy_registries(session.legacy_registries.lock().unwrap().clone());
-        let _items = ids::legacy_items(session.legacy_items.clone());
         let wire = bytes(
             "070101a206050001a10601000000000000000000000800000002000000003d4ccccd0000000003630101",
         );

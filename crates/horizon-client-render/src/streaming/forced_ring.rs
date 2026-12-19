@@ -8,23 +8,20 @@ type Chunks = HashSet<(i32, i32)>;
 /// band, the extra areas, and the forced chunks.
 #[derive(Default)]
 pub(super) struct Basis {
-    player: ((i32, i32), Option<Band>),
+    player: ((i32, i32), bool, Option<Band>),
     extra: Vec<((i32, i32), i32)>,
-    forced: (Chunks, Chunks),
+    forced: Chunks,
 }
 
 /// Whether the queued jobs' ranking is out of date; it is brought up to date.
 pub(super) fn basis_changed(s: &mut Streaming) -> bool {
     let b = &mut s.queue_basis;
-    let same = b.player == (s.center, s.band)
-        && b.extra == s.extra
-        && b.forced.0 == s.forced
-        && b.forced.1 == s.mod_forced;
+    let player = (s.center, s.radius >= 0, s.band);
+    let same = b.player == player && b.extra == s.extra && b.forced == s.forced;
     if !same {
-        b.player = (s.center, s.band);
+        b.player = player;
         b.extra.clone_from(&s.extra);
-        b.forced.0.clone_from(&s.forced);
-        b.forced.1.clone_from(&s.mod_forced);
+        b.forced.clone_from(&s.forced);
     }
     !same
 }
@@ -43,7 +40,7 @@ impl Ranges<'_> {
     /// ticks the chunk on the first tick (`ChunkMap.prepareTickingChunk`).
     pub(super) fn forced_distance(&self, x: i32, z: i32) -> i64 {
         const SIDE: usize = (2 * FORCED_TERRAIN_RING + 1) as usize;
-        let held = self.forced.len() + self.mod_forced.len();
+        let held = self.forced.len();
         if held == 0 {
             return i64::MAX;
         }
@@ -53,7 +50,8 @@ impl Ranges<'_> {
         };
         if held <= SIDE * SIDE {
             return self
-                .forced_chunks()
+                .forced
+                .iter()
                 .filter(|f| (x - f.0).abs().max((z - f.1).abs()) <= FORCED_TERRAIN_RING)
                 .map(|&f| d(f))
                 .min()
@@ -63,7 +61,7 @@ impl Ranges<'_> {
         (-FORCED_TERRAIN_RING..=FORCED_TERRAIN_RING)
             .flat_map(|dz| (-FORCED_TERRAIN_RING..=FORCED_TERRAIN_RING).map(move |dx| (dx, dz)))
             .map(|(dx, dz)| (x + dx, z + dz))
-            .filter(|f| self.is_forced(f.0, f.1))
+            .filter(|f| self.forced.contains(f))
             .map(d)
             .min()
             .unwrap_or(i64::MAX)
@@ -72,7 +70,7 @@ impl Ranges<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{GenerationInputs, GenerationScan, NO_CHUNKS};
+    use super::super::{GenerationInputs, GenerationScan};
     use super::*;
     use crate::fast_hash::{FxHashMap, FxHashSet};
     use crate::world::World;
@@ -90,7 +88,6 @@ mod tests {
             radius: 2,
             extra: &[],
             forced,
-            mod_forced: &NO_CHUNKS,
             cover: None,
             forced_cover: None,
             band: None,
@@ -114,15 +111,19 @@ mod tests {
         // The generation plan fetches the 3x3 the chunk ticks with first.
         let world = World::new(horizon_world::registry::BlockStateId(0), 0);
         let (generating, finishing) = (FxHashSet::default(), FxHashSet::default());
+        let failed = FxHashSet::default();
         let protos = FxHashMap::default();
         let input = GenerationInputs {
             ranges: ranges(&forced),
             world: &world,
             generating: &generating,
+            failed: &failed,
             protos: &protos,
             finishing: &finishing,
             decorates: true,
             remote: false,
+            lent: None,
+            foreign: None,
         };
         let candidates = GenerationScan::default()
             .candidates(input, usize::MAX)
@@ -169,7 +170,6 @@ mod tests {
                 radius: 2,
                 extra: &[],
                 forced,
-                mod_forced: &NO_CHUNKS,
                 cover: None,
                 forced_cover: None,
                 band: None,

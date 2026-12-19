@@ -2,10 +2,10 @@
 //! scoreboard's objectives and scores, and the teams.
 use crate::{
     Error, Result,
-    buf::{Codec, List, Nbt, Opt, Reader, Str, VarInt, Writer},
+    buf::{Codec, List, Opt, Reader, Str, TrustedNbt, VarInt, Writer},
     packet,
 };
-use horizon_world::nbt::Tag;
+use horizon_core::nbt::Tag;
 
 /// `ClientboundBossEventPacket` (`boss_event`).
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +55,7 @@ impl Codec<BossEvent> for BossEvent {
         let id = r.uuid()?;
         let action = match r.varint()? {
             0 => {
-                let name = r.nbt()?;
+                let name = r.nbt_trusted()?;
                 let progress = r.f32()?;
                 let color = r.varint()?;
                 let overlay = r.varint()?;
@@ -72,7 +72,9 @@ impl Codec<BossEvent> for BossEvent {
             }
             1 => BossAction::Remove,
             2 => BossAction::UpdateProgress { progress: r.f32()? },
-            3 => BossAction::UpdateName { name: r.nbt()? },
+            3 => BossAction::UpdateName {
+                name: r.nbt_trusted()?,
+            },
             4 => BossAction::UpdateStyle {
                 color: r.varint()?,
                 overlay: r.varint()?,
@@ -149,8 +151,8 @@ impl Codec<NumberFormat> for NumberFormat {
     fn read(r: &mut Reader) -> Result<Self> {
         Ok(match r.varint()? {
             0 => NumberFormat::Blank,
-            1 => NumberFormat::Styled(r.nbt()?),
-            2 => NumberFormat::Fixed(r.nbt()?),
+            1 => NumberFormat::Styled(r.nbt_trusted()?),
+            2 => NumberFormat::Fixed(r.nbt_trusted()?),
             other => return Err(crate::Error::new(format!("unknown number format {other}"))),
         })
     }
@@ -174,7 +176,7 @@ packet!(
         owner: String => Str,
         objective: String => Str,
         score: i32 => VarInt,
-        display: Option<Tag> => Opt<Nbt>,
+        display: Option<Tag> => Opt<TrustedNbt>,
         number_format: Option<NumberFormat> => Opt<NumberFormat>,
     }
 );
@@ -192,7 +194,7 @@ impl Codec<SetObjective> for SetObjective {
         let name = r.string(32767)?;
         let method = r.i8()?;
         let display = if method == 0 || method == 2 {
-            Some((r.nbt()?, r.varint()?, <Opt<NumberFormat>>::read(r)?))
+            Some((r.nbt_trusted()?, r.varint()?, <Opt<NumberFormat>>::read(r)?))
         } else {
             None
         };
@@ -244,9 +246,9 @@ impl Codec<SetPlayerTeam> for SetPlayerTeam {
         let method = r.i8()?;
         let parameters = if method == 0 || method == 2 {
             Some(TeamParameters {
-                display_name: r.nbt()?,
-                prefix: r.nbt()?,
-                suffix: r.nbt()?,
+                display_name: r.nbt_trusted()?,
+                prefix: r.nbt_trusted()?,
+                suffix: r.nbt_trusted()?,
                 name_tag_visibility: r.varint()?,
                 collision_rule: r.varint()?,
                 color: <Opt<VarInt>>::read(r)?,
@@ -293,3 +295,114 @@ impl Codec<SetPlayerTeam> for SetPlayerTeam {
         }
     }
 }
+
+// Generated retained-allocation traversals; regenerate with protocol-retained-gen.
+impl crate::retained::OwnedHeap for BossAction {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Add {
+                name,
+                progress,
+                color,
+                overlay,
+                darken,
+                music,
+                fog,
+            } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(progress))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(color))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(overlay))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(darken))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(music))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(fog)),
+            Self::Remove => 0usize,
+            Self::UpdateProgress { progress } => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(progress))
+            }
+            Self::UpdateName { name } => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
+            }
+            Self::UpdateStyle { color, overlay } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(color))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(overlay)),
+            Self::UpdateProperties { darken, music, fog } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(darken))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(music))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(fog)),
+        }
+    }
+}
+impl crate::retained::OwnedHeap for BossEvent {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self { id, action } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(id))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(action))
+    }
+}
+impl crate::retained::OwnedHeap for NumberFormat {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Blank => 0usize,
+            Self::Styled(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Fixed(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+        }
+    }
+}
+impl crate::retained::OwnedHeap for SetObjective {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self {
+            name,
+            method,
+            display,
+        } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(method))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(display))
+    }
+}
+impl crate::retained::OwnedHeap for TeamParameters {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self {
+            display_name,
+            prefix,
+            suffix,
+            name_tag_visibility,
+            collision_rule,
+            color,
+            options,
+        } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(display_name))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(prefix))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(suffix))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                name_tag_visibility,
+            ))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(collision_rule))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(color))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(options))
+    }
+}
+impl crate::retained::OwnedHeap for SetPlayerTeam {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self {
+            name,
+            method,
+            parameters,
+            players,
+        } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(method))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(parameters))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(players))
+    }
+}
+// End generated retained traversals.

@@ -2,7 +2,7 @@
 //! decodes from a `show_dialog` packet, the values its inputs hold, and the
 //! click event an action makes of them (`Action.createAction`).
 use crate::text::Text;
-use horizon_world::nbt::Tag;
+use horizon_core::nbt::Tag;
 use serde_json::{Value, json};
 
 /// `CommonDialogData` and the type's own fields.
@@ -186,6 +186,11 @@ fn number(t: Option<&Tag>) -> Option<f64> {
 fn int(t: &Tag, key: &str, default: i32) -> i32 {
     number(t.get(key)).map_or(default, |v| v as i32)
 }
+/// `ExtraCodecs.POSITIVE_INT.optionalFieldOf(key, default)`: `None` for a value
+/// below 1, which fails the dialog.
+fn positive(t: &Tag, key: &str, default: i32) -> Option<i32> {
+    Some(int(t, key, default)).filter(|n| *n > 0)
+}
 fn boolean(t: &Tag, key: &str, default: bool) -> bool {
     number(t.get(key)).map_or(default, |v| v != 0.0)
 }
@@ -318,7 +323,7 @@ fn escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\u{c}' => out.push_str("\\f"),
             '\r' => out.push_str("\\r"),
-            c if c < ' ' => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if c < ' ' => out.push_str(&format!("\\x{:02X}", c as u32)),
             c => out.push(c),
         }
     }
@@ -530,7 +535,7 @@ pub fn number_string(v: f32) -> String {
     if v == (v as i32) as f32 {
         (v as i32).to_string()
     } else {
-        crate::snbt::java_float(v)
+        horizon_core::java_number::float_to_string(v)
     }
 }
 
@@ -585,18 +590,18 @@ impl Dialog {
                     .collect::<Option<Vec<_>>>()
                     .filter(|a| !a.is_empty())?,
                 exit: button("exit_action"),
-                columns: int(t, "columns", 2),
+                columns: positive(t, "columns", 2)?,
             },
             "server_links" => Kind::ServerLinks {
                 exit: button("exit_action"),
-                columns: int(t, "columns", 2),
+                columns: positive(t, "columns", 2)?,
                 button_width: int(t, "button_width", 150),
             },
             "dialog_list" => Kind::DialogList {
                 dialogs: t.get("dialogs")?.clone(),
                 entries: Vec::new(),
                 exit: button("exit_action"),
-                columns: int(t, "columns", 2),
+                columns: positive(t, "columns", 2)?,
                 button_width: int(t, "button_width", 150),
             },
             _ => return None,
@@ -807,6 +812,25 @@ mod tests {
                 ]),
             ),
         ])
+    }
+
+    #[test]
+    fn columns_below_one_fail_the_dialog() {
+        // ExtraCodecs.POSITIVE_INT, as MultiActionDialog, ServerLinksDialog and
+        // DialogListDialog read it.
+        let links = |columns: i32| {
+            Dialog::parse(&Tag::compound([
+                ("type", s("minecraft:server_links")),
+                ("title", s("Links")),
+                ("columns", Tag::Int(columns)),
+            ]))
+        };
+        assert!(links(0).is_none());
+        assert!(links(-1).is_none());
+        assert!(matches!(
+            links(3).map(|d| d.kind),
+            Some(Kind::ServerLinks { columns: 3, .. })
+        ));
     }
 
     #[test]

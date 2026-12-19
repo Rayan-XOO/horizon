@@ -1,0 +1,2 @@
+# An allay does not walk to within two blocks of its lead holder (shouldStayCloseToLeashHolder is false), where a cow does.
+horizon-client-lib mobs::leash::tests::an_allay_does_not_close_to_its_leash_holder lib daily resources

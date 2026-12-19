@@ -66,11 +66,23 @@ fn route(m: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (u16
             }),
         ),
         ("POST", "/v1/auth/start") if m.sign_in_fails => (401, json!({"error": "no_session"})),
-        ("POST", "/v1/auth/start") => (200, json!({"server_id": "issued-1", "expires_in": 120})),
+        ("POST", "/v1/auth/start") => (
+            200,
+            json!({
+                "server_id": "chosen-by-service",
+                "nonce": "000102030405060708090a0b0c0d0e0f10111213",
+                "v": 2,
+                "expires_in": 120
+            }),
+        ),
         ("POST", "/v1/auth/finish") => {
             let v: Value = serde_json::from_str(body).unwrap();
-            let id = v["server_id"].as_str().unwrap_or("");
-            if id != "issued-1" || !m.joined.iter().any(|j| j == id) {
+            let nonce = v["nonce"].as_str().unwrap_or("");
+            let id = horizon_cosmetics::account::derive_server_id(nonce).unwrap();
+            if nonce != "000102030405060708090a0b0c0d0e0f10111213"
+                || v["v"] != 2
+                || !m.joined.iter().any(|j| j == &id)
+            {
                 return (401, json!({"error": "not_joined"}));
             }
             (
@@ -262,6 +274,58 @@ fn a_launcher_theme_carries_its_sky() {
     let sky = dawn.theme.as_ref().unwrap().sky().unwrap();
     assert_eq!((sky[0], sky[5]), (0x0b1030, 0xffd6a0));
     assert!(catalogue.items[0].theme.is_none());
+}
+
+/// Two saves for one account at once (a click saved by the window, a trip
+/// saving its clone) must leave one whole outfit, never a torn one.
+#[test]
+fn concurrent_saves_leave_one_whole_outfit() {
+    let dir = scratch("concurrent-save");
+    let first = Saved {
+        pending: vec![Change::Visible(false)],
+        ..Saved::default()
+    };
+    let second = Saved {
+        pending: vec![Change::Visible(true), Change::Visible(false)],
+        ..Saved::default()
+    };
+    let mut handles = vec![];
+    for (n, saved) in [first, second].into_iter().enumerate() {
+        let dir = dir.clone();
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..20 {
+                saved.save(&dir, UUID).unwrap();
+            }
+            let _ = n;
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let text = std::fs::read_to_string(Saved::path(&dir, UUID)).unwrap();
+    let parsed: Saved = serde_json::from_str(&text).expect("one whole outfit, not torn writes");
+    let pendings = [
+        vec![Change::Visible(false)],
+        vec![Change::Visible(true), Change::Visible(false)],
+    ];
+    assert!(
+        pendings.contains(&parsed.pending),
+        "one of the saved outfits: {:?}",
+        parsed.pending
+    );
+    // The folder holds the outfit file and nothing else: a leftover temporary
+    // (`.tmpXXXXXX` from `NamedTempFile`, or the old fixed `.json.tmp`) fails.
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [format!("{UUID}.json")],
+        "no temp file left: {names:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -499,6 +563,80 @@ fn finishes(m: &Arc<Mutex<Mock>>) -> usize {
 
 /// A live session is reused: the account is proved with Mojang once per service session, not
 /// once per refresh (the Wardrobe used to sign in again every few minutes).
+/// A change made while the service was answering (the trip's clone predates
+/// it) survives the reply instead of being reverted.
+#[test]
+fn a_change_made_while_the_service_answered_is_kept() {
+    let account = || -> Me {
+        serde_json::from_value(me("claimed", json!(["founder_visor"]), json!({}))).unwrap()
+    };
+    let mut view = Saved {
+        me: Some(account()),
+        ..Saved::default()
+    };
+    let mut trip = view.clone();
+    // The service's newer answer, which does not know the click yet.
+    trip.me
+        .as_mut()
+        .unwrap()
+        .equipped
+        .insert("head".into(), "buyer_hat".into());
+    trip.absorb(&view, &[]);
+    assert!(trip.pending.is_empty(), "nothing new to keep");
+    assert_eq!(
+        trip.me.as_ref().unwrap().equipped.get("head"),
+        Some(&"buyer_hat".to_owned()),
+        "a change the view does not wait on is not reverted"
+    );
+    view.change(Change::Equip {
+        slot: "head".into(),
+        item: Some("founder_visor".into()),
+    });
+    trip.absorb(&view, &[]);
+    assert_eq!(trip.pending, view.pending);
+    assert_eq!(
+        trip.me.as_ref().unwrap().equipped.get("head"),
+        Some(&"founder_visor".to_owned())
+    );
+    // Absorbing the same state again keeps one copy.
+    trip.absorb(&view, &[]);
+    assert_eq!(trip.pending.len(), 1);
+}
+
+/// A change that was already waiting when the trip started was sent by its own
+/// sync: only what came after it is put back, so nothing is sent twice.
+#[test]
+fn a_change_the_trip_already_sent_is_not_put_back() {
+    let account = || -> Me {
+        serde_json::from_value(me("claimed", json!(["founder_visor", "hat"]), json!({}))).unwrap()
+    };
+    let mut view = Saved {
+        me: Some(account()),
+        ..Saved::default()
+    };
+    view.change(Change::Equip {
+        slot: "head".into(),
+        item: Some("founder_visor".into()),
+    });
+    let mut trip = view.clone();
+    let started_with = trip.pending.clone();
+    // Its sync sent that one, and the reply no longer waits.
+    trip.pending.clear();
+    // Clicked while it was away.
+    view.change(Change::Equip {
+        slot: "head".into(),
+        item: Some("hat".into()),
+    });
+    trip.absorb(&view, &started_with);
+    assert_eq!(
+        trip.pending,
+        [Change::Equip {
+            slot: "head".into(),
+            item: Some("hat".into())
+        }]
+    );
+}
+
 #[test]
 fn a_live_session_is_reused_between_refreshes() {
     let (m, service) = serve(|_| {});

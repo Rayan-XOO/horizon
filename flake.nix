@@ -12,8 +12,6 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       forLinuxSystems = f: nixpkgs.lib.genAttrs linuxSystems (system: f nixpkgs.legacyPackages.${system});
 
-      # The game's packages, built from this workspace (nix/, docs/nix.md). Releases are tagged by
-      # release.yml, which never uses this flake, so a build from it says which commit it is.
       version = "0-unstable-${builtins.substring 0 8 (self.lastModifiedDate or "19700101")}";
       gamePackages = pkgs:
         let
@@ -54,6 +52,7 @@
               fontconfig
               vulkan-loader
               alsa-lib
+              udev
             ];
 
             doCheck = false;
@@ -74,7 +73,6 @@
             inherit pname version;
 
             targetPkgs = pkgs: with pkgs; [
-              # Windowing, graphics, Vulkan, Wayland, X11
               vulkan-loader
               libglvnd
               wayland
@@ -88,27 +86,22 @@
               libxrender
               libxxf86vm
 
-              # Audio, udev & dev packages for native builds
               udev
               udev.dev
               alsa-lib
               alsa-lib.dev
 
-              # Desktop integration, fonts, keyring
               fontconfig
               freetype
               dbus
               xdg-utils
               procps
 
-              # Mojang Java runtime dependencies
               zlib
               libxtst
 
-              # Gamemode support
               gamemode
 
-              # Build environment for native mods
               gcc
               glibc.dev
               pkg-config
@@ -135,7 +128,7 @@
             meta = with pkgs.lib; {
               description = "Launcher for Horizon, Minecraft: Java Edition rewritten in Rust";
               homepage = "https://playhorizon.dev";
-              license = licenses.mit;
+              license = licenses.lgpl3Plus;
               platforms = [ "x86_64-linux" "aarch64-linux" ];
               mainProgram = pname;
             };
@@ -150,7 +143,6 @@
         horizon-launcher = self.packages.${final.stdenv.hostPlatform.system}.horizon-launcher;
       } // gamePackages final;
 
-      # services.horizon-server (docs/nix.md).
       nixosModules = {
         horizon-server = import ./nix/module.nix { inherit self; };
         default = self.nixosModules.horizon-server;
@@ -159,7 +151,6 @@
       checks = forAllSystems (pkgs: {
         inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) horizon-server horizon-prepare;
       } // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        # The module in a VM, without any of Mojang's files.
         nixos-module = pkgs.testers.runNixOSTest (import ./nix/tests/server.nix { inherit self; });
       });
 

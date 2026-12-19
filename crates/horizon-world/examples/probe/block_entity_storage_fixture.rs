@@ -1,12 +1,12 @@
 use horizon_core::position::{BlockPos, ChunkPos};
-use horizon_world::{
-    block_entities::{ProtoBlockEntities, position_from_tag},
-    nbt::Tag,
-};
 use std::{
     fs,
     io::{self, BufRead, Write},
     str::SplitWhitespace,
+};
+use {
+    horizon_core::nbt::Tag,
+    horizon_world::block_entities::{ProtoBlockEntities, position_from_tag},
 };
 struct Input<'a>(SplitWhitespace<'a>);
 impl Input<'_> {
@@ -98,8 +98,24 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                         entries.insert(name.into(), tag);
                     }
                 }
+                use horizon_world::worldgen::mod_generators::{block_entity_pos, write_pending};
+                let [x, y, z] = block_entity_pos(position, &entries);
+                let mut writes = Vec::new();
+                write_pending(&mut writes, position, 0, 256, entries.clone());
+                assert!(writes.is_empty());
+                entries.insert("id".into(), Tag::String("minecraft:chest".into()));
+                for seed in [1, 2] {
+                    entries.insert("LootTableSeed".into(), Tag::Long(seed));
+                    write_pending(&mut writes, position, 0, 256, entries.clone());
+                }
+                if (0..256).contains(&y) {
+                    assert_eq!(writes, [([x, y, z], entries.clone())]);
+                } else {
+                    assert!(writes.is_empty());
+                }
                 let tag = Tag::Compound(entries);
-                writeln!(out, "position {}", xyz(position_from_tag(position, &tag)?))?;
+                assert_eq!(position_from_tag(position, &tag)?, BlockPos::new(x, y, z));
+                writeln!(out, "position {x} {y} {z}")?;
                 if op == "pending" {
                     chunk.set_pending(tag)?;
                 }

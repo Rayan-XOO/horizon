@@ -1,0 +1,3 @@
+# Dragon wing/head contacts honour the teams' friendly-fire rule for players, using prepared vanilla resources.
+horizon-client game::dragon::wing_push_tests::a_team_protected_player_is_pushed_but_not_hurt_by_a_wing lib daily resources
+horizon-client game::dragon::wing_push_tests::a_team_protected_player_takes_no_head_damage_from_the_dragon lib daily resources

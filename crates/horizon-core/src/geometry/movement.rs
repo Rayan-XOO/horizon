@@ -53,11 +53,35 @@ pub fn try_resolve_step_movement<S: std::borrow::Borrow<VoxelShape>, E>(
     on_ground: bool,
     mut collect: impl FnMut(Aabb) -> Result<Vec<S>, E>,
 ) -> Result<Vec3, E> {
+    let mut shapes = Vec::new();
+    try_resolve_step_movement_into(
+        movement,
+        aabb,
+        max_step,
+        on_ground,
+        &mut shapes,
+        |bounds, out| {
+            *out = collect(bounds)?;
+            Ok(())
+        },
+    )
+}
+
+/// Same as [`try_resolve_step_movement`], clearing and reusing `shapes` across queries.
+pub fn try_resolve_step_movement_into<S: std::borrow::Borrow<VoxelShape>, E>(
+    movement: Vec3,
+    aabb: Aabb,
+    max_step: f32,
+    on_ground: bool,
+    shapes: &mut Vec<S>,
+    mut collect: impl FnMut(Aabb, &mut Vec<S>) -> Result<(), E>,
+) -> Result<Vec3, E> {
     let resolved = if movement.length_squared() == 0.0 {
         movement
     } else {
-        let shapes = collect(aabb.expand_towards(movement))?;
-        resolve_borrowed_shape_movement(movement, aabb, &shapes)
+        shapes.clear();
+        collect(aabb.expand_towards(movement), shapes)?;
+        resolve_borrowed_shape_movement(movement, aabb, shapes.as_slice())
     };
     let landed = movement.y != resolved.y && movement.y < 0.0;
     if max_step > 0.0
@@ -73,12 +97,15 @@ pub fn try_resolve_step_movement<S: std::borrow::Borrow<VoxelShape>, E>(
         if !landed {
             query = query.expand_towards(Vec3::new(0.0, -(1.0e-5_f32 as f64), 0.0));
         }
-        let shapes = collect(query)?;
-        for height in borrowed_step_heights(step_box, &shapes, max_step, resolved.y as f32) {
+        shapes.clear();
+        collect(query, shapes)?;
+        let heights =
+            collect_step_heights_inline(step_box, shapes.as_slice(), max_step, resolved.y as f32);
+        for &height in heights.as_slice() {
             let candidate = resolve_borrowed_shape_movement(
                 Vec3::new(movement.x, height as f64, movement.z),
                 step_box,
-                &shapes,
+                shapes.as_slice(),
             );
             if candidate.horizontal_distance_squared() > resolved.horizontal_distance_squared() {
                 return Ok(candidate.subtract(Vec3::new(
@@ -109,7 +136,7 @@ fn resolve_borrowed_shape_movement<S: std::borrow::Borrow<VoxelShape>>(
         return movement;
     }
     let mut result = [0.0; 3];
-    for axis in Axis::step_order(movement) {
+    for axis in movement.step_order() {
         let amount = movement.component(axis);
         if amount == 0.0 {
             continue;
@@ -137,17 +164,89 @@ pub fn candidate_step_heights(
     borrowed_step_heights(aabb, shapes, max_step, current_y)
 }
 
-fn borrowed_step_heights<S: std::borrow::Borrow<VoxelShape>>(
+const INLINE_STEP_HEIGHTS_CAP: usize = 8;
+
+/// Stack-backed candidate step-up height list (normal entity collisions yield
+/// 0-4 distinct heights), spilling to a `Vec<f32>` only when more than 8 exist.
+enum StepHeights {
+    Inline {
+        items: [f32; INLINE_STEP_HEIGHTS_CAP],
+        len: usize,
+    },
+    Heap(Vec<f32>),
+}
+
+impl StepHeights {
+    #[inline]
+    fn new() -> Self {
+        Self::Inline {
+            items: [0.0; INLINE_STEP_HEIGHTS_CAP],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[f32] {
+        match self {
+            Self::Inline { items, len } => &items[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn push_unique(&mut self, value: f32) {
+        let bits = value.to_bits();
+        match self {
+            Self::Inline { items, len } => {
+                if items[..*len].iter().any(|old| old.to_bits() == bits) {
+                    return;
+                }
+                if *len < INLINE_STEP_HEIGHTS_CAP {
+                    items[*len] = value;
+                    *len += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(INLINE_STEP_HEIGHTS_CAP * 2);
+                    vec.extend_from_slice(&items[..*len]);
+                    vec.push(value);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => {
+                if !vec.iter().any(|old| old.to_bits() == bits) {
+                    vec.push(value);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn sort(&mut self) {
+        match self {
+            Self::Inline { items, len } => items[..*len].sort_unstable_by(f32::total_cmp),
+            Self::Heap(vec) => vec.sort_unstable_by(f32::total_cmp),
+        }
+    }
+
+    fn into_vec(self) -> Vec<f32> {
+        match self {
+            Self::Inline { items, len } => items[..len].to_vec(),
+            Self::Heap(vec) => vec,
+        }
+    }
+}
+
+fn collect_step_heights_inline<S: std::borrow::Borrow<VoxelShape>>(
     aabb: Aabb,
     shapes: &[S],
     max_step: f32,
     current_y: f32,
-) -> Vec<f32> {
-    let mut heights = Vec::<f32>::with_capacity(4);
+) -> StepHeights {
+    let mut heights = StepHeights::new();
+    let min_y = aabb.min(Axis::Y);
     for shape in shapes {
         let shape = shape.borrow();
         for coordinate in shape.coordinates(Axis::Y) {
-            let height = (*coordinate - aabb.min(Axis::Y)) as f32;
+            let height = (*coordinate - min_y) as f32;
             if height < 0.0 || height == current_y {
                 continue;
             }
@@ -157,13 +256,20 @@ fn borrowed_step_heights<S: std::borrow::Borrow<VoxelShape>>(
             // FloatArraySet uses Float.floatToIntBits, so NaNs compare equal
             // while positive and negative zero remain separate members.
             let height = if height.is_nan() { f32::NAN } else { height };
-            if !heights.iter().any(|old| old.to_bits() == height.to_bits()) {
-                heights.push(height);
-            }
+            heights.push_unique(height);
         }
     }
-    heights.sort_unstable_by(f32::total_cmp);
+    heights.sort();
     heights
+}
+
+fn borrowed_step_heights<S: std::borrow::Borrow<VoxelShape>>(
+    aabb: Aabb,
+    shapes: &[S],
+    max_step: f32,
+    current_y: f32,
+) -> Vec<f32> {
+    collect_step_heights_inline(aabb, shapes, max_step, current_y).into_vec()
 }
 
 #[cfg(test)]

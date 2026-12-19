@@ -11,28 +11,31 @@ else (videos, Discord and other community material) lives elsewhere.
 
 **Where to start: [playhorizon.dev/hub](https://playhorizon.dev/hub).** It shows what is being done now and next
 ([ROADMAP.md](ROADMAP.md) in the repository), the work board, good first tasks, and the forms to report a bug or
-suggest something. A pull request for a roadmap item carries its `roadmap:<id>` label; ideas go to the suggestion
-queue (the hub, or `/suggest` on Discord) rather than to issues, which are for bugs.
+suggest something. A pull request for a roadmap item carries its `roadmap:<id>` label.
 
-**Mod-related pull requests go to [arismoko/horizon](https://github.com/arismoko/horizon)**, the fork that carries the
-mod API and reviews and merges that work. That covers the mod API, native hooks and events for mods, native mods,
-content mods (`.hmod`), mixins, wasm mods, `cargo horizon-mod`, `horizon-mods`, mod builds and the registry, and
-their docs ([mods](docs/mods.md), [native mods](docs/native-mods.md)). Open the pull request there from your usual
-branch. Mod-related pull requests opened here are closed with a pointer to it. Engine extension points that Horizon's
-own crates register (the [layer split](docs/layers.md)), resource and shader pack formats, and gameplay fixes stay
-here.
+Where to report and suggest:
+
+- **A bug:** a GitHub issue.
+- **A hook or call your mod needs that the mod API lacks:** a GitHub issue titled `mod API: ...`, naming the call or
+  hook and what your mod does with it.
+- **Any other idea:** the suggestion queue (the hub, or `/suggest` and #suggestions on Discord), where others can vote
+  on it. A GitHub issue labelled `suggestion` works too.
+
+**Mod-related pull requests are opened here, like every other.** That covers the mod API, native hooks and events
+for mods, native mods, content mods (`.hmod`), mixins, wasm mods, `cargo horizon-mod`, `horizon-mods`, mod builds and
+the registry, and their docs ([mods](docs/mods.md), [native mods](docs/native-mods.md)).
 
 ## Build it
 
 - **Prerequisites:** Rust (stable), Python 3.11+, JDK 25, git 2.38 or newer, and on Linux the ALSA and udev headers
-  (`libasound2-dev libudev-dev`).
+  (`libasound2-dev libudev-dev`; Void Linux: `base-devel pkg-config alsa-lib-devel eudev-libudev-devel`).
 - **Resources:** Horizon never downloads the game; it prepares its resources from your own copy of Minecraft 26.3, as
-  described in [Build from source](README.md#build-from-source).
+  described in [Build from source](docs/native-client.md#run-from-a-checkout).
 - **Commands:**
 
   ```sh
   cargo run --release -p horizon-prepare -- --prepare --server-jar ~/Downloads/server.jar
-  cargo run --release -p horizon-client
+  cargo run --release -p horizon-game
   ```
 
 - **Launcher:** its own Cargo workspace in `launcher/` (`cd launcher && cargo run`; on NixOS, `nix-shell` first).
@@ -100,6 +103,19 @@ exact random calls. It has to work together with normal Minecraft:
   default. The game may offer to turn it on when it finds a Java mod; the player decides. It is promoted out of beta
   only after MSPT and RAM benchmarks against the Java client with the same mods ([#13914](https://github.com/horizon-rust/horizon/issues/13914)).
 
+## Licence
+
+Horizon is under the GNU Lesser General Public License, version 3 or any later version ([LICENSE](LICENSE)). The
+LGPL adds permissions to the GNU GPL version 3, whose text is in [LICENSES/GPL-3.0.txt](LICENSES/GPL-3.0.txt). What
+you contribute is under the same licence. Code merged before the move from MIT stays available under the MIT licence
+([LICENSES/MIT.txt](LICENSES/MIT.txt)).
+
+Code taken from another project must be under a licence the LGPL-3.0 accepts, such as MIT, BSD, ISC, zlib,
+Apache-2.0, MPL-2.0, LGPL-3.0 or LGPL-2.1-or-later. It keeps its copyright line and licence notice, and gets an entry
+in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (noting `LGPL-3.0-only` where derived from `LGPL-3.0-only` code).
+Code under the GPL, the AGPL, or proprietary/All-Rights-Reserved/non-LGPL-compatible licences (such as OptiFine or
+PolyForm-Shield Sodium 0.6+) can't go in. If you aren't sure, ask on Discord first.
+
 ## Before asking for review
 
 Run the self-check and paste the block it prints into your pull request:
@@ -119,6 +135,8 @@ including examples. The dependency scope includes optional, platform, build and 
 library, binary, integration and doc tests without building unrelated example executables. Shared Cargo
 configuration and toolchain changes select the whole workspace; CI also keeps its workspace-wide checks.
 
+For a quick check while you work, `python3 tools/check_changed.py` runs rustfmt, clippy and tests for only the crates your branch changed and the crates that depend on them (`--dry-run` lists the commands).
+
 ### Translations
 
 Most of Horizon's translations were written by machine and stay marked unreviewed until someone who speaks the
@@ -131,7 +149,8 @@ Work is tracked in GitHub issues, and an issue that is assigned is taken (so is 
 claimed on Discord with Kira's `/claim`): pick another, or ask its holder in the thread. Before you start, comment
 **`/claim`** on the issue; you are assigned at once, no role needed. No issue for your work yet? Open one (a line is
 enough), then claim it. `/unclaim` gives it back. Issues labelled `tracker`, `proposal` or `not claimable` aren't
-claimed whole: claim one of the issues a tracker lists, or open one for the part you take.
+claimed whole: claim one of the issues a tracker lists, or open one for the part you take. For the first hour after
+an issue is filed only its author can claim it, so whoever found a problem gets to fix it (issues filed by bots have no such hour).
 
 A claim with no open pull request linking the issue (`Fixes #123` in the description, or a draft) is released after
 5 days, with a comment: open a draft early. You can hold 8 open issues at a time, not counting the ones your
@@ -142,36 +161,63 @@ it (edited on every push, never repeated): talk to its author in the thread befo
 
 ## Pull requests
 
-- **Small.** One change per pull request, under about 500 lines of code where you can; split bigger work into
-  pieces that each make sense alone. Small pull requests get reviewed and merged the same day. Bigger than that:
+- **One change per pull request**, under about 3000 lines of code; split bigger work into pieces that each make
+  sense alone. Smaller pull requests get reviewed and merged faster. Bigger than that:
   [large pull requests](#large-pull-requests). What counts: lines added plus lines removed, outside Markdown (`.md`)
-  files and test files (any `tests/` or `test/` folder, and `test_*.py`). Tests written inside a source file do count.
+  files and test files (any `tests/` or `test/` folder, and `test_*.py`). Tests inside a source file
+  (`#[cfg(test)]` modules) don't count, and neither do lines moved unchanged (same text, whitespace ignored, runs of
+  3 or more lines), so a refactor that moves code can be far bigger than 3000 lines.
   pr_ready counts it the same way and warns when a pull request is over.
+- **Small fixes of one kind are one change.** The same defect in several tools, or several small fixes to one tool
+  or harness, go in one pull request that lists each issue it fixes (`Fixes #1, Fixes #2`).
 - **Fill in the template**: what and why, the vanilla reference, the pr_ready block, screenshots for anything you
   can see.
+- **Prove an in-game change before you open the pull request.** If players would see or feel the change in the
+  game (gameplay, mobs, blocks, items, rendering, UI, multiplayer, saves), the description shows it working on the
+  pull request's own head commit: what was wrong, what you did in the game to check it, and what happened. Attach
+  before and after screenshots or a short video, or the `lan_e2e`, harness or `horizon-ctl` commands you ran with
+  their output. A unit test alone doesn't count, and neither does a proof from an older commit. Without it the pull
+  request gets `needs-proof` and waits for review until the proof is there. Tooling, docs, tests and refactors that
+  change nothing in the game don't need it.
 - **Tick "Allow edits by maintainers".** When something small is left (a lint, a rebase, a nit) we push the fixup
   ourselves instead of sending it back to you; only design questions come back.
 - **Once we've pushed to your branch, merge main into it; don't rebase or force-push.** A rebase or force-push
   replaces our commits with yours and erases the fixes we added (it happened on #5188 and #5203). Tell your agent
   too: `git merge origin/main`, never `git rebase` or `git push --force` on a branch a maintainer has touched. If
   our fixes get erased anyway, we finish the work in our own pull request that keeps your commits and credits you.
+- **Title: `kind(area): what changes`**, so the queue reads at a glance: `parity(mobs): a ghast's fireball uses its
+  ExplosionPower`, `perf(launcher): download the game's files in parallel`, `bug(saves): keep /attribute modifiers
+  through a save`. The kind is one of the words below; the area is an area label, several with commas
+  (`perf(chunks,rendering): ...`), or leave it out (`docs: ...`). Release notes drop the prefix.
 - **Tick its kind** in the template: `parity` (Horizon now does what vanilla does), `bug` (a crash or breakage),
   `perf`, `feature` (new for players), `extra` (Horizon-only, off by default), `tooling` or `docs`. A workflow sets
-  that label, and area labels (`launcher`, `mobs`, `worldgen`, `rendering`...) from the paths you change.
+  that label from the box, else from the title, and area labels (`launcher`, `mobs`, `worldgen`, `rendering`, `translations`...)
+  from the title and the paths you change. A size label (`size: XS` up to 50 lines, `S` 150, `M` 500, `L` 3000,
+  `XL` over) counts the lines GitHub shows as added and removed outside Markdown and test files: what counts above,
+  but with moved lines and inline tests, which the label can't tell apart.
   `label:parity` is the list of real progress toward vanilla.
 - **Release labels** (we set them if you can't): `feature` also puts it under "New" in the release notes,
   `skip-release` when players see no change (tooling, docs, tests), nothing for a fix. `release-now` is for crash
   fixes that shouldn't wait. pr_ready suggests one.
 
-Who reviews and merges: the Horizon Team, on CI for ordinary pull requests; risky ones (saves, network, world
-generation, the launcher's updates) wait for a local proof first ([merging](docs/release-flow.md#merging)).
+Who reviews and merges: the Horizon Team, on CI for ordinary pull requests; an in-game change waits for the proof
+above, and risky ones (saves, network, world generation, the launcher's updates) also for a local proof from us
+([merging](docs/release-flow.md#merging)).
+Prefer `COMMENT` reviews for routine suggestions so fixed PRs are not stuck waiting on one person; reserve
+`REQUEST_CHANGES` for hard blockers. If a `CHANGES_REQUESTED` review predates the fixing commits and every point
+is verified fixed on the current head, another `@horizon-rust/horizon-team` reviewer may dismiss that stale review
+(citing the fixing commit SHA) after approving. When registering new `#[ignore = "daily"]` tests, prefer a focused
+`tools/ci/ignored-tests/<area>.txt` file over appending to a shared `daily-horizon-client*.txt` list so concurrent
+PRs do not collide.
+A bot, CodeRabbit, also comments when a pull request opens. Treat it like any reviewer: fix what's right, say why
+when it isn't, and resolve the thread. It can't block a merge; `@coderabbitai review` asks it to look again.
 
 Every merge to main is released automatically ([release flow](docs/release-flow.md)), so main always stays playable.
 How agents, checks, releases and signed updates keep this safe: [security](docs/security.md).
 
 ### Large pull requests
 
-500 lines of code ([what counts](#pull-requests)) stays the default. A pull request that can't be split below it
+3000 lines of code ([what counts](#pull-requests)) stays the default. A pull request that can't be split below it
 starts from a spec:
 
 1. **Open an issue with the spec** before the code: what changes, the files it touches, the behaviour players and
@@ -193,6 +239,6 @@ new pushes, we add it again.
 ## Talk to us
 
 [Discord](https://discord.gg/playhorizon) for questions and ideas, [issues](https://github.com/horizon-rust/horizon/issues)
-for bugs. To take something on, `/claim` its issue ([above](#claim-before-you-start)).
+for bugs, mod API gaps and suggestions. To take something on, `/claim` its issue ([above](#claim-before-you-start)).
 
 How Horizon is run, and how people join the Team or lead a group: [GOVERNANCE.md](GOVERNANCE.md).

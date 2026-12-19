@@ -426,6 +426,10 @@ public final class VanillaDispenserOracle {
                 if (e.has("leash") && created.get(i) instanceof Leashable leashable) {
                     leashable.setLeashedTo(created.get(e.get("leash").getAsInt()), true);
                 }
+                if (e.has("team")) {
+                    ensureOps();
+                    joinTeam(w, created.get(i), e.get("team").getAsString());
+                }
             }
         }
         // Creating the targets must not move the stream the dispenser draws from.
@@ -454,6 +458,12 @@ public final class VanillaDispenserOracle {
             used = wake(w, origin, f.getAsJsonObject("wake"));
         } else if (f.has("special_attack")) {
             used = specialAttack(w, f.getAsJsonObject("special_attack"));
+        } else if (f.has("spear_stab")) {
+            used = spearStab(w, f.getAsJsonObject("spear_stab"));
+        } else if (f.has("reach")) {
+            used = reach(w, f.getAsJsonObject("reach"));
+        } else if (f.has("use_entity")) {
+            used = useEntity(w, f.getAsJsonObject("use_entity"), targets);
         } else if (f.has("attack")) {
             used = attack(w, f.getAsJsonObject("attack"), targets);
         } else if (f.has("hopper")) {
@@ -522,6 +532,8 @@ public final class VanillaDispenserOracle {
                     result.add("pickup " + ParityData.canon(item.getItem()) + " " + delay.getInt(item));
                 }
             }
+            if (e instanceof net.minecraft.world.entity.npc.villager.VillagerDataHolder villager)
+                line.append(" type=").append(villager.getVillagerData().type().getRegisteredName());
             if (e instanceof PrimedTnt tnt) line.append(" fuse=").append(tnt.getFuse());
             if (e instanceof ExperienceOrb orb) line.append(" value=").append(orb.getValue());
             // An orb that took others in (ExperienceOrb.tryMergeToExisting) prints once per
@@ -682,6 +694,28 @@ public final class VanillaDispenserOracle {
     }
 
     /**
+     * The stub player list, with the empty player list `ServerScoreboard`
+     * broadcasts a team change to (the allocated instance's constructor never
+     * ran, so its `players` is still null).
+     */
+    static void ensureOps() throws Exception {
+        if (VanillaBlockUpdateOracle.Server.players == null) {
+            VanillaBlockUpdateOracle.Server.players = (Ops) VanillaBlockUpdateOracle.allocate.invoke(VanillaBlockUpdateOracle.unsafe, Ops.class);
+        }
+        Field list = net.minecraft.server.players.PlayerList.class.getDeclaredField("players");
+        list.setAccessible(true);
+        if (list.get(VanillaBlockUpdateOracle.Server.players) == null) list.set(VanillaBlockUpdateOracle.Server.players, new ArrayList<>());
+    }
+
+    /** `entity` on the case's team `name` on the level's scoreboard, created on first use. */
+    static void joinTeam(VanillaBlockUpdateOracle.World w, Entity entity, String name) {
+        var board = w.getScoreboard();
+        var team = board.getPlayerTeam(name);
+        if (team == null) team = board.addPlayerTeam(name);
+        board.addPlayerToTeam(entity.getScoreboardName(), team);
+    }
+
+    /**
      * A right click on the top of the block at `pos`, or on its `face`, by a
      * player turned to `yaw` (`ServerPlayerGameMode.useItemOn`
      * of the real game mode, survival or creative): the block's `useItemOn` and
@@ -822,6 +856,17 @@ public final class VanillaDispenserOracle {
         @Override public void setItemInHand(net.minecraft.world.InteractionHand h, ItemStack stack) {
             if (h == net.minecraft.world.InteractionHand.MAIN_HAND) hand = stack;
         }
+        // A weapon that breaks on the hit leaves the hand empty (the
+        // allocated player's equipment map is not there to take it).
+        @Override public void setItemSlot(EquipmentSlot slot, ItemStack stack) {
+            if (slot == EquipmentSlot.MAINHAND) hand = stack;
+        }
+        /** `startUsingItem`'s flags: bit 1 is using an item, bit 2 the off hand. */
+        void useHand(boolean off) {
+            setLivingEntityFlag(1, true);
+            if (off) setLivingEntityFlag(2, true);
+        }
+        @Override public void onEquippedItemBroken(ItemStack stack, EquipmentSlot slot) { }
         @Override public void awardStat(net.minecraft.stats.Stat<?> stat, int count) {
             stats.add("stat " + User.key(stat) + " " + BuiltInRegistries.STAT_TYPE.getKey(stat.getType()) + " " + count);
         }
@@ -863,12 +908,13 @@ public final class VanillaDispenserOracle {
      * statistics follow.
      */
     /** Actual Player.attack, including skipAttackInteraction and its accepted-hurt tail.
-     * Only attacker exhaustion, horizontal movement, sprint state and cooldown are compared.
+     * Compare exhaustion, horizontal movement, sprint, cooldown and last living target.
      */
     static List<String> specialAttack(VanillaBlockUpdateOracle.World w, JsonObject op) throws Exception {
         // Bind the inherited level field to the already allocated, inert harness
         // server. No server constructor, world loader or main loop is invoked.
         VanillaBlockUpdateOracle.set(ServerLevel.class, w, "server", w.server);
+        if (op.get("target").getAsString().equals("memory")) return attackMemory(w);
         Attacker player = attacker(w, op);
         VanillaBlockUpdateOracle.set(Entity.class, player, "level", w);
         VanillaBlockUpdateOracle.set(Entity.class, player, "levelCallback", net.minecraft.world.level.entity.EntityInLevelCallback.NULL);
@@ -912,7 +958,13 @@ public final class VanillaDispenserOracle {
             target.snapTo(0.5, 1, 0.5, 0, 0);
         }
         w.entities.add(target);
+        player.tickCount = 31;
+        player.setLastHurtMob(player);
+        player.tickCount = 42;
         player.attack(target);
+        var remembered = player.getLastHurtMob();
+        String memory = remembered == null ? "none" : (remembered == player ? "previous" : "stand")
+            + ":" + player.getLastHurtMobTimestamp();
         String outcome = "control";
         if (original instanceof net.minecraft.world.entity.vehicle.VehicleEntity vehicle) {
             outcome = original.isRemoved() || vehicle.getHurtTime() > 0 ? "accepted" : "unchanged";
@@ -926,16 +978,171 @@ public final class VanillaDispenserOracle {
         Field exhaustion = net.minecraft.world.food.FoodData.class.getDeclaredField("exhaustionLevel");
         exhaustion.setAccessible(true);
         var motion = player.getDeltaMovement();
-        return List.of(String.format(java.util.Locale.ROOT, "special %s %08x %016x %016x %s %d", outcome,
+        return List.of(String.format(java.util.Locale.ROOT, "special %s %08x %016x %016x %s %d %s %d", outcome,
             Float.floatToRawIntBits(exhaustion.getFloat(player.getFoodData())),
             Double.doubleToRawLongBits(motion.x), Double.doubleToRawLongBits(motion.z),
-            player.isSprinting(), ticker.getInt(player)));
+            player.isSprinting(), ticker.getInt(player), memory,
+            player.hand.isEmpty() ? -1 : player.hand.getDamageValue()));
+    }
+
+    /** The actual mob attack result and the virtual onHitEntity of each projectile. */
+    static List<String> attackMemory(VanillaBlockUpdateOracle.World w) throws Exception {
+        var attacker = EntityTypes.ZOMBIE.create(w, EntitySpawnReason.COMMAND);
+        var first = EntityTypes.ZOMBIE.create(w, EntitySpawnReason.COMMAND);
+        var second = EntityTypes.ZOMBIE.create(w, EntitySpawnReason.COMMAND);
+        var boat = EntityTypes.OAK_BOAT.create(w, EntitySpawnReason.COMMAND);
+        var entities = List.of(attacker, first, second, boat);
+        for (int i = 0; i < entities.size(); i++) {
+            entities.get(i).snapTo(11 + i, 64, 0, 0, 0);
+            w.entities.add(entities.get(i));
+        }
+        var trace = new StringBuilder("special memory");
+        Runnable record = () -> {
+            var target = attacker.getLastHurtMob();
+            if (target == null) trace.append(" none");
+            else trace.append(" ").append(11 + entities.indexOf(target)).append(":").append(attacker.getLastHurtMobTimestamp());
+        };
+        for (int tick = 31; tick <= 32; tick++) {
+            attacker.tickCount = tick;
+            attacker.doHurtTarget(w, first);
+            record.run();
+        }
+        attacker.tickCount = 33;
+        if (!second.hurtServer(w, w.damageSources().thorns(attacker), 1)) throw new AssertionError("Thorns refused");
+        record.run();
+        second.setPermanentlyInvulnerable(true);
+        var onHit = net.minecraft.world.entity.projectile.Projectile.class.getDeclaredMethod(
+            "onHitEntity", net.minecraft.world.phys.EntityHitResult.class);
+        onHit.setAccessible(true);
+        var victims = List.of(second, first, first, boat);
+        int i = 0;
+        for (var type : List.of(EntityTypes.ARROW, EntityTypes.TRIDENT, EntityTypes.WIND_CHARGE, EntityTypes.ARROW)) {
+            attacker.tickCount = 34 + i;
+            var shot = type.create(w, EntitySpawnReason.COMMAND);
+            shot.setOwner(attacker);
+            shot.setPos(13, 64, 0);
+            shot.setDeltaMovement(1, 0, 0);
+            onHit.invoke(shot, new net.minecraft.world.phys.EntityHitResult(victims.get(i++)));
+            record.run();
+        }
+        return List.of(trace.toString());
+    }
+
+    /**
+     * Actual {@code Player.stabAttack} (the spear's stab) on one target,
+     * with slot MAINHAND, damage from the case and dealsDamage and
+     * dealsKnockback true: a redirectable projectile turns or refuses,
+     * a pig takes the scaled damage. Reported: whether the stab affected
+     * the target, a projectile's motion and owner (player or not), a
+     * living target's health, and the attacker's exhaustion, horizontal
+     * motion, sprint and weapon wear. The used hand is set the way
+     * {@code LivingEntity.startUsingItem} leaves it (the shield in the
+     * off hand is only the marker that hand is in use).
+     */
+    static List<String> spearStab(VanillaBlockUpdateOracle.World w, JsonObject op) throws Exception {
+        VanillaBlockUpdateOracle.set(ServerLevel.class, w, "server", w.server);
+        Attacker player = attacker(w, op);
+        VanillaBlockUpdateOracle.set(Entity.class, player, "level", w);
+        VanillaBlockUpdateOracle.set(Entity.class, player, "levelCallback", net.minecraft.world.level.entity.EntityInLevelCallback.NULL);
+        VanillaBlockUpdateOracle.set(Entity.class, player, "passengers", com.google.common.collect.ImmutableList.of());
+        VanillaBlockUpdateOracle.set(LivingEntity.class, player, "activeEffects", new HashMap<>());
+        VanillaBlockUpdateOracle.set(Entity.class, player, "random", net.minecraft.util.RandomSource.create(0));
+        VanillaBlockUpdateOracle.set(net.minecraft.world.entity.player.Player.class, player, "foodData", new net.minecraft.world.food.FoodData());
+        VanillaBlockUpdateOracle.set(LivingEntity.class, player, "attackStrengthTicker", op.get("ticks").getAsInt());
+        player.setOnGround(true);
+        player.setSprinting(op.get("sprint").getAsBoolean());
+        player.setYRot(0);
+        player.setXRot(0);
+        if (op.has("knockback")) {
+            player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_KNOCKBACK).setBaseValue(op.get("knockback").getAsDouble());
+        }
+        String used = op.has("used") ? op.get("used").getAsString() : "none";
+        if (!used.equals("none")) {
+            var hand = used.equals("main") ? net.minecraft.world.InteractionHand.MAIN_HAND : net.minecraft.world.InteractionHand.OFF_HAND;
+            VanillaBlockUpdateOracle.set(LivingEntity.class, player, "useItem",
+                hand == net.minecraft.world.InteractionHand.MAIN_HAND ? player.hand : stack("{id:\"minecraft:shield\",count:1}"));
+            player.useHand(hand == net.minecraft.world.InteractionHand.OFF_HAND);
+        }
+        var at = op.getAsJsonArray("player");
+        double tx = at.get(0).getAsDouble(), ty = at.get(1).getAsDouble(), tz = at.get(2).getAsDouble();
+        String kind = op.get("target").getAsString();
+        Entity target = switch (kind) {
+            case "pig" -> EntityTypes.PIG.create(w, EntitySpawnReason.COMMAND);
+            case "breeze_wind_charge" -> EntityTypes.BREEZE_WIND_CHARGE.create(w, EntitySpawnReason.COMMAND);
+            case "fireball" -> EntityTypes.FIREBALL.create(w, EntitySpawnReason.COMMAND);
+            default -> EntityTypes.WIND_CHARGE.create(w, EntitySpawnReason.COMMAND);
+        };
+        target.snapTo(tx, ty + 1, tz + 2.5, 0, 0);
+        String motion = "-", owner = "-", health = "-";
+        if (target instanceof net.minecraft.world.entity.projectile.Projectile projectile) {
+            var v = op.getAsJsonArray("velocity");
+            projectile.setDeltaMovement(v.get(0).getAsDouble(), v.get(1).getAsDouble(), v.get(2).getAsDouble());
+            Entity dummy = EntityTypes.PIG.create(w, EntitySpawnReason.COMMAND);
+            dummy.snapTo(tx, ty, tz, 0, 0);
+            w.entities.add(dummy);
+            projectile.setOwner(dummy);
+            if (target instanceof net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge charge) {
+                VanillaBlockUpdateOracle.set(net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge.class,
+                    charge, "noDeflectTicks", op.get("no_deflect").getAsInt());
+            }
+        }
+        w.entities.add(target);
+        boolean affected = player.stabAttack(EquipmentSlot.MAINHAND, target,
+            op.get("damage").getAsFloat(), true, true, false);
+        if (target instanceof net.minecraft.world.entity.projectile.Projectile projectile) {
+            var m = projectile.getDeltaMovement();
+            motion = String.format(java.util.Locale.ROOT, "%016x %016x %016x",
+                Double.doubleToRawLongBits(m.x), Double.doubleToRawLongBits(m.y), Double.doubleToRawLongBits(m.z));
+            Entity o = projectile.getOwner();
+            owner = o == player ? "player" : (o == null ? "none" : "other");
+        } else if (target instanceof LivingEntity living) {
+            health = String.format(java.util.Locale.ROOT, "%08x", Float.floatToRawIntBits(living.getHealth()));
+        }
+        Field ticker = LivingEntity.class.getDeclaredField("attackStrengthTicker");
+        ticker.setAccessible(true);
+        Field exhaustion = net.minecraft.world.food.FoodData.class.getDeclaredField("exhaustionLevel");
+        exhaustion.setAccessible(true);
+        var pm = player.getDeltaMovement();
+        return List.of(String.format(java.util.Locale.ROOT, "stab %s %s %s %s %08x %016x %016x %s %d",
+            affected, motion, owner, health,
+            Float.floatToRawIntBits(exhaustion.getFloat(player.getFoodData())),
+            Double.doubleToRawLongBits(pm.x), Double.doubleToRawLongBits(pm.z),
+            player.isSprinting(),
+            player.hand.isEmpty() ? -1 : player.hand.getDamageValue()));
+    }
+
+    /**
+     * Actual {@code Player.isWithinBlockInteractionRange} for a player at
+     * the case's place: the `BLOCK_INTERACTION_RANGE` base value when the
+     * case sets one, the creative transient modifier when creative (as
+     * `ServerPlayer.updatePlayerAttributes` adds it), and the case buffer.
+     */
+    static List<String> reach(VanillaBlockUpdateOracle.World w, JsonObject op) throws Exception {
+        VanillaBlockUpdateOracle.set(ServerLevel.class, w, "server", w.server);
+        Attacker player = attacker(w, op);
+        VanillaBlockUpdateOracle.set(Entity.class, player, "level", w);
+        VanillaBlockUpdateOracle.set(Entity.class, player, "levelCallback", net.minecraft.world.level.entity.EntityInLevelCallback.NULL);
+        VanillaBlockUpdateOracle.set(Entity.class, player, "passengers", com.google.common.collect.ImmutableList.of());
+        VanillaBlockUpdateOracle.set(LivingEntity.class, player, "activeEffects", new HashMap<>());
+        VanillaBlockUpdateOracle.set(Entity.class, player, "random", net.minecraft.util.RandomSource.create(0));
+        VanillaBlockUpdateOracle.set(net.minecraft.world.entity.player.Player.class, player, "foodData", new net.minecraft.world.food.FoodData());
+        var attribute = player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.BLOCK_INTERACTION_RANGE);
+        if (op.has("base")) attribute.setBaseValue(op.get("base").getAsDouble());
+        if (op.get("creative").getAsBoolean()) {
+            Field modifier = net.minecraft.server.level.ServerPlayer.class.getDeclaredField("CREATIVE_BLOCK_INTERACTION_RANGE_MODIFIER");
+            modifier.setAccessible(true);
+            attribute.addOrUpdateTransientModifier(
+                (net.minecraft.world.entity.ai.attributes.AttributeModifier) modifier.get(null));
+        }
+        var p = op.getAsJsonArray("pos");
+        boolean within = player.isWithinBlockInteractionRange(
+            new BlockPos(p.get(0).getAsInt(), p.get(1).getAsInt(), p.get(2).getAsInt()),
+            op.get("buffer").getAsDouble());
+        return List.of("reach " + within);
     }
 
     static Attacker attacker(VanillaBlockUpdateOracle.World w, JsonObject op) throws Exception {
-        if (VanillaBlockUpdateOracle.Server.players == null) {
-            VanillaBlockUpdateOracle.Server.players = (Ops) VanillaBlockUpdateOracle.allocate.invoke(VanillaBlockUpdateOracle.unsafe, Ops.class);
-        }
+        ensureOps();
         Attacker player = (Attacker) VanillaBlockUpdateOracle.allocate.invoke(VanillaBlockUpdateOracle.unsafe, Attacker.class);
         player.world = w;
         player.creative = op.get("creative").getAsBoolean();
@@ -991,6 +1198,7 @@ public final class VanillaDispenserOracle {
 
     static List<String> attack(VanillaBlockUpdateOracle.World w, JsonObject op, List<Entity> targets) throws Exception {
         Attacker player = attacker(w, op);
+        if (op.has("team")) joinTeam(w, player, op.get("team").getAsString());
         LivingEntity target = (LivingEntity) targets.get(0);
         ItemStack weapon = player.hand;
         var source = weapon.getDamageSource(player);
@@ -1037,6 +1245,22 @@ public final class VanillaDispenserOracle {
         return out;
     }
 
+    /**
+     * A player right-clicks the first target holding the case's item, sneaking
+     * or not: the real `Player.interactOn` (`Entity.interact`'s shearing of
+     * equipment, then the mob's own `mobInteract`). The statistics, whether the
+     * click was taken and the held stack follow.
+     */
+    static List<String> useEntity(VanillaBlockUpdateOracle.World w, JsonObject op, List<Entity> targets) throws Exception {
+        Attacker player = attacker(w, op);
+        player.setShiftKeyDown(op.has("sneaking") && op.get("sneaking").getAsBoolean());
+        var result = player.interactOn(targets.get(0), net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.phys.Vec3.ZERO);
+        w.entities.remove(player);
+        List<String> out = new ArrayList<>(player.stats);
+        out.add("use_entity " + (result.consumesAction() ? "consumed" : "pass") + " held " + ParityData.canon(player.hand));
+        return out;
+    }
+
     /** The level's block entity positions by x, y, z. */
     static List<BlockPos> sortedEntities(VanillaBlockUpdateOracle.World w) {
         List<BlockPos> out = new ArrayList<>(w.blockEntities == null ? List.of() : w.blockEntities.keySet());
@@ -1058,6 +1282,11 @@ public final class VanillaDispenserOracle {
     static String describe(int index, Entity e) {
         StringBuilder line = new StringBuilder("T " + index + " " + BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()));
         if (e.isRemoved()) line.append(" removed");
+        if (e instanceof Container container) {
+            for (int i = 0; i < container.getContainerSize(); i++) {
+                if (!container.getItem(i).isEmpty()) line.append(" slot").append(i).append('=').append(ParityData.canon(container.getItem(i)));
+            }
+        }
         if (e instanceof LivingEntity living) {
             for (EquipmentSlot slot : EquipmentSlot.values()) {
                 ItemStack s = living.getItemBySlot(slot);

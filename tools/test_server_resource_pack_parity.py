@@ -11,10 +11,11 @@ and answer the offer the way vanilla's client can:
   and loaded after 20 seconds (the server keeps the connection alive while the player reads the prompt);
 - optional: declined (joins).
 
-Compared exactly, per player: the configuration packets in order (runs counted), the offer (id, URL, hash,
-required, the prompt as a component), whether a keep-alive came while the offer was open, and how the connection
-ended. The server logs' "due to resource pack ... rejection" lines are compared too. No pack is downloaded: the
-servers only offer it.
+Compared exactly, per player: the configuration packets in order (runs counted, custom payloads identified by
+channel), the offer (id, URL, hash, required, the prompt as a component), whether a keep-alive came while the offer
+was open, and how the connection ended. The only projection is Horizon's build announcement and payload
+negotiation query between enabled features and known packs; the raw wire transcript keeps both. The server logs'
+"due to resource pack ... rejection" lines are compared too. No pack is downloaded: the servers only offer it.
 """
 import os
 from pathlib import Path
@@ -25,10 +26,11 @@ import subprocess
 import sys
 
 try:
-    from . import lab, test_rust_parity as base
+    from . import fast_bins, lab, test_rust_parity as base
     from .test_dedicated_server_parity import Server, free_port
     from .test_locator_bar_parity import generate_world
 except ImportError:
+    import fast_bins
     import lab
     import test_rust_parity as base
     from test_dedicated_server_parity import Server, free_port
@@ -120,6 +122,27 @@ def run_side(label, kind, server_command, client_command, build, world):
     return out.read_text(encoding='utf-8').splitlines() + [f'log rejected {r}' for r in rejections]
 
 
+def vanilla_config_view(lines):
+    """Project Horizon's pre-known-packs handshake out of its raw transcript only."""
+    # login_and_configure sends these in this order before knowing the client's brand.
+    # Vanilla 26.3's CONFIG_STREAM_CODEC preserves their IDs as DiscardedPayload, and
+    # ClientCommonPacketListenerImpl.handleCustomPayload does not act on either.
+    result = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        result.append(line)
+        player, _, packet = line.partition(' ')
+        if packet == 'config update_enabled_features' and lines[i + 1:i + 4] == [
+            f'{player} config custom_payload horizon:build',
+            f'{player} config custom_payload horizon:payloads',
+            f'{player} config select_known_packs',
+        ]:
+            i += 2
+        i += 1
+    return result
+
+
 def main():
     lock, jars, libraries = base.verify_artifacts()
     build = lab.LOCAL / NAME
@@ -134,18 +157,18 @@ def main():
     subprocess.run(['javac', '--release', str(lock['minecraft']['java_major']), '-proc:none', '-nowarn', '-sourcepath',
                     lab.ROOT / 'mods/horizon/src/test/java', '-cp', dependencies, '-d', classes, oracle],
                    cwd=lab.ROOT, check=True, capture_output=True)
-    subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'horizon-client', '--bin', 'horizon-client'], cwd=lab.ROOT,
+    subprocess.run(fast_bins.command('horizon-client'), cwd=lab.ROOT,
                    check=True, capture_output=True)
     binary = lab.cargo_target() / 'fast' / ('horizon-client.exe' if os.name == 'nt' else 'horizon-client')
     vanilla_server = ['java', '-Xmx2g', '-Duser.timezone=UTC', '-cp', dependencies, 'net.minecraft.server.Main', 'nogui']
-    horizon_server = [binary, '--resources', lab.LOCAL / 'horizon-client/26.3', '--dedicated', '--nogui']
+    horizon_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
     client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.horizonlab.parity.ServerPackClient']
 
     world = generate_world(vanilla_server, build)
     differ = []
     for kind in SERVERS:
         vanilla = run_side('vanilla', kind, vanilla_server, client, build, world)
-        horizon = run_side('horizon', kind, horizon_server, client, build, world)
+        horizon = vanilla_config_view(run_side('horizon', kind, horizon_server, client, build, world))
         if not any('offer ' in l for l in vanilla) or any(' error ' in f' {l} ' for l in vanilla):
             raise AssertionError(f'{kind}: vanilla offered no pack or the client failed: {vanilla}')
         if vanilla != horizon:
@@ -161,7 +184,9 @@ def main():
         scope='A dedicated server\'s resource pack as vanilla-codec players see it: the offer during configuration '
               '(id, URL, hash, required, prompt), its place among the configuration packets, the keep-alives while '
               'the player decides, and each answer\'s outcome (declined, loaded, failed download, declined in '
-              'play) for a required and an optional pack, with the server\'s rejection log lines.'))
+              'play) for a required and an optional pack, with the server\'s rejection log lines. Only Horizon\'s '
+              'horizon:build and horizon:payloads configuration handshake before known packs is projected out per '
+              'player for comparison (raw transcripts keep both lines, while failure diffs compare the projected view).'))
     print(f'server resource pack: {len(PLAYERS)} players identical')
 
 

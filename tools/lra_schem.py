@@ -63,14 +63,22 @@ def _nbt(data):
 
 
 def _varints(raw, count):
-    out, value, shift = [], 0, 0
+    # Block indices are unsigned LEB128 varints of at most 5 bytes (a u32).
+    out, value, shift, used = [], 0, 0, 0
     for byte in raw:
+        used += 1
+        if used > 5 or (used == 5 and byte & 0x80):
+            raise ValueError('overlong varint')
         value |= (byte & 0x7F) << shift
         if byte & 0x80:
             shift += 7
             continue
+        if value > 0xFFFFFFFF:
+            raise ValueError('overlong varint')
         out.append(value)
-        value, shift = 0, 0
+        value, shift, used = 0, 0, 0
+    if used:
+        raise ValueError('truncated varint')
     if len(out) != count:
         raise ValueError(f'{len(out)} block indices for {count} cells')
     return out
@@ -86,7 +94,8 @@ def parse_state(text):
 
 
 def read(path):
-    """The schematic at `path`: size, data version, cells [(x, y, z, state string)] without air, block entities."""
+    """The schematic at `path`: size, data version, cells [(x, y, z, state string)] without air, block entities,
+    entities (as saved)."""
     root = _nbt(gzip.decompress(path.read_bytes()))
     if 'Schematic' in root and isinstance(root['Schematic'], dict):
         root = root['Schematic']
@@ -108,4 +117,5 @@ def read(path):
     for entity in blocks.get('BlockEntities', root.get('TileEntities', [])):
         data = entity.get('Data', entity) if version >= 3 else entity
         entities.append({'pos': list(entity['Pos']), 'id': entity.get('Id', data.get('id', '')), 'data': data})
-    return {'size': [width, height, length], 'data_version': root.get('DataVersion', 0), 'cells': cells, 'block_entities': entities}
+    return {'size': [width, height, length], 'data_version': root.get('DataVersion', 0), 'cells': cells, 'block_entities': entities,
+            'entities': root.get('Entities', [])}

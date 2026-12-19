@@ -201,7 +201,6 @@ fn phases(
     })];
     for (row, depth) in ordered {
         let wall = table.per_unit(row.wall_ms);
-        let cpu = table.per_unit(row.cpu_ms);
         let id = ids::span(&row.name);
         let label = format!("{}{}", "  ".repeat(depth), row.name);
         let text = if let Some(d) = base {
@@ -213,10 +212,14 @@ fn phases(
             format!("  {label:<width$}{wall:>8.1}{delta:>8}  {verdict:<8}  [{id}]")
         } else {
             let pct = mean.map_or_else(|| "-".to_string(), |m| format!("{:.1}", wall / m * 100.0));
-            format!(
-                "  {label:<width$}{wall:>8.1}{pct:>8}{cpu:>8.1}{:>8.1}   [{id}]",
-                (wall - cpu).max(0.0)
-            )
+            let (cpu, waited) = match row.cpu_ms {
+                Some(cpu_ms) => {
+                    let cpu = table.per_unit(cpu_ms);
+                    (format!("{cpu:.1}"), format!("{:.1}", (wall - cpu).max(0.0)))
+                }
+                None => ("-".to_string(), "-".to_string()),
+            };
+            format!("  {label:<width$}{wall:>8.1}{pct:>8}{cpu:>8}{waited:>8}   [{id}]")
         };
         lines.push(Line::ranked(text, row.wall_ms));
     }
@@ -534,7 +537,24 @@ fn cost(view: &View, side: Side) -> Vec<Line> {
             thousands(overhead.dropped_messages)
         ));
     }
-    vec![Line::body(format!("cost    {}", parts.join(" · ")))]
+    let mut lines = vec![Line::body(format!("cost    {}", parts.join(" · ")))];
+    if let Some(hz) = overhead
+        .effective_cpu_hz
+        .filter(|hz| hz.is_finite() && *hz > 0.0)
+    {
+        let requested = view
+            .capture
+            .start
+            .iter()
+            .find(|s| s.side() == side)
+            .and_then(|s| s.options.as_ref())
+            .map(|o| o.hz);
+        let request = requested.map_or(String::new(), |hz| format!(" ({hz} Hz requested)"));
+        lines.push(Line::body(format!(
+            "sampling CPU {hz:.0} Hz achieved{request}"
+        )));
+    }
+    lines
 }
 
 fn warnings(view: &View, side: Side) -> Vec<Line> {

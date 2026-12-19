@@ -3,18 +3,21 @@
 //! Dispatch walks the block's class chain; a handler returning `None` defers
 //! to the next class (the Java `super` call), the end of the chain returns the
 //! state unchanged (`BlockBehaviour.updateShape`).
-use super::{
-    LevelAccess, Sim,
-    classes::Class,
-    query::{axis_of, clockwise, counter_clockwise, is_horizontal},
-    states::BlockId,
-    update::{above, below, rel},
-};
 use crate::{fluid::FluidKind, registry::BlockStateId};
 use horizon_core::{
     geometry::{Axis, Direction},
     position::BlockPos,
     random::RandomSource,
+};
+use {
+    super::{
+        LevelAccess, Sim,
+        classes::Class,
+        query::{axis_of, clockwise, counter_clockwise, is_horizontal},
+        states::BlockId,
+        update::{above, below, rel},
+    },
+    horizon_core::connection_kind::ConnectionKind,
 };
 
 /// `SoundEvents.GEYSER_ERUPTION_START`.
@@ -32,6 +35,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         neighbour_pos: BlockPos,
         neighbour: BlockStateId,
     ) -> BlockStateId {
+        // Asked before the hooks and again after, as in `tick_due_block`.
+        let suppressed = self.level.template_suppressed(state);
         let mut new = None;
         self.level.before_update_shape(
             self.ticks,
@@ -48,7 +53,32 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         {
             return new;
         }
+        if suppressed || self.level.template_suppressed(state) {
+            self.level.send_block_updated(pos);
+            return state;
+        }
+        if self.b.data(state).declared_waterlogged {
+            self.waterlogged_tick(state, pos);
+        }
         self.update_shape_at(0, state, pos, direction, neighbour_pos, neighbour)
+    }
+
+    pub(crate) fn place_with_waterlogged(
+        &mut self,
+        block: BlockId,
+        ctx: &super::place::PlacementContext,
+    ) -> Option<BlockStateId> {
+        let state = self.placement_at(block, 0, ctx)?;
+        if self.b.block_data(block).declared_waterlogged {
+            let source = self.fluid_at(ctx.pos).kind() == FluidKind::Water;
+            Some(
+                self.b
+                    .table
+                    .set_bool(state, self.b.props.waterlogged, source),
+            )
+        } else {
+            Some(state)
+        }
     }
 
     pub(crate) fn schedule_water_tick(&mut self, pos: BlockPos) {
@@ -475,7 +505,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     table.set_bool(
                         state,
                         self.direction_prop(dir),
-                        self.fence_connects_to(state, nstate, sturdy, dir.opposite()),
+                        self.fence_connects_to(pos, state, nstate, sturdy, dir.opposite()),
                     )
                 } else {
                     sup!()
@@ -488,7 +518,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     table.set_bool(
                         state,
                         self.direction_prop(dir),
-                        self.bars_attach_to(nstate, sturdy),
+                        self.bars_attach_to(pos, state, nstate, sturdy, dir),
                     )
                 } else {
                     sup!()
@@ -611,7 +641,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             Class::Liquid => {
                 let fluid = b.fluid(state);
                 if fluid.is_source() || b.fluid(nstate).is_source() {
-                    let delay = self.fluid_tick_delay(fluid.kind());
+                    let delay = self.fluid_tick_delay(fluid.kind(), pos);
                     self.schedule_fluid_tick(pos, fluid.kind(), delay);
                 }
                 if dir == Direction::Down && self.should_bubble_column_occupy(state) {
@@ -699,7 +729,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             Class::Repeater => {
                 if dir == Direction::Down && !self.can_support_rigid_block_on(npos, nstate) {
                     air
-                } else if axis_of(dir) != axis_of(b.facing(state)) {
+                } else if !self.level.is_client_side() && axis_of(dir) != axis_of(b.facing(state)) {
                     let locked = self.diode_is_locked(pos, state);
                     table.set_bool(state, p.locked, locked)
                 } else {
@@ -708,7 +738,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
             Class::Scaffolding => {
                 self.waterlogged_tick(state, pos);
-                self.schedule_tick(pos, block, 1);
+                if !self.level.is_client_side() {
+                    self.schedule_tick(pos, block, 1);
+                }
                 state
             }
             Class::Seagrass => {
@@ -799,6 +831,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                         .map(|d| {
                             if d == dir {
                                 self.wall_connects_to(
+                                    pos,
+                                    state,
                                     nstate,
                                     b.is_face_sturdy(nstate, opposite),
                                     opposite,
@@ -922,43 +956,115 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             counter_clockwise(facing)
         }
     }
-    /// `FenceBlock.connectsTo`.
+    /// `FenceBlock.connectsTo` for the fence `fence` at `pos`, then the hook.
     pub(crate) fn fence_connects_to(
         &self,
+        pos: BlockPos,
         fence: BlockStateId,
         state: BlockStateId,
         face_solid: bool,
         direction: Direction,
     ) -> bool {
+        // `direction` is vanilla's argument: from the neighbour toward the fence.
         let b = self.b;
         let t = &b.tags;
         let same_fence = b.in_set(state, &t.fences)
             && b.in_set(state, &t.wooden_fences) == b.in_set(fence, &t.wooden_fences);
         let gate = b.instance_of(state, Class::FenceGate)
             && axis_of(b.facing(state)) == axis_of(clockwise(direction));
-        (!b.is_exception_for_connection(state) && face_solid) || same_fence || gate
+        let vanilla = (!b.is_exception_for_connection(state) && face_solid) || same_fence || gate;
+        self.connects_to(
+            ConnectionKind::Fence,
+            pos,
+            fence,
+            state,
+            direction.opposite(),
+            face_solid,
+            vanilla,
+        )
     }
-    /// `IronBarsBlock.attachsTo`.
-    pub(crate) fn bars_attach_to(&self, state: BlockStateId, face_solid: bool) -> bool {
-        let b = self.b;
-        (!b.is_exception_for_connection(state) && face_solid)
-            || b.instance_of(state, Class::IronBars)
-            || b.in_set(state, &b.tags.walls)
-    }
-    /// `WallBlock.connectsTo`.
-    pub(crate) fn wall_connects_to(
+    /// `IronBarsBlock.attachsTo` for the bars or pane `bars` at `pos`, then the
+    /// hook. Vanilla's rule takes no direction: `direction` points from the bars
+    /// toward the neighbour `state`, for the hook only.
+    pub(crate) fn bars_attach_to(
         &self,
+        pos: BlockPos,
+        bars: BlockStateId,
         state: BlockStateId,
         face_solid: bool,
         direction: Direction,
     ) -> bool {
         let b = self.b;
+        let vanilla = (!b.is_exception_for_connection(state) && face_solid)
+            || b.instance_of(state, Class::IronBars)
+            || b.in_set(state, &b.tags.walls);
+        self.connects_to(
+            ConnectionKind::Bars,
+            pos,
+            bars,
+            state,
+            direction,
+            face_solid,
+            vanilla,
+        )
+    }
+    /// `WallBlock.connectsTo` for the wall `wall` at `pos`, then the hook.
+    pub(crate) fn wall_connects_to(
+        &self,
+        pos: BlockPos,
+        wall: BlockStateId,
+        state: BlockStateId,
+        face_solid: bool,
+        direction: Direction,
+    ) -> bool {
+        // `direction` is vanilla's argument: from the neighbour toward the wall.
+        let b = self.b;
         let gate = b.instance_of(state, Class::FenceGate)
             && axis_of(b.facing(state)) == axis_of(clockwise(direction));
-        b.in_set(state, &b.tags.walls)
+        let vanilla = b.in_set(state, &b.tags.walls)
             || (!b.is_exception_for_connection(state) && face_solid)
             || b.instance_of(state, Class::IronBars)
-            || gate
+            || gate;
+        self.connects_to(
+            ConnectionKind::Wall,
+            pos,
+            wall,
+            state,
+            direction.opposite(),
+            face_solid,
+            vanilla,
+        )
+    }
+    /// The level's answer to a `kind` connection of the block `state` at `pos`
+    /// toward `neighbour`, `direction` pointing from the block to it, once
+    /// vanilla's rule answered `vanilla`; vanilla's when no hook listens. The
+    /// neighbour, the target, answers first (`IBlockExtension.canBeConnectedTo`),
+    /// then the connecting block's own rule has the last word.
+    fn connects_to(
+        &self,
+        kind: ConnectionKind,
+        pos: BlockPos,
+        state: BlockStateId,
+        neighbour: BlockStateId,
+        direction: Direction,
+        face_solid: bool,
+        vanilla: bool,
+    ) -> bool {
+        if self.level.has_connection_hook() {
+            let target = self.level.adjust_can_be_connected_to(
+                kind,
+                rel(pos, direction),
+                neighbour,
+                state,
+                direction.opposite(),
+                face_solid,
+                vanilla,
+            );
+            self.level
+                .adjust_connects_to(kind, pos, state, neighbour, direction, face_solid, target)
+        } else {
+            vanilla
+        }
     }
     /// `WallBlock.updateShape(level, state, topPos, topNeighbour, n, e, s, w)`.
     pub(crate) fn wall_shape(
@@ -1233,13 +1339,15 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             return b.default_of(b.named.soul_fire);
         }
         let fire = b.default_of(b.named.fire);
-        if !self.can_burn(below_state) && !b.is_face_sturdy(below_state, Direction::Up) {
+        if !self.can_burn(below_state, below_pos, Direction::Up)
+            && !b.is_face_sturdy(below_state, Direction::Up)
+        {
             let mut result = fire;
             for direction in Direction::ALL {
                 if direction == Direction::Down {
                     continue;
                 }
-                let burn = self.can_burn(self.rel_state(pos, direction));
+                let burn = self.neighbour_can_burn(pos, direction);
                 result = b
                     .table
                     .set_bool(result, self.direction_prop(direction), burn);

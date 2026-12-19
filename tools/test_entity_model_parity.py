@@ -6,7 +6,9 @@ state class with the generated walk/age/head/attack inputs (plus per-species
 state fields), runs the real `setupAnim` and writes every part's pose.
 `examples/probe/entity_anim_fixture` replays the same inputs through Horizon's
 `mobs::anim::setup` and the loaded model tree; the two must agree on every part
-pose and on the baked polygon count and vertex sums.
+pose and on the baked polygon count and vertex sums. Walk samples and part
+scales compare as Java floats, baked sums as doubles. Animated translations
+and rotations still allow small differences in pose arithmetic.
 
 Both sides then draw the posed model under LivingEntityRenderer's root transform
 (vanilla: ModelPart.render's PoseStack walk and Cube.compile into a capturing
@@ -18,7 +20,7 @@ difference is accepted only where vanilla's float lies within --normal-edge of a
 truncation step (float rounding); any other difference fails. A checksum of each
 drawn part's posed positions is compared too.
 
-  test_entity_model_parity.py [--filter SUBSTRING] [--detail LAYER] [--tolerance EPS]
+  test_entity_model_parity.py [--filter SUBSTRING] [--detail LAYER]
                               [--normal-edge EPS] [--position-tolerance EPS]
 """
 import argparse
@@ -285,6 +287,21 @@ def species_cases(layer, base_cases):
     for extra in SPECIES.get(name, []):
         for index in (2, 3, 6):
             yield {**base_cases[index], **extra}
+    if name in ('piglin', 'piglin_brute'):
+        # Live arm-pose selection, not an injected armPose. Include a replacement
+        # item tag and ensure neither an active hand nor a main-hand ingot suffices.
+        for offhand, loved, ticks in [
+                ('gold_ingot', 'gold_ingot', 0), ('gold_ingot', 'gold_ingot', 12), ('stone', 'gold_ingot', 12),
+                ('gold_ingot', 'emerald', 0), ('emerald', 'emerald', 0), (None, 'gold_ingot', 0)]:
+            yield {**base_cases[2], 'isBrute': name == 'piglin_brute',
+                   '@piglinLoved': 'minecraft:' + loved, 'ticksUsingItem': ticks,
+                   '@offhand': 'minecraft:' + offhand if offhand else None,
+                   '@mainhand': 'minecraft:gold_ingot'}
+        if name == 'piglin':
+            for dancing in (False, True):
+                yield {**base_cases[2], '@piglinLoved': 'minecraft:gold_ingot',
+                       '@offhand': 'minecraft:gold_ingot', '@mainhand': 'minecraft:crossbow',
+                       '@dancing': dancing, '@charging': True}
     if name == 'bat':
         # Entity clocks, rather than injected render clocks: flight, rest, transitions and
         # unrelated flag bits. Exercise the server's tick and the client's visual update.
@@ -349,7 +366,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--filter', default='')
     parser.add_argument('--detail', default='')
-    parser.add_argument('--tolerance', type=float, default=5e-7)
     parser.add_argument('--normal-edge', type=float, default=1e-4,
                         help='accept a one-byte normal step when vanilla\'s float * 127 is this close to an integer')
     parser.add_argument('--position-tolerance', type=float, default=1e-5,
@@ -388,6 +404,7 @@ def main():
     assert len(vanilla) == len(rust), (len(vanilla), len(rust))
     errors, skipped, mismatched, checked = {}, set(), {}, 0
     stats = dict.fromkeys(['parts', 'vertices', 'exact', 'edge', 'degenerate', 'max_bytes'], 0)
+    names = ('x', 'y', 'z', 'xRot', 'yRot', 'zRot', 'xScale', 'yScale', 'zScale', 'visible', 'polys', 'vsum')
     for v, r in zip(vanilla, rust):
         layer = v['layer']
         if 'error' in v:
@@ -396,25 +413,26 @@ def main():
             skipped.add(layer); continue
         checked += 1
         bad = []
-        if 'walk' in v:
-            for a, b in zip(v['walk'], r['walk']):
-                if abs(a - b) > args.tolerance * (1.0 + abs(a)):
-                    bad.append(('@walk', f'{v["walk"]} != {r["walk"]}'))
+        if 'walk' in v and (len(v['walk']) != len(r['walk']) or
+                            any(lab.fbits(a) != lab.fbits(b) for a, b in zip(v['walk'], r['walk']))):
+            bad.append(('@walk', f'{v["walk"]} != {r["walk"]}'))
         for path, expected in v['parts'].items():
             got = r['parts'].get(path)
             if got is None:
                 bad.append((path, 'missing in Horizon')); continue
-            names = ['x', 'y', 'z', 'xRot', 'yRot', 'zRot', 'xScale', 'yScale', 'zScale', 'visible', 'polys', 'vsum']
-            for i, (a, b) in enumerate(zip(expected, got)):
-                if i == 11 and abs(a - b) <= 1e-3 * max(1, abs(a)):
-                    continue
-                if i == 9:
-                    a, b = bool(a), bool(b)
-                    if a != b:
-                        bad.append((path, f'visible {a} != {b}'))
-                    continue
-                if abs(a - b) > args.tolerance * (1.0 + abs(a)):
-                    bad.append((path, f'{names[i]} {a!r} != {b!r}'))
+            if len(expected) != len(got):
+                bad.append((path, f'{len(expected)} part fields != {len(got)}')); continue
+            for name, a, b in zip(names, expected, got, strict=True):
+                if name == 'vsum':
+                    same = lab.dbits(a) == lab.dbits(b)
+                elif name.endswith('Scale'):
+                    same = lab.fbits(a) == lab.fbits(b)
+                elif name in ('visible', 'polys'):
+                    same = a == b
+                else:
+                    same = abs(a - b) <= 5e-7 * (1.0 + abs(a))
+                if not same:
+                    bad.append((path, f'{name} {a!r} != {b!r}'))
         for path in r['parts']:
             if path not in v['parts']:
                 bad.append((path, 'extra in Horizon'))

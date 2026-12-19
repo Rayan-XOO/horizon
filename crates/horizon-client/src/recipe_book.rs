@@ -7,70 +7,28 @@ use crate::{
     crafting::{Ingredient, Placement, Recipe, Recipes},
     items::{ItemStack, Items},
 };
+use horizon_core::nbt::Tag;
 use horizon_protocol::packets::recipes::{HolderSet, RecipeBookEntry, RecipeDisplay, SlotDisplay};
 use horizon_world::loot::PackOverlay;
-use horizon_world::nbt::Tag;
+pub use mod_api::item::recipe_book::RecipeBookCategory;
 use std::collections::{BTreeSet, HashMap};
 
-/// A native mod's book category for one custom recipe type.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecipeBookCategory {
-    /// A namespaced category id outside `minecraft:`.
-    pub id: String,
-    /// A custom type present in the current recipe table.
-    pub recipe_type: String,
-    /// A registered item id used as the category's icon.
-    pub icon: String,
-}
+mod properties;
+pub use properties::ServerRecipeProperties;
 
-/// Validate declarations once per recipe table. The first valid declaration
-/// owns its category id and recipe type; vanilla categories are never replaced.
-pub fn mod_categories(
-    declarations: Vec<RecipeBookCategory>,
-    recipes: &Recipes,
-    items: &Items,
-) -> HashMap<String, RecipeBookCategory> {
-    let valid_id = |id: &str| {
-        id.split_once(':').is_some_and(|(namespace, path)| {
-            !namespace.is_empty()
-                && !path.is_empty()
-                && namespace.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.-".contains(&byte)
-                })
-                && path.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"/_.-".contains(&byte)
-                })
-        })
-    };
-    let mut categories = HashMap::new();
-    let mut ids = BTreeSet::new();
-    for category in declarations {
-        let reason = if !valid_id(&category.id) || category.id.starts_with("minecraft:") {
-            Some("invalid or reserved category id")
-        } else if !valid_id(&category.recipe_type)
-            || category.recipe_type.starts_with("minecraft:")
-            || !recipes.custom.contains_key(&category.recipe_type)
-        {
-            Some("unknown or vanilla recipe type")
-        } else if !valid_id(&category.icon)
-            || category.icon == "minecraft:air"
-            || items.get(&category.icon).is_none()
-        {
-            Some("missing or unknown icon item")
-        } else if ids.contains(&category.id) || categories.contains_key(&category.recipe_type) {
-            Some("duplicate category id or recipe type")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            log::warn!("recipe book category {:?} skipped: {reason}", category);
-            continue;
-        }
-        ids.insert(category.id.clone());
-        categories.insert(category.recipe_type.clone(), category);
-    }
-    categories
-}
+mod custom_books;
+pub mod menu_layout;
+mod mod_index;
+pub mod mod_presentation;
+mod placement_codec;
+pub mod placement_sync;
+mod resource_id;
+pub mod settings_codec;
+pub mod settings_connection;
+pub mod settings_sync;
+pub mod slot_layout;
+pub use custom_books::{BookError, BookFlags, CustomBooks, read_saved};
+pub use mod_index::{DisplayLoadError, DisplayResources, ModBookIndex, ModBookPanel};
 
 /// `RecipeBookType`: the menus with a recipe book and their own settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -168,25 +126,23 @@ impl Category {
         }
     }
     /// The category of a `minecraft:recipe_book_category` name; none for the
-    /// ones this book has no tab for (stonecutter, smithing, campfire). Accepts
-    /// both modern and legacy/shortened category names.
+    /// ones this book has no tab for (stonecutter, smithing, campfire).
     pub fn from_name(name: &str) -> Option<Self> {
         let name = name.strip_prefix("minecraft:").unwrap_or(name);
-        match name {
-            "crafting_building_blocks" | "building_blocks" | "crafting_building" | "building" => {
-                Some(Self::CraftingBuilding)
-            }
-            "crafting_redstone" | "redstone" => Some(Self::CraftingRedstone),
-            "crafting_equipment" | "equipment" => Some(Self::CraftingEquipment),
-            "crafting_misc" | "misc" => Some(Self::CraftingMisc),
-            "furnace_food" | "food" => Some(Self::FurnaceFood),
-            "furnace_blocks" | "blocks" => Some(Self::FurnaceBlocks),
-            "furnace_misc" => Some(Self::FurnaceMisc),
-            "blast_furnace_blocks" => Some(Self::BlastBlocks),
-            "blast_furnace_misc" => Some(Self::BlastMisc),
-            "smoker_food" => Some(Self::SmokerFood),
-            _ => None,
-        }
+        [
+            Self::CraftingBuilding,
+            Self::CraftingRedstone,
+            Self::CraftingEquipment,
+            Self::CraftingMisc,
+            Self::FurnaceFood,
+            Self::FurnaceBlocks,
+            Self::FurnaceMisc,
+            Self::BlastBlocks,
+            Self::BlastMisc,
+            Self::SmokerFood,
+        ]
+        .into_iter()
+        .find(|c| c.name() == name)
     }
     /// The category of a pinned `minecraft:recipe_book_category` protocol id;
     /// none for the ones this book has no tab for (stonecutter, smithing, campfire).
@@ -322,6 +278,67 @@ impl Entry {
     }
 }
 
+/// What a rebuilt book keeps of a recipe: its recipe id, and its display id among the entries
+/// that share the id. Its index in the book can move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeKey {
+    pub id: String,
+    pub display: i32,
+}
+
+/// The recipe book as the pad reads it: its entries by stable key, what each makes, and what the
+/// open menu can make of them. A snapshot of one moment, so the pad reads nothing of the game.
+pub struct RecipeBookView<'a> {
+    book: Option<&'a Book>,
+    /// The menu's stock, for `craftable`; none when only the entries are read.
+    stock: Option<crate::menu::place::Stacked>,
+}
+
+impl<'a> RecipeBookView<'a> {
+    pub fn new(book: Option<&'a Book>) -> Self {
+        Self { book, stock: None }
+    }
+
+    /// Counts the menu's stock too, so `craftable` can answer.
+    pub fn with_stock(mut self, stock: crate::menu::place::Stacked) -> Self {
+        self.stock = Some(stock);
+        self
+    }
+
+    /// The entry's key, by what a rebuilt book keeps of it.
+    pub fn key(&self, index: usize) -> Option<RecipeKey> {
+        let entry = self.book?.entries.get(index)?;
+        Some(RecipeKey {
+            id: entry.id.clone(),
+            display: entry.display_id,
+        })
+    }
+
+    /// Where the book holds the recipe now: none once it has it no more.
+    pub fn index_of(&self, key: &RecipeKey) -> Option<usize> {
+        self.book?
+            .entries
+            .iter()
+            .position(|e| e.id == key.id && e.display_id == key.display)
+    }
+
+    /// Whether the entry can be made from the stock, none when no stock was counted.
+    pub fn craftable(&self, index: usize) -> Option<bool> {
+        let stock = self.stock.as_ref()?;
+        let book = self.book?;
+        let entry = book.entries.get(index)?;
+        Some(book.can_craft(entry, stock))
+    }
+
+    /// What the entry makes: none when the book has no such entry.
+    pub fn results(&self, index: usize) -> &'a [ItemStack] {
+        match self.book.and_then(|book| book.entries.get(index)) {
+            Some(entry) => entry.results(),
+            None => &[],
+        }
+    }
+}
+
 /// `PlaceRecipeHelper.placeRecipe`: the grid index each entry goes to; a
 /// recipe smaller than half the grid is centred.
 pub fn place_cells<T: Clone>(
@@ -377,6 +394,18 @@ pub struct Collection {
 }
 
 /// Every recipe the menus' books can show.
+impl crate::menu::KnownRecipes for Book {
+    /// A remote session's known recipes (#21435): the server-confirmed
+    /// displays, since the local settings book never learns server recipes
+    /// (`remote_recipe_book_add` updates this book, not the settings).
+    fn knows(&self, recipe_id: &str) -> bool {
+        !self.confirmed_ids(recipe_id).is_empty()
+            || !self
+                .confirmed_ids(&crate::crafting::qualified(recipe_id))
+                .is_empty()
+    }
+}
+
 #[derive(Default)]
 pub struct Book {
     pub entries: Vec<Entry>,
@@ -392,6 +421,13 @@ pub struct Book {
     /// number (`1 + index`): the name of a book entry kept in that group, so
     /// that the entries taken from the packet join it.
     pub server_groups: HashMap<i32, String>,
+    /// The display ids the server sent an entry for that this book numbers the
+    /// same way: the book's own entry there is the same recipe (`same_recipe`).
+    /// Only these tie a recipe's name to the number the server knows it by.
+    confirmed: std::collections::BTreeSet<i32>,
+    /// The confirmed display ids of each recipe in the book's order, made when
+    /// first asked and dropped whenever `confirmed` changes.
+    confirmed_by_recipe: std::sync::OnceLock<HashMap<String, std::sync::Arc<[i32]>>>,
 }
 pub(crate) fn crafting_category(name: &str) -> Category {
     match name {
@@ -408,6 +444,7 @@ impl Book {
         for (name, recipe) in &recipes.crafting {
             let (category, grp) = recipes.meta.get(name).cloned().unwrap_or_default();
             let (display, result) = match recipe {
+                Recipe::Mod(_) => continue,
                 Recipe::Shaped {
                     width,
                     height,
@@ -428,9 +465,9 @@ impl Book {
                 // Custom recipes are never learnable; the others show one
                 // display per material count (TransmuteRecipe.display).
                 Recipe::Special(special) => {
-                    for shown in special.book_displays() {
+                    for shown in special.book_displays(items) {
                         entries.push(Entry {
-                            id: crate::crafting::recipe_id(name),
+                            id: crate::crafting::qualified(name),
                             display_id: -1,
                             category: crafting_category(&category),
                             group: group(&grp),
@@ -444,7 +481,7 @@ impl Book {
                 }
             };
             entries.push(Entry {
-                id: crate::crafting::recipe_id(name),
+                id: crate::crafting::qualified(name),
                 display_id: -1,
                 category: crafting_category(&category),
                 group: group(&grp),
@@ -465,7 +502,7 @@ impl Book {
                 _ => continue,
             };
             entries.push(Entry {
-                id: crate::crafting::recipe_id(&c.id),
+                id: crate::crafting::qualified(&c.id),
                 display_id: -1,
                 category,
                 group: group(&c.group),
@@ -481,34 +518,55 @@ impl Book {
             .enumerate()
             .map(|(i, id)| (id.to_string(), i))
             .collect();
-        let placements = entries
+        let placements: HashMap<_, _> = entries
             .iter()
-            .filter_map(|e| Some((e.id.clone(), recipes.placement(&e.id)?)))
+            .filter_map(|entry| {
+                let placement = recipes.placement(&entry.id)?;
+                (!placement.impossible()).then(|| (entry.id.clone(), placement))
+            })
             .collect();
+        entries.retain(|entry| placements.contains_key(&entry.id));
         Self {
             entries,
             placements,
             order,
             server_requirements: HashMap::new(),
             server_groups: HashMap::new(),
+            ..Default::default()
         }
     }
     /// `RecipeDisplayEntry.canCraft`: the recipe's placement ingredients
     /// (`craftingRequirements`) can all be found in `stock`.
     pub fn can_craft(&self, entry: &Entry, stock: &crate::menu::place::Stacked) -> bool {
+        self.can_craft_with(
+            entry,
+            stock,
+            &mut crate::menu::place::CraftScratch::default(),
+        )
+    }
+    /// Like [`Self::can_craft`], reusing `scratch` across entries in a scan.
+    pub fn can_craft_with(
+        &self,
+        entry: &Entry,
+        stock: &crate::menu::place::Stacked,
+        scratch: &mut crate::menu::place::CraftScratch,
+    ) -> bool {
         // A server's entry: the ingredients it sent, none meaning not craftable.
         if let Some(requirements) = self.server_requirements.get(&entry.display_id) {
             return requirements
                 .as_ref()
-                .is_some_and(|r| stock.can_craft(&r.iter().collect::<Vec<_>>()));
+                .is_some_and(|r| stock.can_craft_with(r, scratch));
         }
         self.placements
             .get(&entry.id)
-            .is_some_and(|p| stock.can_craft(&p.ingredients.iter().collect::<Vec<_>>()))
+            .is_some_and(|p| !p.impossible() && stock.can_craft_with(&p.ingredients, scratch))
     }
     /// Numbers the entries as `RecipeManager.unpackRecipeInfo` numbers the
     /// displays: every recipe in id order, each with its displays.
     pub fn set_display_ids(&mut self, index: &RecipeIndex) {
+        // New numbers: no number the server sent is known to match any more.
+        self.confirmed.clear();
+        self.confirmed_by_recipe = Default::default();
         let mut previous: Option<(String, i32)> = None;
         for e in &mut self.entries {
             let next = match &previous {
@@ -529,7 +587,10 @@ impl Book {
     /// `ingredient`'s items as its display resolves them (the cycling order
     /// of ghost slots and the overlay).
     pub fn items_of(&self, ingredient: &Ingredient) -> Vec<String> {
-        ingredient.order.clone()
+        ingredient.shown.as_ref().map_or_else(
+            || ingredient.order.clone(),
+            |stacks| stacks.iter().map(|stack| stack.item.to_string()).collect(),
+        )
     }
     /// `RecipeBookComponent.fillGhostRecipe` of a book type: the result and the
     /// ingredients faded into the menu's slots, in the order the component
@@ -544,10 +605,12 @@ impl Book {
         items: &crate::items::Items,
     ) -> Vec<GhostSlot> {
         let stacks = |ingredient: &Ingredient| -> Vec<ItemStack> {
-            self.items_of(ingredient)
-                .iter()
-                .map(|i| ItemStack::new(i, 1))
-                .collect()
+            ingredient.shown.clone().unwrap_or_else(|| {
+                self.items_of(ingredient)
+                    .iter()
+                    .map(|i| ItemStack::new(i, 1))
+                    .collect()
+            })
         };
         let mut out = Vec::new();
         match book_type {
@@ -665,7 +728,7 @@ pub struct GhostSlot {
 /// A `RecipeDisplayId` as a `HashMap` key: a record of one int hashes as it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DisplayKey(i32);
-impl horizon_world::java_hash_map::JavaKey for DisplayKey {
+impl horizon_core::java_hash_map::JavaKey for DisplayKey {
     fn java_hash(&self) -> i32 {
         self.0
     }
@@ -683,7 +746,7 @@ impl horizon_world::java_hash_map::JavaKey for DisplayKey {
 /// order of the book's buttons.
 #[derive(Default)]
 pub struct ClientBook {
-    known: horizon_world::java_hash_map::JavaHashMap<DisplayKey, ()>,
+    known: horizon_core::java_hash_map::JavaHashMap<DisplayKey, ()>,
     pub highlight: std::collections::HashSet<i32>,
 }
 impl ClientBook {
@@ -743,37 +806,127 @@ impl ClientBook {
     }
 }
 
+/// `SlotDisplay.DyedSlotDemo`: resolves target × dye pairs (targets cycling
+/// fastest, up to 16 stacks), colouring each target from the dye stack's
+/// effective `minecraft:dye` component and defaulting to white when absent.
+pub(crate) fn dyed_preview_stacks<'a>(
+    targets: &[ItemStack],
+    dyes: &[ItemStack],
+    default_dye: impl Fn(&str) -> Option<&'a str>,
+) -> Vec<ItemStack> {
+    if targets.is_empty() || dyes.is_empty() {
+        return Vec::new();
+    }
+    (0..targets.len().saturating_mul(dyes.len()))
+        .filter_map(|i| {
+            let target = &targets[i % targets.len()];
+            if target.count == 0 {
+                return None;
+            }
+            let mut stack = target.clone();
+            let dye = &dyes[i / targets.len()];
+            let color = crate::mobs::sheep_dye::dye_color(dye, default_dye(&dye.item)).unwrap_or(0)
+                as usize;
+            let current = stack.data().and_then(|d| d.dyed_color);
+            stack.data_mut().dyed_color = Some(crate::crafting::apply_dyes(current, &[color]));
+            Some(stack)
+        })
+        .take(16)
+        .collect()
+}
+
+/// Resolves a `crafting_dye` recipe's target and dye ingredients into preview stacks.
+pub(crate) fn dyed_recipe_preview(
+    target: &Ingredient,
+    dye: &Ingredient,
+    result: &crate::crafting::Template,
+    items: &Items,
+) -> Vec<ItemStack> {
+    let targets: Vec<ItemStack> = target.shown.clone().unwrap_or_else(|| {
+        target
+            .order
+            .iter()
+            .map(|id| {
+                let mut made = result.create();
+                made.item = std::sync::Arc::from(id.as_str());
+                made
+            })
+            .collect()
+    });
+    let dyes: Vec<ItemStack> = dye
+        .shown
+        .clone()
+        .unwrap_or_else(|| dye.order.iter().map(|id| ItemStack::new(id, 1)).collect());
+    dyed_preview_stacks(&targets, &dyes, |id| {
+        items.get(id).and_then(|info| info.dye.as_deref())
+    })
+}
+
 /// How a server's packet names things: an item by its registry id, a recipe
 /// book category by its id, and the items of a tag.
 pub struct PacketNames<'a> {
     pub item: &'a dyn Fn(i32) -> Option<String>,
     pub category: &'a dyn Fn(i32) -> Option<String>,
     pub tag: &'a dyn Fn(&str) -> Vec<String>,
+    /// Default `minecraft:dye` colour name of an item id, when known.
+    pub dye: Option<&'a dyn Fn(&str) -> Option<&'a str>>,
+    /// Decodes a `SlotDisplay::ItemStack` with its component patch, when known.
+    pub stack: Option<&'a dyn Fn(&horizon_protocol::item::Stack) -> Option<ItemStack>>,
 }
 impl PacketNames<'_> {
     fn holder_set(&self, set: &HolderSet) -> Vec<String> {
         match set {
-            HolderSet::Tag(tag) => (self.tag)(tag.strip_prefix('#').unwrap_or(tag)),
+            // A bare name is `minecraft`'s (`Identifier.read`), as an older
+            // Horizon server wrote a data pack's `#planks`.
+            HolderSet::Tag(tag) => (self.tag)(&horizon_core::identifier::parse_or_keep(
+                tag.strip_prefix('#').unwrap_or(tag),
+            )),
             HolderSet::Items(ids) => ids.iter().filter_map(|&id| (self.item)(id)).collect(),
         }
     }
     /// The stacks a slot display shows, in order (`SlotDisplay.resolveForStacks`):
-    /// what a display builds from a component or a dye is not reproduced, it
-    /// shows its source.
+    /// dyed displays colour their targets from each dye stack's effective
+    /// `minecraft:dye` component; potion and trim displays show their source.
     fn stacks(&self, display: &SlotDisplay, out: &mut Vec<ItemStack>) {
         match display {
             SlotDisplay::Empty | SlotDisplay::AnyFuel => {}
             SlotDisplay::Item(id) => out.extend((self.item)(*id).map(|n| ItemStack::new(&n, 1))),
-            SlotDisplay::ItemStack(stack) => out.extend(
-                (self.item)(stack.item).map(|n| ItemStack::new(&n, stack.count.max(1) as u32)),
-            ),
+            SlotDisplay::ItemStack(stack) => {
+                if let Some(decoded) = self.stack.and_then(|decode| decode(stack)) {
+                    out.push(decoded);
+                } else {
+                    out.extend(
+                        (self.item)(stack.item)
+                            .map(|n| ItemStack::new(&n, stack.count.max(1) as u32)),
+                    );
+                }
+            }
             SlotDisplay::Tag(set) => {
                 out.extend(self.holder_set(set).iter().map(|n| ItemStack::new(n, 1)))
             }
-            SlotDisplay::WithAnyPotion(source) | SlotDisplay::OnlyWithComponent(source, _) => {
-                self.stacks(source, out)
+            SlotDisplay::WithAnyPotion(source) => {
+                let mut base = Vec::new();
+                self.stacks(source, &mut base);
+                for stack in base {
+                    for potion in crate::brewing::POTIONS {
+                        out.push(
+                            stack
+                                .clone()
+                                .with_potion(&format!("minecraft:{}", potion.id)),
+                        );
+                    }
+                }
             }
-            SlotDisplay::Dyed { target, .. } => self.stacks(target, out),
+            SlotDisplay::OnlyWithComponent(source, _) => self.stacks(source, out),
+            SlotDisplay::Dyed { dye, target } => {
+                let mut targets = Vec::new();
+                let mut dyes = Vec::new();
+                self.stacks(target, &mut targets);
+                self.stacks(dye, &mut dyes);
+                out.extend(dyed_preview_stacks(&targets, &dyes, |id| {
+                    self.dye.and_then(|f| f(id))
+                }));
+            }
             SlotDisplay::SmithingTrim { base, .. } => self.stacks(base, out),
             SlotDisplay::WithRemainder { input, .. } => self.stacks(input, out),
             SlotDisplay::Composite(list) => list.iter().for_each(|d| self.stacks(d, out)),
@@ -790,6 +943,46 @@ impl PacketNames<'_> {
             }
         }
         Ingredient::of(items)
+    }
+    /// A server's stonecutter choices (`ClientboundUpdateRecipesPacket`) as the
+    /// stonecutter's table: one entry per choice, in the server's order, so a
+    /// recipe button's index is the one the server expects. A result no name
+    /// resolves stays, as air. `stack` decodes a result sent as a whole stack,
+    /// its components with it; one it cannot shows its item and count. Before
+    /// the server's item tags came (`item_tags`), a choice naming a tag waits.
+    pub fn stonecutting(
+        &self,
+        choices: &[(HolderSet, SlotDisplay)],
+        item_tags: bool,
+        stack: &dyn Fn(&horizon_protocol::item::Stack) -> Option<ItemStack>,
+    ) -> Vec<crate::stations::Stonecutting> {
+        choices
+            .iter()
+            .map(|(input, result)| {
+                let mut stacks = Vec::new();
+                if let SlotDisplay::ItemStack(sent) = result {
+                    stacks.extend(stack(sent));
+                }
+                // A stack the connection cannot decode shows its item and count.
+                if stacks.is_empty() {
+                    self.stacks(result, &mut stacks);
+                }
+                let waiting = !item_tags && matches!(input, HolderSet::Tag(_));
+                crate::stations::Stonecutting {
+                    id: String::new(),
+                    waiting,
+                    input: Ingredient::of(if waiting {
+                        Vec::new()
+                    } else {
+                        self.holder_set(input)
+                    }),
+                    result: stacks
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| ItemStack::new("minecraft:air", 0)),
+                }
+            })
+            .collect()
     }
 }
 
@@ -884,12 +1077,32 @@ fn sorted_sets(e: &Entry) -> Vec<Vec<&str>> {
     sets.sort_unstable();
     sets
 }
+/// Whether two recipe results have the same item and components (ignoring count,
+/// because `SlotDisplay::Item` carries no count, and ignoring cached `wire` bytes).
+fn same_result_stack(own: &ItemStack, server: &ItemStack) -> bool {
+    own.item == server.item
+        && own.damage == server.damage
+        && match (own.data(), server.data()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a == b,
+            (Some(a), None) => *a == crate::item_data::StackData::default(),
+            (None, Some(b)) => *b == crate::item_data::StackData::default(),
+        }
+}
 /// Whether the book's own entry is the recipe a server's entry describes: the
-/// same result, category and display. A shaped recipe must have the same size
-/// and each cell, empty ones included, accepting the same items; a shapeless or
-/// smelting one, the same ingredients in any order.
+/// same result (including components), category and display. A shaped recipe
+/// must have the same size and each cell, empty ones included, accepting the
+/// same items; a shapeless or smelting one, the same ingredients in any order.
 fn same_recipe(own: &Entry, server: &Entry) -> bool {
-    if own.category != server.category || own.result.item != server.result.item {
+    if own.category != server.category
+        || !same_result_stack(&own.result, &server.result)
+        || own.variants.len() != server.variants.len()
+        || !own
+            .variants
+            .iter()
+            .zip(&server.variants)
+            .all(|(a, b)| same_result_stack(a, b))
+    {
         return false;
     }
     match (&own.display, &server.display) {
@@ -919,6 +1132,31 @@ fn same_recipe(own: &Entry, server: &Entry) -> bool {
 }
 
 impl Book {
+    /// The display ids the server sent for `recipe_id` that this book numbers
+    /// the same way, in the book's order. Empty for a recipe the server sent
+    /// no entry for, for one it numbers differently from this book (the
+    /// number may name another recipe here: a name is not tied to it), and for
+    /// an unknown name.
+    pub fn confirmed_ids(&self, recipe_id: &str) -> std::sync::Arc<[i32]> {
+        let by_recipe = self.confirmed_by_recipe.get_or_init(|| {
+            let mut ids = HashMap::<String, Vec<i32>>::new();
+            for e in &self.entries {
+                if self.confirmed.contains(&e.display_id) {
+                    ids.entry(e.id.clone()).or_default().push(e.display_id);
+                }
+            }
+            ids.into_iter().map(|(id, ids)| (id, ids.into())).collect()
+        });
+        static NONE: std::sync::LazyLock<std::sync::Arc<[i32]>> =
+            std::sync::LazyLock::new(|| std::sync::Arc::from([]));
+        by_recipe.get(recipe_id).unwrap_or(&NONE).clone()
+    }
+    /// The server removed `display`: it no longer vouches for that number.
+    pub fn unconfirm(&mut self, display: i32) {
+        if self.confirmed.remove(&display) {
+            self.confirmed_by_recipe = Default::default();
+        }
+    }
     /// Puts a server's entries over this book. The book numbers its own
     /// recipes the way a server of the same recipes does, but a server with
     /// a plugin's recipes, a datapack or another order numbers them
@@ -940,7 +1178,10 @@ impl Book {
             Hide,
         }
         let mut acts = Vec::new();
+        self.confirmed_by_recipe = Default::default();
         for e in entries {
+            // Each entry is judged afresh: a number stays confirmed only if this one matches.
+            self.confirmed.remove(&e.id);
             let at = self.entry_of_display(e.id);
             let act = match entry_from_packet(e, names) {
                 FromPacket::Unknown => Act::Keep,
@@ -965,8 +1206,12 @@ impl Book {
                                 }
                             }
                         }
+                        // A synthetic `server:` entry is the server's own and names no recipe.
                         if !self.entries[i].id.starts_with("server:") {
                             self.server_requirements.remove(&e.id);
+                            if e.id >= 0 {
+                                self.confirmed.insert(e.id);
+                            }
                         }
                         Act::Keep
                     }
@@ -1037,6 +1282,16 @@ pub(crate) fn crafting_station(kind: &str) -> &'static str {
     }
 }
 impl RecipeIndex {
+    /// Index the merged and conditioned recipe resources.
+    pub fn load(root: &std::path::Path, overlay: &PackOverlay) -> Self {
+        match horizon_items::recipe_sources::sources(root, overlay) {
+            Ok(sources) => Self::load_from_sources(&sources),
+            Err(e) => {
+                log::warn!("Horizon: recipes not shown in the book: {e}");
+                Self::default()
+            }
+        }
+    }
     /// The index of the recipe files `sources` (`Recipes::sources`' shape:
     /// a vanilla recipe by bare name, another as `<ns>:<name>`), numbered as
     /// a server holding exactly these recipes numbers its displays.
@@ -1048,13 +1303,32 @@ impl RecipeIndex {
         )
     }
 
+    /// Build book displays only from retained recipes with placement candidates.
+    pub(crate) fn from_recipes(recipes: &Recipes) -> Self {
+        Self::from_source_refs(recipes.by_type.values().flat_map(|entries| {
+            entries
+                .iter()
+                .filter(|entry| entry.has_placement_candidates())
+                .map(|entry| (entry.id.clone(), &*entry.json))
+        }))
+    }
+
+    pub(crate) fn from_serialized(recipes: &std::collections::BTreeMap<String, Box<str>>) -> Self {
+        let values: Vec<_> = recipes
+            .iter()
+            .filter_map(|(id, text)| serde_json::from_str(text).ok().map(|value| (id, value)))
+            .collect();
+        Self::from_source_refs(values.iter().map(|(id, value)| ((*id).clone(), value)))
+    }
+
     fn from_source_refs<'a>(
         sources: impl IntoIterator<Item = (String, &'a serde_json::Value)>,
     ) -> Self {
         let mut recipes = std::collections::BTreeMap::new();
-        for (id, v) in sources {
+        let mut insert = |id: String, v: &serde_json::Value| {
             let kind = v["type"].as_str().unwrap_or_default();
-            let special = kind.starts_with("minecraft:crafting_special_")
+            let special = mod_api::__private::parts_installation::recipe_owner(kind).is_some_and(|(ty, _)| ty == "minecraft:crafting")
+                || kind.starts_with("minecraft:crafting_special_")
                 || kind == "minecraft:crafting_decorated_pot"
                 // A brewing recipe has no recipe book display of its own
                 // (`BrewingRecipe`), so it never takes display numbers.
@@ -1082,9 +1356,12 @@ impl RecipeIndex {
                     first_display: 0,
                     station: crafting_station(kind),
                     notify: v["show_notification"].as_bool().unwrap_or(true),
-                    result: horizon_world::loot::recipe_result_id(&v["result"]).map(str::to_owned),
+                    result: horizon_world::loot::recipe_result_id(&v["result"]),
                 },
             );
+        };
+        for (id, value) in sources {
+            insert(id, value);
         }
         // RecipeManager.unpackRecipeInfo numbers the displays in registration
         // order (path, then namespace), not in the order of the ids' text.
@@ -1099,73 +1376,6 @@ impl RecipeIndex {
             next += r.displays as i32;
         }
         Self { recipes }
-    }
-
-    /// Reads vanilla and content namespaces' recipes under `root`, with
-    /// the world's packs' recipe files over them (`overlay`).
-    pub fn load(root: &std::path::Path, overlay: &PackOverlay) -> Self {
-        let dir = root.join("data/minecraft/recipe");
-        // NeoForge's load conditions: the book lists only what loaded; a
-        // recipe gated on an absent mod isn't in the manager either.
-        let mods: Vec<String> = {
-            let mut mods = horizon_items::content_namespaces::mod_ids(root);
-            if !mods.iter().any(|m| m == "minecraft") {
-                mods.push("minecraft".to_owned());
-            }
-            mods
-        };
-        let conditions_hold = |v: &serde_json::Value| {
-            horizon_world::conditions::conditions_hold(v, &|id: &str| mods.iter().any(|m| m == id))
-        };
-        // The whole folder, `brewing/` under it too, in id order
-        // (`SimpleJsonResourceReloadListener` walks it recursively): a
-        // subfolder's recipe keeps it in its id, `minecraft:brewing/<name>`.
-        // The packs' files replace first and the gate answers the merged
-        // file, as the crafting loader's does: a false-conditioned pack
-        // file leaves the lower one gone too.
-        let folder = crate::json_folder::read(&dir).ok();
-        let mut sources: Vec<(String, serde_json::Value)> = folder
-            .iter()
-            .flat_map(|folder| &folder.files)
-            .filter_map(|file| {
-                let v = serde_json::from_slice::<serde_json::Value>(file.bytes().ok()?).ok()?;
-                Some((format!("minecraft:{}", file.name), v))
-            })
-            .collect();
-        for namespace in crate::mod_content::namespaces(root) {
-            if namespace == "minecraft" {
-                continue;
-            }
-            if let Ok(folder) =
-                crate::json_folder::read(&root.join(format!("data/{namespace}/recipe")))
-            {
-                sources.extend(folder.files.iter().filter_map(|file| {
-                    let v = serde_json::from_slice::<serde_json::Value>(file.bytes().ok()?).ok()?;
-                    Some((format!("{namespace}:{}", file.name), v))
-                }));
-            }
-        }
-        for (id, files) in overlay.kind("recipe") {
-            match serde_json::from_slice::<serde_json::Value>(PackOverlay::top(files)) {
-                Ok(v) => match sources.iter_mut().find(|(n, _)| n == id) {
-                    Some(slot) => slot.1 = v,
-                    None => sources.push((id.to_owned(), v)),
-                },
-                Err(e) => log::warn!("Horizon: pack recipe {id} not shown in the book: {e}"),
-            }
-        }
-        let filters = horizon_items::recipe_filters::RecipeFilters::load(root, overlay);
-        let sources: Vec<_> = sources
-            .into_iter()
-            .filter_map(|(id, mut value)| {
-                (conditions_hold(&value) && filters.apply(&id, &mut value)).then_some((id, value))
-            })
-            .collect();
-        Self::from_source_refs(
-            sources
-                .iter()
-                .map(|(id, value)| (crate::crafting::qualified(id), value)),
-        )
     }
     pub fn contains(&self, id: &str) -> bool {
         self.recipes.contains_key(id)
@@ -1245,6 +1455,8 @@ pub struct Settings {
     pub recipes: BTreeSet<String>,
     /// Recipes not yet shown in the book (`toBeDisplayed`): they animate once.
     pub to_be_displayed: BTreeSet<String>,
+    /// The flags of mods' own books, beside the four vanilla pairs (arismoko/horizon#2415).
+    pub custom: CustomBooks,
 }
 impl Settings {
     /// `ServerRecipeBook.addRecipes`: the displays added (the count
@@ -1257,7 +1469,7 @@ impl Settings {
             // bare, and every reader of the book (the network copy, the
             // advancements' JSON, the saved file) knows it qualified.
             let id = crate::crafting::qualified(id);
-            if !self.recipes.contains(&id) && !index.special(&id) {
+            if index.contains(&id) && !self.recipes.contains(&id) && !index.special(&id) {
                 self.recipes.insert(id.clone());
                 self.to_be_displayed.insert(id.clone());
                 displays += index.displays(&id);
@@ -1267,13 +1479,12 @@ impl Settings {
         (displays, added)
     }
     /// `KnowledgeBookItem.use` for the stack in the acting hand: `Ok` is its
-    /// `InteractionResult.SUCCESS`, with the recipes now known; `Err` is
+    /// `InteractionResult.SUCCESS`, with the recipe ids for `ServerPlayer.awardRecipes`; `Err` is
     /// `FAIL`, with the recipe id vanilla logs (`Invalid recipe: {}`) or
     /// `None` for a book that names none. The book is used up first, as
     /// vanilla consumes it before either check (`ItemStack.consume(1, player)`;
     /// a player with infinite materials keeps it).
-    pub fn use_knowledge_book(
-        &mut self,
+    pub fn knowledge_book_recipes(
         index: &RecipeIndex,
         hand: &mut Option<ItemStack>,
         infinite: bool,
@@ -1293,7 +1504,7 @@ impl Settings {
         if let Some(i) = recipes.iter().position(|id| !index.contains(id)) {
             return Err(Some(recipes[i].clone()));
         }
-        Ok(self.add_recipes(index, &recipes).1)
+        Ok(recipes)
     }
     /// `ServerRecipeBook.removeRecipes`: the display ids removed, which its
     /// `ClientboundRecipeBookRemovePacket` lists (a transmute recipe has one
@@ -1322,8 +1533,12 @@ impl Settings {
     }
     /// `ServerRecipeBook.loadUntrusted`: unknown recipes are dropped. Without
     /// both lists the compound does not decode and nothing is read.
+    /// Mods' book flags are read on their own, so lists that do not decode keep them.
     pub fn read_valid(tag: Option<&Tag>, valid: &dyn Fn(&str) -> bool) -> Self {
-        let mut s = Self::default();
+        let mut s = Self {
+            custom: CustomBooks::read(tag),
+            ..Self::default()
+        };
         let Some(tag) = tag else { return s };
         let ids = |key: &str| match tag.get(key) {
             Some(Tag::List(list)) => Some(
@@ -1376,946 +1591,12 @@ impl Settings {
         };
         entries.push(("recipes", list(&self.recipes)));
         entries.push(("toBeDisplayed", list(&self.to_be_displayed)));
+        if let Some(custom) = self.custom.write() {
+            entries.push((custom_books::EXTENSION, custom));
+        }
         Tag::compound(entries)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    /// A book saved before #7186's fix holds bare names: reading fills the
-    /// namespace in, so those recipes show in the book too.
-    #[test]
-    fn a_book_saved_with_bare_names_reads_qualified() {
-        use horizon_world::nbt::{Compound, Tag};
-        let list = || Tag::List(vec![Tag::String("folder_recipe".into())]);
-        let mut compound = Compound::new();
-        compound.insert("recipes".into(), list());
-        compound.insert("toBeDisplayed".into(), list());
-        let tag = Tag::Compound(compound);
-        let read = Settings::read_valid(Some(&tag), &|_| true);
-        assert_eq!(
-            read.recipes,
-            ["minecraft:folder_recipe".to_owned()].into_iter().collect()
-        );
-        assert!(read.to_be_displayed.contains("minecraft:folder_recipe"));
-    }
-
-    use super::*;
-
-    #[test]
-    fn mod_category_mapping_validates_ids_icons_and_conflicts() {
-        let root =
-            std::env::temp_dir().join(format!("horizon-book-categories-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("items.json"),
-            r#"{"minecraft:stone":{},"mymod:crusher":{},"minecraft:air":{}}"#,
-        )
-        .unwrap();
-        let items = Items::catalog(&root, &PackOverlay::NONE).unwrap();
-        let recipes = Recipes::from_sources(
-            &root,
-            &items,
-            &PackOverlay::NONE,
-            vec![
-                (
-                    "mymod:crush".into(),
-                    serde_json::json!({"type":"mymod:crusher"}),
-                ),
-                (
-                    "mymod:mix".into(),
-                    serde_json::json!({"type":"mymod:mixer"}),
-                ),
-            ],
-        )
-        .unwrap();
-        let declare = |id: &str, recipe_type: &str, icon: &str| RecipeBookCategory {
-            id: id.into(),
-            recipe_type: recipe_type.into(),
-            icon: icon.into(),
-        };
-        let crusher = declare("mymod:crushing", "mymod:crusher", "mymod:crusher");
-        let mixer = declare("mymod:mixing", "mymod:mixer", "minecraft:stone");
-        let mapped = mod_categories(
-            vec![
-                declare("mymod:crushing", "mymod:crusher", ""),
-                crusher.clone(),
-                declare("mymod:duplicate", "mymod:crusher", "minecraft:stone"),
-                declare("mymod:crushing", "mymod:mixer", "minecraft:stone"),
-                mixer.clone(),
-            ],
-            &recipes,
-            &items,
-        );
-        assert_eq!(mapped.len(), 2);
-        assert_eq!(mapped.get("mymod:crusher"), Some(&crusher));
-        assert_eq!(mapped.get("mymod:mixer"), Some(&mixer));
-        assert!(!mapped.contains_key("minecraft:crafting"));
-        for invalid in [
-            declare(
-                "minecraft:crafting_misc",
-                "mymod:crusher",
-                "minecraft:stone",
-            ),
-            declare("bare", "mymod:crusher", "minecraft:stone"),
-            declare("mymod:", "mymod:crusher", "minecraft:stone"),
-            declare(":category", "mymod:crusher", "minecraft:stone"),
-            declare("mymod:Bad", "mymod:crusher", "minecraft:stone"),
-            declare("mymod:bad:id", "mymod:crusher", "minecraft:stone"),
-            declare("mymod:crushing", "mymod:absent", "minecraft:stone"),
-            declare("mymod:crushing", "minecraft:smelting", "minecraft:stone"),
-            declare("mymod:crushing", "mymod:crusher", ""),
-            declare("mymod:crushing", "mymod:crusher", "minecraft:absent"),
-            declare("mymod:crushing", "mymod:crusher", "minecraft:air"),
-        ] {
-            assert!(
-                mod_categories(vec![invalid.clone()], &recipes, &items).is_empty(),
-                "{invalid:?}"
-            );
-        }
-        assert!(mod_categories(Vec::new(), &recipes, &items).is_empty());
-        let vanilla = Recipes::from_sources(&root, &items, &PackOverlay::NONE, Vec::new()).unwrap();
-        assert!(mod_categories(vec![crusher], &vanilla, &items).is_empty());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    fn ing(items: &[&str]) -> Ingredient {
-        Ingredient::of(items.iter().map(|s| (*s).to_owned()).collect())
-    }
-    #[test]
-    fn the_index_knows_each_recipes_toast_station_and_result() {
-        let root = std::env::temp_dir().join(format!("horizon-toast-index-{}", std::process::id()));
-        let dir = root.join("data/minecraft/recipe");
-        std::fs::create_dir_all(&dir).unwrap();
-        for (name, json) in [
-            (
-                "stick",
-                r#"{"type":"minecraft:crafting_shaped","result":{"id":"minecraft:stick"}}"#,
-            ),
-            (
-                "crafting_table",
-                r#"{"type":"minecraft:crafting_shaped","show_notification":false,"result":{"id":"minecraft:crafting_table"}}"#,
-            ),
-            (
-                "cooked_beef_from_campfire_cooking",
-                r#"{"type":"minecraft:campfire_cooking","result":{"id":"minecraft:cooked_beef"}}"#,
-            ),
-            (
-                "stone_slab_from_stonecutting",
-                r#"{"type":"minecraft:stonecutting","result":{"id":"minecraft:stone_slab"}}"#,
-            ),
-            (
-                "coast_trim",
-                r#"{"type":"minecraft:smithing_trim","pattern":"minecraft:coast"}"#,
-            ),
-        ] {
-            std::fs::write(dir.join(format!("{name}.json")), json).unwrap();
-        }
-        let index = RecipeIndex::load(&root, &PackOverlay::NONE);
-        std::fs::remove_dir_all(&root).unwrap();
-        let toast = |id: &str| (index.toast_station(id), index.result(id));
-        assert_eq!(
-            toast("minecraft:stick"),
-            (Some("minecraft:crafting_table"), Some("minecraft:stick"))
-        );
-        // show_notification: false unlocks silently.
-        assert_eq!(toast("minecraft:crafting_table").0, None);
-        assert_eq!(
-            toast("minecraft:cooked_beef_from_campfire_cooking"),
-            (Some("minecraft:campfire"), Some("minecraft:cooked_beef"))
-        );
-        assert_eq!(
-            toast("minecraft:stone_slab_from_stonecutting").0,
-            Some("minecraft:stonecutter")
-        );
-        assert_eq!(
-            toast("minecraft:coast_trim"),
-            (Some("minecraft:smithing_table"), None)
-        );
-    }
-    #[test]
-    fn content_namespace_recipes_have_display_ids() {
-        let root = std::env::temp_dir().join(format!(
-            "horizon-mod-recipe-index-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let vanilla = root.join("data/minecraft/recipe");
-        let content = root.join("data/recipe_pilot/recipe");
-        std::fs::create_dir_all(&vanilla).unwrap();
-        std::fs::create_dir_all(&content).unwrap();
-        for marker in [
-            horizon_items::content_namespaces::MARKER,
-            horizon_items::content_namespaces::MOD_IDS_MARKER,
-        ] {
-            std::fs::write(root.join(marker), br#"["recipe_pilot"]"#).unwrap();
-        }
-        std::fs::write(
-            vanilla.join("control.json"),
-            br#"{"type":"minecraft:crafting_shapeless","result":{"id":"minecraft:stick"}}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            content.join("flint_to_echo_shard.json"),
-            br#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:flint"],"result":{"id":"minecraft:echo_shard","count":2}}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            content.join("gated.json"),
-            br#"{"type":"minecraft:crafting_shapeless","neoforge:conditions":[{"type":"neoforge:mod_loaded","modid":"absent"}],"result":{"id":"minecraft:diamond"}}"#,
-        )
-        .unwrap();
-        let index = RecipeIndex::load(&root, &PackOverlay::NONE);
-        std::fs::remove_dir_all(&root).unwrap();
-        let id = "recipe_pilot:flint_to_echo_shard";
-        let display = index
-            .first_display(id)
-            .expect("content recipe has a display ID");
-        assert!(display >= 0);
-        assert_eq!(index.recipe_of_display(display), Some(id));
-        assert_eq!(index.result(id), Some("minecraft:echo_shard"));
-        assert!(index.first_display("minecraft:control").is_some());
-        assert!(!index.contains("recipe_pilot:gated"));
-    }
-
-    #[test]
-    fn small_recipes_are_centred_in_the_grid() {
-        // One ingredient in a 3x3 grid goes to the middle cell.
-        assert_eq!(place_cells(3, 3, 1, 1, &['a']), vec![('a', 4)]);
-        // A 2x2 recipe fills the top-left corner.
-        let cells: Vec<usize> = place_cells(3, 3, 2, 2, &['a', 'b', 'c', 'd'])
-            .into_iter()
-            .map(|(_, i)| i)
-            .collect();
-        assert_eq!(cells, vec![0, 1, 3, 4]);
-        // A one-row recipe sits on the middle row.
-        let row: Vec<usize> = place_cells(3, 3, 3, 1, &['a', 'b', 'c'])
-            .into_iter()
-            .map(|(_, i)| i)
-            .collect();
-        assert_eq!(row, vec![3, 4, 5]);
-        // The 2x2 grid is never centred.
-        let small: Vec<usize> = place_cells(2, 2, 1, 1, &['a'])
-            .into_iter()
-            .map(|(_, i)| i)
-            .collect();
-        assert_eq!(small, vec![0]);
-    }
-    #[test]
-    fn collections_group_recipes_of_a_category() {
-        let entry = |id: &str, display_id, group: Option<&str>, category| Entry {
-            id: id.into(),
-            display_id,
-            category,
-            group: group.map(str::to_owned),
-            display: Display::Shapeless(vec![ing(&["minecraft:stick"])]),
-            result: ItemStack::new("minecraft:stick", 1),
-            variants: Vec::new(),
-            stacks: Vec::new(),
-        };
-        let book = Book {
-            entries: vec![
-                entry("minecraft:a", 0, Some("planks"), Category::CraftingBuilding),
-                entry("minecraft:b", 1, Some("planks"), Category::CraftingBuilding),
-                entry("minecraft:c", 2, None, Category::CraftingBuilding),
-                entry("minecraft:d", 3, Some("planks"), Category::CraftingMisc),
-            ],
-            placements: HashMap::new(),
-            order: HashMap::new(),
-            server_requirements: HashMap::new(),
-            server_groups: HashMap::new(),
-        };
-        let mut client = ClientBook::default();
-        for d in 0..4 {
-            client.add(d);
-        }
-        let tab = Tab::Category(Category::CraftingBuilding);
-        let c = client.collections(&book, BookType::Crafting, tab);
-        assert_eq!(c.len(), 2);
-        assert_eq!(c[0].entries, vec![0, 1]);
-        // The search tab lists every category; the same group in another category is separate.
-        let all = client.collections(&book, BookType::Crafting, Tab::Search);
-        assert_eq!(all.len(), 3);
-        // Displays the client was not sent are not listed.
-        client.clear();
-        client.add(2);
-        assert_eq!(client.collections(&book, BookType::Crafting, tab).len(), 1);
-    }
-    #[test]
-    fn display_ids_collide_in_a_small_table() {
-        // A 16-bucket table: 17 and 1 share a bucket and keep arrival order.
-        let mut client = ClientBook::default();
-        for d in [17, 3, 1] {
-            client.add(d);
-        }
-        assert_eq!(client.displays(), vec![17, 1, 3]);
-    }
-    #[test]
-    fn search_reads_tooltip_lines_and_ids() {
-        let book = Book {
-            entries: vec![Entry {
-                id: "minecraft:stick".into(),
-                display_id: 0,
-                category: Category::CraftingMisc,
-                group: None,
-                display: Display::Shapeless(Vec::new()),
-                result: ItemStack::new("minecraft:stick", 4),
-                variants: Vec::new(),
-                stacks: Vec::new(),
-            }],
-            placements: HashMap::new(),
-            order: HashMap::new(),
-            server_requirements: HashMap::new(),
-            server_groups: HashMap::new(),
-        };
-        let lines = |s: &ItemStack| vec![format!("Item {}", s.item), "Stick".to_owned()];
-        assert!(book.collection_matches(&[0], "STI", &lines));
-        // Plain text searches tooltips only, not the registry path.
-        assert!(!book.collection_matches(&[0], "stick:", &lines));
-        assert!(book.collection_matches(&[0], "minecraft:stic", &lines));
-        assert!(!book.collection_matches(&[0], "other:stick", &lines));
-    }
-    #[test]
-    fn settings_round_trip() {
-        let mut s = Settings::default();
-        s.open[BookType::Furnace.index()] = true;
-        s.filtering[BookType::Crafting.index()] = true;
-        s.recipes = ["minecraft:stick".to_owned()].into();
-        let back = Settings::read(Some(&s.write()));
-        assert_eq!(back.open, s.open);
-        assert_eq!(back.filtering, s.filtering);
-        assert_eq!(back.recipes, s.recipes);
-    }
-    #[test]
-    fn a_knowledge_book_unlocks_its_recipes_and_is_used_up() {
-        let root =
-            std::env::temp_dir().join(format!("horizon-knowledge-book-{}", std::process::id()));
-        let dir = root.join("data/minecraft/recipe");
-        std::fs::create_dir_all(&dir).unwrap();
-        for name in ["stick", "crafting_table", "torch"] {
-            std::fs::write(
-                dir.join(format!("{name}.json")),
-                format!(
-                    r#"{{"type":"minecraft:crafting_shaped","result":{{"id":"minecraft:{name}"}}}}"#
-                ),
-            )
-            .unwrap();
-        }
-        let index = RecipeIndex::load(&root, &PackOverlay::NONE);
-        std::fs::remove_dir_all(&root).unwrap();
-        let book = |recipes: &[&str], count: u32| {
-            let ids = recipes.iter().map(|id| Tag::String((*id).into())).collect();
-            let mut stack = ItemStack::new("minecraft:knowledge_book", count);
-            stack
-                .data_mut()
-                .set_other("minecraft:recipes", Some(Tag::List(ids)));
-            stack
-        };
-
-        // A player who knows no recipe, with a stack of two books naming two.
-        let mut settings = Settings::default();
-        let mut hand = Some(book(&["minecraft:stick", "minecraft:crafting_table"], 2));
-        let unlocked = settings
-            .use_knowledge_book(&index, &mut hand, false)
-            .unwrap();
-        assert_eq!(unlocked, ["minecraft:stick", "minecraft:crafting_table"]);
-        assert!(settings.knows("minecraft:stick"));
-        assert!(settings.knows("minecraft:crafting_table"));
-        // One book used up, the second still in the hand.
-        assert_eq!(hand.as_ref().map(|s| s.count), Some(1));
-
-        // A creative player has infinite materials: the book stays, and a
-        // recipe already known is still the success `awardRecipes` reports.
-        let mut hand = Some(book(&["minecraft:stick"], 1));
-        assert_eq!(
-            settings.use_knowledge_book(&index, &mut hand, true),
-            Ok(Vec::new())
-        );
-        assert_eq!(hand.as_ref().map(|s| s.count), Some(1));
-
-        // One id this server has no recipe for (vanilla's "Invalid recipe: {}"):
-        // the recipe beside it is not learned either, and the book is gone all
-        // the same — vanilla consumes it before it looks the ids up.
-        let mut hand = Some(book(&["minecraft:torch", "minecraft:no_such_recipe"], 1));
-        assert_eq!(
-            settings.use_knowledge_book(&index, &mut hand, false),
-            Err(Some("minecraft:no_such_recipe".to_owned()))
-        );
-        assert!(!settings.knows("minecraft:torch"));
-        assert_eq!(hand, None);
-
-        // A book that names no recipe at all (a bare `/give`): nothing to
-        // learn, and vanilla fails after using it up like any other.
-        let mut hand = Some(ItemStack::new("minecraft:knowledge_book", 1));
-        assert_eq!(
-            settings.use_knowledge_book(&index, &mut hand, false),
-            Err(None)
-        );
-        assert_eq!(hand, None);
-    }
-
-    /// `RecipeManager.unpackRecipeInfo` numbers the displays in registration
-    /// order: the file's path (with `.json`) first, then its namespace.
-    #[test]
-    fn display_ids_follow_registration_order() {
-        let root =
-            std::env::temp_dir().join(format!("horizon-display-order-{}", std::process::id()));
-        let dir = root.join("data/minecraft/recipe");
-        std::fs::create_dir_all(&dir).unwrap();
-        let recipe = r#"{"type":"minecraft:crafting_shapeless","result":{"id":"minecraft:stick"}}"#;
-        for name in ["z_pick", "prefix", "prefix-early"] {
-            std::fs::write(dir.join(format!("{name}.json")), recipe).unwrap();
-        }
-        let packs = [(
-            "recipe/parity:a_pick".to_owned(),
-            vec![recipe.as_bytes().to_vec()],
-        )];
-        let index = RecipeIndex::load(&root, &PackOverlay { files: &packs });
-        std::fs::remove_dir_all(&root).unwrap();
-        let ids = [
-            "parity:a_pick",
-            "minecraft:prefix-early",
-            "minecraft:prefix",
-            "minecraft:z_pick",
-        ];
-        assert_eq!(
-            ids.map(|id| index.first_display(id)),
-            [Some(0), Some(1), Some(2), Some(3)]
-        );
-        assert_eq!(index.recipe_of_display(0), Some("parity:a_pick"));
-    }
-
-    /// A client sent a server's recipes (`horizon:recipe_content`) numbers
-    /// them over the same set the server does: a world's data pack recipe
-    /// moves every display after it, here `copper_axe` and `fishing_rod`,
-    /// and the client's own files alone would number them one lower, so the
-    /// server's book entries landed on other recipes (Braid's Copper-Reel
-    /// Rod vanished from the book and from recipe viewers).
-    #[test]
-    fn synced_recipes_number_their_displays_as_the_server_does() {
-        let root =
-            std::env::temp_dir().join(format!("horizon-synced-order-{}", std::process::id()));
-        let dir = root.join("data/minecraft/recipe");
-        std::fs::create_dir_all(&dir).unwrap();
-        let recipe = r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick"],"result":{"id":"minecraft:stick"}}"#;
-        for name in ["acacia_boat", "copper_axe", "fishing_rod"] {
-            std::fs::write(dir.join(format!("{name}.json")), recipe).unwrap();
-        }
-        let pack: serde_json::Value = serde_json::from_str(recipe).unwrap();
-        let packs = [(
-            "recipe/braid:cauldron_from_copper".to_owned(),
-            vec![recipe.as_bytes().to_vec()],
-        )];
-        let server = RecipeIndex::load(&root, &PackOverlay { files: &packs });
-        let own = crate::crafting::Recipes::sources(&root, &PackOverlay::NONE).unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
-        let client = RecipeIndex::load_from_sources(&own);
-        let mut synced = own;
-        synced.push(("braid:cauldron_from_copper".to_owned(), pack));
-        let synced = RecipeIndex::load_from_sources(&synced);
-        let ids = [
-            "minecraft:acacia_boat",
-            "braid:cauldron_from_copper",
-            "minecraft:copper_axe",
-            "minecraft:fishing_rod",
-        ];
-        assert_eq!(
-            ids.map(|id| server.first_display(id)),
-            [Some(0), Some(1), Some(2), Some(3)]
-        );
-        assert_eq!(
-            ids.map(|id| synced.first_display(id)),
-            ids.map(|id| server.first_display(id))
-        );
-        // The client's own files alone: the pack's recipe is not there, and
-        // the server's 2 is the client's `fishing_rod`.
-        assert_eq!(client.first_display("minecraft:copper_axe"), Some(1));
-        assert_eq!(client.recipe_of_display(2), Some("minecraft:fishing_rod"));
-    }
-
-    // ---- a server whose display ids are not this client's (#11705) ----
-
-    use horizon_protocol::packets::recipes::RecipeBookAdd;
-
-    /// The ids of the items the packet below names.
-    const ITEMS: [&str; 6] = [
-        "minecraft:tnt",
-        "minecraft:piston",
-        "minecraft:stick",
-        "minecraft:diamond",
-        "minecraft:gunpowder",
-        "minecraft:blaze_rod",
-    ];
-    fn item_name(id: i32) -> Option<String> {
-        ITEMS
-            .get(usize::try_from(id).ok()?)
-            .map(|n| (*n).to_owned())
-    }
-    /// The server's category ids: 0 building, 1 redstone, 2 equipment, 3 misc,
-    /// 4 stonecutter (a tab this book has none for); any other is unknown.
-    fn category_name(id: i32) -> Option<String> {
-        if id == 4 {
-            return Some("minecraft:stonecutter".to_owned());
-        }
-        ["building_blocks", "redstone", "equipment", "misc"]
-            .get(usize::try_from(id).ok()?)
-            .map(|n| format!("minecraft:crafting_{n}"))
-    }
-    /// The book of this client: it numbers `tnt`, `piston`, `stick` 10, 11, 12.
-    fn local_book() -> Book {
-        let entry = |id: &str, display_id, category| Entry {
-            id: id.into(),
-            display_id,
-            category,
-            group: None,
-            display: Display::Shapeless(vec![ing(&["minecraft:gunpowder"])]),
-            result: ItemStack::new(id, 1),
-            variants: Vec::new(),
-            stacks: Vec::new(),
-        };
-        Book {
-            entries: vec![
-                entry("minecraft:tnt", 10, Category::CraftingRedstone),
-                entry("minecraft:piston", 11, Category::CraftingRedstone),
-                entry("minecraft:stick", 12, Category::CraftingMisc),
-            ],
-            placements: HashMap::new(),
-            order: HashMap::new(),
-            server_requirements: HashMap::new(),
-            server_groups: HashMap::new(),
-        }
-    }
-    /// A server entry: a shapeless recipe of one gunpowder for `item`.
-    fn packet_entry(display: i32, item: i32, category: i32) -> RecipeBookEntry {
-        RecipeBookEntry {
-            id: display,
-            display: RecipeDisplay::Shapeless {
-                ingredients: vec![SlotDisplay::Item(4)],
-                result: SlotDisplay::Item(item),
-                station: SlotDisplay::Item(0),
-            },
-            group: 0,
-            category,
-            requirements: Some(vec![HolderSet::Items(vec![4])]),
-            flags: 0,
-        }
-    }
-    /// A server numbering by its own recipes: a plugin recipe at 5, then the
-    /// vanilla ones far from where this client numbers them. Its category
-    /// ids: 1 redstone, 3 misc.
-    fn paper_packet() -> RecipeBookAdd {
-        RecipeBookAdd {
-            entries: vec![
-                packet_entry(5, 3, 3),
-                packet_entry(110, 0, 1),
-                packet_entry(111, 1, 1),
-                packet_entry(112, 2, 3),
-            ],
-            replace: true,
-        }
-    }
-    /// A server whose TNT has the number this client gives the stick.
-    fn colliding_packet() -> RecipeBookAdd {
-        RecipeBookAdd {
-            entries: vec![packet_entry(12, 0, 1)],
-            replace: true,
-        }
-    }
-    /// What a tab lists once the client has `packet`.
-    fn tab_after(packet: &RecipeBookAdd, category: Category) -> Vec<String> {
-        let mut book = local_book();
-        let tags = |_: &str| Vec::new();
-        book.use_server_entries(
-            &packet.entries,
-            &PacketNames {
-                item: &item_name,
-                category: &category_name,
-                tag: &tags,
-            },
-        );
-        let mut client = ClientBook::default();
-        for e in &packet.entries {
-            client.add(e.id);
-        }
-        let mut names: Vec<String> = client
-            .collections(&book, BookType::Crafting, Tab::Category(category))
-            .iter()
-            .flat_map(|c| {
-                c.entries
-                    .iter()
-                    .map(|&i| book.entries[i].result.item.to_string())
-            })
-            .collect();
-        names.sort();
-        names
-    }
-    #[test]
-    fn the_book_lists_the_recipes_a_servers_packet_names() {
-        let packet = paper_packet();
-        assert_eq!(
-            tab_after(&packet, Category::CraftingRedstone),
-            ["minecraft:piston", "minecraft:tnt"]
-        );
-        assert_eq!(
-            tab_after(&packet, Category::CraftingMisc),
-            ["minecraft:diamond", "minecraft:stick"]
-        );
-    }
-    #[test]
-    fn a_number_this_client_gives_another_recipe_shows_the_servers() {
-        let packet = colliding_packet();
-        assert_eq!(
-            tab_after(&packet, Category::CraftingRedstone),
-            ["minecraft:tnt"]
-        );
-        assert!(tab_after(&packet, Category::CraftingMisc).is_empty());
-    }
-
-    fn names<'a>(tags: &'a dyn Fn(&str) -> Vec<String>) -> PacketNames<'a> {
-        PacketNames {
-            item: &item_name,
-            category: &category_name,
-            tag: tags,
-        }
-    }
-    #[test]
-    fn a_server_of_this_clients_recipes_keeps_the_books_own_entries() {
-        // The same number, result, category and ingredient count: the entry
-        // the client made stands, so its order and ghost stay as they were.
-        let mut book = local_book();
-        let before: Vec<String> = book.entries.iter().map(|e| e.id.clone()).collect();
-        let tags = |_: &str| Vec::new();
-        let packet = RecipeBookAdd {
-            entries: vec![packet_entry(10, 0, 1), packet_entry(11, 1, 1)],
-            replace: true,
-        };
-        book.use_server_entries(&packet.entries, &names(&tags));
-        let after: Vec<String> = book.entries.iter().map(|e| e.id.clone()).collect();
-        assert_eq!(after, before);
-        assert!(book.server_requirements.is_empty());
-    }
-    #[test]
-    fn an_entry_this_book_cannot_show_hides_the_recipe_that_has_its_number() {
-        let mut book = local_book();
-        let tags = |_: &str| Vec::new();
-        let mut stonecutter = packet_entry(11, 1, 1);
-        stonecutter.display = RecipeDisplay::Stonecutter {
-            input: SlotDisplay::Item(4),
-            result: SlotDisplay::Item(1),
-            station: SlotDisplay::Item(0),
-        };
-        book.use_server_entries(&[stonecutter], &names(&tags));
-        // Number 11 was the piston here: not on this server.
-        assert_eq!(book.entry_of_display(11), None);
-        assert_eq!(book.entry_of_display(10), Some(0));
-    }
-    #[test]
-    fn the_craftable_filter_asks_the_servers_ingredients() {
-        use crate::menu::place::Stacked;
-        let mut book = local_book();
-        let tags = |tag: &str| {
-            if tag == "minecraft:planks" {
-                vec!["minecraft:stick".to_owned()]
-            } else {
-                Vec::new()
-            }
-        };
-        let mut asks_planks = packet_entry(110, 0, 1);
-        asks_planks.requirements = Some(vec![HolderSet::Tag("minecraft:planks".into())]);
-        let mut asks_nothing_known = packet_entry(111, 1, 1);
-        asks_nothing_known.requirements = None;
-        let mut asks_none = packet_entry(112, 2, 3);
-        asks_none.requirements = Some(Vec::new());
-        book.use_server_entries(&[asks_planks, asks_nothing_known, asks_none], &names(&tags));
-        let stock = Stacked::default();
-        let craft = |display| {
-            let i = book.entry_of_display(display).unwrap();
-            book.can_craft(&book.entries[i], &stock)
-        };
-        // Nothing in hand: the tag's item is missing, no list is never
-        // craftable (`RecipeDisplayEntry.canCraft`), an empty list always is.
-        assert!(!craft(110));
-        assert!(!craft(111));
-        assert!(craft(112));
-    }
-    #[test]
-    fn a_servers_tag_ingredient_shows_the_items_the_client_knows_for_it() {
-        let mut book = local_book();
-        let tags = |tag: &str| {
-            assert_eq!(tag, "minecraft:planks");
-            vec!["minecraft:stick".to_owned(), "minecraft:diamond".to_owned()]
-        };
-        let mut e = packet_entry(110, 0, 1);
-        e.display = RecipeDisplay::Shapeless {
-            ingredients: vec![SlotDisplay::Tag(HolderSet::Tag("minecraft:planks".into()))],
-            result: SlotDisplay::Item(0),
-            station: SlotDisplay::Item(0),
-        };
-        book.use_server_entries(&[e], &names(&tags));
-        let entry = &book.entries[book.entry_of_display(110).unwrap()];
-        let items: Vec<&str> = entry.requirements()[0]
-            .order
-            .iter()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(items, ["minecraft:stick", "minecraft:diamond"]);
-    }
-
-    #[test]
-    fn an_entry_that_asks_for_other_ingredients_is_not_the_books_recipe() {
-        // The server's TNT takes diamonds where this client's takes gunpowder
-        // (the stick of planks and the stick of bamboo, the iron ingot of any
-        // ore): same result, same category, same number of ingredients.
-        let mut book = local_book();
-        let tags = |_: &str| Vec::new();
-        let mut tnt = packet_entry(10, 0, 1);
-        tnt.display = RecipeDisplay::Shapeless {
-            ingredients: vec![SlotDisplay::Item(3)],
-            result: SlotDisplay::Item(0),
-            station: SlotDisplay::Item(0),
-        };
-        book.use_server_entries(&[tnt], &names(&tags));
-        let entry = &book.entries[book.entry_of_display(10).unwrap()];
-        assert_eq!(entry.id, "server:10");
-        assert_eq!(entry.requirements()[0].order, ["minecraft:diamond"]);
-    }
-    #[test]
-    fn the_entries_taken_join_the_group_of_the_ones_kept() {
-        let mut book = local_book();
-        book.entries[2].group = Some("planks".into());
-        let tags = |_: &str| Vec::new();
-        // The server's group 7: the stick this book has, and a recipe it lacks.
-        let mut kept = packet_entry(12, 2, 3);
-        kept.group = 7;
-        let mut taken = packet_entry(50, 3, 3);
-        taken.group = 7;
-        // The taken one comes first in the packet.
-        let packet = [taken, kept];
-        book.use_server_entries(&packet, &names(&tags));
-        let mut client = ClientBook::default();
-        for e in &packet {
-            client.add(e.id);
-        }
-        let misc = client.collections(
-            &book,
-            BookType::Crafting,
-            Tab::Category(Category::CraftingMisc),
-        );
-        assert_eq!(misc.len(), 1);
-        assert_eq!(misc[0].entries.len(), 2);
-    }
-    #[test]
-    fn an_entry_of_a_category_this_client_lacks_changes_nothing() {
-        // A registry the client does not have (or a server newer than it):
-        // every entry is of an unknown category, and the book stays its own.
-        let mut book = local_book();
-        let no_category = |_: i32| None;
-        let tags = |_: &str| Vec::new();
-        let packet = [packet_entry(10, 0, 1), packet_entry(11, 1, 1)];
-        book.use_server_entries(
-            &packet,
-            &PacketNames {
-                item: &item_name,
-                category: &no_category,
-                tag: &tags,
-            },
-        );
-        assert_eq!(book.entries.len(), 3);
-        assert!(book.entries.iter().all(|e| !e.id.starts_with("server:")));
-        assert_eq!(book.entry_of_display(11), Some(1));
-        // A category id the registry names but a tab does not exist for is
-        // another matter: that recipe is not this book's.
-        let mut stonecutter = packet_entry(11, 1, 4);
-        stonecutter.display = packet[1].display.clone();
-        book.use_server_entries(&[stonecutter], &names(&tags));
-        assert_eq!(book.entry_of_display(11), None);
-    }
-
-    /// A shaped server entry of `ingredients` (item ids, -1 an empty cell).
-    fn shaped_entry(display: i32, width: i32, height: i32, cells: &[i32]) -> RecipeBookEntry {
-        let mut e = packet_entry(display, 0, 1);
-        e.display = RecipeDisplay::Shaped {
-            width,
-            height,
-            ingredients: cells
-                .iter()
-                .map(|&c| {
-                    if c < 0 {
-                        SlotDisplay::Empty
-                    } else {
-                        SlotDisplay::Item(c)
-                    }
-                })
-                .collect(),
-            result: SlotDisplay::Item(0),
-            station: SlotDisplay::Item(0),
-        };
-        e
-    }
-    fn shaped_local(width: usize, height: usize, cells: &[Option<&str>]) -> Book {
-        let mut book = local_book();
-        book.entries[0].display = Display::Shaped {
-            width,
-            height,
-            cells: cells.iter().map(|c| c.map(|i| ing(&[i]))).collect(),
-        };
-        book
-    }
-    #[test]
-    fn a_shaped_recipe_must_have_the_same_layout_to_be_the_books_own() {
-        let tags = |_: &str| Vec::new();
-        let gp = Some("minecraft:gunpowder");
-        let sand = Some("minecraft:diamond");
-        // This client's TNT: 3 wide, 2 high.
-        let cells = [gp, sand, gp, sand, gp, sand];
-        let kept = |packet: RecipeBookEntry| {
-            let mut book = shaped_local(3, 2, &cells);
-            book.use_server_entries(&[packet], &names(&tags));
-            book.entries[0].id == "minecraft:tnt"
-        };
-        // The same layout: the book's entry stands.
-        assert!(kept(shaped_entry(10, 3, 2, &[4, 3, 4, 3, 4, 3])));
-        // 2 wide and 3 high, the same ingredients in the same order.
-        assert!(!kept(shaped_entry(10, 2, 3, &[4, 3, 4, 3, 4, 3])));
-        // The same size and ingredients with a cell moved (an empty one).
-        assert!(!kept(shaped_entry(10, 3, 2, &[4, 3, 4, 3, -1, 4])));
-        // The empty cell counts: a hole where this client has an ingredient.
-        let mut holed = shaped_local(2, 1, &[gp, None]);
-        holed.use_server_entries(&[shaped_entry(10, 2, 1, &[4, 3])], &names(&tags));
-        assert_eq!(holed.entries[0].id, "server:10");
-    }
-    /// What the book lists in every tab, as a comparable whole.
-    fn listing(book: &Book, client: &ClientBook) -> Vec<String> {
-        let mut out = Vec::new();
-        for category in [
-            Category::CraftingBuilding,
-            Category::CraftingRedstone,
-            Category::CraftingEquipment,
-            Category::CraftingMisc,
-        ] {
-            for c in client.collections(book, BookType::Crafting, Tab::Category(category)) {
-                let mut one: Vec<String> = c
-                    .entries
-                    .iter()
-                    .map(|&i| {
-                        let e = &book.entries[i];
-                        format!("{}:{}:{:?}", e.display_id, e.result.item, e.group)
-                    })
-                    .collect();
-                one.sort();
-                out.push(format!("{category:?} {one:?}"));
-            }
-        }
-        out.sort();
-        out
-    }
-    #[test]
-    fn packets_one_after_another_end_as_one_rebuild_would() {
-        let tags = |_: &str| Vec::new();
-        let group = |mut e: RecipeBookEntry, g: i32| {
-            e.group = g;
-            e
-        };
-        // The server's group 7 holds the book's own stick (kept, "planks"),
-        // and two recipes the book lacks, one in each packet, the kept one last.
-        let first = vec![group(packet_entry(50, 3, 3), 7), packet_entry(110, 0, 1)];
-        let second = vec![
-            group(packet_entry(51, 4, 3), 7),
-            group(packet_entry(12, 2, 3), 7),
-        ];
-        let make = || {
-            let mut book = local_book();
-            book.entries[2].group = Some("planks".into());
-            book
-        };
-        let mut live = make();
-        live.use_server_entries(&first, &names(&tags));
-        live.use_server_entries(&second, &names(&tags));
-        let mut rebuilt = make();
-        let mut all: Vec<&RecipeBookEntry> = first.iter().chain(&second).collect();
-        all.sort_by_key(|e| e.id);
-        rebuilt.use_server_entries(all, &names(&tags));
-        let mut client = ClientBook::default();
-        for e in first.iter().chain(&second) {
-            client.add(e.id);
-        }
-        assert_eq!(listing(&live, &client), listing(&rebuilt, &client));
-        // And the misc tab holds the one group: three entries in one button.
-        let misc = client.collections(
-            &live,
-            BookType::Crafting,
-            Tab::Category(Category::CraftingMisc),
-        );
-        assert_eq!(misc.len(), 1);
-        assert_eq!(misc[0].entries.len(), 3);
-    }
-    #[test]
-    fn a_kept_entry_leaves_no_server_requirements_behind() {
-        let mut book = local_book();
-        let tags = |_: &str| Vec::new();
-        // Taken once, with its own ingredients.
-        let mut taken = packet_entry(10, 0, 1);
-        taken.requirements = Some(vec![HolderSet::Items(vec![3])]);
-        taken.display = RecipeDisplay::Shapeless {
-            ingredients: vec![SlotDisplay::Item(3)],
-            result: SlotDisplay::Item(0),
-            station: SlotDisplay::Item(0),
-        };
-        book.use_server_entries(&[taken], &names(&tags));
-        assert!(book.server_requirements.contains_key(&10));
-        // Hidden by an entry this book cannot show: nothing left of it.
-        let mut stonecutter = packet_entry(10, 0, 4);
-        stonecutter.display = RecipeDisplay::Stonecutter {
-            input: SlotDisplay::Item(4),
-            result: SlotDisplay::Item(0),
-            station: SlotDisplay::Item(0),
-        };
-        book.use_server_entries(&[stonecutter], &names(&tags));
-        assert!(!book.server_requirements.contains_key(&10));
-    }
-    #[test]
-    fn custom_server_crafting_recipe_is_shown_and_searchable() {
-        let mut book = local_book();
-        let tags = |_: &str| Vec::new();
-        // A custom 1x3 shaped recipe for blaze rod (KiwiMC #14608).
-        let mut custom = shaped_entry(99, 1, 3, &[3, 2, 4]);
-        custom.display = RecipeDisplay::Shaped {
-            width: 1,
-            height: 3,
-            ingredients: vec![
-                SlotDisplay::Item(3),
-                SlotDisplay::Item(2),
-                SlotDisplay::Item(4),
-            ],
-            result: SlotDisplay::Item(5),
-            station: SlotDisplay::Item(0),
-        };
-        custom.category = 3;
-        book.use_server_entries(&[custom], &names(&tags));
-        let mut client = ClientBook::default();
-        client.add(99);
-        let misc = client.collections(
-            &book,
-            BookType::Crafting,
-            Tab::Category(Category::CraftingMisc),
-        );
-        assert_eq!(misc.len(), 1);
-        assert_eq!(misc[0].entries.len(), 1);
-        let custom_index = misc[0].entries[0];
-        assert_eq!(
-            &*book.entries[custom_index].result.item,
-            "minecraft:blaze_rod"
-        );
-        // `FullTextSearchTree`: plain text searches the tooltip lines only
-        // (#15321); `namespace:path` also searches the result's id.
-        let lines = |_: &ItemStack| vec!["Custom Recipe".to_owned()];
-        assert!(book.collection_matches(&[custom_index], "custom", &lines));
-        assert!(!book.collection_matches(&[custom_index], "blaze", &lines));
-        assert!(!book.collection_matches(&[custom_index], "rod", &lines));
-        assert!(book.collection_matches(&[custom_index], "minecraft:blaze", &lines));
-        assert!(!book.collection_matches(&[custom_index], "iron", &lines));
-    }
-}
+mod tests;

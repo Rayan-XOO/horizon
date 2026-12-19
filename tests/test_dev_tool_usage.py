@@ -44,6 +44,9 @@ class BakeBricolageTests(MissingArgumentTests):
         self.assert_asked_for_arguments("bake_bricolage.py", "source.ttf")
 
 class PadGlyphsTests(MissingArgumentTests):
+    def test_no_directory_asks_for_one(self):
+        self.assert_asked_for_arguments("pad_glyphs/gen.py")
+
     def test_a_flag_is_not_an_output_directory(self):
         # It used to create ./--help and fill it with 14 glyphs.
         self.assert_asked_for_arguments("pad_glyphs/gen.py", "--help")
@@ -52,7 +55,11 @@ class PadGlyphsTests(MissingArgumentTests):
 class FetchDxcTests(MissingArgumentTests):
     def test_a_flag_is_not_a_folder(self):
         # It used to download Microsoft's 22 MB archive into ./--help.
-        self.assert_asked_for_arguments("ci/fetch_dxc.py", "--help")
+        result, left = run("ci/fetch_dxc.py", "--help")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(result.stderr.strip(), "--help is not a folder")
+        self.assertEqual(left, [], "fetch_dxc wrote files into a flag directory")
 
 
 class CommandFixtureTests(MissingArgumentTests):

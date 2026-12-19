@@ -207,10 +207,10 @@ class Game:
         for d in ('home', 'launcher', 'data', 'config'):
             (work / d).mkdir(parents=True)
         self.env = lab.game_env(HORIZON_HOME=self.home, HORIZON_LAUNCHER_HOME=work / 'launcher',
-                                XDG_DATA_HOME=work / 'data', XDG_CONFIG_HOME=work / 'config', HORIZON_TELEMETRY_URL='off')
-        self.base = [str(bins / 'horizon-ctl'), '--socket', str(work / 'c.sock')]
+                                XDG_DATA_HOME=work / 'data', XDG_CONFIG_HOME=work / 'config')
+        self.base = [str(lab.binary(bins, 'horizon-ctl')), '--socket', str(work / 'c.sock')]
         self.log = work / 'c.log'
-        reply = self('launch', '--game', bins / 'horizon-client', '--offscreen', '--resources', resources)
+        reply = self('launch', '--game', lab.binary(bins, 'horizon-client'), '--offscreen', '--resources', resources)
         self.pid = reply.get('pid')
 
     def __call__(self, *words, ok=True, timeout=300):
@@ -264,7 +264,7 @@ class Run:
         lock, jars, libraries = base.verify_artifacts()
         deps = os.pathsep.join(map(str, [jars['server'], *libraries]))
         self.vanilla = ['java', '-Xmx2g', '-cp', deps, 'net.minecraft.server.Main', 'nogui']
-        self.resources = lab.LOCAL / 'horizon-client' / lab.VERSION
+        self.resources = lab.RESOURCES
         self.files = {}
         self.http = Files(self.files)
         self.sha1 = build_pack(out / 'test-pack.zip')
@@ -342,7 +342,7 @@ class Run:
                          ('XDG_CONFIG_HOME', 'config')):
             (work / 'servers' / sub).mkdir(parents=True)
             os.environ[var] = str(work / 'servers' / sub)
-        os.environ.update(lab.game_env(HORIZON_TELEMETRY_URL='off'))
+        os.environ.update(lab.game_env())
         game = self.game = Game(Path(self.args.bin), self.resources, work / 'game')
         servers_dat = game.home / 'servers.dat'
         downloads = game.home / 'downloads'
@@ -503,7 +503,8 @@ def main():
     out.mkdir(parents=True)
     run = Run(args, out)
     work = run.run()
-    print(f'\nserver: {"horizon" if args.horizon_server else "vanilla 26.3"}; evidence in {out}')
+    server = 'horizon' if args.horizon_server else f'vanilla {lab.VERSION}'
+    print(f'\nserver: {server}; evidence in {out}')
     for name, result, detail in run.results:
         print(f'  {result:4}  {name}' + (f': {detail}' if detail else ''))
     shutil.rmtree(work, ignore_errors=True)

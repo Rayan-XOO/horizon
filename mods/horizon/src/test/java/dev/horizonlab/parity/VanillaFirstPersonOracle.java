@@ -16,6 +16,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.item.ItemModelResolver;
 import net.minecraft.client.tutorial.Tutorial;
 import net.minecraft.core.*;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.resources.Identifier;
@@ -29,6 +30,7 @@ import net.minecraft.world.entity.player.*;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.PiercingWeapon;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
@@ -133,27 +135,33 @@ public final class VanillaFirstPersonOracle {
     }
 
     static final class Resolver extends ItemModelResolver {
+        // The step's scripted answer: no vanilla item model turns
+        // hand_animation_on_swap off, so cases default to playing the swap
+        // animation; one scripted case turns it off. The swap animation's
+        // scale is scripted 1.0 here (spears included).
+        boolean playSwap = true;
+
         Resolver() {
             super(null);
         }
 
-        // No vanilla item model turns hand_animation_on_swap off, and only
-        // spears (not scripted here) scale the swap animation.
-        @Override public boolean shouldPlaySwapAnimation(ItemStack stack) { return true; }
+        @Override public boolean shouldPlaySwapAnimation(ItemStack stack) { return playSwap; }
         @Override public float swapAnimationScale(ItemStack stack) { return 1.0F; }
     }
 
     static final class Player0 extends LocalPlayer {
         AttributeMap attributes;
         boolean inRange;
+        // The step's scripted answer; the shell Minecraft has no game
+        // renderer, so the player is the camera unless a step says otherwise.
+        boolean controlled = true;
 
         Player0() {
             super(null, null, null, null, null, Input.EMPTY, false, null, null);
         }
 
         @Override public AttributeMap getAttributes() { return attributes; }
-        // The shell Minecraft has no game renderer: the player is the camera.
-        @Override protected boolean isControlledCamera() { return true; }
+        @Override protected boolean isControlledCamera() { return controlled; }
         @Override public boolean isEyeInFluid(TagKey<Fluid> type) { return false; }
         @Override public boolean onGround() { return true; }
         @Override public boolean isWithinEntityInteractionRange(Entity entity, double buffer) { return inRange; }
@@ -181,6 +189,21 @@ public final class VanillaFirstPersonOracle {
         }
         @Override public void releaseUsingItem(Player player) { events.add("release"); }
 
+        // piercingAttack's observable client effects (onAttack's ticker
+        // reset and the swing); its STAB packet, sound and lunge are
+        // absorbed like the other packets and level effects here.
+        @Override public void piercingAttack(SwingAnimation animation, PiercingWeapon weapon) {
+            events.add("piercing " + animation.duration());
+            try {
+                var mc = field(MultiPlayerGameMode.class, "minecraft").get(this);
+                var player = (LocalPlayer) field(Minecraft.class, "player").get(mc);
+                player.onAttack();
+                player.swing(InteractionHand.MAIN_HAND, animation, false);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
         InteractionResult scripted(String kind, Player player, InteractionHand hand) {
             String name = step.getAsJsonObject("uses").get(kind).getAsString();
             events.add("use " + kind + " " + hand(hand) + " " + name);
@@ -203,7 +226,19 @@ public final class VanillaFirstPersonOracle {
             return ItemStack.EMPTY;
         }
         var a = e.getAsJsonArray();
-        return new ItemStack(BuiltInRegistries.ITEM.getValue(Identifier.parse(a.get(0).getAsString())), a.get(1).getAsInt());
+        var stack = new ItemStack(BuiltInRegistries.ITEM.getValue(Identifier.parse(a.get(0).getAsString())), a.get(1).getAsInt());
+        // An optional third element patches the PIERCING_WEAPON component:
+        // "piercing" puts a silent one on, "-piercing" takes the item's
+        // default off.
+        if (a.size() > 2) {
+            if (a.get(2).getAsString().equals("piercing")) {
+                stack.set(DataComponents.PIERCING_WEAPON,
+                    new PiercingWeapon(false, false, Optional.empty(), Optional.empty()));
+            } else {
+                stack.remove(DataComponents.PIERCING_WEAPON);
+            }
+        }
+        return stack;
     }
 
     /** LivingEntity.collectEquipmentChanges for the main hand: the item's attribute modifiers. */
@@ -293,7 +328,8 @@ public final class VanillaFirstPersonOracle {
                 field(Minecraft.class, "player").set(mc, player);
                 field(Minecraft.class, "level").set(mc, level);
                 field(Minecraft.class, "tutorial").set(mc, make(Tutorial.class));
-                field(Minecraft.class, "itemModelResolver").set(mc, make(Resolver.class));
+                Resolver resolver = make(Resolver.class);
+                field(Minecraft.class, "itemModelResolver").set(mc, resolver);
                 var gameMode = new GameMode0(mc, connection);
                 field(MultiPlayerGameMode.class, "localPlayerMode").set(gameMode, creative ? GameType.CREATIVE : GameType.SURVIVAL);
                 field(Minecraft.class, "gameMode").set(mc, gameMode);
@@ -305,6 +341,8 @@ public final class VanillaFirstPersonOracle {
                 for (var e : c.getAsJsonArray("steps")) {
                     step = e.getAsJsonObject();
                     events.clear();
+                    resolver.playSwap = !step.has("swap") || step.get("swap").getAsBoolean();
+                    player.controlled = !step.has("controlled") || step.get("controlled").getAsBoolean();
                     if (!step.get("set").isJsonNull()) {
                         var set = step.getAsJsonObject("set");
                         if (set.get("hand").getAsString().equals("main")) {

@@ -1,0 +1,863 @@
+//! Horizon Studio, the replay editor: its free camera, camera path, timeline and top bar, and the
+//! `/studio freecam|keyframe|path` and `horizon-ctl studio screen` commands. It builds on the
+//! platform's replay recording and playback (`replay.rs`).
+
+use super::{Game, Screen, packs};
+use horizon_client::{
+    Result,
+    packet_source::PacketSource,
+    studio::{ReplayDriver, TimelineAction, mcpr::REPLAY_STUDIO_OWNER},
+    text::Text,
+};
+use serde_json::{Value, json};
+use std::{path::PathBuf, time::Duration};
+
+/// Studio's state in a `Game`: the replay editor's free camera, timeline and top bar. Studio is a
+/// Horizon extra (docs/layers.md: the replay editor) on top of the platform's replay
+/// (`replay.rs`); the engine only asks it whether the free camera flies.
+#[derive(Default)]
+pub(super) struct Studio {
+    pub(super) freecam: horizon_client::studio::StudioFreecam,
+    pub(super) timeline: horizon_client::studio::TimelineUi,
+    pub(super) topbar: horizon_client::studio::TopBarUi,
+    pub(super) rmb_down: bool,
+    pub(super) camera_track_dirty: bool,
+}
+
+/// Studio's editor runs. It is a Horizon extra (docs/layers.md: the replay editor), so a build
+/// without `horizon-extras` (horizon-plain) plays replays without it: no free camera, path,
+/// timeline or top bar, and no editor commands or keys.
+pub(super) const EDITOR: bool = cfg!(feature = "horizon-extras");
+
+impl Studio {
+    /// The free camera flies, apart from the player.
+    pub(super) fn flying(&self) -> bool {
+        self.freecam.active
+    }
+
+    pub(super) fn set_camera_data(&mut self, data: Option<&[u8]>) {
+        self.freecam.track = match data.map(serde_json::from_slice) {
+            Some(Ok(track)) => track,
+            Some(Err(error)) => {
+                log::warn!("Studio: could not read the replay's camera path: {error}");
+                Default::default()
+            }
+            None => Default::default(),
+        };
+        self.timeline.selected_keyframe = None;
+        self.timeline.dragging_keyframe = None;
+    }
+}
+
+pub const HELP: &[&str] = &[
+    "studio record start [NAME]     start recording clientbound packets into .mcpr archive",
+    "studio record stop             stop recording and finalize .mcpr archive",
+    "studio record status           query recording status (active, elapsed, packets, bytes)",
+    "studio replay open PATH        open .mcpr recording archive for playback",
+    "studio replay pause            pause replay playback",
+    "studio replay resume           resume replay playback",
+    "studio replay speed MULTIPLIER set replay playback speed (0.01..20.0)",
+    "studio replay seek MS          seek replay playback to timestamp in milliseconds",
+    "studio replay status           query replay playback status",
+    "studio replay close            close active replay session",
+    "studio freecam <on|off>        enable or disable the Studio free camera",
+    "studio keyframe <add|remove INDEX|clear> edit the replay camera path",
+    "studio path <lock|unlock>      play or stop the camera path",
+    "studio screen open             open the Studio script screen (Screen::Studio)",
+    "studio screen close            close the Studio script screen back to Playing",
+    "studio screen status           report whether Screen::Studio is open",
+];
+
+/// What `Game::open_studio_screen` does over `screen` (`blocked`: an overlay,
+/// the title screen, no window or no player, the world loading): `None` opens
+/// it, `Some` answers without changing anything (true: already open).
+pub(super) fn studio_screen_opens(screen: Screen, blocked: bool) -> Option<bool> {
+    if screen == Screen::Studio {
+        return Some(true);
+    }
+    if screen != Screen::Playing || blocked {
+        return Some(false);
+    }
+    None
+}
+
+impl Game<'_> {
+    /// Studio is up (its bars, its camera path, its mouse): a replay plays or the free camera flies.
+    pub(super) fn studio_up(&self) -> bool {
+        self.replay.playing() || self.studio.flying()
+    }
+
+    /// Opens the Studio script screen (`Screen::Studio`) over the world.
+    ///
+    /// Horizon Studio script windows (`ui.open`) use this slot instead of the
+    /// chat slot: the mouse is freed, the world keeps running (as with
+    /// `Screen::Chat`), but `draw_chat_screen` is not invoked for
+    /// `Screen::Studio` (see the draw match in `game.rs`), so chat history
+    /// and the empty chat input never draw behind the window. Escape closes
+    /// it back to `Screen::Playing` (see `play_keys.rs`), as does
+    /// `close_studio_screen`. True when open: false while another screen is,
+    /// over the title screen, a book, a sign editor, a dialog or a prompt,
+    /// while the world loads, and anywhere but the window's own client.
+    pub(super) fn open_studio_screen(&mut self) -> bool {
+        // What `native_mod_screen_open` refuses over the world: the Studio
+        // screen would be up with no hook to draw or click it.
+        let blocked = self.title.is_some()
+            || self.renderer.is_none()
+            || self.lan_acting.is_some()
+            || self.player.is_none()
+            || self.screen_over_playing()
+            || self.dialog_open()
+            || self.remote_loading();
+        if let Some(open) = studio_screen_opens(self.screen, blocked) {
+            return open;
+        }
+        self.screen = Screen::Studio;
+        self.keys.clear();
+        self.left = false;
+        self.right = false;
+        self.mining = None;
+        self.capture(false);
+        true
+    }
+    /// Closes the Studio script screen, if open, returning to `Screen::Playing`.
+    pub(super) fn close_studio_screen(&mut self) {
+        if self.screen == Screen::Studio {
+            self.screen = Screen::Playing;
+            if !self.dialog_open() {
+                self.audio.resume();
+                self.sound_paused = self.pause;
+            }
+            self.capture(true);
+        }
+    }
+    /// Whether the Studio script screen is currently open.
+    pub(super) fn studio_screen_open(&self) -> bool {
+        self.screen == Screen::Studio
+    }
+
+    /// Studio's editor words of `/studio` (`freecam`, `keyframe`, `path`).
+    pub(super) fn studio_editor_command(&mut self, words: &[&str]) -> bool {
+        match words[0] {
+            "freecam" => match words.get(1).copied() {
+                Some("on") => {
+                    if self.replay.driver.is_none() {
+                        self.system_message(Text::translate(
+                            "horizon.studio.freecam.replay_required",
+                            &[],
+                        ));
+                    } else if let Some((position, yaw, pitch)) = self.camera_view(1.0) {
+                        self.studio.freecam.activate(
+                            position,
+                            yaw,
+                            pitch,
+                            self.settings.fov.clamp(1.0, 179.0),
+                        );
+                        self.capture(true);
+                        self.system_message(Text::translate("horizon.studio.freecam.enabled", &[]));
+                    } else {
+                        self.system_message(Text::translate(
+                            "horizon.studio.freecam.unavailable",
+                            &[],
+                        ));
+                    }
+                }
+                Some("off") => {
+                    self.studio.freecam.deactivate();
+                    self.capture(false);
+                    self.system_message(Text::translate("horizon.studio.freecam.disabled", &[]));
+                }
+                _ => self.system_message(Text::translate("horizon.studio.freecam.usage", &[])),
+            },
+            "keyframe" => {
+                let Some(driver) = self.replay.driver.as_ref() else {
+                    self.system_message(Text::translate("horizon.studio.replay.inactive", &[]));
+                    return true;
+                };
+                let time_ms = driver.position_ms();
+                match words.get(1).copied() {
+                    Some("add") => {
+                        if !self.studio.freecam.active
+                            && let Some((position, yaw, pitch)) = self.camera_view(1.0)
+                        {
+                            self.studio.freecam.activate(
+                                position,
+                                yaw,
+                                pitch,
+                                self.settings.fov.clamp(1.0, 179.0),
+                            );
+                        }
+                        self.capture(true);
+                        self.studio.freecam.add_keyframe_at_current(time_ms);
+                        self.studio.camera_track_dirty = true;
+                        self.system_message(Text::tr(
+                            "horizon.studio.keyframe.added",
+                            &[&time_ms.to_string()],
+                        ));
+                    }
+                    Some("clear") => {
+                        self.studio.freecam.track.clear();
+                        self.studio.camera_track_dirty = true;
+                        self.system_message(Text::translate(
+                            "horizon.studio.keyframe.cleared",
+                            &[],
+                        ));
+                    }
+                    Some("remove") => {
+                        let Some(index) =
+                            words.get(2).and_then(|value| value.parse::<usize>().ok())
+                        else {
+                            self.system_message(Text::translate(
+                                "horizon.studio.keyframe.remove_usage",
+                                &[],
+                            ));
+                            return true;
+                        };
+                        if index >= self.studio.freecam.track.keyframes.len() {
+                            self.system_message(Text::translate(
+                                "horizon.studio.keyframe.index_invalid",
+                                &[],
+                            ));
+                            return true;
+                        }
+                        self.studio.freecam.track.keyframes.remove(index);
+                        self.studio.camera_track_dirty = true;
+                        self.system_message(Text::tr(
+                            "horizon.studio.keyframe.removed",
+                            &[&index.to_string()],
+                        ));
+                    }
+                    _ => self.system_message(Text::translate("horizon.studio.keyframe.usage", &[])),
+                }
+            }
+            "path" => match words.get(1).copied() {
+                Some("lock") if !self.studio.freecam.track.is_empty() => {
+                    self.studio.freecam.active = true;
+                    self.studio.freecam.locked_to_path = true;
+                    self.capture(true);
+                    self.system_message(Text::translate("horizon.studio.path.locked", &[]));
+                }
+                Some("unlock") => {
+                    self.studio.freecam.locked_to_path = false;
+                    self.system_message(Text::translate("horizon.studio.path.unlocked", &[]));
+                }
+                _ => self.system_message(Text::translate("horizon.studio.path.usage", &[])),
+            },
+            _ => {}
+        }
+        true
+    }
+
+    /// Apply a menu action from the Studio top bar.
+    pub(super) fn handle_studio_topbar_action(
+        &mut self,
+        action: horizon_client::studio::TopBarAction,
+    ) {
+        use horizon_client::studio::TopBarAction;
+        match action {
+            TopBarAction::None => {}
+            TopBarAction::OpenPauseMenu => {
+                self.pause_focus = None;
+                self.screen = Screen::Paused;
+                self.pause_menu = true;
+                self.capture(false);
+            }
+            TopBarAction::ExitStudio => {
+                if self.replay.driver.is_some() {
+                    self.close_studio_replay();
+                } else {
+                    self.studio.freecam.deactivate();
+                    self.capture(false);
+                }
+            }
+            TopBarAction::OpenRecordingsFolder => {
+                let directory = PathBuf::from("recordings");
+                if let Err(error) = std::fs::create_dir_all(&directory) {
+                    log::warn!("Studio: could not create recordings folder: {error}");
+                } else {
+                    packs::open_folder(&directory);
+                }
+            }
+            TopBarAction::ResetCameraToPlayer => {
+                let (position, yaw, pitch) = if let Some(player) = &self.player {
+                    (
+                        glam::DVec3::new(
+                            player.position.x,
+                            player.position.y + 1.62,
+                            player.position.z,
+                        ),
+                        self.yaw,
+                        self.pitch,
+                    )
+                } else {
+                    (glam::DVec3::ZERO, 0.0, 0.0)
+                };
+                self.studio
+                    .freecam
+                    .activate(position, yaw, pitch, self.settings.fov);
+            }
+            TopBarAction::ToggleLockToPath => {
+                self.studio.freecam.locked_to_path = !self.studio.freecam.locked_to_path;
+            }
+            TopBarAction::ToggleFreecam => {
+                if self.studio.freecam.active {
+                    self.studio.freecam.deactivate();
+                    self.capture(false);
+                } else {
+                    let (position, yaw, pitch) =
+                        self.camera_view(0.0)
+                            .unwrap_or((glam::DVec3::ZERO, 0.0, 0.0));
+                    self.studio
+                        .freecam
+                        .activate(position, yaw, pitch, self.settings.fov);
+                    self.capture(true);
+                }
+            }
+            TopBarAction::AddKeyframe => {
+                self.studio
+                    .freecam
+                    .add_keyframe_at_current(self.studio.timeline.current_time_ms as u32);
+                self.studio.camera_track_dirty = true;
+            }
+            TopBarAction::AddMarker => self.add_studio_marker(),
+            TopBarAction::ClearKeyframes => {
+                self.studio.freecam.track.keyframes.clear();
+                self.studio.timeline.selected_keyframe = None;
+                self.studio.camera_track_dirty = true;
+            }
+            TopBarAction::ToggleTimeline => {
+                self.studio.timeline.visible = !self.studio.timeline.visible;
+            }
+            TopBarAction::SplitClip => {
+                self.studio
+                    .timeline
+                    .split_at(self.studio.timeline.current_time_ms);
+            }
+        }
+    }
+
+    /// Apply an action from the replay timeline HUD.
+    pub(super) fn handle_studio_timeline_action(
+        &mut self,
+        action: horizon_client::studio::TimelineAction,
+    ) {
+        use horizon_client::studio::TimelineAction;
+        match action {
+            TimelineAction::PauseForSeek => {
+                self.studio.timeline.playing = false;
+                if let Some(replay) = self.replay.driver.as_mut() {
+                    replay.set_paused(true);
+                }
+            }
+            TimelineAction::Seek(time_ms) => {
+                // The timeline can still act once the replay is gone (a drag let go after a
+                // failed read or a recorded leave closed it).
+                if !self.replay.playing() {
+                    return;
+                }
+                let time_ms = if self.replay.standalone {
+                    time_ms
+                } else {
+                    let current = self
+                        .replay
+                        .driver
+                        .as_ref()
+                        .map_or(0, |driver| driver.position_ms())
+                        as u64;
+                    if time_ms < current {
+                        self.system_message(Text::translate(
+                            "horizon.studio.replay.seek.backward_requires_standalone",
+                            &[],
+                        ));
+                    }
+                    time_ms.max(current)
+                };
+                self.studio.timeline.current_time_ms = time_ms;
+                if let Err(error) = self.seek_studio_replay(time_ms.min(u32::MAX as u64) as u32) {
+                    log::warn!("Studio timeline seek failed: {error}");
+                }
+            }
+            TimelineAction::TogglePlay => {
+                self.studio.timeline.playing = !self.studio.timeline.playing;
+                if let Some(replay) = self.replay.driver.as_mut() {
+                    replay.set_paused(!self.studio.timeline.playing);
+                }
+            }
+            TimelineAction::StepBack => {
+                let time_ms = self.studio.timeline.current_time_ms.saturating_sub(1000);
+                self.handle_studio_timeline_action(TimelineAction::Seek(time_ms));
+            }
+            TimelineAction::StepForward => {
+                let time_ms = self
+                    .studio
+                    .timeline
+                    .current_time_ms
+                    .saturating_add(1000)
+                    .min(self.studio.timeline.duration_ms);
+                self.handle_studio_timeline_action(TimelineAction::Seek(time_ms));
+            }
+            TimelineAction::SeekStart => {
+                self.handle_studio_timeline_action(TimelineAction::Seek(0))
+            }
+            TimelineAction::SeekEnd => self.handle_studio_timeline_action(TimelineAction::Seek(
+                self.studio.timeline.duration_ms,
+            )),
+            TimelineAction::SetSpeed(speed) => {
+                self.studio.timeline.speed = speed;
+                if let Some(replay) = self.replay.driver.as_mut() {
+                    replay.set_speed(speed);
+                }
+            }
+            TimelineAction::ToggleFreecam => {
+                if self.studio.freecam.active {
+                    self.studio.freecam.deactivate();
+                } else {
+                    let (position, yaw, pitch) =
+                        self.camera_view(0.0)
+                            .unwrap_or((glam::DVec3::ZERO, 0.0, 0.0));
+                    self.studio
+                        .freecam
+                        .activate(position, yaw, pitch, self.settings.fov);
+                }
+            }
+            TimelineAction::AddCameraKeyframe => {
+                self.studio
+                    .freecam
+                    .add_keyframe_at_current(self.studio.timeline.current_time_ms as u32);
+                self.studio.camera_track_dirty = true;
+            }
+            TimelineAction::RemoveCameraKeyframe(index) => {
+                if index < self.studio.freecam.track.keyframes.len() {
+                    self.studio.freecam.track.keyframes.remove(index);
+                    self.studio.camera_track_dirty = true;
+                }
+                self.studio.timeline.selected_keyframe = None;
+            }
+            TimelineAction::SelectKeyframe(index) => {
+                self.studio.timeline.selected_keyframe = Some(index);
+            }
+            TimelineAction::KeyframeMoved => {
+                self.studio.camera_track_dirty = true;
+            }
+            TimelineAction::SplitClip(time_ms) => self.studio.timeline.split_at(time_ms),
+            TimelineAction::None => {}
+        }
+    }
+
+    /// Add a bookmark at the replay playhead and save it in the `.mcpr` archive.
+    pub(super) fn add_studio_marker(&mut self) {
+        let Some(replay) = self.replay.edit_driver() else {
+            return;
+        };
+        let label = Text::translate(
+            "horizon.studio.timeline.marker",
+            &[Text::literal((replay.markers().len() + 1).to_string())],
+        )
+        .plain();
+        match replay.add_marker(label) {
+            Ok(_) => self.studio.timeline.markers = replay.markers().to_vec(),
+            Err(error) => log::warn!("Studio: could not save replay marker: {error}"),
+        }
+    }
+
+    /// `horizon-ctl studio screen <open|close|status>`.
+    pub(super) fn studio_screen_control(&mut self, words: &[&str]) -> Result<Option<Value>> {
+        match words.get(2).copied() {
+            Some("open") => {
+                let open = self.open_studio_screen();
+                Ok(Some(
+                    json!({ "ok": true, "open": open, "screen": if self.studio_screen_open() { "studio" } else { "playing" } }),
+                ))
+            }
+            Some("close") => {
+                let was_open = self.studio_screen_open();
+                self.close_studio_screen();
+                Ok(Some(
+                    json!({ "ok": true, "was_open": was_open, "screen": if self.studio_screen_open() { "studio" } else { "playing" } }),
+                ))
+            }
+            Some("status") => Ok(Some(
+                json!({ "ok": true, "open": self.studio_screen_open(), "screen": if self.studio_screen_open() { "studio" } else { "playing" } }),
+            )),
+            _ => Ok(Some(json!({ "error": "unknown studio screen subcommand" }))),
+        }
+    }
+
+    /// Saves the free camera's path into the replay playing, when it changed.
+    pub(super) fn save_studio_camera_track(&mut self) -> std::io::Result<()> {
+        if self.studio.camera_track_dirty
+            && let Some(driver) = self.replay.edit_driver()
+        {
+            let track = &self.studio.freecam.track;
+            let json = if track.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_vec_pretty(track).map_err(std::io::Error::other)?)
+            };
+            driver.write_mod_data(REPLAY_STUDIO_OWNER, json.as_deref())?;
+            self.studio.camera_track_dirty = false;
+        }
+        Ok(())
+    }
+
+    /// A replay opened: the timeline shows it and the free camera takes its saved path.
+    pub(super) fn studio_replay_opened(&mut self, driver: &mut ReplayDriver) {
+        self.studio.timeline.duration_ms = u64::from(driver.duration_ms());
+        self.studio.timeline.current_time_ms = 0;
+        self.studio.timeline.playing = !driver.is_paused();
+        self.studio.timeline.markers = driver.markers().to_vec();
+        match driver.read_mod_data(REPLAY_STUDIO_OWNER) {
+            Ok(data) => self.studio.set_camera_data(data.as_deref()),
+            Err(error) => {
+                log::warn!("Studio: could not read the replay's camera path: {error}");
+                self.studio.set_camera_data(None);
+            }
+        }
+        self.studio.camera_track_dirty = false;
+    }
+
+    /// The replay moved on: a camera locked to its path follows it, and the timeline shows where
+    /// it is.
+    pub(super) fn studio_replay_advanced(&mut self) {
+        if self.studio.freecam.locked_to_path
+            && let Some(position) = self
+                .replay
+                .driver
+                .as_ref()
+                .map(|replay| replay.position_ms())
+        {
+            self.studio.freecam.update_spline_playback(position);
+        }
+        if let Some(replay) = self.replay.driver.as_ref() {
+            self.studio.timeline.current_time_ms = u64::from(replay.position_ms());
+            self.studio.timeline.duration_ms = u64::from(replay.duration_ms());
+            self.studio.timeline.playing = !replay.is_paused();
+        }
+    }
+
+    /// The replay closes: its camera path is saved (a failure is only logged).
+    pub(super) fn studio_replay_closing(&mut self) {
+        if let Err(error) = self.save_studio_camera_track() {
+            log::warn!("Studio: could not save camera path: {error}");
+            self.save_studio_camera_draft();
+        }
+        self.studio.camera_track_dirty = false;
+    }
+
+    /// The camera path a failed save on close would lose, written as JSON to a
+    /// new `<recording>.camera-draft*.json` beside the
+    /// recording, else in the game folder's `recordings/`; the player is told where.
+    fn save_studio_camera_draft(&mut self) {
+        let Some(recording) = self
+            .replay
+            .driver
+            .as_ref()
+            .and_then(|driver| driver.as_any().downcast_ref::<ReplayDriver>())
+            .map(|driver| driver.path().to_path_buf())
+        else {
+            return;
+        };
+        let stem = recording
+            .file_stem()
+            .map_or("replay".into(), |stem| stem.to_string_lossy());
+        let beside = recording
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let written = serde_json::to_vec_pretty(&self.studio.freecam.track)
+            .map_err(std::io::Error::other)
+            .and_then(|json| {
+                write_camera_draft(beside, &stem, &json).or_else(|_| {
+                    let fallback = horizon_client::studio::recorder::default_recordings_dir();
+                    std::fs::create_dir_all(&fallback)?;
+                    write_camera_draft(&fallback, &stem, &json)
+                })
+            });
+        match written {
+            Ok(path) => {
+                let path = path.display().to_string();
+                log::warn!("Studio: the unsaved camera path was kept in {path}");
+                self.system_message(Text::tr("horizon.studio.replay.camera_draft", &[&path]));
+            }
+            Err(error) => {
+                let error = error.to_string();
+                log::error!("Studio: the unsaved camera path is lost: {error}");
+                self.system_message(Text::tr(
+                    "horizon.studio.replay.camera_draft.error",
+                    &[&error],
+                ));
+            }
+        }
+    }
+
+    /// The replay closed: the timeline empties and the free camera lands.
+    pub(super) fn studio_replay_closed(&mut self) {
+        self.studio.timeline.current_time_ms = 0;
+        self.studio.timeline.playing = false;
+        self.studio.timeline.markers.clear();
+        self.studio.timeline.split_points.clear();
+        self.studio.timeline.selected_keyframe = None;
+        self.studio.freecam.deactivate();
+    }
+}
+
+/// What the engine's frame, render and window code hand to Studio.
+impl Game<'_> {
+    /// The top bar and the timeline over the HUD, while Studio is up in play.
+    pub(super) fn draw_studio_bars(&mut self, batch: &mut super::HudBatch) {
+        let cursor = self.cursor.pixel();
+        if !EDITOR || self.ui.hide_gui || self.screen != Screen::Playing || !self.studio_up() {
+            return;
+        }
+        self.studio.topbar.render(
+            batch,
+            &self.gui.atlas,
+            cursor,
+            self.studio.freecam.locked_to_path,
+        );
+        self.studio
+            .timeline
+            .render(batch, &self.gui.atlas, cursor, &self.studio.freecam);
+    }
+
+    /// The camera path among the debug lines, while Studio is up.
+    pub(super) fn studio_camera_path(&self, gizmos: &mut horizon_client::gizmos::Gizmos) {
+        if EDITOR && self.studio_up() {
+            horizon_client::studio::render_camera_path(
+                &self.studio.freecam.track,
+                gizmos,
+                None,
+                100,
+            );
+        }
+    }
+
+    /// The pointer moved while the timeline's playhead or a keyframe is dragged: Studio took it.
+    pub(super) fn studio_mouse_dragged(&mut self, width: f32) -> bool {
+        if !EDITOR
+            || self.screen != Screen::Playing
+            || !(self.studio.timeline.dragging_playhead
+                || self.studio.timeline.dragging_keyframe.is_some())
+        {
+            return false;
+        }
+        let action = self.studio.timeline.handle_mouse_drag(
+            self.cursor.input(),
+            width,
+            &mut self.studio.freecam,
+        );
+        if matches!(action, TimelineAction::KeyframeMoved) {
+            self.studio.camera_track_dirty = true;
+        }
+        true
+    }
+
+    /// A mouse button while Studio is up: true when Studio took it (its bars, the right button's
+    /// mouse look, every click while a replay plays).
+    pub(super) fn studio_mouse_input(
+        &mut self,
+        pressed: bool,
+        button: winit::event::MouseButton,
+    ) -> bool {
+        let cursor = self.cursor.input();
+        if !EDITOR {
+            return self.screen == Screen::Playing && self.replay.playing();
+        }
+        if !pressed && button == winit::event::MouseButton::Left {
+            let action = self.studio.timeline.handle_mouse_up();
+            if !matches!(action, TimelineAction::None) {
+                self.handle_studio_timeline_action(action);
+            }
+        }
+        if (self.studio.freecam.active || self.replay.driver.is_some())
+            && button == winit::event::MouseButton::Right
+        {
+            if let Some(renderer) = &self.renderer {
+                let batch = super::HudBatch::new(
+                    [renderer.config.width, renderer.config.height],
+                    self.settings.gui_scale_inputs(),
+                );
+                if self.studio.timeline.visible
+                    && cursor.1 >= batch.height - self.studio.timeline.height()
+                {
+                    if pressed
+                        && let Some(index) = self.studio.timeline.keyframe_at_cursor(
+                            cursor,
+                            batch.width,
+                            batch.height,
+                            &self.studio.freecam,
+                        )
+                    {
+                        if index < self.studio.freecam.track.keyframes.len() {
+                            self.studio.freecam.track.keyframes.remove(index);
+                            self.studio.camera_track_dirty = true;
+                        }
+                        self.studio.timeline.selected_keyframe = None;
+                    }
+                    return true;
+                }
+            }
+            if !self.studio.flying() && !self.studio.rmb_down {
+                // First-person view of the recorded player: the click is ours, but it never
+                // grabs the pointer, so mouse motion cannot turn the recorded view.
+                return true;
+            }
+            if pressed {
+                self.studio.topbar.close_dropdown();
+                self.studio.rmb_down = true;
+                self.capture(true);
+                return true;
+            } else if self.studio.rmb_down {
+                self.studio.rmb_down = false;
+                self.capture(false);
+                return true;
+            }
+        }
+        if pressed
+            && button == winit::event::MouseButton::Left
+            && self.screen == Screen::Playing
+            && (self.replay.driver.is_some() || self.studio.freecam.active)
+        {
+            let size = self
+                .renderer
+                .as_ref()
+                .map(|renderer| [renderer.config.width, renderer.config.height])
+                .unwrap_or([1, 1]);
+            let batch = super::HudBatch::new(size, self.settings.gui_scale_inputs());
+            let had_open_menu = self.studio.topbar.open_menu.is_some();
+            let topbar_action =
+                self.studio
+                    .topbar
+                    .handle_mouse_click(cursor, batch.width, batch.height);
+            if !matches!(topbar_action, horizon_client::studio::TopBarAction::None) {
+                self.handle_studio_topbar_action(topbar_action);
+                return true;
+            }
+            if had_open_menu || cursor.1 <= self.studio.topbar.height {
+                return true;
+            }
+            if self.studio.timeline.visible {
+                let action = self.studio.timeline.handle_mouse_down(
+                    cursor,
+                    batch.width,
+                    batch.height,
+                    &self.studio.freecam,
+                );
+                if !matches!(action, TimelineAction::None) {
+                    self.handle_studio_timeline_action(action);
+                    return true;
+                }
+                if cursor.1 >= batch.height - self.studio.timeline.height() {
+                    return true;
+                }
+            }
+        }
+        self.screen == Screen::Playing && self.replay.driver.is_some()
+    }
+
+    /// The free camera flies by the movement keys, once per frame.
+    pub(super) fn studio_fly(&mut self, elapsed: Duration) {
+        if !self.studio.flying() || self.screen != Screen::Playing || self.dialog_open() {
+            return;
+        }
+        use winit::keyboard::KeyCode;
+        let held = |key| f64::from(u8::from(self.keys.raw(&key)));
+        let forward = held(KeyCode::KeyW) - held(KeyCode::KeyS);
+        let strafe = held(KeyCode::KeyD) - held(KeyCode::KeyA);
+        let vertical = held(KeyCode::KeyE) - held(KeyCode::KeyQ) + held(KeyCode::Space);
+        let fast = self.keys.raw(&KeyCode::ControlRight);
+        self.studio.freecam.update_flight_motion(
+            forward,
+            strafe,
+            vertical,
+            fast,
+            elapsed.as_secs_f64().min(0.1),
+        );
+    }
+
+    /// A key pressed while a replay plays: Studio's shortcuts, and nothing else reaches play.
+    pub(super) fn studio_key(&mut self, key: winit::keyboard::KeyCode) {
+        use winit::keyboard::KeyCode;
+        match key {
+            KeyCode::Escape => {
+                self.close_studio_replay();
+            }
+            KeyCode::KeyP => {
+                self.pause_focus = None;
+                self.screen = Screen::Paused;
+                self.pause_menu = true;
+                self.capture(false);
+            }
+            // The rest are the editor's.
+            _ if !EDITOR => {}
+            KeyCode::KeyF => self.handle_studio_timeline_action(TimelineAction::ToggleFreecam),
+            KeyCode::KeyT => self.studio.timeline.visible = !self.studio.timeline.visible,
+            KeyCode::KeyM => self.add_studio_marker(),
+            KeyCode::Home => self.handle_studio_topbar_action(
+                horizon_client::studio::TopBarAction::ResetCameraToPlayer,
+            ),
+            KeyCode::KeyL => {
+                self.studio.freecam.locked_to_path = !self.studio.freecam.locked_to_path;
+            }
+            KeyCode::KeyK => self.handle_studio_timeline_action(TimelineAction::AddCameraKeyframe),
+            KeyCode::Delete => {
+                if let Some(index) = self.studio.timeline.selected_keyframe {
+                    self.handle_studio_timeline_action(TimelineAction::RemoveCameraKeyframe(index));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The longest suffix `write_camera_draft` appends (`.camera-draft-99.json`, 21 bytes); keeping
+/// the stem within 234 bytes keeps every candidate within the 255-byte filename limit.
+const MAX_CAMERA_DRAFT_STEM_BYTES: usize = 255 - ".camera-draft-99.json".len();
+
+/// `json` in a new file in `dir`, never over an earlier draft.
+fn write_camera_draft(dir: &std::path::Path, stem: &str, json: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let mut end = MAX_CAMERA_DRAFT_STEM_BYTES.min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let stem = if end == 0 { "replay" } else { &stem[..end] };
+    for n in 1..100 {
+        let name = if n == 1 {
+            format!("{stem}.camera-draft.json")
+        } else {
+            format!("{stem}.camera-draft-{n}.json")
+        };
+        let path = dir.join(name);
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => {
+                file.write_all(json)?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::other("too many camera path drafts"))
+}
+
+#[cfg(test)]
+mod camera_draft_tests {
+    use super::write_camera_draft;
+
+    #[test]
+    fn long_stems_stay_within_255_bytes_and_number_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let long_ascii = "a".repeat(250);
+        let first = write_camera_draft(dir.path(), &long_ascii, b"{\"v\":1}").unwrap();
+        let second = write_camera_draft(dir.path(), &long_ascii, b"{\"v\":2}").unwrap();
+        assert!(first.file_name().unwrap().len() <= 255);
+        assert!(second.file_name().unwrap().len() <= 255);
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"{\"v\":1}");
+        assert_eq!(std::fs::read(&second).unwrap(), b"{\"v\":2}");
+
+        let long_utf8 = "é".repeat(125); // 250 bytes, 2-byte chars
+        let utf8 = write_camera_draft(dir.path(), &long_utf8, b"{}").unwrap();
+        assert!(utf8.file_name().unwrap().len() <= 255);
+    }
+}

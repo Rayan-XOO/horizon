@@ -263,6 +263,12 @@ fn pack_signature(packs: &[Pack]) -> io::Result<String> {
         field(&mut hash, format!("{:?}", pack.overlays).as_bytes());
         field(&mut hash, format!("{:?}", pack.filter).as_bytes());
         match &pack.source {
+            Source::Opened(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "open resource layers do not have a persistent filesystem cache key",
+                ));
+            }
             Source::Dir(path) => {
                 field(&mut hash, absolute(path)?.as_os_str().as_encoded_bytes());
                 tree(&mut hash, path, Some(pack))?;
@@ -1033,7 +1039,7 @@ mod tests {
             f.rebuild_matches(std::slice::from_ref(&pack));
             assert_eq!(
                 fs::read(f.0.join("cached").join(name)).unwrap(),
-                br#"{"p":2,"v":1}"#
+                br#"{"p":"2","v":"1"}"#
             );
             f.write(&format!("pack/extra/{name}"), br#"{"p":1}"#);
         }
@@ -1049,7 +1055,7 @@ mod tests {
             f.rebuild_matches(std::slice::from_ref(&pack));
             assert_eq!(
                 fs::read(f.0.join("cached").join(name)).unwrap(),
-                br#"{"p":4,"v":1}"#
+                br#"{"p":"4","v":"1"}"#
             );
             f.write(&format!("outside/{name}"), br#"{"p":3}"#);
         }
@@ -1138,9 +1144,9 @@ mod tests {
         for pack in [&a, &b, &a, &b] {
             f.rebuild_matches(std::slice::from_ref(pack));
             let expected = if pack.id == "a" {
-                br#"{"p":"a","v":1}"#
+                br#"{"p":"a","v":"1"}"#
             } else {
-                br#"{"p":"b","v":1}"#
+                br#"{"p":"b","v":"1"}"#
             };
             assert_eq!(fs::read(out.join(name)).unwrap(), expected);
         }

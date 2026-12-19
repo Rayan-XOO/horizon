@@ -63,6 +63,14 @@ fn strips_of(
     programs: Vec<(String, String)>,
     alphas: [u8; 4],
 ) -> Option<([Option<[u8; 3]>; 3], Option<Vec<String>>)> {
+    strips_with_origin(programs, alphas, None)
+}
+
+fn strips_with_origin(
+    programs: Vec<(String, String)>,
+    alphas: [u8; 4],
+    origin: Option<f32>,
+) -> Option<([Option<[u8; 3]>; 3], Option<Vec<String>>)> {
     let Some(gpu) = Gpu::new() else {
         eprintln!("TERRAIN_PARTS_NO_ADAPTER");
         return None;
@@ -79,7 +87,7 @@ fn strips_of(
     ];
     files.extend(programs);
     // The game's terrain inputs as far as the parts read them: the sprite layer and the colour.
-    let terrain = horizon_shaders::GbuffersInputs {
+    let mut terrain = horizon_shaders::GbuffersInputs {
         declarations: "layout(location=0)in vec3 fixture_position;\n\
                        layout(location=2)in uint hz_v_layer;\n\
                        layout(location=3)in vec4 hz_v_color;\n"
@@ -89,7 +97,17 @@ fn strips_of(
             .into(),
         ..Default::default()
     };
-    let inputs = super::super::pack_atlas::game_terrain(Some(terrain), &[LAVA, LAVA + 1]);
+    if let Some(origin) = origin {
+        terrain.body.insert_str(
+            0,
+            &format!(
+                "vec4 hz_origin=vec4(0.0,0.0,0.0,{origin:?});\n\
+                 float hz_uv_scale=hz_origin.w>0.0?uintBitsToFloat(floatBitsToUint(hz_origin.w)&0xff800000u):fract(abs(hz_origin.w));\n"
+            ),
+        );
+    }
+    let inputs =
+        super::super::pack_atlas::game_terrain(Some(terrain), &[LAVA, LAVA + 1], origin.is_some());
     const ATTRS: [wgpu::VertexAttribute; 3] =
         wgpu::vertex_attr_array![0=>Float32x3,2=>Uint32,3=>Unorm8x4];
     let layouts = [Some(wgpu::VertexBufferLayout {
@@ -146,14 +164,20 @@ fn strips_of(
             usage: wgpu::BufferUsages::VERTEX,
         });
     let undrawn = (!post.has_terrain()).then(|| post.notes.clone());
-    let hud = HudBatch::new(SIZE);
+    let hud = HudBatch::scratch(SIZE);
     let frame = fixture_frame(&hud);
-    let pixels = gpu.render(&mut post, &color, &depth, &frame, &mut |rp, list, _, _| {
-        if list == TerrainList::Solid {
-            rp.set_vertex_buffer(0, buffer.slice(..));
-            rp.draw(0..18, 0..1);
-        }
-    });
+    let pixels = gpu.render(
+        &mut post,
+        &color,
+        &depth,
+        &frame,
+        &mut |rp, list, _, _, _| {
+            if list == TerrainList::Solid {
+                rp.set_vertex_buffer(0, buffer.slice(..));
+                rp.draw(0..18, 0..1);
+            }
+        },
+    );
     // Every pixel of each strip (columns 0-4, 6-9 and 11-15; 5 and 10 straddle two strips).
     let colour = |x: usize, y: usize| {
         let [r, g, b, _] = pixels[y * SIZE[0] as usize + x];
@@ -173,6 +197,7 @@ fn strips_of(
 
 #[test]
 fn solid_and_cutout_programs_draw_their_own_terrain() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let programs = [
         ("gbuffers_terrain", RED, 1.0),
         ("gbuffers_terrain_solid", GREEN, 1.0),
@@ -184,6 +209,7 @@ fn solid_and_cutout_programs_draw_their_own_terrain() {
 
 #[test]
 fn without_a_cutout_program_cutout_terrain_falls_back_to_gbuffers_terrain() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let programs = [
         ("gbuffers_terrain", RED, 1.0),
         ("gbuffers_terrain_solid", GREEN, 1.0),
@@ -194,6 +220,7 @@ fn without_a_cutout_program_cutout_terrain_falls_back_to_gbuffers_terrain() {
 
 #[test]
 fn without_a_solid_program_solid_terrain_falls_back_to_gbuffers_terrain() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let programs = [
         ("gbuffers_terrain", RED, 1.0),
         ("gbuffers_terrain_cutout", BLUE, 1.0),
@@ -204,6 +231,7 @@ fn without_a_solid_program_solid_terrain_falls_back_to_gbuffers_terrain() {
 
 #[test]
 fn solid_terrain_keeps_alpha_0_05_and_cutout_loses_it() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let programs = [
         ("gbuffers_terrain", RED, 1.0),
         ("gbuffers_terrain_solid", GREEN, 0.05),
@@ -224,6 +252,7 @@ fn solid_terrain_keeps_alpha_0_05_and_cutout_loses_it() {
 /// differ; the quad still draws whole, with its part's program.
 #[test]
 fn a_quad_draws_whole_whatever_its_vertex_alphas() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let programs = [
         ("gbuffers_terrain", RED, 1.0),
         ("gbuffers_terrain_solid", GREEN, 1.0),
@@ -239,6 +268,7 @@ fn a_quad_draws_whole_whatever_its_vertex_alphas() {
 
 #[test]
 fn a_pack_with_neither_draws_all_terrain_with_gbuffers_terrain() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(got) = strips(&[("gbuffers_terrain", RED, 1.0)]) else {
         return;
     };
@@ -250,6 +280,7 @@ fn a_pack_with_neither_draws_all_terrain_with_gbuffers_terrain() {
 /// `tsc-cutoutonly`.
 #[test]
 fn a_lone_split_program_draws_only_its_own_terrain() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let solid = strips(&[("gbuffers_terrain_solid", GREEN, 1.0)]);
     let Some(solid) = solid else { return };
     assert_eq!(solid, [Some(GREEN), None, Some(GREEN)]);
@@ -261,6 +292,7 @@ fn a_lone_split_program_draws_only_its_own_terrain() {
 /// Horizon skips), the other part doesn't draw alone either: the game draws all terrain.
 #[test]
 fn a_part_that_fails_to_build_takes_the_other_with_it() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let mut files: Vec<(String, String)> = [
         program("gbuffers_terrain", RED, 1.0),
         program("gbuffers_terrain_solid", GREEN, 1.0),
@@ -293,6 +325,7 @@ fn a_part_that_fails_to_build_takes_the_other_with_it() {
 /// kept those above 0.5 (0.51 kept; 0.5, 0.49 and lower discarded), whichever program drew it.
 #[test]
 fn cutout_terrain_keeps_alphas_above_0_5_and_solid_terrain_keeps_all() {
+    let _gpu = crate::gfx::test_gpu::lock();
     for (alpha, cutout) in [(0.0, false), (0.49, false), (0.5, false), (0.51, true)] {
         let Some(got) = strips(&[("gbuffers_terrain", RED, alpha)]) else {
             return;
@@ -313,6 +346,7 @@ fn cutout_terrain_keeps_alphas_above_0_5_and_solid_terrain_keeps_all() {
 /// `gbuffers_terrain` alone or through the split programs.
 #[test]
 fn alpha_test_ref_is_0_for_solid_terrain_and_0_5_for_cutout() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let program = |name: &str| {
         [
             (
@@ -345,6 +379,7 @@ fn alpha_test_ref_is_0_for_solid_terrain_and_0_5_for_cutout() {
 /// and 0.2 loses solid terrain too, and `alphaTestRef` reads 0.25 in both.
 #[test]
 fn a_packs_terrain_alpha_test_applies_to_both_parts() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let properties = || {
         (
             "shaders.properties".to_owned(),
@@ -381,6 +416,7 @@ fn a_packs_terrain_alpha_test_applies_to_both_parts() {
 /// The vertex stage reads its own quad's `alphaTestRef` too: 0 for solid, 0.5 for cutout.
 #[test]
 fn the_vertex_stage_reads_its_parts_alpha_test_ref() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let files = vec![
         (
             "gbuffers_terrain.vsh".to_owned(),
@@ -399,4 +435,41 @@ fn the_vertex_stage_reads_its_parts_alpha_test_ref() {
         return;
     };
     assert_eq!(got, [Some(RED), Some([255, 255, 0]), Some(RED)]);
+}
+
+/// With state layers, lava keeps its sprite default only on distant tiles. A regular section's
+/// layer flag decides alone, so an explicit cutout on lava stays cutout, whole or fading in over
+/// far terrain. Origins as `section_instance` and `lod::instance` build them (UV steps 1/32768
+/// and 1/32).
+#[test]
+fn state_layer_lava_routing_keeps_defaults_for_distant_tiles_only() {
+    let section_step = 1.0 / crate::mesher::UV_STEPS;
+    let tile_step = 1.0 / crate::mesher::TILED_UV_STEPS;
+    let cutout = [Some(GREEN), Some(BLUE), Some(BLUE)];
+    let solid = [Some(GREEN), Some(BLUE), Some(GREEN)];
+    for (name, origin, expected) in [
+        ("whole section", section_step, cutout),
+        (
+            "section fading in over far terrain",
+            -(7.0 + section_step),
+            cutout,
+        ),
+        ("whole distant tile", tile_step, solid),
+        ("fading distant tile", -(7.0 + tile_step), solid),
+    ] {
+        let files = [
+            ("gbuffers_terrain", RED, 1.0),
+            ("gbuffers_terrain_solid", GREEN, 1.0),
+            ("gbuffers_terrain_cutout", BLUE, 1.0),
+        ]
+        .iter()
+        .flat_map(|&(name, rgb, alpha)| program(name, rgb, alpha))
+        .collect();
+        let Some((pixels, notes)) = strips_with_origin(files, [255; 4], Some(origin)) else {
+            eprintln!("LAYER_CLASSIFIER_SETUP_SKIP: no adapter");
+            return;
+        };
+        assert!(notes.is_none(), "{notes:?}");
+        assert_eq!(pixels, expected, "{name}: origin.w={origin}");
+    }
 }

@@ -9,7 +9,10 @@ pub mod jigsaw;
 pub mod legacy;
 pub mod mansion;
 pub mod mineshaft;
+pub mod mod_candidates;
+pub mod mod_types;
 pub mod monument;
+pub mod monument_floor;
 pub mod nether_fossil;
 pub mod ocean_ruin;
 pub mod piece_limited;
@@ -24,10 +27,6 @@ pub mod stronghold;
 pub mod template;
 pub mod temple;
 
-use crate::{
-    nbt::Limits,
-    registry::{BlockRegistry, BlockStateId},
-};
 use horizon_core::geometry::Direction;
 use processor::ProcessorList;
 use std::{
@@ -36,7 +35,13 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, RwLock},
 };
+pub mod block_entity_transform;
+
 pub use template::{BlockInfo, EntityInfo, JigsawInfo, StructureTemplate, save_nbt};
+use {
+    crate::registry::{BlockRegistry, BlockStateId},
+    horizon_core::nbt::Limits,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rotation {
@@ -114,67 +119,6 @@ impl Mirror {
             Self::LeftRight => "LEFT_RIGHT",
             Self::FrontBack => "FRONT_BACK",
         }
-    }
-}
-
-/// Inclusive integer box (vanilla BoundingBox).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BoundingBox {
-    pub min: [i32; 3],
-    pub max: [i32; 3],
-}
-impl BoundingBox {
-    pub fn new(min: [i32; 3], max: [i32; 3]) -> Self {
-        Self { min, max }
-    }
-    pub fn from_corners(a: [i32; 3], b: [i32; 3]) -> Self {
-        Self {
-            min: std::array::from_fn(|i| a[i].min(b[i])),
-            max: std::array::from_fn(|i| a[i].max(b[i])),
-        }
-    }
-    pub fn moved(self, d: [i32; 3]) -> Self {
-        Self {
-            min: std::array::from_fn(|i| self.min[i] + d[i]),
-            max: std::array::from_fn(|i| self.max[i] + d[i]),
-        }
-    }
-    pub fn is_inside(&self, p: [i32; 3]) -> bool {
-        (0..3).all(|i| p[i] >= self.min[i] && p[i] <= self.max[i])
-    }
-    pub fn intersects(&self, other: &Self) -> bool {
-        (0..3).all(|i| self.max[i] >= other.min[i] && self.min[i] <= other.max[i])
-    }
-    pub fn encapsulate(&mut self, other: &Self) {
-        for i in 0..3 {
-            self.min[i] = self.min[i].min(other.min[i]);
-            self.max[i] = self.max[i].max(other.max[i]);
-        }
-    }
-    pub fn inflated(self, xz: i32, y: i32) -> Self {
-        Self {
-            min: [self.min[0] - xz, self.min[1] - y, self.min[2] - xz],
-            max: [self.max[0] + xz, self.max[1] + y, self.max[2] + xz],
-        }
-    }
-    pub fn span(&self) -> [i32; 3] {
-        std::array::from_fn(|i| self.max[i] - self.min[i] + 1)
-    }
-    pub fn center(&self) -> [i32; 3] {
-        std::array::from_fn(|i| self.min[i] + (self.max[i] - self.min[i] + 1) / 2)
-    }
-    pub fn corners(&self) -> [[i32; 3]; 8] {
-        let (a, b) = (self.min, self.max);
-        [
-            [a[0], a[1], a[2]],
-            [a[0], a[1], b[2]],
-            [a[0], b[1], a[2]],
-            [a[0], b[1], b[2]],
-            [b[0], a[1], a[2]],
-            [b[0], a[1], b[2]],
-            [b[0], b[1], a[2]],
-            [b[0], b[1], b[2]],
-        ]
     }
 }
 
@@ -263,6 +207,24 @@ impl StateTransforms {
                 .map_or(state, |t| BlockStateId(t[r as usize - 1])),
         }
     }
+    /// `BlockState.rotate(level, pos, rotation)` as a template places `state`, already
+    /// mirrored, at `pos` (NeoForge's `IBlockExtension.rotate`): this table's turned state, or
+    /// another state of the block its parts answer (`rotate`). Every template placement turns
+    /// its states through here.
+    pub fn rotate_at(
+        &self,
+        state: BlockStateId,
+        pos: [i32; 3],
+        rotation: Rotation,
+    ) -> BlockStateId {
+        crate::native_worldgen_hooks::rotate(state, pos, rotation, self.rotate(state, rotation))
+    }
+    /// `BlockState.mirror(mirror)` as a template places `state` at `pos`, before
+    /// [`Self::rotate_at`]: this table's mirrored state, or another state of the block its
+    /// parts answer (`mirror`). Every template placement mirrors its states through here.
+    pub fn mirror_at(&self, state: BlockStateId, pos: [i32; 3], mirror: Mirror) -> BlockStateId {
+        crate::native_worldgen_hooks::mirror(state, pos, mirror, self.mirror(state, mirror))
+    }
     pub fn mirror(&self, state: BlockStateId, mirror: Mirror) -> BlockStateId {
         match mirror {
             Mirror::None => state,
@@ -288,6 +250,24 @@ fn qualified(id: &str) -> String {
     }
 }
 
+/// `dir/<namespace>/<path>.nbt` for a template id, or `None` when the resolved path
+/// leaves `dir`. `Identifier` allows `.` and `/`, so a saved piece's `Template` could
+/// otherwise name `structure/../../.../foo.nbt` and read a file outside the template
+/// root (the prepared-files reader falls back to the disk). Nested paths stay valid.
+fn template_path(dir: &Path, id: &str) -> Option<PathBuf> {
+    let (namespace, path) = id.split_once(':')?;
+    let file = dir.join(namespace).join(format!("{path}.nbt"));
+    for component in file.strip_prefix(dir).ok()?.components() {
+        // A template name never contains a whole `.` or `..` segment; refusing them
+        // keeps the resolved file under the template root even when `dir` itself is
+        // relative.
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return None;
+        }
+    }
+    Some(file)
+}
+
 /// The template files and the ones loaded so far, shared by the resources and
 /// their lazy templates.
 struct TemplateStore {
@@ -296,25 +276,24 @@ struct TemplateStore {
     dir: PathBuf,
     loaded: RwLock<HashMap<String, Arc<StructureTemplate>>>,
     /// Data packs' template files, which win over the prepared ones.
-    pack_templates: BTreeMap<String, Arc<[u8]>>,
+    pack_templates: BTreeMap<String, horizon_assets::resource_source::Resource>,
 }
 impl TemplateStore {
     fn get(&self, id: &str) -> Arc<StructureTemplate> {
         if let Some(found) = self.loaded.read().unwrap().get(id) {
             return found.clone();
         }
-        let (namespace, path) = id.split_once(':').unwrap();
-        let file = self.dir.join(namespace).join(format!("{path}.nbt"));
         let bytes = match self.pack_templates.get(id) {
-            Some(bytes) => Some(bytes.to_vec()),
-            None => horizon_core::prepared_files::read(&file).ok(),
+            Some(resource) => resource.read().ok(),
+            None => template_path(&self.dir, id)
+                .and_then(|file| horizon_core::prepared_files::read(&file).ok()),
         };
         let loaded = bytes.and_then(|bytes| {
             let mut raw = Vec::new();
             flate2::read::GzDecoder::new(bytes.as_slice())
                 .read_to_end(&mut raw)
                 .ok()?;
-            StructureTemplate::from_bytes(
+            StructureTemplate::from_bytes_upgraded(
                 &raw,
                 Limits::templates(),
                 self.registry,
@@ -387,6 +366,8 @@ pub struct StructureResources {
     sources: BTreeSet<BlockStateId>,
     /// Block names in each block tag, for processors matching tags by block.
     pub block_tags: BTreeMap<String, BTreeSet<String>>,
+    /// The pool elements of saved jigsaw pieces, by their saved JSON ([`Self::saved_element`]).
+    saved_elements: RwLock<HashMap<String, Arc<jigsaw::PoolElement>>>,
 }
 impl std::fmt::Debug for StructureResources {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -456,19 +437,53 @@ impl StructureResources {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
                 .collect(),
+            saved_elements: RwLock::default(),
         }
     }
-    /// These resources with data packs' template files over the prepared ones.
-    pub fn with_pack_templates(mut self, templates: BTreeMap<String, Arc<[u8]>>) -> Self {
-        // A fresh store: templates loaded before would come from the old files.
+    /// The pool element a saved jigsaw piece names (`pool_element`), decoded once and shared by
+    /// every piece that saved the same one. A village's houses all save the same few elements,
+    /// each with its processor lists: decoded per piece, the starts of an old world's chunks
+    /// took tens of kilobytes each, and a server kept hundreds of megabytes of copies.
+    pub(crate) fn saved_element(
+        &self,
+        element: &serde_json::Value,
+        decode: impl FnOnce(&serde_json::Value) -> Result<jigsaw::PoolElement, super::DecodeError>,
+    ) -> Result<Arc<jigsaw::PoolElement>, super::DecodeError> {
+        let key = element.to_string();
+        if let Some(found) = self.saved_elements.read().unwrap().get(&key) {
+            return Ok(found.clone());
+        }
+        let decoded = Arc::new(decode(element)?);
+        let mut kept = self.saved_elements.write().unwrap();
+        Ok(kept.entry(key).or_insert(decoded).clone())
+    }
+    pub fn with_templates(
+        mut self,
+        resources: BTreeMap<String, horizon_assets::resource_source::Resource>,
+    ) -> Self {
         self.templates = Arc::new(TemplateStore {
             registry: self.registry,
             transforms: self.transforms.clone(),
             dir: self.templates.dir.clone(),
             loaded: RwLock::new(HashMap::new()),
-            pack_templates: templates,
+            pack_templates: resources,
         });
         self
+    }
+    /// In-memory template resources, retaining the same cache invalidation
+    /// as folder and archive sources.
+    pub fn with_pack_templates(self, templates: BTreeMap<String, Arc<[u8]>>) -> Self {
+        self.with_templates(
+            templates
+                .into_iter()
+                .map(|(id, bytes)| {
+                    (
+                        id,
+                        horizon_assets::resource_source::Resource::bytes(bytes.to_vec()),
+                    )
+                })
+                .collect(),
+        )
     }
     /// StructureTemplateManager.getOrCreate; missing templates are empty.
     pub fn template(&self, id: &str) -> Option<Arc<StructureTemplate>> {
@@ -500,5 +515,38 @@ impl StructureResources {
     }
     pub fn is_jigsaw(&self, state: BlockStateId) -> bool {
         self.jigsaw_states.contains_key(&state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::template_path;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn template_paths_stay_inside_the_template_root() {
+        let root = Path::new("/templates");
+        assert_eq!(
+            template_path(root, "minecraft:shipwreck/with_mast"),
+            Some(PathBuf::from(
+                "/templates/minecraft/shipwreck/with_mast.nbt"
+            )),
+            "a valid nested path stays"
+        );
+        assert_eq!(
+            template_path(root, "modid:path/to/nested/template"),
+            Some(PathBuf::from(
+                "/templates/modid/path/to/nested/template.nbt"
+            ))
+        );
+        for escape in [
+            "minecraft:../secret",
+            "minecraft:a/../../secret",
+            "minecraft:/etc/passwd",
+            "../templates/secret",
+            "minecraft:sub/../../../secret",
+        ] {
+            assert_eq!(template_path(root, escape), None, "{escape} escapes");
+        }
     }
 }

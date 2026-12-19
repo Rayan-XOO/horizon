@@ -2,11 +2,16 @@
 //! mirror of `translate`'s 26.2 readers for a [`super::ClientSession`] (roadmap `older-clients`). Registry ids
 //! inside these packets are renumbered here too, since they never reach the id layer's generic rewrite.
 //!
-//! Off by default ([`set_enabled`]): until a client has played through every packet here, the id layer
-//! alone keeps the pinned layout.
+//! On by default ([`set_enabled`] switches it off): the older steps ([`super::client_session`]'s `step_26_1` and
+//! below) read these packets in 26.2's layout, and a 26.2 client reads no other (jars of 26.2 and 26.3 compared:
+//! `DisplayInfo` writes its tab position inside the display in 26.2 and `CommonPlayerSpawnInfo` its game types as
+//! bytes; the `map_decoration_type` and `custom_stat` registries differ in their numbering).
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::ids::{self, Ids, Way, down_or_substitute};
+use super::ids::{
+    self, Ids, STAT_CUSTOM, STAT_KILLED, STAT_KILLED_BY, STAT_MINED, Way, down_or_substitute,
+};
+use super::pinned_ids::item::BARRIER;
 use crate::{
     Result, State,
     buf::{Codec, Reader, Writer},
@@ -14,9 +19,9 @@ use crate::{
     packets::{configuration, play},
 };
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
+static ENABLED: AtomicBool = AtomicBool::new(true);
 
-/// Whether 26.2 clients get these packets in their own layout.
+/// Whether clients through 26.2 get these packets in 26.2's layout.
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Release);
 }
@@ -44,7 +49,6 @@ pub fn clientbound(ids: &'static Ids, state: State, id: i32, payload: &[u8]) -> 
         (State::Play, cb::LOGIN) => Out::Rewritten(login(payload)?),
         (State::Play, cb::RESPAWN) => Out::Rewritten(respawn(payload)?),
         (State::Play, cb::UPDATE_ADVANCEMENTS) => Out::Rewritten(advancements(ids, payload)?),
-        (State::Play, cb::COMMANDS) => Out::Rewritten(commands(ids, payload)?),
         (State::Play, cb::MAP_ITEM_DATA) => Out::Rewritten(map_item_data(ids, payload)?),
         (State::Play, cb::AWARD_STATS) => Out::Rewritten(award_stats(ids, payload)?),
         _ => Out::Untouched,
@@ -114,7 +118,7 @@ fn respawn(payload: &[u8]) -> Result<Vec<u8>> {
 
 /// 26.3 sends an advancement's tab position after the whole advancement; 26.2 inside its display, after
 /// the background (an advancement without a display has none). The icon takes the client's item ids.
-fn advancements(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn advancements(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let mut w = Writer::new();
     w.bool(r.bool()?);
@@ -131,9 +135,21 @@ fn advancements(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
         let mut display = None;
         if r.bool()? {
             let mut d = Writer::new();
-            d.nbt(&r.nbt()?);
-            d.nbt(&r.nbt()?);
-            let icon = crate::item::Template::read(&mut r)?;
+            // Title and description take the pre-1.21.5 event spelling for those clients
+            // (the 1.21.4 step's text conversion never sees this packet: it is rewritten here).
+            for _ in 0..2 {
+                let mut text = r.nbt()?;
+                if ids.quirks.components_before_1_21_5 {
+                    crate::adapter::client_session::text_down::component_down(&mut text);
+                }
+                d.nbt(&text);
+            }
+            let mut icon = crate::item::Template::read(&mut r)?;
+            // An icon the client has no item for, nor a stand-in, would be written as an empty stack, which
+            // the clients through 1.21.1 refuse: a barrier, which every release has.
+            if down_or_substitute(ids.item, ids.substitutes.item, icon.item).is_none() {
+                icon = crate::item::Stack::new(BARRIER, 1);
+            }
             {
                 let _down = ids::renumbering(ids, Way::Down);
                 crate::item::Template::write(&icon, &mut d);
@@ -173,16 +189,35 @@ fn advancements(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
 /// `brigadier:string`, the same id in 26.2 and 26.3.
 const STRING_PARSER: i32 = 5;
 
-/// Each argument node's parser in 26.2's numbering. A parser 26.2 lacks becomes a string (a greedy one on
-/// a node nothing follows, a word otherwise) whose suggestions the client asks the server for, so the
-/// command still parses on the client and the server checks the argument.
-fn commands(ids: &Ids, payload: &[u8]) -> Result<Vec<u8>> {
+/// Each argument node's parser in the client's numbering (`ids`). A parser the client lacks, or a registry
+/// argument naming a registry it lacks (`absent`, e.g. `/time`'s `minecraft:world_clock` for 1.21.11), becomes
+/// a string (a greedy one on a node nothing follows, a word otherwise) whose suggestions the client asks the
+/// server for, so the command still parses on the client and the server checks the argument. Every release
+/// before the pinned one gets this, whatever [`enabled`] says: a parser id or registry the client can't
+/// resolve fails its whole `commands` packet and ends the login.
+pub(super) fn commands(
+    ids: &Ids,
+    absent: impl Fn(&str) -> bool,
+    payload: &[u8],
+) -> Result<Vec<u8>> {
     let mut tree = play::Commands::read(&mut Reader::new(payload))?;
     for node in &mut tree.nodes {
-        let Some((parser, _)) = &node.parser else {
+        let Some((parser, props)) = &node.parser else {
             continue;
         };
-        match ids.command_argument_type.down(*parser) {
+        let lacks_registry = match play::ArgumentProperties::decode(*parser, props) {
+            Ok(play::ArgumentProperties::Registry(name)) => absent(&if name.contains(':') {
+                name
+            } else {
+                format!("minecraft:{name}")
+            }),
+            _ => false,
+        };
+        match ids
+            .command_argument_type
+            .down(*parser)
+            .filter(|_| !lacks_registry)
+        {
             Some(old) => {
                 if let Some(p) = &mut node.parser {
                     p.0 = old;
@@ -215,12 +250,6 @@ fn map_item_data(ids: &Ids, payload: &[u8]) -> Result<Vec<u8>> {
     play::MapItemData::write(&p, &mut w);
     Ok(w.data)
 }
-
-/// `minecraft:stat_type` in vanilla's registration order (Stats): what each type's value is an id of.
-const STAT_MINED: i32 = 0;
-const STAT_KILLED: i32 = 6;
-const STAT_KILLED_BY: i32 = 7;
-const STAT_CUSTOM: i32 = 8;
 
 /// Stats with their type and value in 26.2's numbering; one naming what 26.2 lacks isn't sent.
 fn award_stats(ids: &Ids, payload: &[u8]) -> Result<Vec<u8>> {
@@ -327,8 +356,8 @@ mod tests {
             w.bool(false);
             w.bool(display);
             if display {
-                w.nbt(&horizon_world::nbt::Tag::String("T".into()));
-                w.nbt(&horizon_world::nbt::Tag::String("D".into()));
+                w.nbt(&horizon_core::nbt::Tag::String("T".into()));
+                w.nbt(&horizon_core::nbt::Tag::String("D".into()));
                 crate::item::Template::write(&crate::item::Stack::new(1012, 1), &mut w);
                 w.varint(0);
                 w.i32(2);
@@ -347,6 +376,51 @@ mod tests {
         let back = super::super::translate::tests_support::advancements_26_2(ids(), &body).unwrap();
         // Read back with 26.2's reader the icon is the pinned diamond again (926 in 26.2).
         assert_eq!(back, w.data);
+    }
+
+    /// An icon the client lacks and has no stand-in for (cinnabar, pinned 40) is a barrier, not an empty stack
+    /// (1.20.5 to 1.21.1 refuse one); an item with a stand-in or a number keeps its own.
+    #[test]
+    fn an_advancement_icon_without_a_counterpart_is_a_barrier() {
+        let ids = ServerVersion::V1_21_1.ids().unwrap();
+        let body = |icon: i32| {
+            let mut w = Writer::new();
+            w.bool(true);
+            w.varint(1);
+            w.string("minecraft:a");
+            w.bool(false);
+            w.bool(true);
+            w.nbt(&horizon_core::nbt::Tag::String("T".into()));
+            w.nbt(&horizon_core::nbt::Tag::String("D".into()));
+            crate::item::Template::write(&crate::item::Stack::new(icon, 1), &mut w);
+            w.varint(0);
+            w.i32(0);
+            w.varint(0);
+            w.bool(false);
+            w.f32(0.0);
+            w.f32(0.0);
+            w.varint(0);
+            w.varint(0);
+            w.bool(true);
+            advancements(ids, &w.data).unwrap()
+        };
+        // The icon after the two texts: count, item, no added, no removed (1.21.1 writes the count first).
+        let icon = |b: &[u8]| {
+            let mut r = Reader::new(b);
+            r.bool().unwrap();
+            r.varint().unwrap();
+            r.string(64).unwrap();
+            r.bool().unwrap();
+            r.bool().unwrap();
+            r.nbt().unwrap();
+            r.nbt().unwrap();
+            [(); 4].map(|_| r.varint().unwrap())
+        };
+        // 1.21.1's barrier is 443, stone is 1, the diamond 805.
+        assert_eq!(icon(&body(40)), [1, 443, 0, 0]);
+        assert_eq!(icon(&body(577)), [1, 443, 0, 0]);
+        assert_eq!(icon(&body(1)), [1, 1, 0, 0]);
+        assert_eq!(icon(&body(1012)), [1, 805, 0, 0]);
     }
 
     #[test]
@@ -376,7 +450,7 @@ mod tests {
         };
         let mut w = Writer::new();
         play::Commands::write(&tree, &mut w);
-        let body = commands(ids(), &w.data).unwrap();
+        let body = commands(ids(), |_| false, &w.data).unwrap();
         let out = play::Commands::read(&mut Reader::new(&body)).unwrap();
         let uuid_down = ids().command_argument_type.down(uuid);
         match uuid_down {
@@ -391,6 +465,57 @@ mod tests {
             Some(old) => assert_eq!(out.nodes[1].parser.as_ref().unwrap().0, old),
         }
         assert_eq!(out.nodes[2].parser, Some((3, vec![0])));
+    }
+
+    #[test]
+    fn a_registry_argument_the_client_lacks_becomes_a_string() {
+        let resource = play::ARGUMENT_TYPES
+            .iter()
+            .position(|&n| n == "minecraft:resource")
+            .unwrap() as i32;
+        let registry = |name: &str| {
+            let mut w = Writer::new();
+            w.string(name);
+            w.data
+        };
+        let node = |children: Vec<i32>, parser: Option<(i32, Vec<u8>)>| play::CommandNode {
+            kind: if parser.is_some() { 2 } else { 0 },
+            executable: parser.is_some(),
+            restricted: false,
+            children,
+            redirect: None,
+            name: if parser.is_some() {
+                "x".into()
+            } else {
+                String::new()
+            },
+            parser,
+            suggestions: None,
+        };
+        let tree = play::Commands {
+            nodes: vec![
+                node(vec![1, 2], None),
+                node(vec![], Some((resource, registry("minecraft:world_clock")))),
+                node(vec![], Some((resource, registry("minecraft:block")))),
+            ],
+            root: 0,
+        };
+        let mut w = Writer::new();
+        play::Commands::write(&tree, &mut w);
+        // A 1.21.11 client has no world_clock registry: its `commands` packet failed with
+        // "Registry minecraft:world_clock not found" and the login ended.
+        let body = commands(ids(), |r| r == "minecraft:world_clock", &w.data).unwrap();
+        let out = play::Commands::read(&mut Reader::new(&body)).unwrap();
+        assert_eq!(out.nodes[1].parser, Some((STRING_PARSER, vec![2])));
+        assert_eq!(
+            out.nodes[1].suggestions.as_deref(),
+            Some("minecraft:ask_server")
+        );
+        let kept = ids().command_argument_type.down(resource).unwrap();
+        assert_eq!(
+            out.nodes[2].parser,
+            Some((kept, registry("minecraft:block")))
+        );
     }
 
     #[test]

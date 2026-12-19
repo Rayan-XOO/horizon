@@ -1,0 +1,5 @@
+# Panicking-partner breeding refusals and piglin thrower NBT, using prepared vanilla resources.
+horizon-client game::piglins::tests::a_piglin_throw_sets_the_thrower lib daily resources
+horizon-client-lib mobs::animal_brain::breeding_duration_tests::a_panicking_partner_cannot_mate lib daily resources
+horizon-client-lib mobs::armadillo::tests::a_started_ball_up_draws_the_duration_from_the_level_random lib daily resources
+horizon-client-lib mobs::goat::ram_tests::a_panicking_or_unseen_partner_does_not_block_a_ram lib daily resources

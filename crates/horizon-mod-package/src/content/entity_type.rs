@@ -1,0 +1,378 @@
+use super::LIVING_TEMPLATES;
+use super::entity_sounds::EntitySounds;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+/// an entity type the mod adds: a copy of a vanilla template's. A thrown one
+/// is thrown from `item` and drawn as it; a living one is its template's mob
+/// with other `attributes`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EntityType {
+    /// `<mod id>:<path>`.
+    #[serde(skip)]
+    pub id: String,
+    /// one of [`super::ENTITY_TEMPLATES`].
+    pub template: String,
+    /// Renderer shadow overrides; omitted values inherit the template.
+    #[serde(default, deserialize_with = "deserialize_shadow")]
+    pub shadow_radius: Option<f32>,
+    #[serde(default, deserialize_with = "deserialize_shadow")]
+    pub shadow_strength: Option<f32>,
+    /// a thrown type's: one of the mod's own items, which throws it. A
+    /// living type has none.
+    #[serde(default)]
+    pub item: Option<String>,
+    /// a thrown type's: what a hit deals to an entity, as `thrown` damage.
+    #[serde(default)]
+    pub damage: f32,
+    /// a living type's default attribute values that differ from its
+    /// template's, by attribute id (`minecraft:max_health`): the template's
+    /// own attributes only, checked against its row in `entity-types.json`
+    /// when the content root builds.
+    #[serde(default)]
+    pub attributes: BTreeMap<String, f64>,
+    /// passenger attachment points (`passenger_attachments`).
+    #[serde(default, deserialize_with = "deserialize_passenger_attachments")]
+    pub passenger_attachments: Vec<[f32; 3]>,
+    /// Omitted slots inherit the template selection.
+    #[serde(default)]
+    pub sounds: EntitySounds,
+    /// a living type's box width in blocks, given with `height` as
+    /// `EntityType.Builder.sized(width, height)` takes them. Both omitted,
+    /// the type keeps its template's box and eyes.
+    #[serde(default, deserialize_with = "deserialize_width")]
+    pub width: Option<f32>,
+    /// a living type's box height in blocks, given with `width`. Its eyes are
+    /// then vanilla's default for the box, `0.85 * height`.
+    #[serde(default, deserialize_with = "deserialize_height")]
+    pub height: Option<f32>,
+    /// Whether a living type is allowed in Peaceful (`EntityType.isAllowedInPeaceful`).
+    /// Omitted inherits the template's value; `null` and non-booleans are refused, and
+    /// thrown types cannot set it.
+    #[serde(default, deserialize_with = "deserialize_allowed_in_peaceful")]
+    pub allowed_in_peaceful: Option<bool>,
+}
+
+fn deserialize_passenger_attachments<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<[f32; 3]>, D::Error> {
+    use serde_json::Value;
+    match Value::deserialize(d)? {
+        Value::Number(n) => Ok(vec![[0.0, n.as_f64().unwrap_or(0.0) as f32, 0.0]]),
+        Value::Array(a) if a.len() == 3 && a.iter().all(|v| v.is_number()) => {
+            let p = [
+                a[0].as_f64().unwrap_or(0.0) as f32,
+                a[1].as_f64().unwrap_or(0.0) as f32,
+                a[2].as_f64().unwrap_or(0.0) as f32,
+            ];
+            Ok(vec![p])
+        }
+        Value::Array(a) => a
+            .into_iter()
+            .map(|v| match v {
+                Value::Number(n) => Ok([0.0, n.as_f64().unwrap_or(0.0) as f32, 0.0]),
+                Value::Array(coords) if coords.len() == 3 => Ok([
+                    coords[0]
+                        .as_f64()
+                        .ok_or_else(|| serde::de::Error::custom("expected float"))?
+                        as f32,
+                    coords[1]
+                        .as_f64()
+                        .ok_or_else(|| serde::de::Error::custom("expected float"))?
+                        as f32,
+                    coords[2]
+                        .as_f64()
+                        .ok_or_else(|| serde::de::Error::custom("expected float"))?
+                        as f32,
+                ]),
+                _ => Err(serde::de::Error::custom(
+                    "expected attachment point [x, y, z] or height y",
+                )),
+            })
+            .collect(),
+        _ => Err(serde::de::Error::custom(
+            "expected attachment point or list",
+        )),
+    }
+}
+
+impl EntityType {
+    /// whether the type copies a living mob ([`LIVING_TEMPLATES`]).
+    pub fn is_living(&self) -> bool {
+        LIVING_TEMPLATES.contains(&self.template.as_str())
+    }
+}
+
+impl EntityType {
+    pub(super) fn validate_thrown_attachments_and_sounds(&self, name: &str) -> Result<(), String> {
+        if self.shadow_radius.is_some() || self.shadow_strength.is_some() {
+            return Err(format!(
+                "{name}: only a living type has renderer shadow overrides"
+            ));
+        }
+        if !self.passenger_attachments.is_empty() {
+            return Err(format!(
+                "{name}: only a living type has passenger attachments (its template is {})",
+                self.template
+            ));
+        }
+        if self.sounds != EntitySounds::default() {
+            return Err(format!(
+                "{name}: only a living type has sounds (its template is {})",
+                self.template
+            ));
+        }
+        if self.width.is_some() || self.height.is_some() {
+            return Err(format!(
+                "{name}: only a living type has a width and height (its template is {})",
+                self.template
+            ));
+        }
+        if self.allowed_in_peaceful.is_some() {
+            return Err(format!(
+                "{name}: only a living type has allowed_in_peaceful (its template is {})",
+                self.template
+            ));
+        }
+        Ok(())
+    }
+
+    /// A living type's declared box: `width` and `height` both or neither,
+    /// each finite and above 0.
+    pub(super) fn validate_box(&self, name: &str) -> Result<(), String> {
+        match (self.width, self.height) {
+            (None, None) => Ok(()),
+            (Some(width), Some(height)) => {
+                for (field, value) in [("width", width), ("height", height)] {
+                    if !(value.is_finite() && value > 0.0) {
+                        return Err(format!("{name}: {field} is a finite number above 0"));
+                    }
+                }
+                Ok(())
+            }
+            (Some(_), None) => Err(format!("{name}: width is given without height")),
+            (None, Some(_)) => Err(format!("{name}: height is given without width")),
+        }
+    }
+
+    /// The eye height of a declared box, `EntityDimensions.scalable`'s default
+    /// (`height * 0.85F`, in float arithmetic); None when the type keeps its
+    /// template's box.
+    pub fn eye_height(&self) -> Option<f32> {
+        self.width.and(self.height).map(|height| height * 0.85)
+    }
+}
+
+/// A box side read as a number of any size and narrowed to `f32` as `sized` takes it, so
+/// one past `f32` becomes infinite and is refused by [`EntityType::validate_box`] naming
+/// the field, whatever float parsing serde_json was built with.
+/// A value that is not a number is refused naming `field`.
+fn deserialize_side<'de, D: serde::Deserializer<'de>>(
+    d: D,
+    field: &str,
+) -> Result<Option<f32>, D::Error> {
+    let value = f64::deserialize(d)
+        .map_err(|e| serde::de::Error::custom(format!("{field} is not a number: {e}")))?;
+    Ok(Some(value as f32))
+}
+fn deserialize_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    deserialize_side(d, "width")
+}
+fn deserialize_height<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    deserialize_side(d, "height")
+}
+
+fn deserialize_allowed_in_peaceful<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<bool>, D::Error> {
+    let value = bool::deserialize(d).map_err(|e| {
+        serde::de::Error::custom(format!("allowed_in_peaceful is not a boolean: {e}"))
+    })?;
+    Ok(Some(value))
+}
+
+fn deserialize_shadow<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    let value = f32::deserialize(d)?;
+    if !value.is_finite() || value < 0.0 {
+        return Err(serde::de::Error::custom(
+            "shadow value must be finite and nonnegative",
+        ));
+    }
+    Ok(Some(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Package, content::Content};
+
+    const MANIFEST: &str = r#"id = "bird"
+name = "Bird"
+version = "1.0"
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+"#;
+
+    /// One entity type file `data/bird/horizon/entity_type/mob.json` read
+    /// as a package's content (an item `bird:gem` beside it, for thrown types).
+    fn read(file: &str) -> Result<Content, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("box.hmod");
+        let files: &[(&str, &[u8])] = &[
+            (
+                "data/bird/horizon/item/gem.json",
+                br#"{"template": "minecraft:diamond"}"#,
+            ),
+            ("data/bird/horizon/entity_type/mob.json", file.as_bytes()),
+        ];
+        std::fs::write(&path, Package::write_files(MANIFEST, files).unwrap()).unwrap();
+        let package = Package::read(&path).unwrap();
+        Content::read(&path, &package.manifest)
+    }
+
+    /// A living type declares its box as `sized(width, height)` does: both
+    /// read, its eyes `0.85 * height` in float arithmetic; both omitted, none.
+    #[test]
+    fn a_living_type_reads_its_declared_box() {
+        let content = read(r#"{"template": "minecraft:zombie", "width": 1.4, "height": 0.9}"#);
+        let t = &content.unwrap().entity_types[0];
+        assert_eq!((t.width, t.height), (Some(1.4), Some(0.9)));
+        assert_eq!(t.eye_height(), Some(0.9f32 * 0.85f32));
+        let content = read(r#"{"template": "minecraft:zombie"}"#).unwrap();
+        let t = &content.entity_types[0];
+        assert_eq!((t.width, t.height, t.eye_height()), (None, None, None));
+    }
+
+    /// A box that is not one is refused naming the file and the field: a side
+    /// at 0 or below, past `f32` or not a number, one side without the other, a box on a
+    /// thrown type and a misspelt field.
+    #[test]
+    fn a_bad_box_is_refused_naming_the_file_and_the_field() {
+        let name = "data/bird/horizon/entity_type/mob.json";
+        let zombie = |rest: &str| format!(r#"{{"template": "minecraft:zombie"{rest}}}"#);
+        let snowball = |rest: &str| {
+            format!(r#"{{"template": "minecraft:snowball", "item": "bird:gem"{rest}}}"#)
+        };
+        for (file, why) in [
+            (
+                zombie(r#", "width": 0, "height": 1.8"#),
+                "width is a finite number above 0",
+            ),
+            (
+                zombie(r#", "width": 0.6, "height": -1"#),
+                "height is a finite number above 0",
+            ),
+            (
+                zombie(r#", "width": 1e100, "height": 1.8"#),
+                "width is a finite number above 0",
+            ),
+            (
+                zombie(r#", "width": "1.4", "height": 1.8"#),
+                "width is not a number",
+            ),
+            (
+                zombie(r#", "width": 0.6, "height": null"#),
+                "height is not a number",
+            ),
+            (zombie(r#", "width": 0.6"#), "width is given without height"),
+            (
+                zombie(r#", "height": 1.8"#),
+                "height is given without width",
+            ),
+            (
+                zombie(r#", "widht": 0.6, "height": 1.8"#),
+                "unknown field `widht`",
+            ),
+            (
+                snowball(r#", "width": 0.6, "height": 0.6"#),
+                "only a living type has a width and height",
+            ),
+        ] {
+            let error = read(&file).unwrap_err();
+            assert!(
+                error.contains(name) && error.contains(why),
+                "{file}: {error}"
+            );
+        }
+        // the thrown type itself, with no box, still loads.
+        read(&snowball("")).unwrap();
+    }
+
+    #[test]
+    fn shadow_admission_rejects_negative_and_nonfinite_values_with_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shadow.hmod");
+        let name = "data/bird/horizon/entity_type/mob.json";
+        let manifest = r#"id = "bird"
+name = "Bird"
+version = "1.0"
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+"#;
+        for key in ["shadow_radius", "shadow_strength"] {
+            for value in ["-1", "1e100", "1e999", "NaN"] {
+                let file = format!(r#"{{"template":"minecraft:zombie","{key}":{value}}}"#);
+                std::fs::write(
+                    &path,
+                    Package::write_files(manifest, &[(name, file.as_bytes())]).unwrap(),
+                )
+                .unwrap();
+                let package = Package::read(&path).unwrap();
+                let error = Content::read(&path, &package.manifest).unwrap_err();
+                assert!(error.contains(name), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn allowed_in_peaceful_reads_booleans_and_refuses_invalid_or_thrown() {
+        let name = "data/bird/horizon/entity_type/mob.json";
+        assert_eq!(
+            read(r#"{"template": "minecraft:zombie"}"#)
+                .unwrap()
+                .entity_types[0]
+                .allowed_in_peaceful,
+            None
+        );
+        assert_eq!(
+            read(r#"{"template": "minecraft:zombie", "allowed_in_peaceful": true}"#)
+                .unwrap()
+                .entity_types[0]
+                .allowed_in_peaceful,
+            Some(true)
+        );
+        assert_eq!(
+            read(r#"{"template": "minecraft:villager", "allowed_in_peaceful": false}"#)
+                .unwrap()
+                .entity_types[0]
+                .allowed_in_peaceful,
+            Some(false)
+        );
+        for (file, why) in [
+            (
+                r#"{"template": "minecraft:zombie", "allowed_in_peaceful": null}"#,
+                "allowed_in_peaceful is not a boolean",
+            ),
+            (
+                r#"{"template": "minecraft:zombie", "allowed_in_peaceful": "false"}"#,
+                "allowed_in_peaceful is not a boolean",
+            ),
+            (
+                r#"{"template": "minecraft:zombie", "allowed_in_peaceful": 0}"#,
+                "allowed_in_peaceful is not a boolean",
+            ),
+            (
+                r#"{"template": "minecraft:snowball", "item": "bird:gem", "allowed_in_peaceful": false}"#,
+                "only a living type has allowed_in_peaceful",
+            ),
+        ] {
+            let error = read(file).unwrap_err();
+            assert!(
+                error.contains(name) && error.contains(why),
+                "{file}: {error}"
+            );
+        }
+    }
+}

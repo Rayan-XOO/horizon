@@ -144,9 +144,8 @@ impl Frontend {
 
                 ctx.add_expression(
                     Expression::As {
-                        kind: scalar.kind,
+                        target: scalar,
                         expr,
-                        convert: Some(scalar.width),
                     },
                     meta,
                 )?
@@ -158,9 +157,8 @@ impl Frontend {
 
                 ctx.add_expression(
                     Expression::As {
-                        kind: scalar.kind,
+                        target: scalar,
                         expr: value,
-                        convert: Some(scalar.width),
                     },
                     meta,
                 )?
@@ -1397,6 +1395,7 @@ impl Frontend {
                         .insert(value, crate::proc::ExpressionKind::Runtime);
                     ctx.body
                         .push(Statement::Store { pointer, value }, Default::default());
+                    Ok(())
                 },
             )?
         }
@@ -1442,7 +1441,20 @@ impl Frontend {
                         offset: span,
                     });
 
-                    span += ctx.module.types[ty].inner.size(ctx.module.to_ctx());
+                    let size = ctx.module.types[ty]
+                        .inner
+                        .try_size(ctx.module.to_ctx())
+                        .ok_or_else(|| Error {
+                            kind: ErrorKind::TypeTooLarge,
+                            meta: ctx.module.types.get_span(ty),
+                        })?;
+                    span = span
+                        .checked_add(size)
+                        .filter(|span| *span <= crate::valid::MAX_TYPE_SIZE)
+                        .ok_or_else(|| Error {
+                            kind: ErrorKind::TypeTooLarge,
+                            meta: ctx.module.types.get_span(ty),
+                        })?;
 
                     let len = ctx.expressions.len();
                     let load = ctx
@@ -1454,7 +1466,8 @@ impl Frontend {
                         Statement::Emit(ctx.expressions.range_from(len)),
                         Default::default(),
                     );
-                    components.push(load)
+                    components.push(load);
+                    Ok(())
                 },
             )?
         }
@@ -1494,8 +1507,10 @@ impl Frontend {
         ctx.module.entry_points.push(EntryPoint {
             name: "main".to_string(),
             stage: self.meta.stage,
-            early_depth_test: Some(crate::EarlyDepthTest::Force)
-                .filter(|_| self.meta.early_fragment_tests),
+            early_depth_test: self
+                .meta
+                .early_fragment_tests
+                .then_some(crate::EarlyDepthTest::Force),
             workgroup_size: self.meta.workgroup_size,
             workgroup_size_overrides: None,
             function: Function {
@@ -1515,6 +1530,58 @@ impl Frontend {
 }
 
 impl Context<'_> {
+    /// Number of interface locations a value of `ty` occupies when flattened
+    /// for an entry point: array lengths multiply, struct members add, and a
+    /// matrix takes one location per column. Members carrying their own
+    /// binding do not consume slots from the sequence they appear in (the
+    /// walker validates them under their own binding). Dynamic arrays are
+    /// not flattened by the walker, so they count as one slot. `None` means
+    /// the count itself overflowed.
+    pub(crate) fn interface_location_slots(&self, ty: Handle<Type>) -> Option<u64> {
+        match self.module.types[ty].inner {
+            TypeInner::Array {
+                base,
+                size: crate::ArraySize::Constant(size),
+                ..
+            } => self
+                .interface_location_slots(base)?
+                .checked_mul(size.get() as u64),
+            TypeInner::Array { .. } => Some(1),
+            TypeInner::Struct { ref members, .. } => {
+                let mut slots = 0u64;
+                for member in members {
+                    if member.binding.is_none() {
+                        slots = slots.checked_add(self.interface_location_slots(member.ty)?)?;
+                    }
+                }
+                Some(slots)
+            }
+            TypeInner::Matrix { columns, .. } => Some(columns as u64),
+            _ => Some(1),
+        }
+    }
+
+    /// Whether the `slots` locations starting at `location` all fit in a
+    /// `u32` location, i.e. the last occupied location does not overflow.
+    pub(crate) fn interface_location_fits(&self, location: u32, ty: Handle<Type>) -> bool {
+        match self.interface_location_slots(ty) {
+            Some(0) => true,
+            Some(slots) => (location as u64)
+                .checked_add(slots - 1)
+                .is_some_and(|last| last <= u32::MAX as u64),
+            None => false,
+        }
+    }
+
+    fn interface_location_error(&self, ty: Handle<Type>) -> Error {
+        Error {
+            kind: ErrorKind::SemanticError(
+                "Interface location exceeds the maximum location".into(),
+            ),
+            meta: self.module.types.get_span(ty),
+        }
+    }
+
     /// Helper function for building the input/output interface of the entry point
     ///
     /// Calls `f` with the data of the entry point argument, flattening composite types
@@ -1538,7 +1605,7 @@ impl Context<'_> {
             Handle<Expression>,
             Handle<Type>,
             crate::Binding,
-        ),
+        ) -> Result<()>,
     ) -> Result<()> {
         match self.module.types[ty].inner {
             // TODO: Better error reporting
@@ -1549,10 +1616,21 @@ impl Context<'_> {
                 size: crate::ArraySize::Constant(size),
                 ..
             } => {
-                let mut location = match binding {
+                let location = match binding {
                     crate::Binding::Location { location, .. } => location,
                     crate::Binding::BuiltIn(_) => return Ok(()),
                 };
+
+                // The whole array must fit before any element is walked: each
+                // element occupies as many slots as its (possibly nested) base
+                // type, so multi-dimensional arrays are checked by their total
+                // flattened slot count, not one step per dimension.
+                if !self.interface_location_fits(location, ty) {
+                    return Err(self.interface_location_error(ty));
+                }
+                let base_slots = self
+                    .interface_location_slots(base)
+                    .ok_or_else(|| self.interface_location_error(ty))?;
 
                 let interpolation =
                     self.module.types[base]
@@ -1572,21 +1650,31 @@ impl Context<'_> {
                         Span::default(),
                     )?;
 
+                    let element_location = (location as u64)
+                        .checked_add(
+                            (index as u64)
+                                .checked_mul(base_slots)
+                                .ok_or_else(|| self.interface_location_error(ty))?,
+                        )
+                        .and_then(|offset| u32::try_from(offset).ok())
+                        .ok_or_else(|| self.interface_location_error(ty))?;
                     let binding = crate::Binding::Location {
-                        location,
+                        location: element_location,
                         interpolation,
                         sampling: None,
                         blend_src: None,
                         per_primitive: false,
                     };
-                    location += 1;
 
                     self.arg_type_walker(name.clone(), binding, member_pointer, base, f)?
                 }
             }
             TypeInner::Struct { ref members, .. } => {
+                // The cursor is a `u64` so advancing past the last member that
+                // ends exactly at `u32::MAX` is not itself an overflow; only a
+                // member that needs a slot past `u32::MAX` is rejected.
                 let mut location = match binding {
-                    crate::Binding::Location { location, .. } => location,
+                    crate::Binding::Location { location, .. } => location as u64,
                     crate::Binding::BuiltIn(_) => return Ok(()),
                 };
 
@@ -1602,6 +1690,24 @@ impl Context<'_> {
                     let binding = match member.binding {
                         Some(binding) => binding,
                         None => {
+                            let slots = self
+                                .interface_location_slots(member.ty)
+                                .ok_or_else(|| self.interface_location_error(ty))?;
+                            let start = if slots == 0 {
+                                // No slot is consumed, so the cursor may sit
+                                // past `u32::MAX`; the binding is never used
+                                // for a leaf of this member.
+                                u32::try_from(location).unwrap_or(u32::MAX)
+                            } else {
+                                let start = u32::try_from(location)
+                                    .ok()
+                                    .filter(|start| self.interface_location_fits(*start, member.ty))
+                                    .ok_or_else(|| self.interface_location_error(ty))?;
+                                location = location
+                                    .checked_add(slots)
+                                    .ok_or_else(|| self.interface_location_error(ty))?;
+                                start
+                            };
                             let interpolation = self.module.types[member.ty]
                                 .inner
                                 .scalar_kind()
@@ -1609,22 +1715,27 @@ impl Context<'_> {
                                     ScalarKind::Float => crate::Interpolation::Perspective,
                                     _ => crate::Interpolation::Flat,
                                 });
-                            let binding = crate::Binding::Location {
-                                location,
+                            crate::Binding::Location {
+                                location: start,
                                 interpolation,
                                 sampling: None,
                                 blend_src: None,
                                 per_primitive: false,
-                            };
-                            location += 1;
-                            binding
+                            }
                         }
                     };
 
                     self.arg_type_walker(member.name, binding, member_pointer, member.ty, f)?
                 }
             }
-            _ => f(self, name, pointer, ty, binding),
+            _ => {
+                if let crate::Binding::Location { location, .. } = binding {
+                    if !self.interface_location_fits(location, ty) {
+                        return Err(self.interface_location_error(ty));
+                    }
+                }
+                f(self, name, pointer, ty, binding)?;
+            }
         }
 
         Ok(())
@@ -1727,10 +1838,10 @@ fn builtin_required_variations<'a>(args: impl Iterator<Item = &'a TypeInner>) ->
             TypeInner::ValuePointer { scalar, .. }
             | TypeInner::Scalar(scalar)
             | TypeInner::Vector { scalar, .. }
-            | TypeInner::Matrix { scalar, .. } => {
-                if scalar == Scalar::F64 {
-                    variations |= BuiltinVariations::DOUBLE
-                }
+            | TypeInner::Matrix { scalar, .. }
+                if scalar == Scalar::F64 =>
+            {
+                variations |= BuiltinVariations::DOUBLE
             }
             TypeInner::Image {
                 dim,

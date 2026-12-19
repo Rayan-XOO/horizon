@@ -17,6 +17,24 @@ mod glass_server_dialog;
 #[path = "glass_servers.rs"]
 mod glass_servers;
 use glass_servers::glass_setting_row;
+#[path = "servers_format.rs"]
+mod servers_format;
+use servers_format::{backup_label, bytes, uptime};
+#[path = "servers_settings_state.rs"]
+mod settings_state;
+use settings_state::{ApplyFollowup, SettingsSync};
+
+/// One consent boundary for every launcher-managed start/restart route.
+fn run_managed_server(
+    tx: &std::sync::mpsc::Sender<backend::Msg>,
+    dir: &Path,
+    args: &[&str],
+    log: &dyn Fn(String),
+) -> Result<(), Problem> {
+    crate::jar_launch::with_consent(tx, |permission| {
+        servers::run_managed(dir, args, log, permission)
+    })
+}
 
 /// The servers this launcher started in this session, stopped when it closes unless they run as a
 /// service (`stop_on_quit`).
@@ -64,35 +82,12 @@ pub(super) enum Field {
     AccentHex,
     /// The Shop's gift recipient (`wardrobe_page/shop/basket.rs`).
     ShopGift,
-}
-
-impl Field {
-    const ALL: [Field; 24] = [
-        Field::Name,
-        Field::Seed,
-        Field::Players,
-        Field::Command,
-        Field::AddPlayer,
-        Field::Motd,
-        Field::Port,
-        Field::Token,
-        Field::Email,
-        Field::InstanceName,
-        Field::InstanceGroup,
-        Field::InstanceVersion,
-        Field::InstanceModsFilter,
-        Field::ServerName,
-        Field::ServerAddress,
-        Field::ConsoleSearch,
-        Field::PreLaunch,
-        Field::Wrapper,
-        Field::LaunchEnv,
-        Field::PostExit,
-        Field::MemoryLimit,
-        Field::DeleteServer,
-        Field::AccentHex,
-        Field::ShopGift,
-    ];
+    /// The Wardrobe's search through what the player owns (`wardrobe_page.rs`).
+    WardrobeSearch,
+    /// A Java instance's own JVM arguments and window size (the instance sheet's Launch).
+    JavaArgs,
+    WindowWidth,
+    WindowHeight,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -127,6 +122,7 @@ const DIFFICULTIES: [(&str, &str); 4] = [
 pub(super) enum Event {
     Polled {
         dir: PathBuf,
+        seq: u64,
         status: Box<Status>,
         logs: Option<(u64, Vec<String>)>,
     },
@@ -140,11 +136,16 @@ pub(super) enum Event {
     },
     Details {
         dir: PathBuf,
+        seq: u64,
         config: Option<Value>,
         backups: Vec<Backup>,
         service: bool,
     },
-    Applied(Result<Applied, Problem>),
+    Applied {
+        dir: PathBuf,
+        batch_id: u64,
+        result: Result<Applied, Problem>,
+    },
     Pvp(Option<bool>),
     UpdateCheck(Result<Value, Problem>),
     Failed(String),
@@ -158,6 +159,9 @@ pub(super) struct Create {
     /// The glass dialog's line under each world: its name and "Horizon · mode · size", read
     /// once when the dialog opens.
     details: HashMap<PathBuf, (String, String)>,
+    /// The glass dialog's world pictures by folder, made small in the background once it
+    /// opens (`worlds_page::icons`); empty until then.
+    icons: HashMap<PathBuf, std::sync::Arc<gpui::Image>>,
     mode: &'static str,
     difficulty: &'static str,
     max_players: u32,
@@ -177,7 +181,7 @@ impl Servers {
     pub(super) fn location_busy(&self) -> bool {
         self.busy.is_some()
             || self.creating
-            || self.applying
+            || self.applying()
             || !self.queued.is_empty()
             || self
                 .statuses
@@ -241,9 +245,10 @@ pub(super) struct Servers {
     pub(super) create: Option<Create>,
     creating: bool,
     config: Option<Value>,
-    /// Settings waiting for `config set`, and whether one runs.
+    /// Settings waiting for `config set`.
     queued: Vec<(String, String)>,
-    applying: bool,
+    /// Async bookkeeping for settings batches, `Details` reloads, and status polls.
+    sync: SettingsSync,
     /// Settings saved while the server ran that wait for its next start.
     restart_needed: BTreeSet<String>,
     backups: Vec<Backup>,
@@ -294,7 +299,7 @@ impl Servers {
             creating: false,
             config: None,
             queued: Vec::new(),
-            applying: false,
+            sync: SettingsSync::default(),
             restart_needed: BTreeSet::new(),
             backups: Vec::new(),
             confirm_restore: None,
@@ -343,9 +348,11 @@ impl Servers {
         if let Some(h) = self.focus_soon.take().and_then(|f| self.focus.get(&f)) {
             window.focus(h, cx);
         }
-        self.focused = Field::ALL
-            .into_iter()
-            .find(|f| self.focus.get(f).is_some_and(|h| h.is_focused(window)));
+        self.focused = self
+            .focus
+            .iter()
+            .find(|(_, h)| h.is_focused(window))
+            .map(|(f, _)| *f);
         if self.focused.is_some() && self.focused != self.selected {
             self.selected = None;
         }
@@ -365,24 +372,15 @@ impl Servers {
             .map(|c| &c[section][key])
             .filter(|v| !v.is_null())
     }
-
-    /// A setting as shown: what was just asked for, else what server.toml holds.
-    fn shown(&self, section: &str, key: &str) -> String {
-        let full = format!("{section}.{key}");
-        if let Some((_, v)) = self.queued.iter().rev().find(|(k, _)| *k == full) {
-            return v.clone();
-        }
-        match self.setting(section, key) {
-            Some(Value::String(s)) => s.clone(),
-            None => String::new(),
-            Some(v) => v.to_string(),
-        }
-    }
 }
 
 /// Stops the servers this launcher started, unless they run in the background as a service.
 pub(super) fn stop_on_quit() {
-    for dir in STARTED_HERE.lock().unwrap().drain(..) {
+    for dir in STARTED_HERE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain(..)
+    {
         if servers::service_installed(&dir) {
             continue;
         }
@@ -396,54 +394,15 @@ pub(super) fn stop_on_quit() {
 /// new window finds it running, so an update doesn't end anyone's game. It stays up when that new
 /// window closes too, until it is stopped on the Servers page.
 pub(super) fn keep_running_through_update() {
-    STARTED_HERE.lock().unwrap().clear();
+    STARTED_HERE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 /// The player's own name, to let them in on a friends-only server: the Microsoft account that plays.
 fn own_name(accounts: &Accounts) -> Option<String> {
     accounts.selected().map(|a| a.name.clone())
-}
-
-fn bytes(n: u64) -> String {
-    match n {
-        0..1_000_000 => format!("{} kB", n.div_ceil(1000)),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", n as f64 / 1e6),
-        _ => format!("{:.2} GB", n as f64 / 1e9),
-    }
-}
-
-/// A backup's date and kind from its name (`2026-10-19_11-28-57-manual.zip`, UTC), for people.
-fn backup_label(b: &Backup) -> (String, String) {
-    let stem = b.name.trim_end_matches(".zip");
-    let (when, kind) = match stem.get(..19) {
-        Some(when) if stem.len() > 20 => (when, &stem[20..]),
-        _ => return (stem.to_string(), String::new()),
-    };
-    let (date, time) = when.split_once('_').unwrap_or((when, ""));
-    let label = format!("{date} {} UTC", time.replace('-', ":"));
-    let kind = match kind {
-        "auto" => "Automatic".to_string(),
-        "manual" => "Made by hand".to_string(),
-        "before-update" => "Before an update".to_string(),
-        // horizon-server writes the tag with dashes (before-v2026-10-19-10).
-        k if k.starts_with("before-v")
-            && k[8..].chars().all(|c| c.is_ascii_digit() || c == '-') =>
-        {
-            format!("Before updating to {}", k[7..].replace('-', "."))
-        }
-        k if k.starts_with("before-") => format!("Before updating to {}", &k[7..]),
-        k => k.to_string(),
-    };
-    (label, kind)
-}
-
-fn uptime(secs: u64) -> String {
-    match secs {
-        0..60 => format!("{secs} s"),
-        60..3600 => format!("{} min", secs / 60),
-        3600..86_400 => format!("{} h {:02} min", secs / 3600, secs / 60 % 60),
-        _ => format!("{} d {} h", secs / 86_400, secs / 3600 % 24),
-    }
 }
 
 impl Launcher {
@@ -461,6 +420,7 @@ impl Launcher {
         self.servers.busy = Some(label.into());
         self.servers.job_log.clear();
         self.servers.problem = None;
+        self.servers.sync.problem_from_settings = false;
         self.servers.note = None;
         let tx = self.servers.tx.clone();
         std::thread::spawn(move || {
@@ -487,15 +447,25 @@ impl Launcher {
         let Some(dir) = self.servers.open.clone() else {
             return;
         };
+        let tx = self.tx.clone();
         self.server_job(label.to_string(), move |log| {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            servers::run_streamed(&dir, &args, log).map(|_| String::new())
+            let result = match args.first().copied() {
+                Some("start" | "restart") => {
+                    if args[0] == "start" {
+                        log(tr("A new world takes a minute the first time").into());
+                    }
+                    run_managed_server(&tx, &dir, &args, log)
+                }
+                _ => servers::run_streamed(&dir, &args, log),
+            };
+            result.map(|_| String::new())
         });
     }
 
     /// Reads the open server's settings, backups and service state again.
-    fn load_details(&self) {
-        let Some(dir) = self.servers.open.clone() else {
+    fn load_details(&mut self) {
+        let Some((dir, seq)) = self.servers.begin_details_load() else {
             return;
         };
         let tx = self.servers.tx.clone();
@@ -505,6 +475,7 @@ impl Launcher {
             let service = servers::service_installed(&dir);
             let _ = tx.send(Event::Details {
                 dir,
+                seq,
                 config,
                 backups,
                 service,
@@ -522,6 +493,7 @@ impl Launcher {
         s.modes.clear();
         s.tab = Tab::Overview;
         s.config = None;
+        s.reset_settings_state();
         s.backups.clear();
         s.service = None;
         s.update = None;
@@ -531,7 +503,6 @@ impl Launcher {
         s.confirm_restore = None;
         s.confirm_delete = false;
         s.texts.remove(&Field::DeleteServer);
-        s.restart_needed.clear();
         s.texts.remove(&Field::Motd);
         s.texts.remove(&Field::Port);
         s.invalid = None;
@@ -565,6 +536,7 @@ impl Launcher {
         let tx = self.servers.tx.clone();
         match self.servers.open.clone() {
             Some(dir) => {
+                let seq = self.servers.begin_poll();
                 let since = if self.servers.log_dir.as_ref() == Some(&dir) {
                     self.servers.log_next
                 } else {
@@ -579,6 +551,7 @@ impl Launcher {
                     let logs = api.and_then(|a| a.logs(since));
                     let _ = tx.send(Event::Polled {
                         dir,
+                        seq,
                         status: Box::new(status),
                         logs,
                     });
@@ -604,37 +577,13 @@ impl Launcher {
     fn servers_event(&mut self, event: Event) -> bool {
         let s = &mut self.servers;
         match event {
-            Event::Polled { dir, status, logs } => {
-                s.polling = false;
-                let mut changed = false;
-                let was = s.statuses.get(&dir).map(|st| st.phase.clone());
-                if was.as_deref() != Some("running") && status.phase == "running" {
-                    // A fresh start took every saved setting.
-                    s.restart_needed.clear();
-                    s.pvp = None;
-                    changed = true;
-                }
-                if let Some((next, lines)) = logs {
-                    if s.log_dir.as_ref() != Some(&dir) {
-                        s.log.clear();
-                        s.log_dir = Some(dir.clone());
-                        changed = true;
-                    }
-                    if !lines.is_empty() {
-                        s.log.extend(lines);
-                        while s.log.len() > CONSOLE_KEEP {
-                            s.log.pop_front();
-                        }
-                        s.console_scroll.handle.scroll_to_bottom();
-                        changed = true;
-                    }
-                    s.log_next = next;
-                }
-                let read_pvp = status.phase == "running" && s.pvp.is_none();
-                if s.statuses.get(&dir) != Some(&status) {
-                    s.statuses.insert(dir, *status);
-                    changed = true;
-                }
+            Event::Polled {
+                dir,
+                seq,
+                status,
+                logs,
+            } => {
+                let (mut changed, read_pvp) = s.on_polled(dir, seq, *status, logs);
                 if read_pvp {
                     self.read_pvp();
                     changed = true;
@@ -665,7 +614,7 @@ impl Launcher {
                 match result {
                     Ok(note) if !note.is_empty() => s.note = Some(note),
                     Ok(_) => {}
-                    Err(p) => s.problem = Some(p),
+                    Err(p) => s.set_problem(p),
                 }
                 self.load_details();
                 true
@@ -684,25 +633,17 @@ impl Launcher {
                             entry.name
                         ));
                     }
-                    Err(p) => s.problem = Some(p),
+                    Err(p) => s.set_problem(p),
                 }
                 true
             }
             Event::Details {
                 dir,
+                seq,
                 config,
                 backups,
                 service,
-            } => {
-                if s.open.as_ref() == Some(&dir) {
-                    s.config = config;
-                    s.backups = backups;
-                    s.service = Some(service);
-                    true
-                } else {
-                    false
-                }
-            }
+            } => s.on_details(&dir, seq, config, backups, service),
             Event::Deleted { dir, result } => {
                 s.busy = None;
                 s.confirm_delete = false;
@@ -711,7 +652,7 @@ impl Launcher {
                 s.statuses.remove(&dir);
                 STARTED_HERE
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .retain(|started| started != &dir);
                 if !s.list.iter().any(|entry| entry.dir == dir) {
                     s.open = None;
@@ -719,24 +660,25 @@ impl Launcher {
                 }
                 match result {
                     Ok(()) => s.note = Some("Server moved to the trash.".into()),
-                    Err(e) => s.problem = Some(Problem::plain(e)),
+                    Err(e) => s.set_problem(Problem::plain(e)),
                 }
                 true
             }
-            Event::Applied(result) => {
-                s.applying = false;
-                match result {
-                    Ok(applied) if applied.running => s.restart_needed.extend(applied.restart),
-                    Ok(_) => {}
-                    Err(p) => s.problem = Some(p),
-                }
-                if s.queued.is_empty() {
-                    self.load_details();
-                } else {
+            Event::Applied {
+                dir,
+                batch_id,
+                result,
+            } => match s.on_applied(&dir, batch_id, result) {
+                ApplyFollowup::None => false,
+                ApplyFollowup::ApplyNext => {
                     self.apply_settings();
+                    true
                 }
-                true
-            }
+                ApplyFollowup::ReloadDetails => {
+                    self.load_details();
+                    true
+                }
+            },
             Event::Pvp(on) => {
                 s.pvp = on;
                 true
@@ -745,12 +687,12 @@ impl Launcher {
                 s.checking = false;
                 match result {
                     Ok(v) => s.update = Some(v),
-                    Err(p) => s.problem = Some(p),
+                    Err(p) => s.set_problem(p),
                 }
                 true
             }
             Event::Failed(e) => {
-                s.problem = Some(Problem::plain(e));
+                s.set_problem(Problem::plain(e));
                 true
             }
         }
@@ -782,41 +724,29 @@ impl Launcher {
 
     /// Queues a setting for `horizon-server config set`; they go one batch at a time.
     fn set_setting(&mut self, key: &str, value: String) {
-        self.servers.queued.retain(|(k, _)| k != key);
-        self.servers.queued.push((key.to_string(), value));
-        self.servers.note = None;
-        if !self.servers.applying {
+        self.servers.queue_setting(key, value);
+        if !self.servers.applying() {
             self.apply_settings();
         }
     }
 
     fn apply_settings(&mut self) {
-        let Some(dir) = self.servers.open.clone() else {
+        let Some(batch) = self.servers.take_apply_batch() else {
             return;
         };
-        let batch = std::mem::take(&mut self.servers.queued);
-        if batch.is_empty() {
-            return;
-        }
-        self.servers.applying = true;
-        // Shown as asked until the file is read back.
-        if let Some(config) = &mut self.servers.config {
-            for (key, value) in &batch {
-                if let Some((section, field)) = key.split_once('.') {
-                    let new = match &config[section][field] {
-                        Value::Bool(_) => Value::Bool(value == "true"),
-                        Value::Number(_) => value.parse::<i64>().map_or(Value::Null, Value::from),
-                        _ => Value::String(value.clone()),
-                    };
-                    config[section][field] = new;
-                }
-            }
-        }
         let tx = self.servers.tx.clone();
         std::thread::spawn(move || {
-            let pairs: Vec<(&str, String)> =
-                batch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            let _ = tx.send(Event::Applied(servers::set_config(&dir, &pairs)));
+            let pairs: Vec<(&str, String)> = batch
+                .changes
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect();
+            let result = servers::set_config(&batch.dir, &pairs);
+            let _ = tx.send(Event::Applied {
+                dir: batch.dir,
+                batch_id: batch.id,
+                result,
+            });
         });
     }
 
@@ -842,8 +772,12 @@ impl Launcher {
         let Some(dir) = self.servers.open.clone() else {
             return;
         };
-        STARTED_HERE.lock().unwrap().push(dir.clone());
+        STARTED_HERE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(dir.clone());
         self.servers.restart_needed.clear();
+        let tx = self.tx.clone();
         self.server_job("Starting", move |log| {
             if let Some(api) = servers::Api::open(&dir) {
                 if let Ok(status) = api.call("GET", "/api/v1/status", None) {
@@ -855,7 +789,7 @@ impl Launcher {
                 }
             }
             log("A new world takes a minute the first time".into());
-            servers::run_streamed(&dir, &["start"], log).map(|_| String::new())
+            run_managed_server(&tx, &dir, &["start"], log).map(|_| String::new())
         });
     }
 
@@ -879,6 +813,7 @@ impl Launcher {
         let Some(dir) = self.servers.open.clone() else {
             return;
         };
+        let tx = self.tx.clone();
         self.server_job("Restarting", move |log| {
             // The running server's API first; when it can't be reached or refuses, the CLI,
             // whose error is the job's.
@@ -887,7 +822,7 @@ impl Launcher {
             if via_api {
                 return Ok(String::new());
             }
-            servers::run_streamed(&dir, &["restart"], log).map(|_| String::new())
+            run_managed_server(&tx, &dir, &["restart"], log).map(|_| String::new())
         });
     }
 
@@ -924,7 +859,7 @@ impl Launcher {
                     c.eula_missing = false;
                 } else if let Some(dir) = &self.servers.open {
                     if let Err(e) = backend::agree_eula(dir) {
-                        self.servers.problem = Some(Problem::plain(e));
+                        self.servers.set_problem(Problem::plain(e));
                     }
                 }
             }
@@ -976,6 +911,35 @@ impl Launcher {
         } else {
             Default::default()
         };
+        // Decoding and shrinking each world's picture reads a file of up to 4096 px a side, so a
+        // long saves folder is done off the UI thread; the rows show their pictures when it ends.
+        if glass {
+            let folders: Vec<PathBuf> = worlds.iter().map(|(_, path)| path.clone()).collect();
+            let task = cx.background_executor().spawn(async move {
+                let icons = worlds_page::icons(folders.iter().map(PathBuf::as_path));
+                (folders, icons)
+            });
+            cx.spawn(async move |this, cx| {
+                let (folders, icons) = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    // A dialog opened again meanwhile takes these pictures only when it lists
+                    // the same worlds, whose pictures they are.
+                    let Some(create) = &mut this.servers.create else {
+                        return;
+                    };
+                    if create
+                        .worlds
+                        .iter()
+                        .map(|(_, path)| path)
+                        .eq(folders.iter())
+                    {
+                        create.icons = icons;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         self.servers.problem = None;
         self.servers.create_scroll = Scrollbar::default();
         self.servers.create = Some(Create {
@@ -991,6 +955,7 @@ impl Launcher {
             eula_missing: false,
             friends,
             details,
+            icons: HashMap::new(),
         });
     }
 
@@ -1089,6 +1054,7 @@ impl Launcher {
                         f,
                         Field::InstanceModsFilter
                             | Field::ConsoleSearch
+                            | Field::WardrobeSearch
                             | Field::Motd
                             | Field::Port
                             | Field::Token
@@ -1145,6 +1111,7 @@ impl Launcher {
                             f,
                             Field::InstanceModsFilter
                                 | Field::ConsoleSearch
+                                | Field::WardrobeSearch
                                 | Field::AccentHex
                                 | Field::Motd
                                 | Field::Port
@@ -1181,6 +1148,7 @@ impl Launcher {
         let field = base
             .id(SharedString::from(format!("field-{f:?}")))
             .track_focus(&handle)
+            .child(crate::pad_nav::field(&handle))
             .w(px(width))
             .cursor_text()
             .child(line_edit::content(
@@ -1264,8 +1232,8 @@ impl Launcher {
             Field::Motd => {
                 let motd = self.servers.value(Field::Motd).trim().to_string();
                 if motd.is_empty() {
-                    self.servers.problem =
-                        Some(Problem::plain("Type the line players see under the name."));
+                    self.servers
+                        .set_problem(Problem::plain("Type the line players see under the name."));
                 } else {
                     self.set_setting("server.motd", motd);
                 }
@@ -1278,6 +1246,10 @@ impl Launcher {
             | Field::InstanceVersion
             | Field::InstanceModsFilter
             | Field::ConsoleSearch
+            | Field::WardrobeSearch
+            | Field::JavaArgs
+            | Field::WindowWidth
+            | Field::WindowHeight
             | Field::DeleteServer
             | Field::AccentHex => {}
             Field::PreLaunch | Field::Wrapper | Field::LaunchEnv | Field::PostExit => {
@@ -1464,7 +1436,7 @@ impl Launcher {
         if self.servers.list.is_empty() {
             return page
                 .child(centered(
-                    tr("No server yet. Create one: it takes a few seconds, and with the defaults (tick the EULA, press Create) you get a friends-only survival world."),
+                    tr("No server yet. Create one: it takes a few seconds, and with the defaults (accept Minecraft's terms, press Create) you get a friends-only survival world."),
                     &t,
                 ))
                 .children(partner);
@@ -1574,10 +1546,10 @@ impl Launcher {
         let mut n = notice(p.message.clone(), &t).items_center();
         if let Some(fix) = p.fix {
             let label = match &fix {
-                Fix::UsePort(port) => format!("Use port {port}"),
-                Fix::Prepare => "Prepare the game files".into(),
-                Fix::AgreeEula => "I agree to the EULA".into(),
-                Fix::ShowLog => "Open the logs".into(),
+                Fix::UsePort(port) => trf("Use port {port}", &[("port", &port.to_string())]),
+                Fix::Prepare => tr("Prepare the game files").into(),
+                Fix::AgreeEula => tr("I agree to the EULA").into(),
+                Fix::ShowLog => tr("Open the logs").into(),
             };
             n = n.child(
                 button("problem-fix", label, Kind::Secondary, &t)
@@ -1591,7 +1563,7 @@ impl Launcher {
         n.child(
             button("problem-dismiss", "Dismiss", Kind::Ghost, &t).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
-                    this.servers.problem = None;
+                    this.servers.clear_problem();
                     cx.notify();
                 },
             )),
@@ -1708,7 +1680,7 @@ impl Launcher {
             panel.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 match servers::Api::open(&d).map(|a| a.panel_link()) {
                     Some(Ok(url)) => cx.open_url(&url),
-                    Some(Err(e)) => this.servers.problem = Some(Problem::plain(e)),
+                    Some(Err(e)) => this.servers.set_problem(Problem::plain(e)),
                     None => {}
                 }
                 cx.notify();
@@ -1889,11 +1861,7 @@ impl Launcher {
 
     fn overview_tab(&mut self, status: &Status, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let port = self
-            .servers
-            .setting("server", "port")
-            .and_then(Value::as_u64)
-            .unwrap_or(25565);
+        let port = self.servers.shown_u64("server", "port").unwrap_or(25565);
         let lan = servers::lan_address();
         let address = match lan {
             Some(ip) if port == 25565 => ip.to_string(),
@@ -2180,8 +2148,7 @@ impl Launcher {
         // Who may join.
         let friends_only = self
             .servers
-            .setting("server", "whitelist")
-            .and_then(Value::as_bool)
+            .shown_bool("server", "whitelist")
             .unwrap_or(true);
         let toggle = switch("friends-only", friends_only, &t).on_click(cx.listener(
             move |this, _: &ClickEvent, _, cx| {
@@ -2349,12 +2316,22 @@ impl Launcher {
         self.setting_row_checked(name, about, None, control)
     }
 
+    /// A setting row whose text gives way to any saved-setting error for `key`.
+    fn setting_row_key(&self, name: &str, about: String, key: &str, control: AnyElement) -> Div {
+        self.setting_row_checked(
+            name,
+            about,
+            self.servers.setting_error(key).map(str::to_string),
+            control,
+        )
+    }
+
     /// A setting row whose text gives way to `error` when the value was refused.
     fn setting_row_checked(
         &self,
         name: &str,
         about: String,
-        error: Option<&'static str>,
+        error: Option<String>,
         control: AnyElement,
     ) -> Div {
         let t = self.theme;
@@ -2378,7 +2355,7 @@ impl Launcher {
                     .gap(px(2.))
                     .child(text(theme::UI).text_color(t.ink).child(name.to_string()))
                     .child(match error {
-                        Some(e) => text(theme::CAPTION).text_color(t.danger).child(tr(e)),
+                        Some(e) => text(theme::CAPTION).text_color(t.danger).child(e),
                         None => text(theme::CAPTION).text_color(t.muted).child(about),
                     }),
             )
@@ -2524,8 +2501,7 @@ impl Launcher {
         };
         let accounts = self
             .servers
-            .setting("server", "online_mode")
-            .and_then(Value::as_bool)
+            .shown_bool("server", "online_mode")
             .unwrap_or(false);
         let accounts_switch = switch("online-mode", accounts, &t)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -2548,22 +2524,25 @@ impl Launcher {
             .flex_col()
             .border_t_1()
             .border_color(rule)
-            .child(self.setting_row(
+            .child(self.setting_row_key(
                 "Message in the server list",
                 format!(
                     "{} {later}",
                     tr("What players see under the server's name (the MOTD).")
                 ),
+                "server.motd",
                 motd,
             ))
-            .child(self.setting_row(
+            .child(self.setting_row_key(
                 "Game mode",
                 format!("{} {live}", tr("For players who join for the first time.")),
+                "world.game_mode",
                 self.choice("set-mode", "world.game_mode", &MODES, cx),
             ))
-            .child(self.setting_row(
+            .child(self.setting_row_key(
                 "Difficulty",
                 live.into(),
+                "world.difficulty",
                 self.choice("set-difficulty", "world.difficulty", &DIFFICULTIES, cx),
             ))
             .child(self.setting_row(
@@ -2575,25 +2554,28 @@ impl Launcher {
                 },
                 pvp,
             ))
-            .child(self.setting_row(
+            .child(self.setting_row_key(
                 "Most players at once",
                 format!("{} {later}", tr("Operators can always join.")),
+                "server.max_players",
                 self.stepper("server.max_players", 1..=100, cx),
             ))
-            .child(self.setting_row(
+            .child(self.setting_row_key(
                 "View distance",
                 format!(
                     "{} {later}",
                     tr("How far players see, in chunks (2 to 32). Lower is lighter.")
                 ),
+                "server.view_distance",
                 self.stepper("server.view_distance", 2..=32, cx),
             ))
-            .child(self.setting_row(
+            .child(self.setting_row_key(
                 "Simulation distance",
                 format!(
                     "{} {later}",
                     tr("How far from players crops grow and mobs move, in chunks.")
                 ),
+                "server.simulation_distance",
                 self.stepper("server.simulation_distance", 2..=32, cx),
             ))
             .child(
@@ -2605,11 +2587,16 @@ impl Launcher {
                     ),
                     self.servers
                         .invalid
-                        .and_then(|(f, e)| (f == Field::Port).then_some(e)),
+                        .and_then(|(f, e)| (f == Field::Port).then(|| tr(e).to_string()))
+                        .or_else(|| {
+                            self.servers
+                                .setting_error("server.port")
+                                .map(str::to_string)
+                        }),
                     port,
                 ),
             )
-            .child(self.setting_row(
+            .child(self.setting_row_key(
                 "Check Minecraft accounts",
                 if accounts {
                     format!(
@@ -2622,6 +2609,7 @@ impl Launcher {
                         tr("Off: anyone can play under any name, so keep Friends only on.")
                     )
                 },
+                "server.online_mode",
                 accounts_switch,
             ))
             .child(self.background_row(cx))
@@ -2648,7 +2636,7 @@ impl Launcher {
             .unwrap_or_default();
         let ready = !status.running()
             && self.servers.busy.is_none()
-            && !self.servers.applying
+            && !self.servers.applying()
             && self.servers.queued.is_empty()
             && self.servers.service == Some(false);
         let hint = if status.running() {
@@ -2882,11 +2870,14 @@ impl Launcher {
             .border_color(rule)
             .child(self.setting_row("This server's Horizon", about, control.into_any_element()));
         if self.servers.setting("updates", "keep").is_some() {
-            rows = rows.child(self.setting_row(
+            rows = rows.child(self.setting_row_checked(
                 "Older versions kept",
                 tr("Downloaded versions kept besides the one in use and the one an update can go back \
                  to.")
                     .into(),
+                self.servers
+                    .setting_error("updates.keep")
+                    .map(str::to_string),
                 self.stepper("updates.keep", 0..=5, cx),
             ));
         }
@@ -3104,7 +3095,9 @@ impl Launcher {
         } else if worlds.is_empty() {
             text(theme::CAPTION)
                 .text_color(t.muted)
-                .child("You have no single-player world yet: play one first, or choose New world.")
+                .child(tr(
+                    "You have no single-player world yet: play one first, or choose New world.",
+                ))
                 .into_any_element()
         } else {
             let mut list = div().flex().flex_col().gap(px(2.));
@@ -3143,11 +3136,9 @@ impl Launcher {
                 .flex_col()
                 .gap(px(6.))
                 .child(list)
-                .child(
-                    text(theme::CAPTION)
-                        .text_color(t.muted)
-                        .child("The server gets a copy: your single-player world stays as it is."),
-                )
+                .child(text(theme::CAPTION).text_color(t.muted).child(tr(
+                    "The server gets a copy: your single-player world stays as it is.",
+                )))
                 .into_any_element()
         };
         let modes = segments("create-mode", &MODES, mode, &t, pick(|c, v| c.mode = v));
@@ -3234,7 +3225,7 @@ impl Launcher {
                     .text_color(t.accent)
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.8))
-                    .child("Read it")
+                    .child(tr("Read it"))
                     .on_click(|_, _, cx| cx.open_url(servers::EULA_URL)),
             );
         let body = div()
@@ -3251,12 +3242,12 @@ impl Launcher {
             .child(
                 text(theme::HEADING)
                     .text_color(t.ink)
-                    .child("Create a server"),
+                    .child(tr("Create a server")),
             )
-            .child(text(theme::CAPTION).text_color(t.muted).child(
-                "Everything has a default: tick the EULA and Create makes a friends-only survival \
-                 world. You can change all of it later.",
-            ))
+            .child(text(theme::CAPTION).text_color(t.muted).child(tr(
+                "Everything has a default: accept Minecraft's terms and Create makes a friends-only survival \
+                world. You can change all of it later, from the server's Settings tab.",
+            )))
             .child(row(
                 "Name",
                 self.field(Field::Name, "My server", 400., cx)
@@ -3344,11 +3335,11 @@ impl Launcher {
                 text(theme::CAPTION)
                     .flex_1()
                     .text_color(t.danger)
-                    .child("Tick the EULA box to create the server."),
+                    .child(tr("Tick the EULA box to create the server.")),
             );
         }
-        let cancel = button("create-cancel", "Cancel", Kind::Secondary, &t);
-        let create = button("create-go", "Create", Kind::Primary, &t);
+        let cancel = button("create-cancel", tr("Cancel"), Kind::Secondary, &t);
+        let create = button("create-go", tr("Create"), Kind::Primary, &t);
         foot = if creating {
             foot.child(disabled(cancel)).child(disabled(create))
         } else {
@@ -3426,6 +3417,65 @@ fn setting_name(key: &str) -> &str {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn managed_start_and_restart_require_consent_before_running_the_supervisor() {
+        const CHILD: &str = "HORIZON_MANAGED_CONSENT_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--include-ignored", "--exact", "servers_page::tests::managed_start_and_restart_require_consent_before_running_the_supervisor", "--nocapture"])
+                .env(CHILD, "1")
+                .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
+                .env("HORIZON_HOME", root.path().join("cache"))
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let bin = servers::runtime_root().join("current");
+        std::fs::create_dir_all(&bin).unwrap();
+        let supervisor = bin.join("horizon-server");
+        std::fs::write(&supervisor, "#!/bin/sh\nprintf ran > \"$2/ran\"\n").unwrap();
+        std::fs::set_permissions(&supervisor, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(bin.join("horizon-engine"), "never executed").unwrap();
+        std::fs::write(root.path().join("horizon-resources.json"), "{}").unwrap();
+        let config = format!(
+            "[engine]\nresources = {:?}\n",
+            root.path().to_str().unwrap()
+        );
+        std::fs::write(root.path().join("server.toml"), config).unwrap();
+        let package = root
+            .path()
+            .join(horizon_platform::mod_package::mod_list::DIR)
+            .join("needs_jar");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("horizon-mod.toml"), format!(
+            "id='needs_jar'\nname='Needs jar'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n[[jar]]\nid='fixture'\nversion='1'\nsha512='{}'\n", "a".repeat(128)
+        )).unwrap();
+        std::fs::write(
+            root.path()
+                .join(horizon_platform::mod_package::mod_list::FILE),
+            "mod.needs_jar:true\n",
+        )
+        .unwrap();
+        for action in ["start", "restart"] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let dir = root.path().to_path_buf();
+            let job = std::thread::spawn(move || run_managed_server(&tx, &dir, &[action], &|_| {}));
+            let message = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let backend::Msg::JarConsent { jars, reply } = message else {
+                panic!("expected jar consent")
+            };
+            assert_eq!(jars.len(), 1);
+            assert_eq!(jars[0].id(), "fixture");
+            reply.send(false).unwrap();
+            assert!(job.join().unwrap().is_err());
+            assert!(!root.path().join("ran").exists());
+        }
+    }
+
     #[test]
     fn backups_read_for_people() {
         let b = |name: &str| Backup {
@@ -3456,5 +3506,33 @@ mod tests {
         assert_eq!(backup_label(&b("odd.zip")), ("odd".into(), String::new()));
         assert_eq!(bytes(5_292_542), "5.3 MB");
         assert_eq!(uptime(3725), "1 h 02 min");
+    }
+
+    /// horizon-server lists every zip in its `backups/`, so a zip put there by hand reaches the
+    /// page too. It is shown by its name: no date is read from its first bytes, and a name whose
+    /// 21st byte falls inside a character does not end the page.
+    #[test]
+    fn a_backup_named_by_hand_is_shown_by_its_name() {
+        let b = |name: &str| Backup {
+            name: name.into(),
+            bytes: 1,
+            modified: None,
+        };
+        for name in [
+            "резервная копия",
+            "my world before the big update",
+            "2026-10-19 11-28-57-manual",
+            "2026-10-19_11-28-57",
+            "2026-10-19_11-28-57-",
+        ] {
+            assert_eq!(
+                backup_label(&b(&format!("{name}.zip"))),
+                (name.to_string(), String::new())
+            );
+        }
+        assert_eq!(
+            backup_label(&b("2026-10-19_11-28-57-копия.zip")),
+            ("2026-10-19 11:28:57 UTC".into(), "копия".into())
+        );
     }
 }

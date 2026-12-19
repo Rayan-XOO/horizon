@@ -1,7 +1,20 @@
 //! `NeutralMob`'s persistent anger: the absolute end time vanilla saves
 //! (`anger_end_time`) beside Horizon's per-tick countdown (`Extra::anger`).
 
-use super::{Mob, Species};
+use super::{Mob, Species, Who};
+
+/// `NeutralMob.isAngryAt(player)` for a player it may attack (`canAttack`,
+/// `isValidPlayerTarget`): the player is its persistent anger target
+/// (`angry_at`), or, with the `universal_anger` rule on
+/// (`isAngryAtAllPlayers`), it is still angry with no anger target left.
+/// Whatever it targets right now does not count.
+pub fn angry_at_player(m: &Mob, universal_anger: bool) -> bool {
+    m.extra.angry_at == Some(Who::Player)
+        || (universal_anger
+            && m.extra.anger > 0
+            && m.extra.angry_at.is_none()
+            && m.extra.angry_at_ref.is_none())
+}
 
 /// `NeutralMob.readPersistentAngerSaveData`: the anger runs until its end
 /// time, so a mob that is loaded again is angry for what is left of it.
@@ -24,9 +37,19 @@ pub fn persistent_anger(s: Species) -> bool {
             | Species::ZombifiedPiglin
     )
 }
+/// `NeutralMob.setTimeToRemainAngry` for a legacy `AngerTime` read at load
+/// with no clock at hand: the remaining ticks become an absolute end at the
+/// level's game time. Taken once, so settling at admission (or a `/data`
+/// merge) and again at the first tick never anchors it twice.
+pub fn finish_load_anger(m: &mut Mob, game_time: i64) {
+    if let Some(remaining) = m.extra.anger_time.take() {
+        m.extra.anger_end = game_time.wrapping_add(remaining);
+    }
+}
 /// `NeutralMob.readPersistentAngerSaveData`: the gameplay countdown restarts
 /// from the end time just read, and the pair is remembered as untouched.
 pub fn adopt_anger_end(m: &mut Mob, game_time: i64) {
+    finish_load_anger(m, game_time);
     m.extra.anger = anger_left(m.extra.anger_end, game_time);
     m.extra.anger_stamp = Some((m.extra.anger, m.age));
 }
@@ -62,6 +85,9 @@ pub fn settle_anger_end(m: &mut Mob, game_time: i64) -> i64 {
         } else {
             -1
         };
+        // The countdown the gameplay set wins over a legacy `AngerTime` no
+        // load path settled yet, as a restarted timer does for a bee.
+        m.extra.anger_time = None;
     }
     m.extra.anger_stamp = Some((anger, m.age));
     m.extra.anger_end
@@ -73,23 +99,57 @@ pub fn init(m: &mut Mob) {
         m.extra.anger_end = -1;
     }
 }
-/// `NeutralMob.stopBeingAngry`'s anger: no countdown, end time -1.
+/// `NeutralMob.stopBeingAngry`'s anger: no countdown, end time -1, and no
+/// anger target (`setPersistentAngerTarget(null)`).
 pub fn stop(m: &mut Mob) {
     m.extra.anger = 0;
     m.extra.anger_end = -1;
+    m.extra.anger_time = None;
+    m.extra.angry_at = None;
+    m.extra.angry_at_ref = None;
 }
 /// One tick of a mob: a `NeutralMob`'s countdown resumes from its end time
 /// before, and the end time is settled after.
 pub fn around_tick(m: &mut Mob, game_time: i64, tick: impl FnOnce(&mut Mob) -> bool) -> bool {
-    let neutral = persistent_anger(m.species());
-    if neutral {
+    before_tick(m, game_time);
+    let kept = tick(m);
+    after_tick(m, game_time);
+    kept
+}
+
+/// The pausable counterpart of `around_tick`: do not settle at a consumption
+/// pause; the resumed segment completes the same tick.
+pub(super) fn tick_until_consumption(
+    m: &mut Mob,
+    w: &super::MobWorld,
+    level: &mut super::DamageLevel<'_>,
+    events: &mut Vec<super::MobEvent>,
+) -> super::ai::TickProgress {
+    before_tick(m, w.game_time);
+    let progress = super::ai::tick_until_consumption(m, w, level, events);
+    if matches!(progress, super::ai::TickProgress::Complete(_)) {
+        after_tick(m, w.game_time);
+    }
+    progress
+}
+
+/// Start either a complete tick or the first segment of a pausable tick.
+pub(super) fn before_tick(m: &mut Mob, game_time: i64) {
+    if persistent_anger(m.species()) {
+        // A legacy `AngerTime` no load path settled yet anchors at this
+        // first tick, and the countdown starts from it there.
+        if m.extra.anger_time.is_some() {
+            adopt_anger_end(m, game_time);
+        }
         resume_anger(m, game_time);
     }
-    let kept = tick(m);
-    if neutral {
+}
+
+/// Settle only after the complete AI tick, including any resumed segment.
+pub(super) fn after_tick(m: &mut Mob, game_time: i64) {
+    if persistent_anger(m.species()) {
         settle_anger_end(m, game_time);
     }
-    kept
 }
 
 #[cfg(test)]
@@ -207,6 +267,44 @@ mod tests {
         m.extra.anger = 0;
         assert_eq!(settle_anger_end(&mut m, 101), -1);
     }
+    /// `NeutralMob.isAngryAt(player)`, which `ZombifiedPiglin.isPreventingPlayerRest`
+    /// asks: the persistent anger target decides, not the mob's current target;
+    /// `universal_anger` takes in every player while it is angry at no one.
+    #[test]
+    fn anger_at_the_player_follows_the_persistent_target() {
+        let mut m = neutral(Species::ZombifiedPiglin, "minecraft:zombified_piglin");
+        // Angry at a mob and chasing it: not at the player, rule or not.
+        m.extra.anger = 400;
+        m.extra.angry_at = Some(Who::Mob(7));
+        m.ai.target = Some(Who::Mob(7));
+        assert!(!angry_at_player(&m, false));
+        assert!(!angry_at_player(&m, true));
+        // Angry at the player, who it lost sight of.
+        m.extra.angry_at = Some(Who::Player);
+        m.ai.target = None;
+        assert!(angry_at_player(&m, false));
+        // Angry at no one in particular: at every player under the rule only.
+        m.extra.angry_at = None;
+        assert!(!angry_at_player(&m, false));
+        assert!(angry_at_player(&m, true));
+        // Calm: at no one.
+        m.extra.anger = 0;
+        assert!(!angry_at_player(&m, true));
+    }
+    /// `NeutralMob.stopBeingAngry` also forgets the anger target
+    /// (`setPersistentAngerTarget(null)`). A zombified piglin whose anger at a
+    /// player stopped (they went into creative: `updatePersistentAnger`) is not
+    /// angry at them once they are back, so it no longer keeps them awake.
+    #[test]
+    fn stopped_anger_forgets_its_target() {
+        let mut m = neutral(Species::ZombifiedPiglin, "minecraft:zombified_piglin");
+        m.extra.anger = 400;
+        m.extra.angry_at = Some(Who::Player);
+        stop(&mut m);
+        assert_eq!(m.extra.angry_at, None);
+        assert!(!angry_at_player(&m, false));
+        assert!(!angry_at_player(&m, true));
+    }
     /// The constructors: a wolf's synched data starts at -1, the plain long
     /// field of the other `NeutralMob`s at 0.
     #[test]
@@ -218,5 +316,73 @@ mod tests {
                 .anger_end,
             0
         );
+    }
+    /// A legacy `AngerTime` settles into the absolute end at the clock it is
+    /// given, exactly once (`setTimeToRemainAngry`): a second settle at a
+    /// later clock does not re-anchor it, `adopt_anger_end` (the wolf's
+    /// `/data` path) settles it too, and `stopBeingAngry` forgets it rather
+    /// than letting it resurrect the anger.
+    #[test]
+    fn a_legacy_anger_time_settles_once_at_its_clock() {
+        let mut m = neutral(Species::Wolf, "minecraft:wolf");
+        m.extra.anger_time = Some(600);
+        finish_load_anger(&mut m, 1000);
+        assert_eq!(m.extra.anger_end, 1600);
+        assert_eq!(m.extra.anger_time, None);
+        finish_load_anger(&mut m, 2000);
+        assert_eq!(m.extra.anger_end, 1600, "taken once");
+
+        let mut w = neutral(Species::Wolf, "minecraft:wolf");
+        w.extra.anger_time = Some(600);
+        adopt_anger_end(&mut w, 1000);
+        assert_eq!(w.extra.anger_end, 1600);
+        assert_eq!(w.extra.anger, 600);
+        assert_eq!(w.extra.anger_time, None);
+
+        let mut s = neutral(Species::Wolf, "minecraft:wolf");
+        s.extra.anger_time = Some(600);
+        stop(&mut s);
+        assert_eq!(s.extra.anger_end, -1);
+        assert_eq!(s.extra.anger_time, None, "stopped anger stays stopped");
+    }
+    /// Across admission and the first tick the legacy anger anchors only
+    /// once: settled at admission, the end the countdown derives from is
+    /// the admission one at every later tick; never settled, the first
+    /// tick anchors it there and the countdown runs from it.
+    #[test]
+    fn a_legacy_anger_time_anchors_once_across_admission_and_first_tick() {
+        // One tick of the mob's own countdown, as `updatePersistentAnger`
+        // runs it without a target.
+        let countdown = |m: &mut Mob| {
+            if m.extra.anger > 0 {
+                m.extra.anger -= 1;
+            }
+            true
+        };
+        let mut m = neutral(Species::Wolf, "minecraft:wolf");
+        m.extra.anger_time = Some(600);
+        finish_load_anger(&mut m, 1000);
+        m.extra.anger = anger_left(m.extra.anger_end, 1000);
+        around_tick(&mut m, 1001, countdown);
+        assert_eq!(m.extra.anger_end, 1600, "admission anchor kept");
+        assert_eq!(m.extra.anger, 599);
+        around_tick(&mut m, 1002, countdown);
+        assert_eq!(m.extra.anger_end, 1600);
+        assert_eq!(m.extra.anger, 598);
+
+        for (species, id) in [
+            (Species::Wolf, "minecraft:wolf"),
+            (Species::IronGolem, "minecraft:iron_golem"),
+        ] {
+            let mut m = neutral(species, id);
+            m.extra.anger_time = Some(600);
+            around_tick(&mut m, 5000, countdown);
+            assert_eq!(m.extra.anger_end, 5600, "{id}: first tick anchors");
+            assert_eq!(m.extra.anger, 600, "{id}");
+            assert_eq!(m.extra.anger_time, None, "{id}");
+            around_tick(&mut m, 5001, countdown);
+            assert_eq!(m.extra.anger_end, 5600, "{id}: not re-anchored");
+            assert_eq!(m.extra.anger, 599, "{id}");
+        }
     }
 }

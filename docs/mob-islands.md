@@ -2,7 +2,10 @@
 
 Design: [#14457](https://github.com/horizon-rust/horizon/issues/14457).
 Implementation: `crates/horizon-client/src/game/creatures/mob_islands.rs`.
-Parallel ticking is off by default. Design approval and normal implementation review are separate gates.
+The parallel mob loop (`mob_group.rs`, `mob_islands.rs`, `prep.rs`) is currently compiled only with the nondefault
+`upstream-parallel-mobs` feature (`game/mobs/creatures/mod.rs`), so `parallel_tick` does not run mob islands in the
+default build; the other parallel phases follow the setting.
+Design approval and normal implementation review are separate gates.
 
 ## Reach is a correctness contract
 
@@ -99,6 +102,10 @@ joins the mobs near its owner and no mob between. A pet whose owner isn't in thi
 such place: it cannot teleport. The resource-backed regression teleports a wolf, a cat and a
 parrot from one herd to their owner in the next, with the third herd in a group of its own.
 
+## Villager points of interest
+
+A villager's claims are the points it already holds (its snapshot's `job`, `bed`, `potential_job` and `meeting`, at any distance) plus the POI blocks it could claim this tick: acquisition (`pois_in_range`) searches the world's POI index within 48 blocks (`POI_CLAIM`), so the planner enumerates those blocks (`villager_brain::pois_in_block_box`) once per column of villagers and claims their points, not the whole 48-block box around every villager. With no POI block in range a villager claims nothing and joins no village reader, so herds of villagers with no beds or job blocks tick apart however far a reader's village reads reach (#15519). A column too wide to enumerate (a teleporting meal's body reaches the world's floor) keeps the whole acquisition box instead.
+
 ## Teleport consumables
 
 A mob that finishes an item whose consumable has `ConsumeEffect::TeleportRandomly` (chorus fruit;
@@ -163,25 +170,68 @@ random keeps vanilla's sequence; the serial loop draws the same way, so the grou
 the serial one; with the parallel tick off nothing changes. The ordered stream stays for the
 turns' new RNGs (`in_seed_order`) and the lookups by id.
 
+## Why a tick ran serially
+
+A capture (`horizon-ctl profile`, `/profiler`) counts every tick of the loop under `mob_islands.ticks`, labelled
+`verdict`: `grouped`, or the rule that kept the tick serial: `one_lane`, `mods_hook_turns`, `few_mobs`
+(under 256 mobs in the loop), `repeating_seeds`, `mod_effect`, `few_ticking`, `over_budget`, `one_island` (one island holds more than
+three quarters of the ticking mobs) and `one_group`, or one of four that say a reach has no finite bound, which keeps every mob of the level
+serial: `unbounded_state` (a mob's position or velocity is not finite), `unbounded_locomotion`,
+`unbounded_meal` and `unbounded_lists`. The server log names the first such mob, once a minute. The gauges `mob_islands.ticking`, `.islands` and
+`.largest_island` hold what the last plan that got that far found. Read them with
+`horizon-perf query series` on the capture.
+
 ## Native mods and the profiler
 
-What a mod can run in a mob's turn: `native_living_change_target`, `native_living_heal`,
-`native_living_breathe`, `native_living_drown`, `native_living_fall`, `native_living_death_message`,
-`native_register_goals` (its goals), the incoming damage hooks, `native_living_damage_pre`,
-`native_living_knockback`, `native_trample` (a mob falling on farmland), `native_block_step_on`,
-`native_block_entity_inside` and `native_block_fall_on` (a content mod's blocks), a content mod
-effect's ticks, `native_living_jump` and `native_living_damage_post`, and mixins into them. The
-build finds which (`horizon_mod_api_gen::mob_turn`, `HORIZON_MOB_TURN`): the loop stays serial
-when a mixin injects into one of those or into anything but a `native_*` hook point, or a trait
-package defines a function named for a hook the turn waits on (all but the last two). A game built
-without that finding, with trait mods, stays serial too. While no mod hooks, grouped turns skip the hooks that
-hand something back (no mod listens) and keep the two notifications, which the server thread tells
-at the join, ordered by turn. A mob carrying a content mod's effect keeps the tick serial while mods
+What a mod can run in a mob's turn: the hooks of its tick, `native_living_change_target`,
+`native_living_heal`, `native_living_breathe`, `native_living_drown`, `native_living_fall`,
+`native_living_death_message`, `native_living_incoming_damage`, `native_living_damage_pre` and
+`native_living_knockback`; the hooks of its move, `native_trample` (farmland it falls on),
+`native_block_step_on` (a content mod's block it touches), and the block parts it asks there,
+`native_fall_on`, `native_bounce_on` and `native_entity_inside` (the block it lands on, the one it
+bounces off, and the ones its sweep crosses); the physics of that move,
+`native_friction`, `native_block_speed_factor`, `native_block_jump_factor`, `native_is_ladder`,
+`native_makes_open_trapdoor_above_climbable`, `native_living_speed`, `native_living_jump_power`,
+`native_living_flying_speed`, `native_fluid_flow` and `native_sound_type` (the surface under it,
+the speeds it travels with, the fluid that pushes it, the ladder it climbs and the sound its step
+makes); the questions its AI asks while it ticks, `native_block_path_type` and
+`native_adjacent_block_path_type` (how it types the blocks of the path it finds),
+`native_living_visibility` and `native_enderman_anger` (what may see it, and an enderman a mod
+keeps calm), and `native_can_entity_destroy` and `native_entity_mob_griefing` (what it may break,
+and whether it may change the world at all); `native_ender_entity_teleport` (an enderman's or a
+shulker's own teleport, in its AI step); a content mod effect's ticks; and the two it calls without
+waiting, `native_living_jump` and `native_living_damage_post`. The parallel build finds which using
+its static scanner: the loop stays serial when a mixin injects into one of those hook points, into
+any other function of a module a turn can reach, or a trait package defines a function named for a
+hook the turn waits on (all but the last two). The rule for modules: a target lies outside a turn
+only when it names a module inside the window's own drawing — the renderer, the HUD, widgets and
+shared screen drawing, the options screens — or inside the wire's codecs, framing and packets.
+The rest of the render crate lies inside: a turn reads its world data, collides through it and
+draws the level's random with it, and every part hook's forwarder reads its `api_context`, so a
+mixin there, like one into any module the scanner cannot place, keeps the tick serial. That is the
+side to err on: an unknown module costs parallelism, a module the turn does run would cost the
+order of the simulation. A game built without that finding, with trait mods, stays
+serial too. While no mod hooks, grouped turns skip the hooks that hand something back (no mod
+listens) and keep the two notifications, which the server thread tells at the join, ordered by
+turn. A mob carrying a content mod's effect keeps the tick serial while mods
 are loaded. The entity tick Pre's cancellations are heard before the loop and passed to every group.
 
-The tick profiler samples on whichever thread runs a mob: each helper samples for whoever samples
-on the server thread, into its own sums, which join the server thread's when it ends. A sampled
-mob's time on a helper includes its waits for earlier mobs' level random.
+A lingering potion cloud doses its mobs at its own place in the join order (#12183): a cloud
+that joined before some of the loop's mobs doses before the turn of the first of them, every mob
+in its box, whatever their island. A tick with such a dose runs serially. A cloud that joined after
+every mob doses after the loop, so its dose does not keep the tick serial (another rule still can).
+
+The tick profiler samples on whichever thread runs a mob: each helper samples for whoever
+samples on the server thread, into its own sums, which join the server thread's when it ends.
+A sampled mob's time on a helper includes its waits for earlier mobs' level random.
+
+The default build does not include that static scanner, grouped-turn deferral API or helper-thread sampler:
+none has a consumer in its retained implementation. The default borrowed loop dispatches typed
+callbacks directly, without deferral TLS checks. Report sampling keeps its single accumulator,
+CPU attribution, span-owner arbitration and calibration state restoration. This does not establish
+parallel safety for dynamically loaded mods; integration remains behind the gate described above.
+
+Acceptance command (not validation of the default build, which keeps the loop serial):
 
 ```sh
 cargo test -p horizon-client --lib game::creatures::mob_islands:: -- --include-ignored --test-threads=1

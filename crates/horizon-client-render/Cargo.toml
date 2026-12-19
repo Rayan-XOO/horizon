@@ -7,17 +7,24 @@ rust-version.workspace = true
 description = "The client's world data, rendering and screens: chunks, meshing, light, streaming, the renderer, the HUD, menus and settings; no gameplay"
 
 [dependencies]
+horizon-guest-stack = { path = "../horizon-guest-stack" }
 # The settings stores of the crates above the engine (docs/layers.md, "Platform registries").
 horizon-hooks = { path = "../horizon-hooks" }
+horizon-mod-runtime = { path = "../horizon-mod-runtime" }
+mod_api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab" }
+horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
+horizon-engine-slots = { path = "../horizon-engine-slots" }
 # The GUI atlas's pixels, kept compressed once uploaded (hud.rs `pack_pixels`).
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 horizon-assets = { path = "../horizon-assets" }
 horizon-client-core = { path = "../horizon-client-core" }
 horizon-client-input = { path = "../horizon-client-input" }
+horizon-splitscreen = { path = "../horizon-splitscreen" }
 horizon-command = { path = "../horizon-command" }
 horizon-core = { path = "../horizon-core" }
 horizon-hdr = { path = "../horizon-hdr" }
 horizon-items = { path = "../horizon-items" }
+horizon-mod-package = { path = "../horizon-mod-package" }
 # The narrator option's status and whether the narrator is there (Options.narrator).
 horizon-narrator = { path = "../horizon-narrator" }
 # OptiFine-format pack files: random entity textures (hud.rs), connected textures
@@ -26,6 +33,8 @@ horizon-optifine = { path = "../horizon-optifine" }
 horizon-perf-format = { path = "../horizon-perf-format" }
 horizon-polytone = { path = "../horizon-polytone" }
 horizon-protocol = { path = "../horizon-protocol" }
+# PvP & HUD's widgets, re-exported as `pvp_hud` (docs/pvp.md).
+horizon-pvp-hud = { path = "../horizon-pvp-hud" }
 horizon-shader-api = { path = "../horizon-shader-api" }
 horizon-shaders = { path = "../horizon-shaders" }
 horizon-system = { path = "../horizon-system" }
@@ -41,7 +50,7 @@ flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs", 
 glam = "0.30"
 log = "0.4"
 miniz_oxide = "0.8"
-naga = { version = "30.0.1", features = ["wgsl-in", "glsl-in", "hlsl-out"] }
+naga = { version = "31.0.1", features = ["wgsl-in", "glsl-in", "hlsl-out"] }
 half = "2"
 png = "0.18"
 # Project icons served by Modrinth are often WebP or JPEG rather than PNG, and
@@ -57,18 +66,18 @@ smallvec = { version = "1", features = ["const_new"] }
 symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis"] }
 unicode-bidi = "0.3.18"
 ureq = { version = "2", default-features = false, features = ["tls"] }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "metal", "wgsl", "naga-ir"] }
 winit = "0.30.13"
 zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "time"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "time"] }
 
 [target.'cfg(windows)'.dependencies]
-wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["dx12"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["gles"] }
 
 [features]
 # Sound output: horizon-client's `audio` feature.
@@ -78,17 +87,44 @@ test-support = []
 # The `scene_replay` example's allocator counts allocations (horizon-threads' `alloc-count`).
 alloc-count = ["horizon-threads/alloc-count"]
 
-# horizon-client's `horizon-extras`: asking the device for hardware ray tracing on request
-# (`gfx/ray_query.rs`, `HORIZON_RAY_TRACING=1`). Without it the device is requested as without
-# the variable.
-horizon-extras = []
-
 [lints]
 workspace = true
 
+# Each installs the process-wide render slots and must run in its own process.
+[[test]]
+name = "render_slots"
+path = "tests/render_slots.rs"
+
+[[test]]
+name = "upscale_slot"
+path = "tests/upscale_slot.rs"
+
+[[test]]
+name = "vulkan_device_slot"
+path = "tests/vulkan_device_slot.rs"
+
+[[test]]
+name = "world_view_slots"
+path = "tests/world_view_slots.rs"
+
+[[test]]
+name = "standard_pack_gpu_entities"
+path = "tests/standard_pack_gpu_entities.rs"
+
+[[example]]
+name = "standard_pack_gpu_entities"
+path = "examples/standard_pack_gpu_entities.rs"
+
 [dev-dependencies]
+tempfile = "3"
+mod_platform = { package = "horizon-mod-api", path = "../horizon-mod-api", features = ["testing"] }
 horizon-perf = { path = "../horizon-perf" }
 # Tests: a TrueType font to load, and the design system the menus' motion curves match.
 horizon-theme = { path = "../horizon-theme" }
 horizon-items = { path = "../horizon-items", features = ["test-support"] }
-naga = { version = "30.0.1", features = ["wgsl-in", "hlsl-out", "glsl-out", "msl-out", "spv-out"] }
+naga = { version = "31.0.1", features = ["wgsl-in", "hlsl-out", "glsl-out", "msl-out", "spv-out"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["counters"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Independently calibrate CPU timer delivery for live sampling assertions.
+horizon-threads = { path = "../horizon-threads", features = ["sampling-test-support"] }

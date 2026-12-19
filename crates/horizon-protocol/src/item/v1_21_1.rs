@@ -2,9 +2,10 @@
 use super::*;
 use crate::Error;
 
-const FOOD: i32 = 23;
-const CONSUMABLE: i32 = 24;
-const FIRE_RESISTANT: i32 = 27;
+const FOOD: i32 = component::FOOD;
+const CONSUMABLE: i32 = component::CONSUMABLE;
+// The pinned name of the pre-1.21.2 fire_resistant component.
+const FIRE_RESISTANT: i32 = component::DAMAGE_RESISTANT;
 const OLD_FOOD: i32 = 20;
 const OLD_FIRE_RESISTANT: i32 = 21;
 
@@ -50,7 +51,9 @@ pub(super) fn read_stack(r: &mut Reader) -> Result<Option<Stack>> {
         }
         let kind = ids::component(old);
         let value = match kind {
-            16 if v1_20_5::active() => Component::Raw(v1_20_5::read_attributes(r)?),
+            component::ATTRIBUTE_MODIFIERS if v1_20_5::active() => {
+                Component::Raw(v1_20_5::read_attributes(r)?)
+            }
             component::POTION_CONTENTS => read_potion(r)?,
             component::INSTRUMENT => read_instrument(r)?,
             _ => match v1_21_4::read_added_legacy(old, r)? {
@@ -128,7 +131,7 @@ fn read_potion(r: &mut Reader) -> Result<Component> {
         rest: if n == 0 { Vec::new() } else { tail.data },
     })
 }
-fn write_potion(value: &Component, w: &mut Writer) -> Result<()> {
+pub(super) fn write_potion(value: &Component, w: &mut Writer) -> Result<()> {
     let Component::Potion {
         potion,
         color,
@@ -163,7 +166,10 @@ fn write_potion(value: &Component, w: &mut Writer) -> Result<()> {
 fn read_instrument(r: &mut Reader) -> Result<Component> {
     let holder = r.varint()?;
     if holder != 0 {
-        return Ok(Component::Instrument(holder - 1));
+        return Ok(Component::Instrument(ids::synced_up(
+            "minecraft:instrument",
+            holder.wrapping_sub(1),
+        )));
     }
     let mut w = Writer::new();
     w.varint(0);
@@ -200,9 +206,9 @@ fn sound(r: &mut Reader, w: &mut Writer, up: bool) -> Result<()> {
         }
     } else {
         let mapped = match ids::active() {
-            Some((ids, _)) if up => ids.sound_event.up(holder - 1),
-            Some((ids, _)) => ids.sound_event.down(holder - 1),
-            None => Some(holder - 1),
+            Some((ids, _)) if up => ids.sound_event.up(holder.wrapping_sub(1)),
+            Some((ids, _)) => ids.sound_event.down(holder.wrapping_sub(1)),
+            None => Some(holder.wrapping_sub(1)),
         }
         .ok_or_else(|| Error::new("instrument sound absent from target registry"))?;
         w.varint(mapped + 1);
@@ -320,7 +326,7 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
                 continue;
             };
             body.bytes(&bytes);
-        } else if *kind == 16 && v1_20_5::active() {
+        } else if *kind == component::ATTRIBUTE_MODIFIERS && v1_20_5::active() {
             let Ok(bytes) = raw(value).and_then(v1_20_5::write_attributes) else {
                 continue;
             };
@@ -392,10 +398,11 @@ fn write_food(stack: &Stack, value: &Component) -> Result<Vec<u8>> {
             match r.varint()? {
                 0 => {
                     let n = r.count(65536)?;
-                    let mut group = Vec::with_capacity(n);
+                    let mut group = r.vec_for(n)?;
                     for _ in 0..n {
                         let mut value = Writer::new();
                         effect(&mut r, &mut value, false)?;
+                        Reader::grow_charged(&mut group, n);
                         group.push(value.data);
                     }
                     let probability = r.f32()?;

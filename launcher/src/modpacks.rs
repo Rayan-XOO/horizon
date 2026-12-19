@@ -27,18 +27,46 @@ pub fn ports_dir() -> PathBuf {
     backend::game_home().join("ports")
 }
 
+/// Stage downloads in the system temp folder so relocation never copies them.
+pub fn downloads() -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new()
+        .prefix("horizon-modpack-download-")
+        .tempdir()
+        .map_err(|e| e.to_string())
+}
+
 /// A pack's folder name: its name in lowercase words joined by dashes.
 pub fn slug(name: &str) -> String {
-    let words: Vec<String> = name
+    // Built in the one string it returns, word by word, instead of a `String` per word
+    // held in a vec beside the joined result.
+    let mut slug = String::with_capacity(name.len());
+    for word in name
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    if words.is_empty() {
-        "pack".into()
-    } else {
-        words.join("-")
+    {
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        slug.extend(word.chars().map(|c| c.to_ascii_lowercase()));
     }
+    let slug = if slug.is_empty() {
+        "pack".to_string()
+    } else {
+        slug
+    };
+    if crate::servers::device_slug(&slug) {
+        format!("{slug}-1")
+    } else {
+        slug
+    }
+}
+
+/// Reads a whole JSON file of `work`'s reports without holding its text beside the parsed
+/// value, in `pipeline::read_json`'s error words.
+fn read_json_stream<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_reader(std::io::BufReader::new(file))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// An imported pack, as its work folder has it.
@@ -171,29 +199,91 @@ impl Imported {
 pub fn row_plain(row: &Row) -> String {
     use crate::i18n::{tr, trf};
     let plain = match row.plain.as_str() {
-        "Its blocks and items came over and passed Horizon's checks; the mod's own code is not run." => tr("Its blocks and items came over and passed Horizon's checks; the mod's own code is not run."),
-        "Part of it came over, but something is left out, differs from the original or has not been checked yet; the technical detail says what." => tr("Part of it came over, but something is left out, differs from the original or has not been checked yet; the technical detail says what."),
+        "Its blocks and items came over and passed Horizon's checks; the mod's own code is not run." => {
+            tr(
+                "Its blocks and items came over and passed Horizon's checks; the mod's own code is not run.",
+            )
+        }
+        "Part of it came over, but something is left out, differs from the original or has not been checked yet; the technical detail says what." => {
+            tr(
+                "Part of it came over, but something is left out, differs from the original or has not been checked yet; the technical detail says what.",
+            )
+        }
         "It does not come over yet." => tr("It does not come over yet."),
-        "Nothing to port: Horizon has it built in or does not need it." => tr("Nothing to port: Horizon has it built in or does not need it."),
-        "Horizon cannot tell yet what this mod does (it needs its jar or a reviewed entry), so it cannot say whether it will come over." => tr("Horizon cannot tell yet what this mod does (it needs its jar or a reviewed entry), so it cannot say whether it will come over."),
-        "It joins other mods together, so it waits until those are ported." => tr("It joins other mods together, so it waits until those are ported."),
-        "Content only (blocks, items, structures). Its jar is here, but it has not been carried over yet." => tr("Content only (blocks, items, structures). Its jar is here, but it has not been carried over yet."),
-        "Content only (blocks, items, structures). It can come over once its jar is here." => tr("Content only (blocks, items, structures). It can come over once its jar is here."),
-        "Needs what blocks and items do when used, placed, broken or ticked, which Horizon's mod API cannot run from a mod yet, so it does not come over." => tr("Needs what blocks and items do when used, placed, broken or ticked, which Horizon's mod API cannot run from a mod yet, so it does not come over."),
-        "Needs machine-style features (block entities, menus, item, fluid and energy handling, networking) that Horizon's mod API does not have yet, so it does not come over." => tr("Needs machine-style features (block entities, menus, item, fluid and energy handling, networking) that Horizon's mod API does not have yet, so it does not come over."),
-        "Needs mobs, custom rendering and models, dimensions or new game hooks that Horizon's mod API does not have yet, so it does not come over." => tr("Needs mobs, custom rendering and models, dimensions or new game hooks that Horizon's mod API does not have yet, so it does not come over."),
-        "Needs the game's client interfaces (keys, targeting, inventory reading, interface, rendering), so it does not come over yet." => tr("Needs the game's client interfaces (keys, targeting, inventory reading, interface, rendering), so it does not come over yet."),
-        "Horizon has not worked out what this mod needs yet." => tr("Horizon has not worked out what this mod needs yet."),
-        "A library other mods build on. Horizon's mod API and SDK take its place, so there is nothing to port." => tr("A library other mods build on. Horizon's mod API and SDK take its place, so there is nothing to port."),
-        "It makes the game faster. Horizon's own engine does that, so there is nothing to port." => tr("It makes the game faster. Horizon's own engine does that, so there is nothing to port."),
-        "Pack tooling or a game feature that Horizon already has, so there is nothing to port." => tr("Pack tooling or a game feature that Horizon already has, so there is nothing to port."),
-        "Built into Horizon already, so there is nothing to port." => tr("Built into Horizon already, so there is nothing to port."),
+        "Nothing to port: Horizon has it built in or does not need it." => {
+            tr("Nothing to port: Horizon has it built in or does not need it.")
+        }
+        "Horizon cannot tell yet what this mod does (it needs its jar or a reviewed entry), so it cannot say whether it will come over." => {
+            tr(
+                "Horizon cannot tell yet what this mod does (it needs its jar or a reviewed entry), so it cannot say whether it will come over.",
+            )
+        }
+        "It joins other mods together, so it waits until those are ported." => {
+            tr("It joins other mods together, so it waits until those are ported.")
+        }
+        "Content only (blocks, items, structures). Its jar is here, but it has not been carried over yet." => {
+            tr(
+                "Content only (blocks, items, structures). Its jar is here, but it has not been carried over yet.",
+            )
+        }
+        "Content only (blocks, items, structures). It can come over once its jar is here." => {
+            tr("Content only (blocks, items, structures). It can come over once its jar is here.")
+        }
+        "Needs what blocks and items do when used, placed, broken or ticked, which Horizon's mod API cannot run from a mod yet, so it does not come over." => {
+            tr(
+                "Needs what blocks and items do when used, placed, broken or ticked, which Horizon's mod API cannot run from a mod yet, so it does not come over.",
+            )
+        }
+        "Needs machine-style features (block entities, menus, item, fluid and energy handling, networking) that Horizon's mod API does not have yet, so it does not come over." => {
+            tr(
+                "Needs machine-style features (block entities, menus, item, fluid and energy handling, networking) that Horizon's mod API does not have yet, so it does not come over.",
+            )
+        }
+        "Needs mobs, custom rendering and models, dimensions or new game hooks that Horizon's mod API does not have yet, so it does not come over." => {
+            tr(
+                "Needs mobs, custom rendering and models, dimensions or new game hooks that Horizon's mod API does not have yet, so it does not come over.",
+            )
+        }
+        "Needs the game's client interfaces (keys, targeting, inventory reading, interface, rendering), so it does not come over yet." => {
+            tr(
+                "Needs the game's client interfaces (keys, targeting, inventory reading, interface, rendering), so it does not come over yet.",
+            )
+        }
+        "Horizon has not worked out what this mod needs yet." => {
+            tr("Horizon has not worked out what this mod needs yet.")
+        }
+        "A library other mods build on. Horizon's mod API and SDK take its place, so there is nothing to port." => {
+            tr(
+                "A library other mods build on. Horizon's mod API and SDK take its place, so there is nothing to port.",
+            )
+        }
+        "It makes the game faster. Horizon's own engine does that, so there is nothing to port." => {
+            tr(
+                "It makes the game faster. Horizon's own engine does that, so there is nothing to port.",
+            )
+        }
+        "Pack tooling or a game feature that Horizon already has, so there is nothing to port." => {
+            tr(
+                "Pack tooling or a game feature that Horizon already has, so there is nothing to port.",
+            )
+        }
+        "Built into Horizon already, so there is nothing to port." => {
+            tr("Built into Horizon already, so there is nothing to port.")
+        }
         "Nothing to port." => tr("Nothing to port."),
-        "Made for Minecraft 1.20 or older: Horizon ports mods made for 1.21 and later." => tr("Made for Minecraft 1.20 or older: Horizon ports mods made for 1.21 and later."),
+        "Made for Minecraft 1.20 or older: Horizon ports mods made for 1.21 and later." => {
+            tr("Made for Minecraft 1.20 or older: Horizon ports mods made for 1.21 and later.")
+        }
         "Shader packs are not converted yet." => tr("Shader packs are not converted yet."),
-        "Copied as a resource pack; Horizon has not checked how it renders. Turn it on in the game's Resource Packs screen." => tr("Copied as a resource pack; Horizon has not checked how it renders. Turn it on in the game's Resource Packs screen."),
+        "Copied as a resource pack; Horizon has not checked how it renders. Turn it on in the game's Resource Packs screen." => {
+            tr(
+                "Copied as a resource pack; Horizon has not checked how it renders. Turn it on in the game's Resource Packs screen.",
+            )
+        }
         "Not downloaded yet; Port gets it." => tr("Not downloaded yet; Port gets it."),
-        "Horizon could not use this resource pack yet; the technical detail says why." => tr("Horizon could not use this resource pack yet; the technical detail says why."),
+        "Horizon could not use this resource pack yet; the technical detail says why." => {
+            tr("Horizon could not use this resource pack yet; the technical detail says why.")
+        }
         other => other,
     };
     let waiting = match row.waiting {
@@ -209,10 +299,10 @@ pub fn row_plain(row: &Row) -> String {
 
 /// Reads the pack in `work`.
 pub fn load(work: &Path) -> Result<Imported, String> {
-    let pack: Pack = pipeline::read_json(&work.join("pack.json"))?;
-    let rows: Vec<Row> = pipeline::read_json(&work.join("coverage.json")).unwrap_or_default();
-    let records: Vec<horizon_port_pack::inventory::Record> =
-        pipeline::read_json(&work.join("inventory.json")).unwrap_or_default();
+    #[cfg(test)]
+    tests::LOADS.with(|loads| loads.set(loads.get() + 1));
+    let pack: Pack = read_json_stream(&work.join("pack.json"))?;
+    let rows: Vec<Row> = read_json_stream(&work.join("coverage.json")).unwrap_or_default();
     let (mods, mut left_off) = pipeline::loadable(&carried(work));
     let fetched = Fetched::load(work);
     left_off.extend(
@@ -222,15 +312,19 @@ pub fn load(work: &Path) -> Result<Imported, String> {
             .filter(|o| o.how == How::NeedsKey)
             .map(|o| format!("{}: CurseForge downloads coming soon", o.key)),
     );
-    let resources = ResourceReport::load(work);
-    let profile: ResourceReport =
-        pipeline::read_json(&work.join("profile-resourcepacks.json")).unwrap_or_default();
-    for (path, outcome) in resources.files.iter().chain(&profile.files) {
-        if matches!(
-            outcome.state,
-            State::Conflict | State::Failed | State::Missing | State::Unsupported
-        ) {
-            left_off.push(format!("{path}: {:?}: {}", outcome.state, outcome.detail));
+    // The resource reports are read here, for the outcomes they leave off only, and dropped
+    // before the inventory below is read: none of them is kept in what `load` returns.
+    {
+        let resources = ResourceReport::load(work);
+        let profile: ResourceReport =
+            read_json_stream(&work.join("profile-resourcepacks.json")).unwrap_or_default();
+        for (path, outcome) in resources.files.iter().chain(&profile.files) {
+            if matches!(
+                outcome.state,
+                State::Conflict | State::Failed | State::Missing | State::Unsupported
+            ) {
+                left_off.push(format!("{path}: {:?}: {}", outcome.state, outcome.detail));
+            }
         }
     }
     left_off.sort();
@@ -242,15 +336,29 @@ pub fn load(work: &Path) -> Result<Imported, String> {
         .filter(|f| f.kind() == "resourcepacks" && f.client != "unsupported")
         .count();
     // A mod the carry found made for 1.20 or older is not one the port step can carry over.
-    let old: std::collections::BTreeSet<&str> = rows
-        .iter()
-        .filter(|r| r.old_layout)
-        .map(|r| r.key.as_str())
-        .collect();
-    let portable = records
-        .iter()
-        .filter(|r| pipeline::portable(r) && !old.contains(r.key.as_str()))
-        .count();
+    // The inventory is read for this count alone, so it is parsed into just the fields the
+    // count reads (the same class and tier `pipeline::portable` reads), streamed from the
+    // file, and dropped here: the full records, with their jar facts and dependency lists,
+    // are never built.
+    let portable = {
+        #[derive(serde::Deserialize)]
+        struct PortableRecord {
+            key: String,
+            class: String,
+            tier: String,
+        }
+        let old: std::collections::BTreeSet<&str> = rows
+            .iter()
+            .filter(|r| r.old_layout)
+            .map(|r| r.key.as_str())
+            .collect();
+        let records: Vec<PortableRecord> =
+            read_json_stream(&work.join("inventory.json")).unwrap_or_default();
+        records
+            .iter()
+            .filter(|r| r.class == "content" && r.tier == "data" && !old.contains(r.key.as_str()))
+            .count()
+    };
     Ok(Imported {
         resourcepacks,
         indexed_resources,
@@ -281,8 +389,96 @@ pub(crate) fn list_in(ports: &Path) -> Vec<Imported> {
         .flatten()
         .filter_map(|e| load(&e.path()).ok())
         .collect();
-    packs.sort_by_key(|p| p.title().to_ascii_lowercase());
+    // The same order `sort_by_key` on an ASCII-lowercased title gives, compared character
+    // by character instead of building a lowercased `String` per comparison.
+    packs.sort_by(|a, b| {
+        a.title()
+            .chars()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.title().chars().map(|c| c.to_ascii_lowercase()))
+    });
     packs
+}
+
+/// An imported pack as a list of instances names it.
+pub(crate) struct Listed {
+    pub slug: String,
+    pub title: String,
+    pub work: PathBuf,
+}
+
+/// The packs [`list_in`] loads, by their `pack.json` alone: an instance list is read on the
+/// window's thread, and a pack's reports and carried mods can be tens of thousands of files
+/// (#18074).
+pub(crate) fn listed_in(ports: &Path) -> Vec<Listed> {
+    listed_results(ports)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
+}
+
+pub(crate) fn listed_checked_in(ports: &Path) -> Result<Vec<Listed>, String> {
+    listed_results(ports)?.collect()
+}
+
+fn listed_results(
+    ports: &Path,
+) -> Result<impl Iterator<Item = Result<Listed, String>> + '_, String> {
+    Ok(pack_folders(ports)?.map(|work| read_listed(work?)))
+}
+
+pub(crate) fn read_listed(work: PathBuf) -> Result<Listed, String> {
+    // Only the name is listed, so only it is read: the pack's whole file list beside it,
+    // streamed past instead of built, is the tens of thousands of entries a list used to
+    // parse and drop for every pack.
+    #[derive(serde::Deserialize)]
+    struct PackName {
+        #[serde(default)]
+        name: String,
+    }
+    let pack: PackName = read_json_stream(&work.join("pack.json"))?;
+    let slug = work
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let title = if pack.name.is_empty() {
+        slug.clone()
+    } else {
+        pack.name
+    };
+    Ok(Listed { slug, title, work })
+}
+
+/// Missing pack roots are empty. A directory belongs to the scan once it has a manifest.
+/// Use symlink metadata so a dangling manifest link still reaches the reader and reports an error.
+pub(crate) fn pack_folders(
+    dir: &Path,
+) -> Result<impl Iterator<Item = Result<PathBuf, String>> + '_, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.is_symlink() => None,
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    Ok(entries.into_iter().flatten().filter_map(move |entry| {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => return Some(Err(format!("{}: {e}", dir.display()))),
+        };
+        let path = entry.path();
+        match fs::metadata(&path) {
+            Ok(meta) if !meta.is_dir() => return None,
+            Ok(_) => {}
+            Err(e) => return Some(Err(format!("{}: {e}", path.display()))),
+        }
+        let manifest = path.join("pack.json");
+        match fs::symlink_metadata(&manifest) {
+            Ok(_) => Some(Ok(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(Err(format!("{}: {e}", manifest.display()))),
+        }
+    }))
 }
 
 /// The carried-over mods in a work folder (`mods/<id>/carry/` with its manifest).
@@ -298,6 +494,29 @@ pub fn carried(work: &Path) -> Vec<PathBuf> {
     mods
 }
 
+/// The work folder for importing `name`: `ports/<slug>/`, except that an
+/// import laid down before slugs avoided Windows device names keeps its
+/// folder (`ports/con`) when its recorded pack name matches — or recorded
+/// only a fallback (`modlist` or empty, the names `import` replaces with the
+/// file stem) — re-importing it retains its jars and ports instead of
+/// starting a second profile at `ports/con-1`. Fresh imports always take
+/// the safe slug.
+fn work_dir_in(ports: &Path, name: &str) -> PathBuf {
+    let slug = slug(name);
+    if let Some(legacy) = slug.strip_suffix("-1") {
+        if crate::servers::device_slug(legacy) {
+            let dir = ports.join(legacy);
+            let existing: Option<Pack> = pipeline::read_json(&dir.join("pack.json")).ok();
+            if existing.is_some_and(|pack| {
+                pack.name == name || pack.name.is_empty() || pack.name == "modlist"
+            }) {
+                return dir;
+            }
+        }
+    }
+    ports.join(slug)
+}
+
 /// Imports the pack at `path` into `ports/<slug>/` and writes its coverage report from
 /// metadata (Modrinth answers by file hash; nothing is downloaded yet). Importing the same pack
 /// again keeps the jars and ports it already has.
@@ -310,13 +529,109 @@ pub fn import(path: &Path, log: Log) -> Result<Imported, String> {
     } else {
         pack.name.clone()
     };
-    let work = ports_dir().join(slug(&name));
+    let work = free_work_dir(&ports_dir(), &name, &pack);
     log(format!("Importing {name} into {}", work.display()));
     pipeline::import(path, &work, log)?;
     pipeline::inventory(&work, false, log)?;
     pipeline::report(&work, log)?;
     prepare_resourcepacks(&work);
     load(&work)
+}
+
+/// `ports/<slug>`, else `<slug>-2`, `<slug>-3`, …: an earlier import of this
+/// same pack keeps its folder (and the jars and ports it already has), even
+/// when a lower name in between has become free again; a different pack with
+/// the same name gets a folder of its own instead of overwriting that one's
+/// pack and mixing in its carried mods.
+fn free_work_dir(ports: &Path, name: &str, pack: &Pack) -> PathBuf {
+    let base = slug(name);
+    if let Some(dir) = matching_import(ports, &base, pack) {
+        return dir;
+    }
+    // The pre-`-1` legacy folder (`con` for a `con-1` slug) is this pack's
+    // only when it holds the same pack; a different pack with the same name
+    // gets a folder of its own below.
+    if let Some(legacy) = base.strip_suffix("-1") {
+        if crate::servers::device_slug(legacy) {
+            let dir = ports.join(legacy);
+            if pipeline::read_json::<Pack>(&dir.join("pack.json"))
+                .is_ok_and(|existing| same_pack(&existing, pack))
+            {
+                return dir;
+            }
+        }
+    }
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                work_dir_in(ports, name)
+            } else {
+                ports.join(format!("{base}-{n}"))
+            }
+        })
+        .find(|dir| !dir.exists())
+        .expect("a number is free")
+}
+
+/// An earlier import of `pack` under `base`, `<base>-2`, … The earliest name
+/// wins (`base` before `base-2`, `base-2` before `base-10`).
+fn matching_import(ports: &Path, base: &str, pack: &Pack) -> Option<PathBuf> {
+    let belongs = |name: &str| {
+        name == base
+            || name
+                .strip_prefix(base)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut found: Vec<PathBuf> = fs::read_dir(ports)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|dir| dir.is_dir())
+        .filter(|dir| {
+            dir.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(&belongs)
+        })
+        .filter(|dir| {
+            pipeline::read_json::<Pack>(&dir.join("pack.json"))
+                .is_ok_and(|existing| same_pack(&existing, pack))
+        })
+        .collect();
+    found.sort_by_key(|dir| {
+        let name = dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        (name.len(), name)
+    });
+    found.into_iter().next()
+}
+
+/// Whether two `pack.json` documents describe the same pack: its format, game
+/// version, loader and file list (paths, and checksums where the incoming pack
+/// knows them), plus overrides.
+///
+/// A preflight of an archive (`.mrpack`, CurseForge, Prism) only lists its
+/// files; the checksums are computed while staging, so the incoming pack has
+/// none for a jar inside the archive. Reading every jar twice to compare them
+/// would make reimporting a big pack cost a second full pass, and refusing the
+/// match would give an unchanged archive a new numbered profile instead of the
+/// documented "keeps the jars and ports it already has". The paths, loader,
+/// game version and overrides it does know still separate different packs.
+fn same_pack(a: &Pack, b: &Pack) -> bool {
+    a.format == b.format
+        && a.minecraft == b.minecraft
+        && a.loader == b.loader
+        && a.loader_version == b.loader_version
+        && a.curseforge_files == b.curseforge_files
+        && a.overrides == b.overrides
+        && a.files.len() == b.files.len()
+        && a.files
+            .iter()
+            .zip(&b.files)
+            .all(|(x, y)| x.path == y.path && (y.sha1.is_none() || x.sha1 == y.sha1))
 }
 
 /// Ports what this computer can: the portable mods' jars (from `from` when the player has them,
@@ -327,7 +642,13 @@ pub fn port(
     from: Option<&Path>,
     log: Log,
 ) -> Result<Imported, String> {
-    pipeline::port(work, resources, from, log)?;
+    pipeline::port(
+        work,
+        resources,
+        from,
+        horizon_addresses::MODPACK_DOWNLOAD_HOSTS,
+        log,
+    )?;
     prepare_resourcepacks(work);
     load(work)
 }
@@ -395,7 +716,10 @@ pub fn profile_home(work: &Path) -> PathBuf {
 /// copied in the first time, so keys and video settings carry over) and its carried-over mods.
 /// A modpack from Horizon's registry (`horizon-packs/<id>/`) plays its own profile the same way.
 pub fn apply_profile(cmd: &mut Command, work: &Path) -> Result<(), String> {
-    if horizon_pack::is_pack(work) {
+    let parent = work.parent();
+    if parent == Some(ports_dir().as_path()) {
+        read_listed(work.to_owned())?;
+    } else if parent == Some(horizon_pack::packs_dir().as_path()) || horizon_pack::is_pack(work) {
         return horizon_pack::apply(cmd, work);
     }
     // Only mods that load together: the game would refuse the later of two sharing a namespace.
@@ -453,10 +777,32 @@ pub fn found_folder(found: &Found) -> PathBuf {
     }
 }
 
-/// The slug [`import`] gives `found`: imported once, the page opens it instead.
+/// The folder a first import of `found` goes to: `ports/<this>`. A different
+/// pack with the same name takes `<this>-2`, so the page tells them apart with
+/// [`imported_slug`] rather than this.
 pub fn found_slug(found: &Found) -> String {
     let folder = found_folder(found);
     slug(&folder.file_name().unwrap_or_default().to_string_lossy())
+}
+
+/// The slug `found` was imported as, if it was: an instance import records the
+/// jar files it read, so the folder they came from identifies the pack even
+/// when another one with the same name sits beside it.
+pub fn imported_slug(packs: &[Imported], found: &Found) -> Option<String> {
+    let folder = found_folder(found);
+    packs
+        .iter()
+        .find(|p| imported_from(&p.pack, &folder))
+        .map(|p| p.slug.clone())
+}
+
+/// Whether `pack` was imported from the instance folder `folder`.
+fn imported_from(pack: &Pack, folder: &Path) -> bool {
+    pack.format == "instance"
+        && pack
+            .files
+            .iter()
+            .any(|f| f.jar.as_ref().is_some_and(|jar| jar.starts_with(folder)))
 }
 
 /// One line on `found`, in the order of [`Imported::summary`]: the app it came from, then its
@@ -473,8 +819,13 @@ pub fn found_summary(found: &Found) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// How many packs [`load`] read on this thread.
+        pub(crate) static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     #[test]
     fn found_packs_are_other_launchers_instances_with_mods() {
@@ -541,10 +892,192 @@ mod tests {
     }
 
     #[test]
+    fn downloads_use_separate_temporary_folders_and_clean_up_on_drop() {
+        let first = downloads().unwrap();
+        let second = downloads().unwrap();
+        assert_eq!(first.path().parent(), Some(std::env::temp_dir().as_path()));
+        assert_ne!(first.path(), second.path());
+        let finished = first.path().to_owned();
+        fs::write(finished.join("pack.mrpack"), b"download").unwrap();
+        drop(first);
+        assert!(!finished.exists());
+        assert!(second.path().is_dir(), "another download stays active");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_pack_scan_reports_dangling_links() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("pack");
+        fs::create_dir(&work).unwrap();
+        let manifest = work.join("pack.json");
+        symlink(work.join("missing.json"), &manifest).unwrap();
+        let error = listed_checked_in(root.path()).err().unwrap();
+        assert!(error.contains(&manifest.display().to_string()), "{error}");
+
+        fs::remove_file(manifest).unwrap();
+        let dangling = root.path().join("dangling");
+        symlink(root.path().join("missing"), &dangling).unwrap();
+        let error = listed_checked_in(root.path()).err().unwrap();
+        assert!(error.contains(&dangling.display().to_string()), "{error}");
+    }
+
+    /// A different pack with the same name imports into its own folder; the
+    /// same pack reuses the folder it already has (keeping its jars and ports).
+    #[test]
+    fn a_different_pack_with_the_same_name_gets_its_own_folder() {
+        let ports = tempfile::tempdir().unwrap();
+        let pack = |file: &str| Pack {
+            name: "Vanilla+".into(),
+            format: "mrpack".into(),
+            minecraft: "1.21.1".into(),
+            loader: "fabric".into(),
+            files: vec![horizon_port_pack::import::PackFile {
+                path: file.into(),
+                sha1: Some(format!("sha-{file}")),
+                ..Default::default()
+            }],
+            ..Pack::default()
+        };
+        let first = pack("mods/a.jar");
+        let second = pack("mods/b.jar");
+        assert_eq!(
+            free_work_dir(ports.path(), "Vanilla+", &first),
+            ports.path().join("vanilla")
+        );
+        let dir = ports.path().join("vanilla");
+        fs::create_dir_all(&dir).unwrap();
+        pipeline::write_json(&dir.join("pack.json"), &first).unwrap();
+        // The same pack again keeps its folder.
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &first), dir);
+        // A different one beside it takes the next name, and keeps it too.
+        let other = ports.path().join("vanilla-2");
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &second), other);
+        fs::create_dir_all(&other).unwrap();
+        pipeline::write_json(&other.join("pack.json"), &second).unwrap();
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &second), other);
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &first), dir);
+        // Removing the first one does not send the second's reimport into the
+        // name it left free: its jars and ports stay where they are.
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &second), other);
+        // A fresh pack takes the free name.
+        let third = pack("mods/c.jar");
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &third), dir);
+        // An archive's preflight knows no checksums (staging computes them):
+        // reimporting the unchanged archive still finds the profile it made.
+        let archive = |file: &str, sha: Option<&str>| Pack {
+            name: "Vanilla+".into(),
+            format: "prism".into(),
+            minecraft: "1.21.1".into(),
+            loader: "fabric".into(),
+            files: vec![horizon_port_pack::import::PackFile {
+                path: file.into(),
+                sha1: sha.map(str::to_owned),
+                ..Default::default()
+            }],
+            ..Pack::default()
+        };
+        let staged = ports.path().join("vanilla-3");
+        fs::create_dir_all(&staged).unwrap();
+        pipeline::write_json(
+            &staged.join("pack.json"),
+            &archive("mods/b.jar", Some("sha-mods/b.jar")),
+        )
+        .unwrap();
+        assert_eq!(
+            free_work_dir(ports.path(), "Vanilla+", &archive("mods/b.jar", None)),
+            staged
+        );
+        assert_ne!(
+            free_work_dir(ports.path(), "Vanilla+", &archive("mods/d.jar", None)),
+            staged,
+            "a different file list is not the same pack"
+        );
+    }
+
+    /// Two packs with the same name are told apart by the folder their jars
+    /// came from, not by the slug alone.
+    #[test]
+    fn an_imported_pack_is_recognised_by_the_folder_it_came_from() {
+        let root = tempfile::tempdir().unwrap();
+        let (mine, other) = (
+            root.path().join("Vanilla+"),
+            root.path().join("Copy of Vanilla+"),
+        );
+        let pack = |folder: &std::path::Path| Pack {
+            name: "Vanilla+".into(),
+            format: "instance".into(),
+            files: vec![horizon_port_pack::import::PackFile {
+                path: "mods/a.jar".into(),
+                jar: Some(folder.join("mods/a.jar")),
+                ..Default::default()
+            }],
+            ..Pack::default()
+        };
+        assert!(imported_from(&pack(&mine), &mine));
+        assert!(!imported_from(&pack(&other), &mine));
+        // Never claims a jar of a folder whose name only starts the same way.
+        assert!(!imported_from(
+            &pack(&root.path().join("Vanilla+ old")),
+            &mine
+        ));
+        // Nor one that is not an instance import at all.
+        let mut mrpack = pack(&mine);
+        mrpack.format = "mrpack".into();
+        assert!(!imported_from(&mrpack, &mine));
+    }
+
+    #[test]
     fn slugs() {
         assert_eq!(slug("All the Mods 10"), "all-the-mods-10");
         assert_eq!(slug("Create: Above & Beyond!"), "create-above-beyond");
         assert_eq!(slug("  "), "pack");
+        assert_eq!(slug("CON"), "con-1");
+        assert_eq!(slug("Com1"), "com1-1");
+        assert_eq!(slug("console"), "console");
+        assert_eq!(slug("com10"), "com10");
+    }
+
+    #[test]
+    fn a_legacy_device_named_import_keeps_its_folder() {
+        let ports = tempfile::tempdir().unwrap();
+        // A fresh import of a device-named pack takes the safe slug.
+        assert_eq!(work_dir_in(ports.path(), "CON"), ports.path().join("con-1"));
+        // On Windows the legacy folder cannot even be created (that is the
+        // point of the safe slug): legacy device-named imports only exist
+        // off Windows.
+        #[cfg(not(windows))]
+        {
+            // An import laid down under the plain device slug resolves to it
+            // when its recorded name matches, so re-importing retains its
+            // content.
+            let legacy = ports.path().join("con");
+            fs::create_dir_all(&legacy).unwrap();
+            let write_pack = |name: &str| {
+                pipeline::write_json(
+                    &legacy.join("pack.json"),
+                    &Pack {
+                        name: name.into(),
+                        ..Pack::default()
+                    },
+                )
+                .unwrap();
+            };
+            write_pack("CON");
+            assert_eq!(work_dir_in(ports.path(), "CON"), legacy);
+            // A different pack whose slug is also con-1 does not take it over.
+            assert_eq!(
+                work_dir_in(ports.path(), "Con 1"),
+                ports.path().join("con-1")
+            );
+            // A fallback-recorded name (`modlist`, replaced by the file stem
+            // at import) still resolves to the legacy folder for its stem.
+            write_pack("modlist");
+            assert_eq!(work_dir_in(ports.path(), "CON"), legacy);
+        }
     }
 
     #[test]

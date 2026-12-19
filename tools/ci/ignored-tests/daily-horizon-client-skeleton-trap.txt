@@ -1,0 +1,2 @@
+# Springing a skeleton trap spawns real skeletons and horses from prepared mob data.
+horizon-client game::passengers::trap_scatter_tests::spring_skeleton_trap_makes_its_skeletons_invulnerable_for_sixty_ticks lib daily resources

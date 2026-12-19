@@ -18,7 +18,6 @@ struct PostOut {
 }
 
 @fragment fn fs_copy(in: PostOut) -> @location(0) vec4<f32> {
-    // The alpha carries the emissive mark through to HDR output (hdr.wgsl).
     return textureSampleLevel(world, world_sampler, in.uv, 0.0);
 }
 
@@ -78,7 +77,6 @@ override sharpness: f32 = 0.85;
     // Up to -1/5, the most CAS allows (the Upscaling Sharpness setting's 100%).
     let lobe = -sqrt(room) * 0.2 * sharpness;
     let sharp = (c + lobe * (n + s + w + e)) / (1.0 + 4.0 * lobe);
-    // The alpha carries the emissive mark through to HDR output (hdr.wgsl).
     return vec4(clamp(sharp, lo, hi), centre.a);
 }
 
@@ -89,6 +87,13 @@ struct Taa {
     reproject: mat4x4<f32>,
     // xy: this frame's jitter in clip space; z: 1 when the history is unusable.
     jitter: vec4<f32>,
+    // The camera motion through a world warp (gfx/world_warp.rs `WarpedMotion`), when either
+    // frame is bent: `reproject` is a flat world's.
+    unproject: mat4x4<f32>,
+    previous: mat4x4<f32>,
+    offset: vec4<f32>,
+    warp: array<vec4<f32>, 2>,
+    previous_warp: array<vec4<f32>, 2>,
 };
 @group(0) @binding(2) var history: texture_2d<f32>;
 // The world's depth as an unfilterable float texture: naga's GLSL backend
@@ -97,6 +102,14 @@ struct Taa {
 // every backend.
 @group(0) @binding(3) var depth: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> taa: Taa;
+
+// Where last frame drew the point this frame draws at `ndc` and `depth` (`WarpedMotion::
+// reproject`): unbent from this frame, moved to the previous camera, bent as it drew it.
+fn taa_warped_reproject(ndc: vec2<f32>, depth: f32) -> vec4<f32> {
+    let q = taa.unproject * vec4(ndc, depth, 1.0);
+    let flat = horizon_unwarp(q.xyz / q.w, taa.warp) + taa.offset.xyz;
+    return taa.previous * vec4(horizon_warp(flat, taa.previous_warp), 1.0);
+}
 
 // Catmull-Rom over the history in 5 bilinear taps: sharper than one under motion.
 fn sample_history(uv: vec2<f32>) -> vec3<f32> {
@@ -176,7 +189,10 @@ fn clip_box(c: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
         }
     }
     let ndc = vec2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-    let previous = taa.reproject * vec4(ndc, near, 1.0);
+    var previous = taa.reproject * vec4(ndc, near, 1.0);
+    if taa.warp[0].x != 0.0 || taa.previous_warp[0].x != 0.0 {
+        previous = taa_warped_reproject(ndc, near);
+    }
     let uv = vec2(0.5, -0.5) * previous.xy / previous.w + 0.5;
     if taa.jitter.z > 0.0 || any(uv != clamp(uv, vec2(0.0), vec2(1.0))) {
         return vec4(centre.rgb, centre.a);
@@ -194,6 +210,5 @@ fn clip_box(c: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
     // motion the history is resampled every frame and blurs, so new frames weigh more.
     let off = (drawn - (vec2<f32>(p) + 0.5)) * vec2<f32>(textureDimensions(history)) / size;
     let share = mix(0.1, 0.3, moving) * exp(-2.0 * dot(off, off));
-    // The alpha carries the emissive mark through to HDR output (hdr.wgsl).
     return vec4(mix(past, centre.rgb, share), centre.a);
 }

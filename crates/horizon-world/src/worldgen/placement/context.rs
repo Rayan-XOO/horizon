@@ -4,6 +4,7 @@ use crate::{heightmap::HeightmapType, worldgen::anchor::WorldGenerationContext};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlacementQueryError {
     Unavailable,
+    MissingTopFeature,
     WorkLimit,
     Failed(String),
 }
@@ -12,6 +13,7 @@ impl std::fmt::Display for PlacementQueryError {
         match self {
             Self::WorkLimit => f.write_str("predicate work limit exceeded"),
             Self::Unavailable => f.write_str("placement world query is unavailable"),
+            Self::MissingTopFeature => f.write_str("biome filter requires a top feature"),
             Self::Failed(message) => f.write_str(message),
         }
     }
@@ -103,6 +105,10 @@ pub trait PlacementContext {
     }
     /// WorldGenLevel.getSeed: the world seed for seed-derived feature noise.
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
+        Err(PlacementQueryError::Unavailable)
+    }
+    /// The level's dimension id (`minecraft:overworld`), when known.
+    fn dimension(&mut self) -> Result<&str, PlacementQueryError> {
         Err(PlacementQueryError::Unavailable)
     }
     /// Set the entity type of the spawner block entity at `position`, when one
@@ -284,11 +290,20 @@ pub trait PlacementContext {
     fn unobstructed_block(&mut self, _position: [i32; 3]) -> Result<bool, PlacementQueryError> {
         Err(PlacementQueryError::Unavailable)
     }
+    /// A raw noise-biome cell in the generation palette, before biome zoom.
+    fn noise_biome_is(&mut self, _quart: [i32; 3], _id: &str) -> Result<bool, PlacementQueryError> {
+        Err(PlacementQueryError::Unavailable)
+    }
     fn biome_identity(
         &mut self,
         _position: [i32; 3],
     ) -> Result<crate::worldgen::biome::BiomeId, PlacementQueryError> {
         Err(PlacementQueryError::Unavailable)
+    }
+    /// Canonical biome id (`minecraft:plains`) for a [`BiomeId`] returned by
+    /// [`Self::biome_identity`].
+    fn biome_name(&self, _biome: crate::worldgen::biome::BiomeId) -> Option<&str> {
+        None
     }
     fn top_feature(&self) -> Option<FeatureIdentity> {
         None
@@ -330,7 +345,7 @@ pub trait PlacementContext {
     }
     /// Add an entity from its NBT (structure templates and pieces; `Pos` is
     /// absolute). Worlds without entity storage drop it.
-    fn add_entity(&mut self, _nbt: crate::nbt::Compound) -> Result<(), PlacementQueryError> {
+    fn add_entity(&mut self, _nbt: horizon_core::nbt::Compound) -> Result<(), PlacementQueryError> {
         Ok(())
     }
     /// Store block-entity data loaded at a just-placed block (structure
@@ -338,11 +353,16 @@ pub trait PlacementContext {
     fn set_block_entity(
         &mut self,
         _position: [i32; 3],
-        _nbt: crate::nbt::Compound,
+        _nbt: horizon_core::nbt::Compound,
     ) -> Result<(), PlacementQueryError> {
         Ok(())
     }
     fn generation(&self) -> WorldGenerationContext;
+    /// The block registry this world's state ids belong to, for code that reads state ids by
+    /// name or attaches per-registry data; `None` where the world doesn't carry one.
+    fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
+        None
+    }
     /// Recreate the generation bounds for a block-predicate invocation. World
     /// adapters may perform fallible level/generator queries here; ordinary
     /// placement retains its already-created immutable generation context.

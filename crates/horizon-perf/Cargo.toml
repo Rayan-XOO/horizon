@@ -19,6 +19,11 @@ horizon-bench = { path = "../horizon-bench" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 horizon-perf-share = { path = "../horizon-perf-share" }
 
+[lib]
+# Only `rlib` by default so native builds do not overwrite an unhashed cdylib across feature sets;
+# `cargo xtask perf-wasm` requests `cdylib` explicitly via `cargo rustc --crate-type cdylib`.
+crate-type = ["rlib"]
+
 [features]
 # The C ABI of `wasm` and its JS wrapper (docs/perf-platform.md §7.1). Inert natively.
 wasm = []

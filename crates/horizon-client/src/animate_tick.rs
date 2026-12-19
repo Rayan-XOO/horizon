@@ -20,7 +20,14 @@ use horizon_world::{
     registry::{BlockRegistry, BlockStateId},
     worldgen::tags::TagDefinitions,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Animate {
@@ -310,8 +317,6 @@ fn candle_offsets(count: u8) -> &'static [[f64; 3]] {
 pub struct AnimateTables {
     kinds: Vec<Animate>,
     impermeable: Vec<bool>,
-    power_provider: Vec<bool>,
-    power_transmitter: Vec<bool>,
     /// `#triggers_ambient_dried_ghast_block_sounds` (soul sand, soul soil).
     dried_ghast_sounds: Vec<bool>,
     /// `#triggers_ambient_desert_sand_block_sounds` (sand, red sand).
@@ -324,13 +329,11 @@ pub struct AnimateTables {
     pale_oak_logs: Vec<bool>,
     /// `FireBlock.canBurn`: states with ignite odds above zero (none waterlogged).
     burnable: Vec<bool>,
-    /// Biome id -> ambient particles and probabilities from the prepared pack.
-    ambient: Vec<Vec<(T, f32)>>,
     /// Per state: 1 for a pointed dripstone, 2 for one whose tip points down.
     dripstone: Vec<u8>,
 }
 impl AnimateTables {
-    pub fn load(root: &Path, registry: &BlockRegistry, biomes: &Biomes) -> crate::Result<Self> {
+    pub fn load(root: &Path, registry: &BlockRegistry) -> crate::Result<Self> {
         let kinds = (0..registry.len() as u32)
             .map(|id| {
                 registry.state(BlockStateId(id)).map_or(Animate::None, |s| {
@@ -371,28 +374,6 @@ impl AnimateTables {
                 })
             })
             .collect();
-        let mut ambient = vec![Vec::new(); biomes.list.len()];
-        for (name, &id) in &biomes.index {
-            let path = root.join(format!(
-                "data/minecraft/worldgen/biome/{}.json",
-                name.trim_start_matches("minecraft:")
-            ));
-            let Ok(bytes) = std::fs::read(path) else {
-                continue;
-            };
-            let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                continue;
-            };
-            let list = &json["attributes"]["minecraft:visual/ambient_particles"];
-            let entries = list["argument"].as_array().or_else(|| list.as_array());
-            for entry in entries.into_iter().flatten() {
-                let ty = entry["particle"]["type"].as_str().and_then(T::from_name);
-                let probability = entry["probability"].as_f64().unwrap_or(0.0) as f32;
-                if let (Some(ty), Some(slot)) = (ty, ambient.get_mut(id as usize)) {
-                    slot.push((ty, probability));
-                }
-            }
-        }
         let dripstone = (0..registry.len() as u32)
             .map(|id| {
                 registry.state(BlockStateId(id)).map_or(0, |s| {
@@ -413,8 +394,6 @@ impl AnimateTables {
             kinds,
             dripstone,
             impermeable: by_state("minecraft:impermeable"),
-            power_provider: by_state("minecraft:enchantment_power_provider"),
-            power_transmitter: by_state("minecraft:enchantment_power_transmitter"),
             dried_ghast_sounds: by_state("minecraft:triggers_ambient_dried_ghast_block_sounds"),
             desert_sand_sounds: by_state("minecraft:triggers_ambient_desert_sand_block_sounds"),
             poplar_leaf_logs: by_state("minecraft:required_for_poplar_leaf_ambience"),
@@ -424,7 +403,6 @@ impl AnimateTables {
             terracotta: by_state("minecraft:terracotta"),
             pale_oak_logs: by_state("minecraft:pale_oak_logs"),
             burnable,
-            ambient,
         })
     }
     fn kind(&self, state: BlockStateId) -> Animate {
@@ -439,8 +417,44 @@ impl AnimateTables {
     }
 }
 
+/// Per-game enchant answers supplied to ambient workers. Shared resource tables never own
+/// these answers: an integrated server and its client may share resources, but not hook hosts.
+#[derive(Default)]
+pub struct EnchantPower {
+    states: OnceLock<Vec<AtomicU8>>,
+}
+
+impl EnchantPower {
+    /// Rebuild once after parts installation, using the same power and transmitter sources
+    /// as server offers. Atomics permit the existing read-only installation lifecycle, with
+    /// no locking, allocation, host borrowing or mod dispatch during animation.
+    pub fn rebuild(
+        &self,
+        len: usize,
+        answer: impl Fn(BlockStateId) -> f32,
+        transmits: impl Fn(BlockStateId) -> bool,
+    ) {
+        let states = self
+            .states
+            .get_or_init(|| (0..len).map(|_| AtomicU8::new(0)).collect());
+        for (id, entry) in states.iter().enumerate() {
+            let state = BlockStateId(id as u32);
+            let bits = u8::from(answer(state) != 0.0) | (u8::from(transmits(state)) << 1);
+            entry.store(bits, Ordering::Relaxed);
+        }
+    }
+
+    fn has(&self, state: BlockStateId, bit: u8) -> bool {
+        self.states
+            .get()
+            .and_then(|states| states.get(state.0 as usize))
+            .is_some_and(|entry| entry.load(Ordering::Relaxed) & bit != 0)
+    }
+}
+
 /// World access for ambient effects.
 pub struct AnimateContext<'a> {
+    pub enchant_power: &'a EnchantPower,
     pub world: &'a World,
     pub facts: &'a BlockFacts,
     pub collision: &'a BlockCollisionRegistry<'a>,
@@ -486,6 +500,14 @@ pub fn marker_particle_target(
 impl AnimateContext<'_> {
     fn state(&self, p: [i32; 3]) -> BlockStateId {
         self.world.block(p[0], p[1], p[2])
+    }
+    /// `BlockState.is(Block)` (`TypedInstance.is(T)`): the same block, whatever
+    /// its properties.
+    fn is_block(&self, a: BlockStateId, b: BlockStateId) -> bool {
+        self.registry
+            .state(a)
+            .zip(self.registry.state(b))
+            .is_some_and(|(a, b)| a.name == b.name)
     }
     fn is_air(&self, p: [i32; 3]) -> bool {
         self.facts.is_air(self.state(p))
@@ -571,16 +593,54 @@ fn redstone(engine: &mut ParticleEngine, p: [f64; 3]) {
     engine.add(&ParticleOptions::dust([1.0, 0.0, 0.0], 1.0), p, [0.0; 3]);
 }
 
-/// `ClientLevel.animateTick` around the player's block position.
+/// One position `ClientLevel.animateTick` picked, for the mod API's
+/// `block_animate_tick`: the block state the pick found and a copy of the
+/// animate random as the pick found it, before the block's own animate tick
+/// drew from the stream. Drawing from the copy does not move the stream.
+pub struct AnimatePick {
+    pub state: BlockStateId,
+    pub pos: [i32; 3],
+    pub random: LegacyRandom,
+}
+
+/// `ClientLevel.animateTick` around the player's block position. With
+/// `picked`, each picked position in a loaded chunk is recorded for the mod
+/// API's `block_animate_tick`, in pick order; recording draws nothing and
+/// changes no vanilla behaviour. Without it, nothing is recorded.
 pub fn animate_tick(
     tables: &AnimateTables,
     engine: &mut ParticleEngine,
     ctx: &AnimateContext,
     player: [i32; 3],
+    mut picked: Option<&mut Vec<AnimatePick>>,
 ) {
     for _ in 0..667 {
-        do_animate_tick(tables, engine, ctx, player, 16);
-        do_animate_tick(tables, engine, ctx, player, 32);
+        do_animate_tick(tables, engine, ctx, player, 16, true, picked.as_deref_mut());
+        do_animate_tick(tables, engine, ctx, player, 32, true, picked.as_deref_mut());
+    }
+}
+
+/// `ClientLevel.animateTick` for a screen's scene: `picks` picks among the scene's own
+/// `blocks` (not a radius around a view), each picked block's and fluid's animate tick,
+/// without what belongs to the level rather than its blocks (pack emitters, the creative
+/// marker, biome ambience). The picks come from the engine's random, which the scene
+/// seeds per tick; a scene of no blocks draws none.
+pub fn animate_scene(
+    tables: &AnimateTables,
+    engine: &mut ParticleEngine,
+    ctx: &AnimateContext,
+    blocks: &[[i32; 3]],
+    picks: u32,
+) {
+    let Ok(count) = i32::try_from(blocks.len()) else {
+        return;
+    };
+    if count == 0 {
+        return;
+    }
+    for _ in 0..picks {
+        let pos = blocks[next_int(engine.random(), count) as usize];
+        animate_at(tables, engine, ctx, pos, pos, false, None);
     }
 }
 fn next_int(r: &mut LegacyRandom, bound: i32) -> i32 {
@@ -592,29 +652,54 @@ fn do_animate_tick(
     ctx: &AnimateContext,
     center: [i32; 3],
     r: i32,
+    level: bool,
+    picked: Option<&mut Vec<AnimatePick>>,
 ) {
     let random = engine.random();
     let x = center[0] + next_int(random, r) - next_int(random, r);
     let y = center[1] + next_int(random, r) - next_int(random, r);
     let z = center[2] + next_int(random, r) - next_int(random, r);
-    let pos = [x, y, z];
+    animate_at(tables, engine, ctx, [x, y, z], center, level, picked);
+}
+
+/// One picked position's animate tick: its block's and fluid's, and with `level` the
+/// level's own (pack emitters, the creative marker, biome ambience).
+fn animate_at(
+    tables: &AnimateTables,
+    engine: &mut ParticleEngine,
+    ctx: &AnimateContext,
+    pos: [i32; 3],
+    center: [i32; 3],
+    level: bool,
+    picked: Option<&mut Vec<AnimatePick>>,
+) {
+    let [x, y, z] = pos;
     if !ctx.world.loaded(x, z) {
         return;
     }
     let state = ctx.state(pos);
+    if let Some(picked) = picked {
+        picked.push(AnimatePick {
+            state,
+            pos,
+            random: engine.random().clone(),
+        });
+    }
     // A Polytone block modifier's `disable_particles` stops the block's own animate tick.
     if !engine.polytone_disables_particles(state) {
         block_animate_tick(tables, engine, ctx, state, pos, center);
     }
     // Resource packs' Polytone block emitters (#11486): nothing without such a pack.
-    let level = ParticleLevel {
-        world: ctx.world,
-        facts: ctx.facts,
-        collision: ctx.collision,
-        player: None,
-        cached_chunk: std::cell::Cell::new(None),
-    };
-    engine.polytone_animate(&level, pos);
+    if level {
+        let level = ParticleLevel {
+            world: ctx.world,
+            facts: ctx.facts,
+            collision: ctx.collision,
+            player: None,
+            cached_chunk: std::cell::Cell::new(None),
+        };
+        engine.polytone_animate(&level, pos);
+    }
     let facts = ctx.facts.get(state);
     if facts.fluid != Fluid::None {
         fluid_animate_tick(
@@ -638,6 +723,9 @@ fn do_animate_tick(
             try_spawn_drip(tables, engine, ctx, [x, y - 1, z], drip, top_solid);
         }
     }
+    if !level {
+        return;
+    }
     if let Some((block, options)) = ctx.marker
         && ctx.registry.state(state).is_some_and(|s| s.name == block)
         && let Some(options) = options(state)
@@ -650,15 +738,11 @@ fn do_animate_tick(
             .chunks
             .get(&(x >> 4, z >> 4))
             .map_or(0, |c| c.biome(x, y, z));
-        let info = ctx.biomes.get(biome);
-        let particles: &[(T, f32)] = if ctx.biomes.pack_file(&info.name).is_some() {
-            &info.ambient_particles
-        } else {
-            tables
-                .ambient
-                .get(biome as usize)
-                .map_or(&[][..], Vec::as_slice)
-        };
+        let particles = ctx
+            .biomes
+            .list
+            .get(usize::from(biome))
+            .map_or(&[][..], |info| info.ambient_particles.as_slice());
         for &(ty, probability) in particles {
             // AmbientParticle.canSpawn: random.nextFloat() <= probability.
             let random = engine.random();
@@ -1028,8 +1112,9 @@ fn block_animate_tick(
                     pitch,
                 );
             }
-            let along_z = ctx.state([pos[0] - 1, pos[1], pos[2]]) == state
-                || ctx.state([pos[0] + 1, pos[1], pos[2]]) == state;
+            // `is(this)` compares the block, so a portal of the other axis counts.
+            let along_z = ctx.is_block(ctx.state([pos[0] - 1, pos[1], pos[2]]), state)
+                || ctx.is_block(ctx.state([pos[0] + 1, pos[1], pos[2]]), state);
             for _ in 0..4 {
                 let r = engine.random();
                 let mut p = [
@@ -1054,37 +1139,24 @@ fn block_animate_tick(
             }
         }
         Animate::EnchantingTable => {
-            for ox in -2i32..=2 {
-                for oy in 0..=1 {
-                    for oz in -2i32..=2 {
-                        if ox.abs() != 2 && oz.abs() != 2 {
-                            continue;
-                        }
-                        if next_int(engine.random(), 16) != 0 {
-                            continue;
-                        }
-                        let provider = ctx.state([pos[0] + ox, pos[1] + oy, pos[2] + oz]);
-                        let between = ctx.state([pos[0] + ox / 2, pos[1] + oy, pos[2] + oz / 2]);
-                        if tables
-                            .power_provider
-                            .get(provider.0 as usize)
-                            .copied()
-                            .unwrap_or(false)
-                            && tables
-                                .power_transmitter
-                                .get(between.0 as usize)
-                                .copied()
-                                .unwrap_or(false)
-                        {
-                            let r = engine.random();
-                            let v = [
-                                f64::from(ox as f32 + r.next_float() - 0.5),
-                                f64::from(oy as f32 - r.next_float() - 1.0),
-                                f64::from(oz as f32 + r.next_float() - 0.5),
-                            ];
-                            add(engine, T::Enchant, [fx + 0.5, fy + 2.0, fz + 0.5], v);
-                        }
-                    }
+            // EnchantingTableBlock.animateTick walks BOOKSHELF_OFFSETS in
+            // BlockPos.betweenClosed order (x fastest), so each 1-in-16 roll
+            // and its velocity draws belong to the same bookshelf vanilla
+            // attaches them to.
+            for [ox, oy, oz] in crate::stations::bookshelf_offsets() {
+                if next_int(engine.random(), 16) != 0 {
+                    continue;
+                }
+                let provider = ctx.state([pos[0] + ox, pos[1] + oy, pos[2] + oz]);
+                let between = ctx.state([pos[0] + ox / 2, pos[1] + oy, pos[2] + oz / 2]);
+                if ctx.enchant_power.has(provider, 1) && ctx.enchant_power.has(between, 2) {
+                    let r = engine.random();
+                    let v = [
+                        f64::from(ox as f32 + r.next_float() - 0.5),
+                        f64::from(oy as f32 - r.next_float() - 1.0),
+                        f64::from(oz as f32 + r.next_float() - 0.5),
+                    ];
+                    add(engine, T::Enchant, [fx + 0.5, fy + 2.0, fz + 0.5], v);
                 }
             }
         }
@@ -1843,15 +1915,17 @@ fn dripstone_drip(
     };
     let above = ctx.facts.get(ctx.state([root[0], root[1] + 1, root[2]]));
     // Mud above the root counts as a water source unless water evaporates here.
-    let fluid = if &*above.name == "minecraft:mud" && !ctx.ultrawarm {
+    let mud_source = &*above.name == "minecraft:mud" && !ctx.ultrawarm;
+    let fluid = if mud_source {
         Fluid::Water
     } else {
         above.fluid
     };
-    // canFillCauldron is `fluid == Fluids.LAVA || fluid == Fluids.WATER`: the
-    // fluid above the root by its type, not by whether it is still a source, so
-    // a flowing fluid drips under the same 2% roll a source does.
-    if roll >= 0.02 && fluid == Fluid::None {
+    // getFluidAboveStalactite takes the exact state: canFillCauldron is false
+    // for a flowing fluid, which drips only with the dimension's 2% roll,
+    // while a source (level 8, not falling) uses the 12% roll.
+    let source = mud_source || (above.fluid_level == 8 && !above.fluid_falling);
+    if roll >= 0.02 && !source {
         return;
     }
     // getDripParticle: no fluid drips what the dimension's default says.
@@ -2045,6 +2119,61 @@ pub fn make_campfire_smoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enchant_power_cache_queries_once_per_state_and_remains_worker_safe() {
+        fn worker_safe<T: Send + Sync>() {}
+        worker_safe::<AnimateTables>();
+        worker_safe::<EnchantPower>();
+        let ambience = crate::ambience::Ambience::new(17);
+        let tables = &ambience.enchant_power;
+        let random_before = ambience.random.clone().next_long();
+        let calls = std::cell::Cell::new(0);
+        let rebuild = |answers: [f32; 3]| {
+            tables.rebuild(
+                3,
+                |state| {
+                    calls.set(calls.get() + 1);
+                    answers[state.0 as usize]
+                },
+                |_| true,
+            )
+        };
+        rebuild([2.0, 0.0, -0.5]);
+        assert_eq!(calls.get(), 3);
+        for _ in 0..100 {
+            assert_eq!(
+                (0..3)
+                    .map(|id| tables.has(BlockStateId(id), 1))
+                    .collect::<Vec<_>>(),
+                [true, false, true],
+            );
+        }
+        assert_eq!(calls.get(), 3);
+        rebuild([0.0; 3]);
+        assert_eq!(calls.get(), 6);
+        assert!((0..3).all(|id| !tables.has(BlockStateId(id), 1)));
+        let other_ambience = crate::ambience::Ambience::new(17);
+        let other_game = &other_ambience.enchant_power;
+        other_game.rebuild(3, |_| 2.0, |_| false);
+        assert!(other_game.has(BlockStateId(0), 1));
+        assert!(!other_game.has(BlockStateId(0), 2));
+        assert!(
+            !tables.has(BlockStateId(0), 1),
+            "another game's rebuild is isolated"
+        );
+        other_game.rebuild(3, |_| 2.0, |_| true);
+        assert!(
+            other_game.has(BlockStateId(0), 2),
+            "transmitter changes rebuild too"
+        );
+        assert_eq!(
+            ambience.random.clone().next_long(),
+            random_before,
+            "cache rebuilds must not draw ambient random"
+        );
+        assert_eq!(other_ambience.random.clone().next_long(), random_before);
+    }
     /// `CampfireBlock.makeParticles` through `ClientLevel.doAddParticle`: the
     /// cosy smoke overrides the limiter, the plain smoke does not, so it is
     /// dropped beyond 32 blocks and at Particles: Minimal, and at Decreased
@@ -2054,7 +2183,11 @@ mod tests {
         use horizon_core::random::RandomSource as _;
         use std::collections::{HashMap, HashSet};
         let run = |level: u8, camera: [f64; 3]| {
-            let mut engine = ParticleEngine::new(Path::new(""), &HashMap::new(), &HashSet::new());
+            let mut engine = ParticleEngine::new(
+                &crate::resource_source::ResourceSource::indexed(Default::default()),
+                &HashMap::new(),
+                &HashSet::new(),
+            );
             engine.seed_randoms(5, 9, 0);
             engine.created_requests = Some(Vec::new());
             engine.particle_level = level;
@@ -2110,6 +2243,254 @@ mod tests {
             Animate::CandleCake
         );
     }
+    /// `NetherPortalBlock.animateTick` picks the curtain's axis with
+    /// `getBlockState(pos.west()).is(this)`, and `is` compares the block: a
+    /// portal of the other axis still counts, so its particles leave the z
+    /// faces. Horizon compared the whole state, axis included.
+    #[test]
+    fn nether_portal_curtain_follows_a_neighbour_of_the_other_axis() {
+        use crate::{assets::Assets, chunk::Chunk};
+        use horizon_world::chunk::BlockState as StateSpec;
+        use std::{
+            collections::{HashMap, HashSet},
+            sync::Arc,
+        };
+        let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../.local/horizon-client")
+                    .join(horizon_core::VANILLA_VERSION)
+            });
+        if !root.join("block-behaviours.json").exists() {
+            return;
+        }
+        let assets = Assets::load(&root).unwrap();
+        let registry = assets.registry;
+        let facts = BlockFacts::load(&root, registry).unwrap();
+        let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
+            root.clone(),
+        ))
+        .unwrap();
+        let collision = crate::collisions::load(&root, registry).unwrap();
+        let tables = AnimateTables::load(&root, registry).unwrap();
+        let portal = |axis: &str| {
+            registry
+                .resolve(&StateSpec {
+                    name: "minecraft:nether_portal".to_owned(),
+                    properties: [("axis".to_owned(), axis.to_owned())].into_iter().collect(),
+                })
+                .unwrap()
+        };
+        let state = portal("x");
+        // The four particle requests `block_animate_tick` asks the level for, the
+        // animated portal at (0, 64, 0) with nothing west or east of it but
+        // `neighbour` (an x offset, a state).
+        let run = |neighbour: Option<(i32, BlockStateId)>| {
+            let mut world = World::new(facts.air, 0);
+            for cx in -1..=0 {
+                world.chunks.insert((cx, 0), Arc::new(Chunk::empty(cx, 0)));
+            }
+            world.set(0, 64, 0, state).unwrap();
+            if let Some((dx, neighbour)) = neighbour {
+                world.set(dx, 64, 0, neighbour).unwrap();
+            }
+            let raining_at = |_: [i32; 3]| false;
+            let height = |_: [i32; 3]| 0;
+            let no_offset = |_: BlockStateId, _: i32, _: i32| -> Option<[f64; 3]> { None };
+            let no_gateway = |_: BlockStateId, _: [i32; 3]| 0;
+            let ctx = AnimateContext {
+                world: &world,
+                facts: &facts,
+                collision: &collision,
+                biomes: &biomes,
+                registry,
+                raining_at: &raining_at,
+                height_no_leaves: &height,
+                firefly_bush_sounds: false,
+                creaking_active: false,
+                sky_darken: 0,
+                marker: None,
+                model_offset: &no_offset,
+                gateway_particles: &no_gateway,
+                thundering: false,
+                ultrawarm: false,
+                enchant_power: &EnchantPower::default(),
+            };
+            let mut engine = ParticleEngine::new(
+                &crate::resource_source::ResourceSource::directory(Path::new("").to_path_buf()),
+                &HashMap::new(),
+                &HashSet::new(),
+            );
+            engine.seed_randoms(5, 9, 0);
+            engine.created_requests = Some(Vec::new());
+            engine.camera = [0.5, 65.0, 0.5];
+            block_animate_tick(&tables, &mut engine, &ctx, state, [0, 64, 0], [0, 64, 0]);
+            let made = engine.created_requests.take().unwrap();
+            assert!(made.iter().all(|(options, ..)| options.ty == T::Portal));
+            made.into_iter().map(|(_, p, v)| (p, v)).collect::<Vec<_>>()
+        };
+        // The same draws in vanilla's order: the ambient sound's `nextInt(100)`
+        // (with its pitch when that is 0), then x/y/z doubles, the three floats,
+        // the flip and the branch's float.
+        let expected = |along_z: bool| {
+            let (fx, fy, fz) = (0.0, 64.0, 0.0);
+            let mut r = LegacyRandom::new(5);
+            if r.next_int_bound(100).unwrap() == 0 {
+                let _ = r.next_float();
+            }
+            (0..4)
+                .map(|_| {
+                    let mut p = [
+                        fx + r.next_double(),
+                        fy + r.next_double(),
+                        fz + r.next_double(),
+                    ];
+                    let mut v = [
+                        f64::from(r.next_float() - 0.5) * 0.5,
+                        f64::from(r.next_float() - 0.5) * 0.5,
+                        f64::from(r.next_float() - 0.5) * 0.5,
+                    ];
+                    let flip = f64::from(r.next_int_bound(2).unwrap() * 2 - 1);
+                    let push = f64::from(r.next_float() * 2.0) * flip;
+                    if along_z {
+                        p[2] = fz + 0.5 + 0.25 * flip;
+                        v[2] = push;
+                    } else {
+                        p[0] = fx + 0.5 + 0.25 * flip;
+                        v[0] = push;
+                    }
+                    (p, v)
+                })
+                .collect::<Vec<_>>()
+        };
+        // The repro's pair (a portal of the other axis east) and the same west,
+        // against no portal neighbour at all.
+        for (label, neighbour, along_z) in [
+            (
+                "a portal of the other axis east still takes the z faces",
+                Some((1, portal("z"))),
+                true,
+            ),
+            (
+                "a portal of the other axis west still takes the z faces",
+                Some((-1, portal("z"))),
+                true,
+            ),
+            (
+                "with no portal west or east the curtain runs along x",
+                None,
+                false,
+            ),
+        ] {
+            assert_eq!(run(neighbour), expected(along_z), "{label}");
+        }
+    }
+    /// `block_animate_tick`'s picks: recording them changes neither the
+    /// selection nor the animate random's stream, and each pick carries the
+    /// state found and a copy of the random as the pick found it.
+    #[test]
+    fn recording_animate_picks_changes_no_vanilla_draw() {
+        use crate::{assets::Assets, chunk::Chunk};
+        use std::{
+            collections::{HashMap, HashSet},
+            sync::Arc,
+        };
+        let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../.local/horizon-client")
+                    .join(horizon_core::VANILLA_VERSION)
+            });
+        if !root.join("block-behaviours.json").exists() {
+            return;
+        }
+        let assets = Assets::load(&root).unwrap();
+        let registry = assets.registry;
+        let facts = BlockFacts::load(&root, registry).unwrap();
+        let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
+            root.clone(),
+        ))
+        .unwrap();
+        let collision = crate::collisions::load(&root, registry).unwrap();
+        let tables = AnimateTables::load(&root, registry).unwrap();
+        let mut world = World::new(facts.air, 0);
+        for cx in -2..=1 {
+            for cz in -2..=1 {
+                world
+                    .chunks
+                    .insert((cx, cz), Arc::new(Chunk::empty(cx, cz)));
+            }
+        }
+        let ctx = AnimateContext {
+            world: &world,
+            facts: &facts,
+            collision: &collision,
+            biomes: &biomes,
+            registry,
+            raining_at: &|_: [i32; 3]| false,
+            height_no_leaves: &|_: [i32; 3]| 0,
+            firefly_bush_sounds: false,
+            creaking_active: false,
+            sky_darken: 0,
+            marker: None,
+            model_offset: &|_: BlockStateId, _: i32, _: i32| -> Option<[f64; 3]> { None },
+            gateway_particles: &|_: BlockStateId, _: [i32; 3]| 0,
+            thundering: false,
+            ultrawarm: false,
+            enchant_power: &EnchantPower::default(),
+        };
+        let run = |record: bool| {
+            let mut engine = ParticleEngine::new(
+                &crate::resource_source::ResourceSource::directory(Path::new("").to_path_buf()),
+                &HashMap::new(),
+                &HashSet::new(),
+            );
+            engine.seed_randoms(5, 9, 0);
+            engine.created_requests = Some(Vec::new());
+            engine.camera = [0.5, 65.0, 0.5];
+            let mut picks = Vec::new();
+            animate_tick(
+                &tables,
+                &mut engine,
+                &ctx,
+                [0, 64, 0],
+                record.then_some(&mut picks),
+            );
+            let made = engine
+                .created_requests
+                .take()
+                .unwrap()
+                .into_iter()
+                .map(|(options, p, v)| (options.ty, p, v))
+                .collect::<Vec<_>>();
+            (picks, made, engine.random().state())
+        };
+        let (picks, made, state) = run(true);
+        let (none, made_unrecorded, state_unrecorded) = run(false);
+        assert!(none.is_empty());
+        assert_eq!(made, made_unrecorded);
+        assert_eq!(state, state_unrecorded);
+        // Every pick landed in a loaded chunk: 667 within 16, 667 within 32.
+        assert_eq!(picks.len(), 1334);
+        for pick in &picks {
+            assert_eq!(pick.state, facts.air);
+            assert!(
+                pick.pos[0].abs() < 32 && (pick.pos[1] - 64).abs() < 32 && pick.pos[2].abs() < 32
+            );
+        }
+        // The first pick is the r=16 selection from seed 5, and its random
+        // copy stands where that selection left the stream.
+        let mut expected = LegacyRandom::new(5);
+        let first = [
+            next_int(&mut expected, 16) - next_int(&mut expected, 16),
+            64 + next_int(&mut expected, 16) - next_int(&mut expected, 16),
+            next_int(&mut expected, 16) - next_int(&mut expected, 16),
+        ];
+        assert_eq!(picks[0].pos, first);
+        assert_eq!(picks[0].random.clone().next_long(), expected.next_long());
+    }
     #[test]
     fn redstone_colours_match_wire_table() {
         // RedstoneWireBlock.COLORS[15] = (1.0, 0.2, 0.1) before int packing.
@@ -2118,3 +2499,7 @@ mod tests {
         assert!((c[1] - (51.0 / 255.0)).abs() < 0.01);
     }
 }
+
+#[cfg(test)]
+#[path = "animate_tick_biome_tests.rs"]
+mod biome_particle_tests;

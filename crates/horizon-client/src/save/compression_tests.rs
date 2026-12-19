@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
-use horizon_core::position::ChunkPos;
-use horizon_world::{
+use horizon_core::{
     nbt::{Limits, NamedTag, Tag},
-    region::RegionFile,
+    position::ChunkPos,
 };
+use horizon_world::region::RegionFile;
 
 use super::{
     Record,
-    compression_pool::{CompressionPool, compress_records, compress_records_with_pool},
+    compression_pool::{
+        CompressionPool, compress_records, compress_records_with_pool, holding_selected_codec,
+    },
 };
 
 fn sample_tag(i: i32) -> NamedTag {
@@ -53,6 +55,7 @@ fn parallel_compression_matches_single_threaded_fidelity() {
         })
         .collect();
     let refs: Vec<_> = records.iter().map(|(k, r)| (*k, r)).collect();
+    let _codec = holding_selected_codec();
     let pool_compressed = compress_records(&refs, 9999);
     assert_eq!(pool_compressed.len(), records.len());
 
@@ -88,6 +91,7 @@ fn custom_worker_pool_sizes_all_produce_identical_output() {
         .collect();
     let refs: Vec<_> = records.iter().map(|(k, r)| (*k, r)).collect();
 
+    let _codec = holding_selected_codec();
     let pool_1 = CompressionPool::new(1);
     let pool_2 = CompressionPool::new(2);
     let pool_4 = CompressionPool::new(4);
@@ -104,6 +108,45 @@ fn custom_worker_pool_sizes_all_produce_identical_output() {
         assert_eq!(r1.compressed, r4.compressed);
         assert_eq!(r1.timestamp, r2.timestamp);
         assert_eq!(r1.timestamp, r4.timestamp);
+    }
+}
+
+#[test]
+fn block_claimed_output_matches_single_threaded_across_block_boundaries() {
+    // 301 records cross the claim-block cap and leave a short tail block for
+    // both 3- and 8-worker pools; per-record slots must still land in record
+    // order, byte for byte.
+    let records: Vec<((i32, i32), Record)> = (0..301i32)
+        .map(|i| {
+            let record = if i % 7 == 3 {
+                Record::Delete
+            } else {
+                Record::Tag(Arc::new(sample_tag(i)))
+            };
+            ((i, -i), record)
+        })
+        .collect();
+    let refs: Vec<_> = records.iter().map(|(k, r)| (*k, r)).collect();
+
+    let _codec = holding_selected_codec();
+    let single_pool = CompressionPool::new(0);
+    let single = compress_records_with_pool(&refs, 4242, &single_pool);
+
+    for workers in [3usize, 8] {
+        let pool = CompressionPool::new(workers);
+        let got = compress_records_with_pool(&refs, 4242, &pool);
+        assert_eq!(got.len(), single.len(), "workers={workers}");
+        for (idx, (g, s)) in got.iter().zip(single.iter()).enumerate() {
+            match (g.as_ref().unwrap(), s.as_ref().unwrap()) {
+                (None, None) => assert_eq!(idx % 7, 3, "workers={workers} idx={idx}"),
+                (Some(g), Some(s)) => {
+                    assert_eq!(g.compressed, s.compressed, "workers={workers} idx={idx}");
+                    assert_eq!(g.timestamp, s.timestamp, "workers={workers} idx={idx}");
+                    assert_eq!(g.timestamp, 4242, "workers={workers} idx={idx}");
+                }
+                _ => panic!("mismatched option variant at workers={workers} idx={idx}"),
+            }
+        }
     }
 }
 
@@ -145,4 +188,66 @@ fn compressed_chunks_written_to_region_file_reload_with_full_integrity() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compression_workers_run_on_the_guest_stack() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = CompressionPool::new(2);
+    let sink = Arc::clone(&seen);
+    pool.run(16, move |_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or_default().to_owned();
+        sink.lock()
+            .unwrap()
+            .push((name, horizon_guest_stack::check_current()));
+    });
+    let seen = seen.lock().unwrap();
+    let workers: Vec<_> = seen
+        .iter()
+        .filter(|(name, _)| name.starts_with("horizon-save-compression-"))
+        .collect();
+    assert!(!workers.is_empty(), "no job ran on a pool worker");
+    assert!(
+        workers.iter().all(|(_, check)| check.is_ok()),
+        "{workers:?}"
+    );
+}
+
+#[test]
+fn region_writer_starts_on_the_guest_stack() {
+    let dir = std::env::temp_dir().join(format!("horizon-writer-stack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let save = super::SaveDir::new(dir.clone(), super::LevelShape::OVERWORLD);
+    // The writer thread debug-asserts its stack at start; a failed assert stops it and the write errors.
+    save.write_records("region", vec![((0, 0), Some(sample_tag(0)))], true)
+        .unwrap();
+    drop(save);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pool_run_drops_closure_before_return_and_handles_zero_workers() {
+    let single = CompressionPool::new(0);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    single.run(5, move |i| sink.lock().unwrap().push(i));
+    assert_eq!(*seen.lock().unwrap(), vec![0, 1, 2, 3, 4]);
+
+    let pool = CompressionPool::new(4);
+    for _ in 0..32 {
+        let slots: Arc<Vec<std::sync::OnceLock<usize>>> =
+            Arc::new((0..64).map(|_| std::sync::OnceLock::new()).collect());
+        let writer = Arc::clone(&slots);
+        pool.run(64, move |i| {
+            let _ = writer[i].set(i * 3);
+        });
+        let unwrapped = Arc::try_unwrap(slots)
+            .expect("pool.run must drop worker closure handles before returning");
+        for (i, slot) in unwrapped.into_iter().enumerate() {
+            assert_eq!(slot.into_inner(), Some(i * 3));
+        }
+    }
 }

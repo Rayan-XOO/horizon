@@ -14,6 +14,7 @@ pub mod artifacts;
 mod check;
 pub mod exporters;
 pub mod device;
+pub mod facts;
 mod files;
 mod inventory;
 pub mod java;
@@ -60,7 +61,7 @@ pub const SCHEMA: i64 = 7;
 /// the preparer and fails when the output is not the one output-versions.txt gives this number
 /// (`python3 tools/prepare_output.py check`). The launcher reads this line from the version
 /// folder's sources: keep it on one line, as it is.
-pub const OUTPUT_VERSION: u32 = 4;
+pub const OUTPUT_VERSION: u32 = 5;
 
 /// Digest of this crate's sources (build.rs): the launcher prepares a version in-process when
 /// that version ships these same sources, and runs the version's own binary otherwise.
@@ -217,6 +218,13 @@ fn same_dir(a: &Path, b: &Path) -> Result<bool, String> {
 pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
     let text = String::from_utf8(read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
     pyjson::loads(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The earlier manifest, or an empty document when it is absent or was left
+/// half-written (the manifest is written last and in place, so an interrupted
+/// prepare would otherwise block every later one at the read).
+fn previous_manifest(path: &Path) -> Value {
+    read_json(path).unwrap_or_else(|_| Value::Object(Vec::new()))
 }
 
 /// Whether an exporter's earlier output is still one: a killed JVM can leave
@@ -691,11 +699,7 @@ fn prepare_impl(
             Value::Str(digest(&oracle, "sha256")?),
         ),
     ]);
-    let previous = if manifest_path.exists() {
-        read_json(&manifest_path)?
-    } else {
-        Value::Object(Vec::new())
-    };
+    let previous = previous_manifest(&manifest_path);
     log(&format!("Checked the game files{}", took(started)));
     // The steps run on lanes of their own; their progress lines and stages come back here,
     // to `log` and `progress`.
@@ -1506,13 +1510,29 @@ const BLOCK_BEHAVIOR_FILES: [&str; 6] = [
 /// The chunk generator's resource bundle in `<resources>/worldgen` (see GeneratorData::load), from
 /// the jars: structure templates and the worldgen registries.
 fn worldgen_bundles(run: &Run) -> Result<(), String> {
-    (run.log)("Writing the world generator's bundle");
+    write_worldgen_bundles(
+        &run.server,
+        &run.client,
+        &run.resources.join("worldgen"),
+        run.log,
+    )
+}
+
+/// Writes the chunk generator's bundle in `out` from the `server` and `client` jars. Also
+/// `assemble`'s, which has the client jar alone and passes it for both: it holds both sides'
+/// data pack.
+pub(crate) fn write_worldgen_bundles(
+    server_jar: &Path,
+    client_jar: &Path,
+    out: &Path,
+    log: Log,
+) -> Result<(), String> {
+    (log)("Writing the world generator's bundle");
     let started = Instant::now();
-    let out = run.resources.join("worldgen");
-    mkdir(&out)?;
+    mkdir(out)?;
     // Structure templates: gzip NBT files under structure/<namespace>/<path>.nbt.
     let prefix = "data/minecraft/structure/";
-    let (server, client) = (open_zip(&run.server)?, open_zip(&run.client)?);
+    let (server, client) = (open_zip(server_jar)?, open_zip(client_jar)?);
     // zip_names gives each name once.
     let templates: Vec<String> = zip_names(&server)?
         .into_iter()
@@ -1536,7 +1556,7 @@ fn worldgen_bundles(run: &Run) -> Result<(), String> {
             &pyjson::dumps(&resources, &pyjson::COMPACT),
         )
     })?;
-    (run.log)(&format!(
+    (log)(&format!(
         "Wrote the world generator's bundle{}",
         took(started)
     ));
@@ -1751,6 +1771,27 @@ mod tests {
         assert!(!reusable_export(&dir.join("cut.json")));
         write(&dir.join("whole.json"), br#"{"states": []}"#).unwrap();
         assert!(reusable_export(&dir.join("whole.json")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_half_written_manifest_resumes_as_an_empty_one() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-prepare-manifest-{}", std::process::id()));
+        mkdir(&dir).unwrap();
+        let path = dir.join("horizon-resources.json");
+        // Absent, empty, or cut: the next prepare starts every step again
+        // instead of failing at the read for good.
+        assert_eq!(previous_manifest(&path), Value::Object(Vec::new()));
+        write(&path, b"").unwrap();
+        assert_eq!(previous_manifest(&path), Value::Object(Vec::new()));
+        write(&path, br#"{"schema": "#).unwrap();
+        assert_eq!(previous_manifest(&path), Value::Object(Vec::new()));
+        write(&path, br#"{"schema": 2}"#).unwrap();
+        assert_eq!(
+            previous_manifest(&path),
+            Value::Object(vec![("schema".into(), Value::Int("2".into()))])
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

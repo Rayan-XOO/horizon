@@ -32,6 +32,15 @@ pub struct Tls {
     pub fingerprint: String,
 }
 
+/// The ring-backed provider both sides of the management listener use.
+/// rustls 0.23.48 deprecated `ring::default_provider` only for having no
+/// post-quantum key exchange; this listener is vanilla's classical TLS (the
+/// peer pins the certificate fingerprint), so ring deliberately stays.
+#[allow(deprecated)]
+pub(crate) fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// `getKeystorePassword`: the environment's, else server.properties'.
 pub fn password(from_properties: &str) -> String {
     std::env::var(PASSWORD_VARIABLE).unwrap_or_else(|_| from_properties.to_owned())
@@ -68,14 +77,12 @@ pub fn load(dir: &Path, path: &str, password: &str) -> Result<Tls, String> {
     };
     let fingerprint = fingerprint(leaf);
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(chain.key().to_vec()));
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?
-    .with_no_client_auth()
-    .with_single_cert(certificates, key)
-    .map_err(|e| format!("The keystore '{path}': {e}"))?;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certificates, key)
+        .map_err(|e| format!("The keystore '{path}': {e}"))?;
     Ok(Tls {
         config: Arc::new(config),
         fingerprint,

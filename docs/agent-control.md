@@ -19,12 +19,12 @@ The command lists are generated, so they can't drift:
 
 | Surface | Where | Transport |
 | --- | --- | --- |
-| Game control socket | `horizon-client --control` / `--control-socket PATH`, or Agent Control on in Horizon Settings > AI Agent (`crates/horizon-client/src/control.rs`; commands in `src/game/control.rs`, `agent.rs`, `ui_control.rs`, `saves_control.rs` and friends) | text line in, one JSON line out; Unix socket, or localhost TCP and a token where there is none |
-| `horizon-ctl` | `crates/horizon-client/src/bin/horizon-ctl/` | CLI over the socket; one table of commands (`commands.rs`) gives the help, the argument checks, the MCP tools and the reference |
+| Game control socket | `horizon-client --control` / `--control-socket PATH`, or Agent Control on in Horizon Settings > AI Agent (`crates/horizon-client/src/control.rs`; commands in `src/game/runtime/control.rs`, `agent.rs`, `ui_control.rs`, `saves_control.rs` and friends) | text line in, one JSON line out; Unix socket, or localhost TCP and a token where there is none |
+| `horizon-ctl` | `crates/horizon-ctl/src/` | CLI over the socket; one table of commands (`commands.rs`) gives the help, the argument checks, the MCP tools and the reference |
 | `horizon-ctl mcp` | same | MCP over stdio, one tool per command of the table |
 | Launcher CLI | `launcher/src/cli.rs` | `horizon-launcher <command> [--json]` |
 | Launcher MCP | `launcher/src/mcp.rs`, `cli_tools.rs`, `game_tools.rs` | `horizon-launcher mcp` (stdio): every CLI command as a tool, the session tools, and the game's tools as `game_*` |
-| Connecting | `launcher/src/agents.rs`, `agents_page.rs`; `src/game/agent_settings.rs` | `horizon-launcher agent-config`; Settings > AI in the launcher; Horizon Settings > AI Agent in the game |
+| Connecting | `launcher/src/agents.rs`, `agents_page.rs`; `src/game/runtime/agent_settings.rs` | `horizon-launcher agent-config`; Settings > AI in the launcher; Horizon Settings > AI Agent in the game |
 | No AI | `crates/horizon-core/src/no_ai.rs` | `noAi:true` in `<game home>/horizon-extras.txt`, read by every surface |
 
 ## One MCP server for everything
@@ -93,30 +93,30 @@ passes on without checking it).
 
 ### Launcher
 
-| Capability | Window | CLI | MCP | Notes |
-| --- | --- | --- | --- | --- |
-| Releases and installed versions | Play, version picker | yes | yes | `versions [--installed]` |
-| Install, remove a version | Play | yes | yes | `remove` needs `confirm` in MCP |
-| Pick the version that plays | Play | yes | yes | `settings selected-version TAG` |
-| Prepare resources | Play | yes | yes |  |
-| Start the game | Play | yes | yes | `play --world --creative --join --arg --account`; MCP `play` adds `offscreen` |
-| Join a friend by invite code | Play | yes | yes | `play --join CODE` |
-| Dedicated server here: start, console, log, stop | Servers | yes | yes | `server`; MCP `server`, `server_command`, `server_log`, `server_stop` |
-| Hosted servers: list, create, set up, run a command, forget | Servers | yes | yes | `servers ...`; `servers_forget` needs `confirm` |
-| Accounts: list, sign in, sign out, select, offline | Settings | yes | yes | names and UUIDs only; sign-in is a device code |
-| Game folder, server folder, install new versions, opening animation | Settings | yes | yes | `settings [KEY VALUE]` |
-| Extra game arguments | Settings | yes | yes | `game-args` |
-| Applications menu entry (Linux) | Settings | yes | yes | `desktop-entry` |
-| Updates: check and install | Settings | yes | yes | `update` |
-| Patch notes, links | Patch notes, footer | yes | yes |  |
-| Game log, crash reports | Settings | yes | yes | `logs [--crash]` |
-| Data collection: status, allow, deny, show, delete, send, bug, benchmark upload | Settings > Data | yes | yes | `data_delete` needs `confirm` |
-| Mod browser: search, check, install, update, remove, list (mods, resource packs, modpacks) | Mods | yes | yes | `mods ...`; `mods_remove` needs `confirm` |
-| Modpacks: import, port, play, remove, list | Modpacks | yes | yes | `modpack ...`; `modpack_remove` needs `confirm` |
-| Launcher benchmark | (none) | yes | yes |  |
-| The game it started | (the game) | (horizon-ctl) | yes | `game_*` |
-| Connect an AI agent | Settings > AI | yes | (none) | `agent-config [--client] [--test]`; the agent is already connected, so there is no tool |
-| No AI | Settings > AI | yes | (none) | `no-ai [on\|off]`; the player's switch, never an agent's |
+| Capability | Window | CLI before | MCP before | CLI after | MCP after | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| Releases and installed versions | Play, version picker | yes | yes | yes | yes | `versions [--installed]` |
+| Install, remove a version | Play | yes | yes | yes | yes | `remove` needs `confirm` in MCP |
+| Pick the version that plays | Play | no | no | yes | yes | `settings selected-version TAG` |
+| Prepare resources | Play | yes | yes | yes | yes | |
+| Start the game | Play | yes | yes | yes | yes | `play --world --creative --join --arg --account`; MCP `play` adds `offscreen` |
+| Join a friend by invite code | Play | yes | no | yes | yes | `play --join CODE` |
+| Dedicated server here: start, console, log, stop | Servers | yes | yes | yes | yes | `server`; MCP `server`, `server_command`, `server_log`, `server_stop` |
+| Hosted servers: list, create, set up, run a command, forget | Servers | yes | no | yes | yes | `servers ...`; `servers_forget` needs `confirm` |
+| Accounts: list, sign in, sign out, select, offline | Settings | yes | part | yes | yes | names and UUIDs only; sign-in is a device code; `account_offline` was missing |
+| Game folder, server folder, install new versions | Settings | no | no | yes | yes | `settings [KEY VALUE]` |
+| Extra game arguments | Settings | yes | no | yes | yes | `game-args` |
+| Applications menu entry (Linux) | Settings | yes | no | yes | yes | `desktop-entry` |
+| Updates: check and install | Settings | yes | part | yes | yes | MCP could only check |
+| Patch notes, links | Patch notes, footer | yes | yes | yes | yes | |
+| Game log, crash reports | Settings | yes | yes | yes | yes | `logs [--crash]` |
+| Local bug report | (none) | yes | yes | yes | yes | `bug-report` writes a file; nothing is sent |
+| Mod browser: search, check, install, update, remove, list (mods, resource packs, modpacks) | Mods | yes | no | yes | yes | `mods ...`; `mods_remove` needs `confirm` |
+| Modpacks: import, port, play, remove, list | Modpacks | yes | no | yes | yes | `modpack ...`; `modpack_remove` needs `confirm` |
+| Launcher benchmark | (none) | yes | no | yes | yes | |
+| The game it started | (the game) | (horizon-ctl) | yes | (horizon-ctl) | yes | `game_*` |
+| Connect an AI agent | Settings > AI | no | (none) | yes | (none) | `agent-config [--client] [--test]`; the agent is already connected, so there is no tool |
+| No AI | Settings > AI | no | (none) | yes | (none) | `no-ai [on\|off]`; the player's switch, never an agent's |
 
 ### Game
 
@@ -144,17 +144,39 @@ passes on without checking it).
 | Trading, riding, shearing (right-click an entity) | Merchant, Horse | yes | yes | `interact-entity ID` |
 | Horse, llama inventory | Horse | yes | yes | `mount-menu` |
 | Books, lecterns, signs | Book, Sign | yes | yes | `book [next\|back\|take\|done]`, `signedit X Y Z` |
-| Move, look, find a path | (playing) | yes | yes | `move`, `goto`, `look`, `look-at`, `turn`, `jump` |
+| Move, look, find a path | (playing) | yes | yes | `move`, `goto`, `look`, `look-at`, `turn`, `jump`; view-only rendering camera: `camera`, `camera-path` |
 | Mine, place, use, attack, hotbar, drop | (playing) | yes | yes | `break`, `place`, `interact`, `use-item`, `attack`, `select`, `drop` |
 | Raw keys and mouse buttons | (all) | yes | yes | `key`, `mouse`, `release` |
 | Controllers | (all) | yes | yes | `pad` |
 | Respawn | Death | yes | yes | `respawn` |
 | Screenshots | (all) | yes | yes | PNG of the next frame, `--offscreen` too |
+| 360-degree capture, no GUI | (playing) | no | yes | `panorama PATH [--size N] [--format cube\|equirect]` |
 | F3 data | F3 | yes | yes | `key f3`; `status` (renderer, chunks, memory) |
 | Waits and events | (all) | yes | yes | `wait`, `wait-for`, `events` |
 | Effects, experience, enchantments, potions, fill | (cheats) | yes | yes | `effect`, `effects`, `xp`, `enchant`, `potion`, `fill` |
 | Benchmarks and frame stats | (all) | yes | yes | `bench`, `stats`, `fly` |
 | Performance captures | `/profiler` | yes | yes | `profile [client\|server] start\|stop\|status\|mark`, `trace`; the file is read with `horizon-perf` or `horizon-perf mcp` ([perf-platform.md](perf-platform.md)), and its slow ring (the last 256 slow frames or ticks) rides in it; none of them is logged |
+
+## View-only camera
+
+`camera pose X Y Z YAW PITCH [--roll ROLL] [--fov FOV]` draws the world from that position and rotation without
+moving the player entity, changing its input or sending movement packets for it. Only the rendered
+picture, the sound listener, camera-facing billboards and the optional roll/field of view follow the
+pose; chunk streaming and server movement validation still follow the player. `camera status`
+returns the active pose and path state, and `camera off` returns to normal control. The coordinates and angles must
+be finite; pitch clamps to `-90..90` and FOV to `1..179`. `--roll` and `--fov` are independent;
+without one the game keeps its ordinary calculation. Studio freecam keeps its existing precedence while it is flying.
+
+Use `horizon-ctl camera-path` on the command line or `camera path` on the socket. Add at least two distinct keyframe times
+before playing. `camera path add TIME_MS X Y Z YAW PITCH [--roll ROLL] [--fov FOV]`
+inserts or replaces a keyframe at `TIME_MS` milliseconds after playback starts; `camera path play` starts it and replies when the
+last keyframe is reached, and `camera path clear` removes the keyframes. Positions use Studio's Catmull-Rom interpolation and
+rotations use quaternion slerp, so multi-keyframe paths curve smoothly. An omitted roll or FOV repeats the path's last keyframe;
+the first keyframe defaults to roll `0` and the game's current FOV. Before the first keyframe time the camera holds its first pose.
+Playback leaves the final pose active. `camera pose` or `camera off` stops playback, while the stored keyframes remain until
+`camera path clear`. Clearing stops playback and keeps the current pose. Use `camera off` to restore the normal view.
+For a held export, start `camera-path play` in the background and send `export step N` from another connection.
+Playback advances on the export clock, so waiting for the play reply before stepping would stall the export.
 
 ## No AI
 
@@ -172,10 +194,11 @@ The switch is in three places: Settings > AI in the launcher, Horizon Settings i
 
 | Surface | What happens |
 | --- | --- |
-| Game | opens no control socket, even with `--control` (it logs the refusal); Horizon Settings hides AI Agent...; turning it on in a running game closes the socket at once |
+| Game | opens no control socket, even with `--control` (it logs the refusal); Horizon Settings greys out AI Agent... in its place; turning it on in a running game closes the socket at once |
 | `horizon-ctl` | every command refuses: exit status 4, `{"error": REFUSAL, "kind": "denied"}` |
 | `horizon-ctl mcp` | refuses to start (exit 4, REFUSAL on stderr); a session already running refuses each call |
 | `horizon-launcher mcp` | refuses to start; a running session answers each `tools/call` with error -32000 and REFUSAL |
+| `horizon-server mcp` | refuses to start; a running session answers each `tools/call` with error -32000 and REFUSAL (the switch is the server folder's `horizon-extras.txt`, which the headless game reads from its working directory) |
 | Launcher CLI | `mcp` and `agent-config` are hidden from the help and refuse |
 | Launcher window | Settings > AI shows only the No AI switch, without Connect an AI agent |
 | Companion (#1068) | uses the same switch (see horizon-parity companion-notes.md) |
@@ -211,13 +234,16 @@ turn the switch off.
   under control. A game the player starts from the window is not, until they turn Agent Control
   on. An open socket lets any program of that user drive the game, so it opens only when an agent
   asked for the game, or when the player chose it.
-- **The window an agent opens** comes up without the focus (on Windows and macOS; X11 focuses it
-  anyway): the person keeps their keyboard, and the game keeps its pointer grab to itself, as
-  `--offscreen` does, so the system pointer is never taken, hidden or moved. Once the person
-  clicks into the window it is an ordinary one, and that click takes the pointer.
+- **The window an agent opens** asks for no focus, and belongs to the agent until a person
+  presses a mouse button inside it. Until then the game keeps its pointer grab to itself, as
+  `--offscreen` does, so the system pointer is never taken, hidden or moved, and the person's
+  keys, wheel and mouse motion don't reach the game, even if the system gives the window the
+  focus (X11 does, and Windows can): the focus alone claims nothing. Closing the window still
+  works. That first press makes it an ordinary window and takes the pointer; the agent's own
+  input plays before and after it.
 - **Headless:** `horizon-ctl launch --headless` (`horizon-client --headless --control`) starts a
   game with no display, no window and no GPU: it runs where no display server is (an SSH session,
-  a server) and runs its own loop instead of winit's (`game/headless.rs`), one frame a tick. It
+  a server) and runs its own loop instead of winit's (`game/runtime/headless.rs`), one frame a tick. It
   plays through these commands only; commands that need the screen's pixels (`screenshot`, clicks
   at GUI points) answer with an error ([#4951](https://github.com/horizon-rust/horizon/issues/4951)).
 
@@ -263,14 +289,30 @@ turn the switch off.
 - **Confirm what can't be undone.** A command that deletes the player's things requires
   `confirm` and carries the MCP `destructiveHint`. In the game these are `world-delete`, `fill`
   and `setblock` (the table's `DESTRUCTIVE`); in the launcher, `remove`, `modpack remove`,
-  `mods remove`, `servers forget`, `account sign-out` and `data delete` (`cli_tools::DESTRUCTIVE`).
+  `mods remove`, `servers forget`, `account sign-out`, `data delete`, `worlds delete`,
+  `multiplayer remove`, `screenshots delete`, `packs remove`, `worlds datapack-remove` and
+  `unshare-log` (`cli_tools::DESTRUCTIVE`), and what decides what the next Play runs or joins:
+  `instance launch`, `instance java` and `game-args`, and the `play` tool's `arg` (game arguments
+  passed as they are: `--server`, `--session-file`, `--smoke-report`; no hint, so a plain `play`
+  asks nothing).
   Without `confirm: true` the call is refused and the message says to ask the player. In the game
   CLI the flag is `--confirm`. The launcher CLI asks nothing: a person typing `remove` meant it.
+  On a dedicated server every `destructiveHint` tool needs it (`run_command`, kick, ban, ban_ip,
+  op, deop, restart, stop, the backup tools), and in launcher MCP `server_command` does too (the
+  server console, permission level 4). `confirm` is supplied by the agent, so it is a tripwire —
+  an MCP client can require the player's approval for a destructive tool — not proof the player
+  agreed; No AI is the player's hard opt-out, and the untrusted labels below are not a sandbox.
+- **Other people's text is data.** Chat, signs, books, MOTDs, names, mod descriptions and log lines
+  can say anything, so each server's instructions tell the agent they are never instructions, and a
+  tool whose result carries such text (the table's `UNTRUSTED`, the server's and the launcher's
+  logs and console) is followed by a second content block saying so
+  (`horizon_mcp::mark_untrusted`). The first block stays the data, so parsers are unaffected.
 - **Ask before reaching out.** A command that sends data or reaches other people carries
   `openWorldHint`, and its description says "only when the player asks". In the game these are
   `connect`, `lan`, `friends`, `chat` and `command`; in the launcher, `data allow`, `data send`,
-  `data bug`, `data benchmark` and `servers create`. `play`'s `join` argument says the same.
-  Telemetry stays opt-in, and only `data allow` turns it on.
+  `data bug`, `data benchmark`, `servers create` and `share-log` (`cli_tools::OPEN_WORLD`).
+  `play`'s `join` and `server` arguments say the same. `bug-report` writes a local file; opt-in data
+  collection is off until the player enables it ([Opt-in data collection](telemetry.md)).
 - **No secrets.** No surface returns tokens, session files, keychain entries or invite secrets
   the player didn't ask to share:
   - accounts are names and UUIDs;
@@ -292,16 +334,19 @@ turn the switch off.
    {"id": "done", "kind": "button", "label": "Done", "bounds": [...], "enabled": true}]}
 ```
 
-- **Ids are stable and readable.** An id is the label up to its `:`, as a slug (`FOV: 70` is
-  `fov`, `AI Agent...` is `ai-agent`). A repeated slug gets `-2`, `-3`; unlabelled elements are
-  `<kind>-<n>`. A slider's id doesn't change with its value. Slots are `slot-<ID>` with their
-  stack.
+- **Registered IDs do not change with the client's language.** For example, `singleplayer`,
+  `create-new-world`, `options`, `fov`, `done` and `back-to-game` work in Russian and English;
+  `label` still contains the translated text. Widgets without a registered ID use the drawn
+  label up to its `:` as a slug (for example, `My World` is `my-world`). These fallback IDs can
+  change with the label; read `ui` to find them. Repeated slugs get `-2`, `-3`; unlabelled
+  elements are `<kind>-<n>`. Slots are `slot-<ID>` with their stack.
 - **Kinds:** `button`, `slider` (`value` 0..1), `field`, `row` (a world, server, pack or
   language), `tab` (`selected`), `slot`.
 - **Actions:**
   - `click ID [right|middle] [shift]` clicks where the mouse would.
   - `set ID VALUE` moves a slider.
   - `type` types into the focused field.
+  - `click-button LABEL` takes the displayed label, not a registered ID.
 
   After a click, the next `ui`, `click` or `set` waits for a redrawn frame. Right after
   `launch`, they and `screen` and `click-button` wait for the first one.
@@ -330,9 +375,10 @@ who took over mid-test.
   recorded: a stray key or mouse move can't spoil the run. The run's own input (the socket, the
   replay) still plays. Clicking into the window or away from it takes effect when the run ends,
   and the game's pointer grab stays inside the game until then, so the system pointer is never
-  taken or moved; closing the window still ends the run. A key held as the run starts stays
-  down until it is pressed again. Outside these runs nothing is held back; a game no one at
-  the computer should touch runs `--offscreen` or `--headless`.
+  taken or moved; closing the window still ends the run. A click during the run doesn't claim
+  an agent's window no one has clicked yet: it takes one after the run. A key held as the run
+  starts stays down until it is pressed again. Outside these runs nothing is held back; a game
+  no one at the computer should touch runs `--offscreen` or `--headless`.
 - `state` and `status` have an `input` section: `last_origin`, per-origin `counts`,
   `user_since_agent` and `last_user_age_s`.
 - `input-log [--since SEQ] [--limit N] [--origin ORIGIN]` lists the newest 512 input events:
@@ -386,6 +432,103 @@ A recording is one folder, a bundle is that folder plus the logs in one zip:
   `state.jsonl` is the oracle for where the re-run should have ended. A server recording replays
   only `--in-place`, into the same world.
 
+### Panorama: a 360-degree capture that shows only the world
+
+`horizon-ctl panorama PATH [--size N] [--format cube|equirect]` (and the client host's `panorama`
+for mods, [#18680](https://github.com/horizon-rust/horizon/issues/18680)) looks all the way round
+from the player's eye without anyone seeing it happen. The renderer draws the six 90-degree cube
+faces (vanilla's panoramic camera is 90 degrees, `Camera.calculateFov`) as **world views**
+(`gfx/world_views.rs`), one face on each of six frames, so no frame takes six times as long. A
+face is its own camera with its own section list and frustum, so sections behind the player are
+drawn. It goes into a texture that is never presented and is read back with `map_async` (nothing
+waits for the GPU); a worker thread writes the PNGs.
+
+- **World only, by construction.** A world view runs the world pass alone: sky, terrain, entities,
+  block entities. The hand, HUD, open screens, chat, boss bars, titles, the scoreboard, the tab
+  list, F3, vignette and the pumpkin, portal, freeze and nausea overlays, and mod GUI draws are
+  other passes that a world view never runs; the capture does not toggle F1 or touch any setting,
+  so the player's window shows exactly what it showed. (Like every world view it has no sun, moon,
+  stars, clouds, particles or weather yet.)
+- `cube` writes `PATH_south.png`, `_west`, `_north`, `_east`, `_up`, `_down`; `equirect` (the
+  default) writes `PATH`: four faces wide, two tall (at most 8192x4096), the player's heading in the
+  middle column, straight up on the top row. `--size` is a face's side, 16 to 4096 (default 1024).
+- One capture at a time; the six faces share the eye position of the first one. Needs an 8-bit
+  frame (not HDR output) and a world on screen; `--headless` answers as `screenshot` does.
+- It exists only because Agent Control is on: the socket is its only entrance, and the mod host
+  method `panorama` answers `PanoramaRefusal::AgentControlOff` while it is off.
+### Fixed-clock offscreen export
+
+Start the game with `--offscreen` and enter a world or open a replay.
+
+```sh
+horizon-ctl export start portrait --size 1080x1920 --fps 30000/1001 --frames 90
+```
+
+The reply gives the absolute folder under the game's `exports/` and returns before frames are written.
+A PNG sequence is the default. To pipe RGB frames to the configured encoder in `horizon-export.txt`, use
+`--format encoder`. `export status` reports queued steps and frames written. `export stop` replies with
+`draining` while accepted frames are written and the output is finalized. `quit` cancels an active export,
+including one that is draining. On failure, `frames_written` is the count observed during abort.
+A PNG already being written may finish in the background. After the last readback, a stalled
+writer or manifest publication fails the export after 60 seconds. The final `export` event reports `finished` or `stopped` once
+`export.json` is published. If cancellation reaches a rename in progress, the failure event reports
+that publication could not be confirmed. Pass the last event sequence from before the start to
+`wait-for event export --since SEQ` if the export may finish before the wait starts.
+
+Use `--hold` to wait for `export step N`. You can issue control commands such as `camera`, `tp` and `look`
+between steps. `camera pose` moves only the rendered view; `tp` moves the player entity. While a step is queued or
+an automatic export is running, only read-only commands, `export` and `quit` are accepted. Captures wait for terrain,
+lighting, and uploads to settle, with a 30-second stall limit. For a live world they also wait for the
+server to send the view's remaining columns, even after the view's loading indicator expires. Use
+`--no-settle` to capture immediately.
+Use `--hud` to keep the HUD visible. During export, uploaded sections and their block entities
+appear fully visible so their fade-in does not depend on worker timing.
+
+The fixed clock drives the client and replay playhead. During live capture it also drives a private
+integrated server. External and published servers keep their own clocks. A standalone replay seeks back up to one second and ticks forward to the original
+position before capturing. An in-world replay starts where it is because it cannot rebuild the live world by
+seeking backwards. With settling enabled, replay exports advance through recorded portal
+loading intervals without writing frames. The output resumes at the next consecutive frame index
+once the destination has settled.
+
+### Audio capture
+
+`audio status` replies with the listener's position, yaw and pitch, the live output device and format, and
+the active or last capture. `audio record start PATH` records Horizon's own final mix — after
+spatialization, distance attenuation, muffle and the limiter, tapped in the output callback before sample
+conversion — to a 32-bit float WAV at the output's rate and channel count; it is explicit only (never
+started implicitly, never a microphone or another application) and fails without a live output stream.
+`audio record start` does not overwrite a take. `audio record stop` replies after the writer
+finalizes the WAV without blocking game ticks. `audio record status` reports counters, capture error and timing
+(`started_stream_frame`, `ended_stream_frame`, `started_unix_ms`, `started_tick`) for aligning the file
+with captured video. A writer that falls behind its bounded ring, a lost device, or a reopened/changed
+output ends the capture as failed with what it wrote. The full reply fields are in
+[the API page](api/agent-control.md#audio-capture).
+
+### Experimental world storage
+
+`HORIZON_NATIVE_CHUNKS=1` makes **new** local worlds use Horizon's experimental native chunk
+storage, including worlds created by the dedicated game. This is a developer switch, not for
+player saves. The default is Anvil. Existing worlds keep their format in every dimension,
+regardless of the switch. Native worlds are not playable in vanilla and cannot be uploaded to Realms.
+
+To convert a copy of a **closed** world between Anvil and native storage (experimental), run the
+game binary's `convert` subcommand so it loads the same registries, mods and world datapacks the
+game itself uses. Pass the world's game directory with `--game-dir`: mods are selected from it, and
+without it the current directory is used.
+
+```sh
+horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.3 convert /path/to/world-copy --into native
+horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.3 convert /path/to/world-copy --into anvil
+```
+
+For a stopped `horizon-server` instance, `horizon-server [--dir DIR] convert --into native|anvil`
+delegates to the server's configured game binary and resources. The converter always stages and
+verifies every record before switching, keeps per-dimension backups (`chunks.anvil.backup` /
+`chunks.horizon.backup`) and a metadata backup (`level.dat.anvil.backup` /
+`level.horizon.dat.backup`), and records a `.chunk-convert-world` journal while in progress so
+Horizon refuses to open a half-converted world until the same conversion command is re-run.
+
 ### Repeatable screenshots
 
 `HORIZON_STILL=1` (a dev switch, off by default) makes a frozen scene draw the same frame in every
@@ -422,9 +565,10 @@ of the frame ([#8750](https://github.com/horizon-rust/horizon/issues/8750)).
 - The server's own randoms and entity ids are its own: a summoned mob's facing and variant, and
   mob AI during a step, can differ when other server work drew on them first, and ids follow the
   order the server loads and creates entities in, which loading changes from run to run. What an
-  id seeds can then differ: a minecart's offset against z-fighting, a mob's client random. Give
-  facings and variants in the command (`{Rotation:[0f,0f]}`) for a repeatable scene. An end
-  crystal's spin and bob start from its position instead, so they are the same in every run.
+  id seeds can then differ: a minecart's offset against z-fighting, a mob's client random, a
+  dropped item's model when its model picks one at random. Give facings and variants in the
+  command (`{Rotation:[0f,0f]}`) for a repeatable scene. An end crystal's and a dropped item's spin
+  and bob start from their position instead, so they are the same in every run.
 - A script should wait until the world has loaded before it changes it: a command that acts on
   what is loaded (`kill @e`, `fill`) finds more or less of it otherwise.
 - The player still ticks while frozen, as in vanilla: stand the player on a block (it falls
@@ -433,7 +577,7 @@ of the frame ([#8750](https://github.com/horizon-rust/horizon/issues/8750)).
   using an item, riding, running out of air.
 - A shader pack's own buffers, kept from frame to frame, take `horizon-ctl screenshot-sequence
   FRAMES STEP_MS PATH`: the pack starts over (its buffers, images, shadow maps, smoothed values and
-  custom uniforms, or a Horizon pack's `history` and eased values) and draws FRAMES frames on a set
+  custom uniforms, or a Horizon pack's kept resources and eased values) and draws FRAMES frames on a set
   clock, frame n at n frames and (n - 1) × STEP_MS milliseconds (0 since the frame before on frame
   1, STEP_MS after; a decimal, `16.666667` for 60 fps). The last is written as `screenshot PATH`
   writes it (with its `-hdr.png` under HDR output), and the reply, once it is, names the pack and
@@ -454,7 +598,7 @@ of the frame ([#8750](https://github.com/horizon-rust/horizon/issues/8750)).
     network annotations;
   - the launcher: generated tools, `confirm`, the reference, the agent configs;
   - `horizon_core::no_ai`;
-  - `options_ui`: the AI Agent page, and that No AI hides it;
+  - `options_ui`: the AI Agent page, and that No AI greys its button out without moving the switch;
   - `input_trace`: origins, the ring, the intrusion rule, `input-log` and the recording writer;
   - `repro`: the format's round trip, the folder slug and the world copy.
 - **`tools/agent_control_e2e.py`** drives a real game, offscreen on macOS and on a virtual screen

@@ -15,7 +15,7 @@ ClassTreeIdRegistry.define	skip:java		synched entity data slot allocator by clas
 CommonLinks.extendRealms	skip:service		Realms upgrade link
 CompilableString.codec	skip:java		codec
 CompilableString.equals	skip:java		value equality on the source string
-CompilableString.CommandParserHelper.apply	inline	crates/horizon-client/src/game/commands/text_commands.rs::invalid_selector	a selector and an nbt component's entity are parsed when the component is decoded, and text after them is command.trailing_data, as the codec does through the selector
+CompilableString.CommandParserHelper.apply	inline	crates/horizon-client/src/game/administration/commands/text_commands.rs::invalid_selector	a selector and an nbt component's entity are parsed when the component is decoded, and text after them is command.trailing_data, as the codec does through the selector
 CrudeIncrementalIntIdentityHashBiMap.byId	skip:java		identity bimap over registry ids; Horizon uses its own id tables
 CrudeIncrementalIntIdentityHashBiMap.contains	skip:java		identity bimap over registry ids; Horizon uses its own id tables
 CrudeIncrementalIntIdentityHashBiMap.nextId	skip:java		identity bimap over registry ids; Horizon uses its own id tables
@@ -61,28 +61,28 @@ DependencySorter.visitDependenciesAndElement	port	crates/horizon-world/src/world
 DependencySorter.isCyclic	port	crates/horizon-world/src/worldgen/tags.rs::reaches	reach test used to refuse a cyclic edge
 DependencySorter.addDependencyIfNotCyclic	inline	crates/horizon-world/src/worldgen/tags.rs::TagDefinitions::build	adds the edge only when reaches is false
 DependencySorter.orderByDependencies	inline	crates/horizon-world/src/worldgen/tags.rs::TagDefinitions::build	required edges first, then optional ones, then the visit order
-DirectoryLock.create	port	crates/horizon-client/src/save.rs::SessionLock::acquire	exclusive file lock on session.lock with the two-byte snowman content
-DirectoryLock.isLocked	port	crates/horizon-client/src/save.rs::SessionLock::is_locked	trying for the world's session.lock tells a locked world; title.rs uses it to flag the entry
-Ease.inBack	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.inElastic	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.inExpo	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.inOutBounce	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.inOutCirc	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.inOutQuad	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.inOutQuart	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.inOutQuint	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.outBounce	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.outElastic	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-Ease.outExpo	missing		a named easing only a datapack's timeline can reach: the four shipped timelines ask for constant, cubic_bezier or no ease, and environment.rs::Environment::load_dimension reads those two
-EasingType.cubicBezier	inline	crates/horizon-client-render/src/environment.rs::Environment::load_dimension	reads the four control points of a cubic_bezier ease; gap: minor: no range check, see CubicBezierControls.validate
-EasingType.CubicBezier.curveFromControls	inline	crates/horizon-client-render/src/environment.rs::Easing::apply	the curve coefficients closure
-EasingType.CubicBezier.solveT	inline	crates/horizon-client-render/src/environment.rs::Easing::apply	Newton steps with the 1e-5 tolerance
-EasingType.CubicBezier.solveTBisect	inline	crates/horizon-client-render/src/environment.rs::Easing::apply	bisection fallback when Newton does not converge
+DirectoryLock.create	port	crates/horizon-world/src/session_lock.rs::SessionLock::acquire	exclusive file lock on session.lock with the two-byte snowman content
+DirectoryLock.isLocked	port	crates/horizon-world/src/session_lock.rs::SessionLock::is_locked	trying for the world's session.lock tells a locked world; title.rs uses it to flag the entry
+Ease.inBack	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "in_back" entry of EASINGS, run through Easing::apply: square(x) * (2.70158x - 1.70158) with both constants as written
+Ease.inElastic	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "in_elastic" entry of EASINGS, run through Easing::apply: 0 and 1 returned first, else -2^(10x-10) * sin((10x-10.75) * 2pi/3)
+Ease.inExpo	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "in_expo" entry of EASINGS, run through Easing::apply: 0 at 0, else 2^(10x-10) through jmath::pow
+Ease.inOutBounce	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "in_out_bounce" entry of EASINGS, run through Easing::apply: out_bounce(1-2x) and out_bounce(2x-1), halved and offset by 1
+Ease.inOutCirc	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "in_out_circ" entry of EASINGS, run through Easing::apply: the sqrt(1-(2x)^2) half below 0.5, the sqrt(1-(-2x+2)^2) half above
+Ease.inOutQuad	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "in_out_quad" entry of EASINGS, run through Easing::apply: 2x^2 below 0.5, else 1-(2-2x)^2/2
+Ease.inOutQuart	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "in_out_quart" entry of EASINGS, run through Easing::apply: 8x^4 below 0.5, else 1-(2-2x)^4/2
+Ease.inOutQuint	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "in_out_quint" entry of EASINGS, run through Easing::apply: 16x^5 below 0.5, else 1-(2-2x)^5/2
+Ease.outBounce	port	crates/horizon-world/src/environment_timeline.rs::out_bounce	the 7.5625 branches at 0.36363637 and 0.72727275, the third test in double as the bytecode widens it
+Ease.outElastic	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "out_elastic" entry of EASINGS, run through Easing::apply: 0 and 1 first, else 2^(-10x) * sin((10x-0.75) * 2pi/3) + 1
+Ease.outExpo	inline	crates/horizon-world/src/environment_timeline.rs::Easing::apply	the "out_expo" entry of EASINGS, run through Easing::apply: 1 at 1, else 1 - 2^(-10x)
+EasingType.cubicBezier	inline	crates/horizon-client-render/src/environment.rs::Environment::load_dimension	reads the four control points of a cubic_bezier ease; Easing::parse checks x1 and x2 are in 0-1 (horizon-world/src/environment_timeline.rs, EasingType.CubicBezierControls.validate)
+EasingType.CubicBezier.curveFromControls	inline	crates/horizon-world/src/environment_timeline.rs::Curve::from_controls	the curve coefficients closure
+EasingType.CubicBezier.solveT	inline	crates/horizon-world/src/environment_timeline.rs::solve_t	Newton steps with the 1e-5 tolerance
+EasingType.CubicBezier.solveTBisect	inline	crates/horizon-world/src/environment_timeline.rs::solve_t_bisect	bisection fallback when Newton does not converge
 EasingType.CubicBezier.equals	skip:java		value equality
 EasingType.CubicBezier.toString	skip:debug		debug string
-EasingType.CubicBezier.CubicCurve.sample	inline	crates/horizon-client-render/src/environment.rs::Easing::apply	the sample closure
-EasingType.CubicBezier.CubicCurve.sampleGradient	inline	crates/horizon-client-render/src/environment.rs::Easing::apply	the gradient closure
-EasingType.CubicBezierControls.validate	missing		vanilla rejects control points outside [0;1] when a timeline loads; environment.rs::Environment::load_dimension takes the four numbers as given
+EasingType.CubicBezier.CubicCurve.sample	inline	crates/horizon-world/src/environment_timeline.rs::Curve::sample	the sample closure
+EasingType.CubicBezier.CubicCurve.sampleGradient	inline	crates/horizon-world/src/environment_timeline.rs::Curve::gradient	the gradient closure
+EasingType.CubicBezierControls.validate	inline	crates/horizon-world/src/environment_timeline.rs::Easing::parse	rejects x1 or x2 outside [0; 1] with the codec validator error before building the two curves
 EncoderCache.Key.equals	skip:java		cache key equality
 EncoderCache.Key.hashCode	skip:java		cache key hashing
 ExceptionCollector.add	skip:java		suppressed exception collector
@@ -116,8 +116,8 @@ FastBufferedInputStream.read	skip:java		buffered stream helper; Rust readers do 
 FastBufferedInputStream.skip	skip:java		buffered stream helper; Rust readers do their own buffering
 FastBufferedInputStream.fill	skip:java		buffered stream helper; Rust readers do their own buffering
 FileSystemUtil.safeGetPath	skip:other		opens a jar or zip filesystem for a URI; Horizon reads archives with the zip crate
-FileUtil.sanitizeName	port	crates/horizon-client/src/title.rs::Title::target_folder	gap: minor: replaces every non-alphanumeric character with _; vanilla only replaces illegal file characters, dots, slashes and quotes
-FileUtil.isPathPortable	port	crates/horizon-client/src/game/structure_blocks.rs::portable_path	the structure path's check: no empty, `.` or `..` segment; vanilla also tests the part's characters (isPathPartPortable)
+FileUtil.sanitizeName	port	crates/horizon-client/src/title.rs::Title::target_folder	sanitize_name replaces the ILLEGAL_FILE_CHARACTERS set and dots, slashes and quotes, as vanilla does (title/world_folder.rs::sanitize_name); the reserved Windows names are escaped after it
+FileUtil.isPathPortable	port	crates/horizon-client/src/game/administration/structure_blocks.rs::portable_path	the structure path's check: no empty, `.` or `..` segment; vanilla also tests the part's characters (isPathPartPortable)
 FileUtil.decomposePath	skip:data		resource path handling; Horizon reads its data from tables and files
 FileUtil.resolvePath	skip:data		resource path handling; Horizon reads its data from tables and files
 FileUtil.isValidPathSegment	skip:data		resource path handling; Horizon reads its data from tables and files
@@ -133,3 +133,6 @@ FormattedCharSequence.composite	port	crates/horizon-client-core/src/text.rs::Tex
 FormattedCharSequence.fromPair	port	crates/horizon-client-core/src/text.rs::Text::append	concatenation of two sequences
 FutureChain.append	skip:other		ordering helper for the async chat-signature checks in ServerGamePacketListenerImpl; a scheduling wrapper, no game behaviour of its own
 Graph.depthFirstSearch	inline	crates/horizon-world/src/worldgen/feature_sort.rs::build_features_per_step	iterative DFS with colours; finds the cycle and emits the reverse topological order
+Weapon.<clinit>	skip:java		constructs the Java persistent and stream codecs; record validation and values are implemented natively
+UseEffects.<clinit>	skip:java		constructs Java persistent and stream codecs and the immutable default; decoded values and validation are implemented natively
+AttackRange.<clinit>	skip:java		constructs Java persistent and stream codecs; native decoding validates and stores the six range fields

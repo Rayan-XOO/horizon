@@ -60,18 +60,20 @@ impl SupportType {
     }
 }
 
-use crate::{
-    collision::CachedCollisionRegistry,
-    compression::invalid,
-    nbt::Tag,
-    registry::{BlockRegistry, BlockStateId, BlockTable},
-};
 use std::{collections::HashMap, io};
+use {
+    crate::{
+        collision::CachedCollisionRegistry,
+        compression::invalid,
+        registry::{BlockRegistry, BlockStateId, BlockTable},
+    },
+    horizon_core::nbt::Tag,
+};
 /// Cached branch of BlockState.isFaceSturdy. Dynamic support-shape selection
 /// stays explicit as None, even when a context-free approximation looks obvious.
 pub struct CachedBlockSupportRegistry<'r> {
-    shapes: CachedCollisionRegistry<'r>,
-    states: Vec<Option<[u8; 3]>>,
+    pub(crate) shapes: CachedCollisionRegistry<'r>,
+    pub(crate) states: Vec<Option<[u8; 3]>>,
 }
 impl<'r> CachedBlockSupportRegistry<'r> {
     pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
@@ -153,8 +155,8 @@ use crate::dynamic_support::{DynamicSupport, DynamicSupportError, DynamicSupport
 /// Unified cached/dynamic support dispatch. Block-entity queries remain owned by
 /// the world, including the moving-piston entity's collision calculation.
 pub struct BlockSupportRegistry<'r> {
-    cached: CachedBlockSupportRegistry<'r>,
-    dynamic: HashMap<BlockStateId, DynamicSupport>,
+    pub(crate) cached: CachedBlockSupportRegistry<'r>,
+    pub(crate) dynamic: HashMap<BlockStateId, DynamicSupport>,
 }
 #[derive(Debug)]
 pub enum SupportQueryError<E> {
@@ -177,8 +179,12 @@ impl<'r> BlockSupportRegistry<'r> {
         Self::from_table(BlockTable::check(tag, registry, "support")?)
     }
     pub fn from_table(table: BlockTable<'_, 'r>) -> io::Result<Self> {
-        let registry = table.registry();
-        let cached = CachedBlockSupportRegistry::from_table(table)?;
+        Self::from_cached(CachedBlockSupportRegistry::from_table(table)?)
+    }
+    /// The cached faces, with the states they leave out (`cached_shape`
+    /// `None`) answered by their dynamic support.
+    pub(crate) fn from_cached(cached: CachedBlockSupportRegistry<'r>) -> io::Result<Self> {
+        let registry = cached.registry();
         let mut dynamic = HashMap::new();
         for id in 0..registry.len() {
             let id = BlockStateId(id as u32);

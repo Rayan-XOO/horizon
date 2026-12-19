@@ -109,13 +109,13 @@ fn entity_state(mob: &mut Mob, species: Species, case: &Value) {
     let num = |k: &str| case[k].as_f64().unwrap_or(0.0) as f32;
     match species {
         Species::Bat => {
-            mob.extra.flag = flag("isResting");
+            bat::set_resting(mob, flag("isResting"));
             mob.anim.states[0].started = case["flyAnimationState"].as_f64().map(|v| v as f32);
             mob.anim.states[1].started = case["restAnimationState"].as_f64().map(|v| v as f32);
             if let Some(ticks) = case["@batTicks"].as_array() {
                 for (i, flags) in ticks.iter().enumerate() {
                     mob.age = i as u32 + 1;
-                    bat::set_resting(mob, flags.as_i64().unwrap_or(0) & 1 != 0);
+                    mob.extra.bat_flags = flags.as_i64().unwrap_or(0) as i8;
                     if flag("@batServerTick") {
                         bat::tick(mob);
                     } else {
@@ -275,7 +275,8 @@ fn entity_state(mob: &mut Mob, species: Species, case: &Value) {
             }
         }
         Species::HappyGhast => {
-            mob.extra.body = case["bodyItem"].as_str().map(Into::into);
+            mob.extra
+                .set_body(case["bodyItem"].as_str().map(Into::into));
             if flag("isRidden") {
                 mob.rider = Some(Default::default());
             }
@@ -576,6 +577,24 @@ pub fn main() -> horizon_client::Result<()> {
                     relax_one: num("relaxStateOneAmount"),
                 },
             ),
+            Species::Piglin | Species::PiglinBrute if case["@piglinLoved"].is_string() => {
+                let mut items = horizon_client::items::Items::empty();
+                items.item_tags.insert(
+                    "minecraft:piglin_loved".into(),
+                    [case["@piglinLoved"].as_str().unwrap().to_owned()].into(),
+                );
+                mob.extra
+                    .set_main_hand(case["@mainhand"].as_str().map(Into::into));
+                mob.extra.set_slot_id(
+                    horizon_items::equipment::OFFHAND,
+                    case["@offhand"].as_str().map(Into::into),
+                );
+                mob.extra.using_item = num("ticksUsingItem") as i32;
+                mob.extra.scratch[0] = i32::from(flag("@dancing"));
+                mob.extra.flag = flag("@charging");
+                horizon_client::mobs::piglin::extract_admiration(&mut mob, &items);
+                anim::setup(&mob, s, p, &animations);
+            }
             Species::Piglin | Species::PiglinBrute => {
                 use horizon_client::mobs::piglin::{PiglinPose, piglin_pose};
                 let pose = match case["armPose"].as_str() {

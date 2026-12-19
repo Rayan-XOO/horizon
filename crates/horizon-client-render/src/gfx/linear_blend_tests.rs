@@ -3,7 +3,6 @@ use super::super::{
     native_post::{Decoder, INTERMEDIATE, line_helpers},
 };
 use super::{frame_constants, stored_clear};
-use horizon_shader_api::Api;
 use wgpu::util::DeviceExt;
 
 /// One full-screen draw into the frame: `vec4(rgb, alpha)` from Horizon's own shaders, which
@@ -33,9 +32,7 @@ override TEST_PACK: bool = false;
 ";
 
 fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = crate::gfx::test_gpu::instance();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-    pollster::block_on(adapter.request_device(&Default::default())).ok()
+    crate::gfx::test_gpu::optional_device().map(|(_, device, queue)| (device, queue))
 }
 
 /// What a 0.2 stage reads of a 1x1 frame (`scene_color`): the world cleared to `clear`, in
@@ -60,13 +57,13 @@ fn stage_input(
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let frame = texture(LINEAR_FRAME, wgpu::TextureUsages::TEXTURE_BINDING);
     let input = texture(INTERMEDIATE, wgpu::TextureUsages::COPY_SRC);
     let frame_view = frame.create_view(&Default::default());
-    let source =
-        include_str!("../hdr_light.wgsl").to_owned() + line_helpers(Api::V0_2, linear) + SOURCE;
+    let source = super::super::wgsl_prefix::HDR_LIGHT.to_owned() + line_helpers(linear) + SOURCE;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -217,6 +214,7 @@ fn assert_near(got: [f32; 4], want: [f32; 3], what: &str) {
 // (0.4606, 0.2200, 0.1965), the pack's (0.4590, 0.1467, 0.4132).
 #[test]
 fn translucent_draws_blend_in_the_light_the_frame_holds() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = gpu() else {
         eprintln!("linear blend GPU unavailable");
         return;
@@ -240,6 +238,7 @@ fn translucent_draws_blend_in_the_light_the_frame_holds() {
 // the clear colour, gamma (0.8, 0.2, 0.5), to (0.6121, 0.0290, 0.2176).
 #[test]
 fn stages_read_the_same_light_under_either_blend() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = gpu() else {
         eprintln!("linear blend GPU unavailable");
         return;
@@ -272,6 +271,7 @@ fn stages_read_the_same_light_under_either_blend() {
 // 0.5 a mix in light gives; under "gamma" the result is already gamma, 0.5 * 0.8 + 0.5 * 0.2.
 #[test]
 fn a_fading_section_mixes_toward_the_fog_in_gamma() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
         eprintln!("linear blend GPU unavailable");
         return;
@@ -288,12 +288,12 @@ fn a_fading_section_mixes_toward_the_fog_in_gamma() {
         usage: wgpu::BufferUsages::UNIFORM,
     });
     for (linear, want) in [(false, 0.5), (true, 0.3757)] {
-        let source = super::super::native_material::coverage_test_shader((Api::V0_2, linear))
+        let source = super::super::native_material::coverage_test_shader(linear)
             + "
 @fragment fn test_faded() -> @location(0) vec4<f32> {
     var o: HorizonMaterialOut;
     // Half visible (`horizon_material_vertex`), past 32 blocks.
-    o.hdr_code = 32768u << 16u;
+    o.fade = 32768u;
     o.spherical = 40.0;
     return horizon_material_faded(o, horizon_terrain_globals.sky_color);
 }
@@ -350,6 +350,7 @@ fn a_fading_section_mixes_toward_the_fog_in_gamma() {
             format: LINEAR_FRAME,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -390,11 +391,9 @@ fn only_a_float_frame_holds_linear_light() {
         for (linear_pack, linear_blend) in [(false, false), (true, false), (true, true)] {
             let (mut caps, reading) = window(None, None);
             caps.float_frame = float_frame;
-            let request = FrameRequest {
-                linear_pack,
-                linear_blend,
-                hdr_float: false,
-            };
+            let request = FrameRequest::new()
+                .with_linear_pack(linear_pack)
+                .with_linear_blend(linear_blend);
             let frame = resolve_frame(
                 &settings,
                 request,

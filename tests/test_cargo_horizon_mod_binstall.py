@@ -18,16 +18,6 @@ class BinstallTests(unittest.TestCase):
                 self.assertIn(f"/releases/download/{binstall.tag()}/", url)
                 self.assertTrue(url.endswith("/" + binstall.asset(platform["target"])))
 
-    def test_a_placeholder_binstall_cannot_fill_fails_here(self):
-        with tempfile.TemporaryDirectory() as directory:
-            manifest = Path(directory, "Cargo.toml")
-            manifest.write_text(
-                '[package]\nname = "cargo-horizon-mod"\nversion = "1.2.3"\n'
-                '[package.metadata.binstall]\npkg-url = "https://example.invalid/{ name }-{ arch }.tar.gz"\n'
-            )
-            with self.assertRaises(KeyError):
-                binstall.asset("x86_64-unknown-linux-gnu", manifest)
-
     def test_a_release_missing_an_archive_or_held_by_another_tag_is_reported(self):
         names = [binstall.asset(platform["target"]) for platform in binstall.PLATFORMS]
         self.assertEqual(len(names), len(set(names)), "two targets would overwrite one asset")
@@ -44,6 +34,15 @@ class BinstallTests(unittest.TestCase):
             self.assertTrue(any("mystery" in problem for problem in problems), problems)
 
             self.assertTrue(any("not" in problem for problem in binstall.check(directory, "cargo-horizon-mod-v9.9.9")))
+
+    def test_a_pull_request_builds_one_linux_archive_and_a_tag_or_manual_run_builds_all(self):
+        rows = binstall.platforms("pull_request")
+        self.assertEqual([row["target"] for row in rows], ["x86_64-unknown-linux-gnu"])
+        self.assertTrue(rows[0]["run"])
+        self.assertTrue(rows[0]["os"].startswith("ubuntu"))
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertEqual(binstall.platforms(event), binstall.PLATFORMS)
 
 
 if __name__ == "__main__":

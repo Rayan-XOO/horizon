@@ -3,7 +3,8 @@
 //! (`save-off`, `save-all`), and writes again once the zip is done (`save-on`), so players stay online.
 //! A restore puts the backup's world in place of the current one, which is moved aside, never deleted.
 
-use crate::config::Config;
+use horizon_platform::world::{session_lock::SessionLock, world_storage};
+use horizon_server_launch::config::Config;
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -30,8 +31,7 @@ fn stamp(time: SystemTime) -> String {
     let secs = time
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let (y, m, d) =
-        horizon_platform::server_files::java_properties::civil_from_days(secs.div_euclid(86_400));
+    let (y, m, d) = horizon_platform::java_properties::civil_from_days(secs.div_euclid(86_400));
     let s = secs.rem_euclid(86_400);
     format!(
         "{y:04}-{m:02}-{d:02}_{:02}-{:02}-{:02}",
@@ -68,7 +68,10 @@ fn stamped(time: SystemTime, name: &str) -> Result<String, String> {
     Ok(format!("{}-{name}.zip", stamp(time)))
 }
 
-/// Adds a folder to the zip, under `prefix`, skipping the game's session lock.
+/// Adds a folder to the zip, under `prefix`, skipping the game's session lock. Only regular files and
+/// folders are taken, and links are not followed: vanilla worlds hold no symlinks (vanilla refuses a world
+/// with one unless allow-listed), while a link in an extracted archive could pull a file from outside the
+/// server folder into the zip, and a FIFO or device would make the copy never finish.
 fn add_dir(zip: &mut ZipWriter<BufWriter<File>>, dir: &Path, prefix: &str) -> Result<(), String> {
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -82,8 +85,16 @@ fn add_dir(zip: &mut ZipWriter<BufWriter<File>>, dir: &Path, prefix: &str) -> Re
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         let inner = format!("{prefix}/{name}");
-        if path.is_dir() {
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if kind.is_dir() {
             add_dir(zip, &path, &inner)?;
+        } else if !kind.is_file() {
+            eprintln!(
+                "horizon-server: backup skips {}: not a regular file or folder",
+                path.display()
+            );
         } else if name != "session.lock" {
             zip.start_file(inner.as_str(), options)
                 .map_err(|e| e.to_string())?;
@@ -95,25 +106,85 @@ fn add_dir(zip: &mut ZipWriter<BufWriter<File>>, dir: &Path, prefix: &str) -> Re
 }
 
 /// Zips the world and the settings into `backups/<file_name>`. The zip is written under a temporary name
-/// and renamed when complete, so a backup that looks finished is one.
+/// and renamed when complete, so a backup that looks finished is one. Existing finished or partial
+/// backups with this name are left intact. The output directory must resolve outside the world.
 pub fn create(dir: &Path, config: &Config, file_name: &str) -> Result<PathBuf, String> {
+    let world = dir.join(&config.world.name);
+    // The standalone converter does not participate in the supervisor's backup gate.
+    // A settings-only backup must not start copying a world that appears later.
+    let session = if world.try_exists().map_err(|e| e.to_string())? {
+        Some(
+            match SessionLock::acquire_existing(&world).map_err(|e| e.to_string())? {
+                Some(lock) => lock,
+                None => SessionLock::acquire(&world).map_err(|e| e.to_string())?,
+            },
+        )
+    } else {
+        None
+    };
+    create_archive(dir, config, file_name, session.is_some())
+}
+
+/// Only after the running game, which owns session.lock, has paused and flushed Anvil.
+pub(crate) fn create_live_anvil(
+    dir: &Path,
+    config: &Config,
+    file_name: &str,
+) -> Result<PathBuf, String> {
+    let world = dir.join(&config.world.name);
+    world_storage::require_anvil(&world, "back up a running world").map_err(|e| e.to_string())?;
+    create_archive(dir, config, file_name, world.is_dir())
+}
+
+fn create_archive(
+    dir: &Path,
+    config: &Config,
+    file_name: &str,
+    include_world: bool,
+) -> Result<PathBuf, String> {
     let backups = dir.join(DIR);
     std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
+    let world = dir.join(&config.world.name);
+    world_storage::require_no_conversion_journal(&world).map_err(|e| e.to_string())?;
+    if include_world {
+        let source = world
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", world.display()))?;
+        let destination = backups
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", backups.display()))?;
+        if destination.starts_with(&source) {
+            return Err(format!(
+                "{} must be outside the world {}",
+                backups.display(),
+                world.display()
+            ));
+        }
+    }
     let path = backups.join(file_name);
     let part = backups.join(format!("{file_name}.part"));
+    // Owner only: a backup holds server.toml and server.properties, with the API token, the
+    // RCON password and the management secret. Reserve a new partial before entering its cleanup path.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options
+        .open(&part)
+        .map_err(|e| format!("{}: {e}", part.display()))?;
     let result = (|| {
-        // Owner only: a backup holds server.toml and server.properties, with the API token, the
-        // RCON password and the management secret.
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options
-            .open(&part)
-            .map_err(|e| format!("{}: {e}", part.display()))?;
+        // Holding the partial's name also excludes another creator while checking the finished ZIP.
+        if path
+            .try_exists()
+            .map_err(|e| format!("{}: {e}", path.display()))?
+        {
+            return Err(format!(
+                "{} exists already; try another name or try again in a second",
+                path.display()
+            ));
+        }
         let mut zip = ZipWriter::new(BufWriter::new(file));
-        let world = dir.join(&config.world.name);
-        if world.is_dir() {
+        if include_world {
             add_dir(&mut zip, &world, &config.world.name)?;
         }
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -187,6 +258,9 @@ pub fn auto_name(time: SystemTime) -> String {
 
 /// The backup a name points at: a file in `backups/`, by its full name or the start of it.
 pub fn find(dir: &Path, name: &str) -> Result<String, String> {
+    if name.trim().is_empty() {
+        return Err("a backup name is required".into());
+    }
     let all = list(dir);
     if let Some(b) = all
         .iter()
@@ -219,6 +293,16 @@ pub fn find(dir: &Path, name: &str) -> Result<String, String> {
 /// Puts the backup's world in place of the current one, which goes to `backups/replaced-<time>/`. The
 /// server must be stopped. Returns where the old world went.
 pub fn restore(dir: &Path, config: &Config, name: &str) -> Result<Option<PathBuf>, String> {
+    restore_at(dir, config, name, SystemTime::now())
+}
+
+/// [`restore`] with the move-aside's stamp from `now` (the tests pin it).
+fn restore_at(
+    dir: &Path,
+    config: &Config,
+    name: &str,
+    now: SystemTime,
+) -> Result<Option<PathBuf>, String> {
     let zip_path = dir.join(DIR).join(name);
     let scratch = dir.join(".horizon/restore");
     let _ = std::fs::remove_dir_all(&scratch);
@@ -237,11 +321,18 @@ pub fn restore(dir: &Path, config: &Config, name: &str) -> Result<Option<PathBuf
     }
     let current = dir.join(world);
     let moved = if current.exists() {
-        let aside = dir
-            .join(DIR)
-            .join(format!("replaced-{}", stamp(SystemTime::now())));
-        std::fs::create_dir_all(&aside).map_err(|e| e.to_string())?;
+        let aside = dir.join(DIR).join(format!("replaced-{}", stamp(now)));
         let target = aside.join(world);
+        // A second restore in the same second would rename onto the folder
+        // the first one moved aside; the dimension path refuses the same way.
+        if target.exists() {
+            let _ = std::fs::remove_dir_all(&scratch);
+            return Err(format!(
+                "{} exists already; try again in a second",
+                target.display()
+            ));
+        }
+        std::fs::create_dir_all(&aside).map_err(|e| e.to_string())?;
         std::fs::rename(&current, &target)
             .map_err(|e| format!("moving the current world aside: {e}"))?;
         Some(target)
@@ -309,6 +400,16 @@ pub fn restore_dimension(
     let result = (|| {
         let file = File::open(&zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
         let mut zip = ZipArchive::new(file).map_err(|e| format!("{name}: {e}"))?;
+        use horizon_platform::world::world_storage::{
+            NATIVE_LEVEL, is_native, require_no_conversion_journal,
+        };
+        require_no_conversion_journal(&dir.join(world)).map_err(|e| e.to_string())?;
+        let native_backup = zip
+            .index_for_name(&format!("{world}/{NATIVE_LEVEL}"))
+            .is_some();
+        if native_backup != is_native(&dir.join(world)) {
+            return Err("Cannot restore one dimension across chunk formats; restore the whole world instead".into());
+        }
         let mut files = 0;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| format!("{name}: {e}"))?;
@@ -380,37 +481,10 @@ pub fn restore_dimension(
     Ok(moved)
 }
 
-/// `every` from server.toml: `"6h"`, `"30m"`, `"1d"`, or `"0"` for no automatic backups.
-pub fn interval(every: &str) -> Result<Option<std::time::Duration>, String> {
-    let every = every.trim();
-    if every == "0" || every.is_empty() {
-        return Ok(None);
-    }
-    // The last character, whatever its width: `split_at(len - 1)` panicked on "6é".
-    let unit_at = every.char_indices().last().map_or(0, |(i, _)| i);
-    let (number, unit) = every.split_at(unit_at);
-    let n: u64 = number.trim().parse().map_err(|_| {
-        format!("backups.every is {every:?}: use a number and m, h or d, like \"6h\"")
-    })?;
-    let secs = match unit {
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86_400,
-        _ => {
-            return Err(format!(
-                "backups.every is {every:?}: use a number and m, h or d, like \"6h\""
-            ));
-        }
-    };
-    let total = n
-        .checked_mul(secs)
-        .ok_or_else(|| format!("backups.every is {every:?}: too long"))?;
-    Ok((n > 0).then(|| std::time::Duration::from_secs(total)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_server_launch::config;
 
     #[test]
     fn names_sort_by_time() {
@@ -423,56 +497,177 @@ mod tests {
         assert_eq!(auto_name(t), "2026-10-14_17-46-40-auto.zip");
     }
 
+    #[cfg(unix)]
     #[test]
-    fn intervals() {
-        assert_eq!(
-            interval("6h").unwrap(),
-            Some(std::time::Duration::from_secs(21_600))
-        );
-        assert_eq!(
-            interval("30m").unwrap(),
-            Some(std::time::Duration::from_secs(1800))
-        );
-        assert_eq!(interval("0").unwrap(), None);
-        assert!(interval("6 hours").is_err());
-        // Not a panic: a wide last character, and a number too large for the unit.
-        assert!(interval("6é").is_err());
-        assert!(interval("é").is_err());
-        assert!(interval(&format!("{}d", u64::MAX)).is_err());
+    fn a_backup_skips_links_and_special_files() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-backup-links-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let outside = dir.join("outside.txt");
+        std::fs::write(&outside, b"secret").unwrap();
+        let world = dir.join("world");
+        std::fs::create_dir(&world).unwrap();
+        std::fs::write(world.join("level.dat"), b"level").unwrap();
+        std::os::unix::fs::symlink(&outside, world.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(&dir, world.join("link-dir")).unwrap();
+        let fifo = CString::new(world.join("pipe").as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let path = create(&dir, &Config::default(), "x.zip").unwrap();
+        let zip = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let mut names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["world/level.dat"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn prune_keeps_backups_labelled_by_hand_whatever_their_label() {
-        let dir = std::env::temp_dir().join(format!("horizon-server-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(DIR)).unwrap();
+    fn a_backup_collision_preserves_finished_and_partial_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-backup-collision-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let config = Config::default();
+        let world = dir.join("world");
+        std::fs::create_dir(&world).unwrap();
+        std::fs::write(world.join("level.dat"), b"before").unwrap();
         let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        let names = [
-            auto_name(t),
-            auto_name(t + std::time::Duration::from_secs(60)),
-            file_name(t, Some("nightly-auto")).unwrap(),
-        ];
-        for name in &names {
-            std::fs::write(dir.join(DIR).join(name), b"zip").unwrap();
-        }
-        assert_eq!(prune(&dir, 0).len(), 2);
-        assert!(dir.join(DIR).join(&names[2]).exists(), "kept: made by hand");
-        let _ = std::fs::remove_dir_all(&dir);
+        let name = file_name(t, Some("collision")).unwrap();
+        let path = create(&dir, &config, &name).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        std::fs::write(world.join("level.dat"), b"after").unwrap();
+        assert!(create(&dir, &config, &name).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!dir.join(DIR).join(format!("{name}.part")).exists());
+        let mut zip = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let mut restored = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name("world/level.dat").unwrap(), &mut restored)
+            .unwrap();
+        assert_eq!(restored, b"before");
+        drop(zip);
+
+        let pending = file_name(t, Some("pending")).unwrap();
+        let part = dir.join(DIR).join(format!("{pending}.part"));
+        std::fs::write(&part, b"another backup in progress").unwrap();
+        assert!(create(&dir, &config, &pending).is_err());
+        assert_eq!(std::fs::read(&part).unwrap(), b"another backup in progress");
+        assert!(!dir.join(DIR).join(&pending).exists());
+        assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"after");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_backup_is_readable_by_its_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("horizon-server-mode-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("world")).unwrap();
-        std::fs::write(dir.join("world/level.dat"), b"x").unwrap();
-        std::fs::write(dir.join("server.toml"), crate::config::TEMPLATE).unwrap();
-        let path = create(&dir, &Config::default(), "b.zip").unwrap();
-        let mode = std::fs::metadata(path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "{mode:o}");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn backup_output_cannot_alias_the_world() {
+        let root = std::env::temp_dir().join(format!(
+            "horizon-server-backup-alias-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let config = Config::default();
+        let name = "2026-11-13_00-00-00-layout.zip";
+        let mut accepted_overlaps = Vec::new();
+        for (label, world_target, backup_target, succeeds) in [
+            ("world-is-backups", Some("backups"), None, false),
+            ("backups-in-world", None, Some("world/archives"), false),
+            ("same-target", Some("store"), Some("store"), false),
+            ("world-disjoint", Some("world-data"), None, true),
+            ("backups-disjoint", None, Some("archive-data"), true),
+            (
+                "both-disjoint",
+                Some("store/world"),
+                Some("store/world-archives"),
+                true,
+            ),
+        ] {
+            let dir = root.join(label);
+            std::fs::create_dir(&dir).unwrap();
+            let world = dir.join("world");
+            if let Some(target) = world_target {
+                std::fs::create_dir_all(dir.join(target)).unwrap();
+                std::os::unix::fs::symlink(target, &world).unwrap();
+            } else {
+                std::fs::create_dir(&world).unwrap();
+            }
+            let backups = dir.join(DIR);
+            if let Some(target) = backup_target {
+                std::fs::create_dir_all(dir.join(target)).unwrap();
+                std::os::unix::fs::symlink(target, &backups).unwrap();
+            }
+            std::fs::create_dir(world.join("region")).unwrap();
+            std::fs::write(world.join("level.dat"), b"synthetic world").unwrap();
+            std::fs::write(world.join("region/r.0.0.mca"), b"synthetic region").unwrap();
+            std::fs::write(dir.join("server.toml"), b"synthetic settings").unwrap();
+
+            match create(&dir, &config, name) {
+                Ok(path) if succeeds => {
+                    let mut zip = ZipArchive::new(File::open(path).unwrap()).unwrap();
+                    let mut entries: Vec<_> = zip
+                        .file_names()
+                        .map(|name| name.unwrap().into_owned())
+                        .collect();
+                    entries.sort();
+                    assert_eq!(
+                        entries,
+                        ["server.toml", "world/level.dat", "world/region/r.0.0.mca"],
+                        "{label}"
+                    );
+                    let mut bytes = Vec::new();
+                    std::io::Read::read_to_end(
+                        &mut zip.by_name("world/level.dat").unwrap(),
+                        &mut bytes,
+                    )
+                    .unwrap();
+                    assert_eq!(bytes, b"synthetic world", "{label}");
+                }
+                Ok(_) => accepted_overlaps.push(label),
+                Err(error) => {
+                    assert!(!succeeds, "{label}: {error}");
+                    assert!(!backups.join(name).exists(), "{label}");
+                }
+            }
+            assert!(!backups.join(format!("{name}.part")).exists(), "{label}");
+            assert_eq!(
+                std::fs::read(world.join("level.dat")).unwrap(),
+                b"synthetic world",
+                "{label}"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(
+            accepted_overlaps.is_empty(),
+            "backup accepted overlapping paths: {accepted_overlaps:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_flushed_live_anvil_backup_can_run_under_the_game_lock() {
+        let dir = std::env::temp_dir().join(format!("horizon-backup-lock-{}", std::process::id()));
+        let world = dir.join("world");
+        let config = Config::default();
+        let session = SessionLock::acquire(&world).unwrap();
+        std::fs::write(world.join("level.dat"), b"anvil").unwrap();
+        let error = create(&dir, &config, "offline.zip").unwrap_err();
+        assert!(error.contains("already open"), "{error}");
+        create_live_anvil(&dir, &config, "live.zip").unwrap();
+        assert!(SessionLock::is_locked(&world));
+        std::fs::write(world.join(world_storage::NATIVE_LEVEL), b"native").unwrap();
+        assert!(create_live_anvil(&dir, &config, "live-native.zip").is_err());
+        drop(session);
+        create(&dir, &config, "offline.zip").unwrap();
+        assert!(!SessionLock::is_locked(&world));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -486,7 +681,7 @@ mod tests {
         std::fs::write(world.join("level.dat"), b"before").unwrap();
         std::fs::write(world.join("region/r.0.0.mca"), vec![7u8; 10_000]).unwrap();
         std::fs::write(world.join("session.lock"), b"x").unwrap();
-        std::fs::write(dir.join("server.toml"), crate::config::TEMPLATE).unwrap();
+        std::fs::write(dir.join("server.toml"), config::TEMPLATE).unwrap();
         let t = SystemTime::now();
         let name = file_name(t, None).unwrap();
         create(&dir, &config, &name).unwrap();
@@ -521,6 +716,45 @@ mod tests {
         );
         assert_eq!(find(&dir, "auto").unwrap(), left[0]);
         assert!(find(&dir, "nothing").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_same_second_restore_is_refused_and_leaves_the_world_and_scratch_alone() {
+        let dir = std::env::temp_dir().join(format!("horizon-server-clash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = Config::default();
+        let world = dir.join("world");
+        std::fs::create_dir_all(world.join("region")).unwrap();
+        std::fs::write(world.join("level.dat"), b"kept").unwrap();
+        let name = file_name(SystemTime::now(), None).unwrap();
+        create(&dir, &config, &name).unwrap();
+        let backup = find(&dir, &name[..10]).unwrap();
+        // A restore in the same second already moved a world aside.
+        let now = SystemTime::now();
+        let taken = dir
+            .join(DIR)
+            .join(format!("replaced-{}", stamp(now)))
+            .join("world");
+        std::fs::create_dir_all(&taken).unwrap();
+        let error = restore_at(&dir, &config, &backup, now).unwrap_err();
+        assert!(error.contains("exists already"), "{error}");
+        assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"kept");
+        assert!(
+            !dir.join(".horizon/restore").exists(),
+            "the scratch is cleaned"
+        );
+        // Another second later it goes through.
+        let moved = restore_at(
+            &dir,
+            &config,
+            &backup,
+            now + std::time::Duration::from_secs(1),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"kept");
+        assert_eq!(std::fs::read(moved.join("level.dat")).unwrap(), b"kept");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -574,6 +808,38 @@ mod tests {
         );
         assert_eq!(std::fs::read(&nether).unwrap(), b"nether-before");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn prune_keeps_backups_labelled_by_hand_whatever_their_label() {
+        let dir = std::env::temp_dir().join(format!("horizon-server-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(DIR)).unwrap();
+        let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let names = [
+            auto_name(t),
+            auto_name(t + std::time::Duration::from_secs(60)),
+            file_name(t, Some("nightly-auto")).unwrap(),
+        ];
+        for name in &names {
+            std::fs::write(dir.join(DIR).join(name), b"zip").unwrap();
+        }
+        assert_eq!(prune(&dir, 0).len(), 2);
+        assert!(dir.join(DIR).join(&names[2]).exists(), "kept: made by hand");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("horizon-server-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("world")).unwrap();
+        std::fs::write(dir.join("world/level.dat"), b"x").unwrap();
+        std::fs::write(dir.join("server.toml"), crate::config::TEMPLATE).unwrap();
+        let path = create(&dir, &Config::default(), "b.zip").unwrap();
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
     }
 
     /// `restore NAME` takes "the name given to `backup` (the newest with it)": the whole label after the

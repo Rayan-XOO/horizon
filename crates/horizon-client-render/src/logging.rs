@@ -27,28 +27,9 @@ const RECENT: usize = 50;
 const FLOOD_LINES: u32 = 100;
 const FLOOD_WINDOW: Duration = Duration::from_secs(60);
 
-/// The platform data folder (what the `dirs` crate's data_dir gives).
+/// The platform data folder, shared with launcher command preparation.
 pub fn data_dir() -> PathBuf {
-    let env = |k: &str| {
-        std::env::var_os(k)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let home = env("HOME").or_else(|| env("USERPROFILE"));
-    if cfg!(windows) {
-        if let Some(d) = env("APPDATA") {
-            return d;
-        }
-    } else if cfg!(target_os = "macos") {
-        if let Some(h) = &home {
-            return h.join("Library/Application Support");
-        }
-    } else if let Some(d) = env("XDG_DATA_HOME") {
-        return d;
-    } else if let Some(h) = &home {
-        return h.join(".local/share");
-    }
-    std::env::temp_dir()
+    horizon_mod_package::selection::data_dir_with(|key| std::env::var_os(key))
 }
 
 /// `--home DIR`, set once at start; it wins over `HORIZON_HOME`.
@@ -126,6 +107,16 @@ pub fn logs_dir(home: &Path) -> PathBuf {
 }
 pub fn crash_reports_dir(home: &Path) -> PathBuf {
     home.join("crash-reports")
+}
+
+/// The `latest.log` this run writes, once `init` opened it.
+static LATEST_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The `latest.log` this run writes, absolute: the server's own on a dedicated server, the
+/// game's otherwise. None before `init`, and when this run logs to the terminal only (another
+/// game holds the folder, or the file could not be opened).
+pub fn latest_path() -> Option<PathBuf> {
+    LATEST_PATH.get().cloned()
 }
 
 /// `2026-10-14-3.log.gz`
@@ -276,8 +267,6 @@ enum Out {
         date: NaiveDate,
         lines: Vec<String>,
         stderr: Option<String>,
-        /// The message's level, thread and text, for the [`set_line_hook`] callback.
-        record: (log::Level, String, String),
     },
     /// Answer once everything before is written.
     Flush(mpsc::SyncSender<()>),
@@ -297,14 +286,12 @@ struct Writer {
 impl Writer {
     fn run(mut self, out: mpsc::Receiver<Out>) {
         let stderr = io::stderr();
-        let mut hook_alive = true;
         for msg in out {
             match msg {
                 Out::Write {
                     date,
                     lines,
                     stderr: message,
-                    record: (level, thread, text),
                 } => {
                     if let Some(message) = message {
                         let _ = writeln!(stderr.lock(), "{message}");
@@ -324,12 +311,6 @@ impl Writer {
                         let mut text = lines.join("\n");
                         text.push('\n');
                         let _ = latest.file.write_all(text.as_bytes());
-                    }
-                    // After the file has it. A callback that panics is not called again: the
-                    // panic's own log line would reach it next.
-                    if let Some(hook) = LINE_HOOK.get().filter(|_| hook_alive) {
-                        let call = || hook(level.as_str(), &thread, &text, &lines.join("\n"));
-                        hook_alive = std::panic::catch_unwind(call).is_ok();
                     }
                 }
                 Out::Flush(done) => {
@@ -407,16 +388,128 @@ impl Floods {
 
 static LOGGER: std::sync::OnceLock<Logger> = std::sync::OnceLock::new();
 
-/// What [`set_line_hook`] installed: level (`INFO`, `WARN`, `ERROR`), thread, message, and the
-/// lines as `latest.log` got them.
-type LineHook = fn(&str, &str, &str, &str);
-static LINE_HOOK: std::sync::OnceLock<LineHook> = std::sync::OnceLock::new();
+/// The most lines the tap keeps between two drains (`take_tapped`); later lines are counted in
+/// `TappedBatch::dropped` while still written to the log.
+pub const TAP_LINES: usize = 4096;
 
-/// Calls `hook` on the log's writer thread for each message written to the log, once the file
-/// has it, so the thread that logged never waits on it. Once per process; a second call keeps
-/// the first.
-pub fn set_line_hook(hook: LineHook) {
-    let _ = LINE_HOOK.set(hook);
+/// The most bytes of a line's message the tap keeps; the rest is cut off at a character boundary.
+pub const TAP_MESSAGE_BYTES: usize = 8192;
+/// The most bytes of a thread name the tap keeps; the rest is cut off at a character boundary.
+pub const TAP_THREAD_BYTES: usize = 128;
+
+/// A line the log tap kept: its level, the thread it names and the message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TappedLine {
+    pub level: log::Level,
+    pub thread: String,
+    pub message: String,
+}
+
+/// The lines the tap kept since the last drain, oldest first, and how many later tap copies were
+/// dropped because the queue was already at `TAP_LINES`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TappedBatch {
+    pub lines: Vec<TappedLine>,
+    pub dropped: u64,
+}
+
+struct TapState {
+    lines: Vec<TappedLine>,
+    dropped: u64,
+}
+
+impl TapState {
+    const fn new() -> Self {
+        Self {
+            lines: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.lines.clear();
+        self.dropped = 0;
+    }
+}
+
+/// Whether the tap keeps lines (`set_tap`), read before its lock is taken.
+static TAPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The lines kept for the native mods' `console_line` hook, oldest first, plus overflow count.
+static TAP: Mutex<TapState> = Mutex::new(TapState::new());
+
+#[cfg(test)]
+static TAP_LOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn lock_tap() -> std::sync::MutexGuard<'static, TapState> {
+    #[cfg(test)]
+    TAP_LOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    TAP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+thread_local! {
+    /// Set while this thread runs `untapped`: its lines are not kept.
+    static UNTAPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Keeps every line logged from now on for `take_tapped` (`on`), or stops and forgets them.
+pub fn set_tap(on: bool) {
+    let was = TAPPING.swap(on, std::sync::atomic::Ordering::AcqRel);
+    if !on && was {
+        lock_tap().clear();
+    }
+}
+
+/// The lines the tap kept since the last call, oldest first, with the count of later lines dropped.
+pub fn take_tapped() -> TappedBatch {
+    if !TAPPING.load(std::sync::atomic::Ordering::Acquire) {
+        return TappedBatch::default();
+    }
+    let mut state = lock_tap();
+    TappedBatch {
+        lines: std::mem::take(&mut state.lines),
+        dropped: std::mem::take(&mut state.dropped),
+    }
+}
+
+/// Runs `f` without tapping the lines this thread logs meanwhile (a `console_line`
+/// listener's own lines).
+pub fn untapped<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UNTAPPED.set(self.0);
+        }
+    }
+    let _restore = Restore(UNTAPPED.replace(true));
+    f()
+}
+
+/// `text` cut to at most `max` bytes, at a character boundary.
+fn capped(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+fn tap(thread: &str, level: log::Level, message: &str) {
+    if !TAPPING.load(std::sync::atomic::Ordering::Acquire) || UNTAPPED.get() {
+        return;
+    }
+    let mut state = lock_tap();
+    if !TAPPING.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    if state.lines.len() >= TAP_LINES {
+        state.dropped = state.dropped.saturating_add(1);
+        return;
+    }
+    state.lines.push(TappedLine {
+        level,
+        thread: capped(thread, TAP_THREAD_BYTES),
+        message: capped(message, TAP_MESSAGE_BYTES),
+    });
 }
 
 fn ours(target: &str) -> bool {
@@ -457,23 +550,24 @@ impl log::Log for Logger {
         let level = record.level();
         match gate {
             Gate::Skip => return,
-            Gate::Write { left_out } if left_out > 0 => self.write(
-                thread,
-                level,
-                &format!(
+            Gate::Write { left_out } if left_out > 0 => {
+                let notice = format!(
                     "{left_out} more lines like the next one were not logged in the last minute"
-                ),
-            ),
+                );
+                tap(thread, level, &notice);
+                self.write(thread, level, &notice);
+            }
             _ => {}
         }
         let stderr = horizon.then(|| message.clone());
+        tap(thread, level, &message);
         self.send(thread, level, &message, stderr);
         if gate == Gate::Last {
-            self.write(
-                thread,
-                level,
-                &format!("{FLOOD_LINES} lines like this one in a minute: the next ones are counted, not logged"),
+            let notice = format!(
+                "{FLOOD_LINES} lines like this one in a minute: the next ones are counted, not logged"
             );
+            tap(thread, level, &notice);
+            self.write(thread, level, &notice);
         }
     }
 
@@ -518,7 +612,6 @@ impl Logger {
             date: now.date_naive(),
             lines,
             stderr,
-            record: (level, thread.to_owned(), message.to_owned()),
         };
         if let Err(mpsc::SendError(Out::Write {
             stderr: Some(message),
@@ -531,23 +624,15 @@ impl Logger {
     }
 }
 
-/// The `latest.log` this run writes, once `init` opened it.
-static LATEST_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-/// The `latest.log` this run writes, absolute; None before `init` and when it logs to the
-/// terminal only.
-pub fn latest_path() -> Option<PathBuf> {
-    LATEST_PATH.get().cloned()
-}
-
 /// Starts the log in `home/logs`. The main thread shows as `main_thread` in it. Messages are
 /// still printed when the file cannot be opened.
 pub fn init(home: &Path, main_thread: &'static str) {
     let dir = logs_dir(home);
     let file = match open_latest(&dir) {
         Ok(Some(latest)) => {
-            let path = dir.join("latest.log");
-            let _ = LATEST_PATH.set(std::path::absolute(&path).unwrap_or(path));
+            if let Ok(path) = std::path::absolute(dir.join("latest.log")) {
+                let _ = LATEST_PATH.set(path);
+            }
             Some(latest)
         }
         Ok(None) => {
@@ -590,14 +675,37 @@ pub fn init(home: &Path, main_thread: &'static str) {
     }
 }
 
+/// `text` on one line. A carriage return and a line feed are written as the two visible characters
+/// `\r` and `\n`, as vanilla's `ChatComponent.logChatMessage` does
+/// (`replaceAll("\r", "\\\\r").replaceAll("\n", "\\\\n")` in its Java source: the replacement is
+/// a backslash and `r` or `n`, read from 26.3's bytecode). The other line separators (vertical
+/// tab, form feed, NEL, U+2028, U+2029) vanilla leaves in; Horizon's own protection turns them into
+/// a space, as some viewers split a line at them. For text a server controls, which would otherwise
+/// log lines of its own (the launcher drops chat by the `[CHAT]` mark on a line, and a forged line
+/// could pass for a genuine entry).
+pub fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// A line in the log from code that prints it elsewhere itself (the dedicated server console).
 pub fn write_only(level: log::Level, message: &str) {
+    let current = std::thread::current();
+    let main = LOGGER.get().map_or("main", |logger| logger.main_thread);
+    let thread = match current.name() {
+        Some("main") | None => main,
+        Some(name) => name,
+    };
+    tap(thread, level, message);
     if let Some(logger) = LOGGER.get() {
-        let current = std::thread::current();
-        let thread = match current.name() {
-            Some("main") | None => logger.main_thread,
-            Some(name) => name,
-        };
         logger.write(thread, level, message);
     }
 }
@@ -605,6 +713,7 @@ pub fn write_only(level: log::Level, message: &str) {
 /// Writes `message` to the log file only, under the thread vanilla names for it (`Server thread` for
 /// a login refused on a connection's own thread), as the console line beside it shows.
 pub fn write_as(thread: &str, level: log::Level, message: &str) {
+    tap(thread, level, message);
     if let Some(logger) = LOGGER.get() {
         logger.write(thread, level, message);
     }
@@ -668,8 +777,213 @@ mod tests {
     use super::*;
 
     #[test]
+    fn server_text_stays_on_one_line() {
+        // Vanilla's escapes for CR and LF; a space for the separators vanilla leaves in.
+        assert_eq!(one_line("a\r\nb\nc"), "a\\r\\nb\\nc");
+        assert_eq!(
+            one_line("c\u{2028}d\u{85}e\u{b}f\u{c}g\u{2029}h"),
+            "c d e f g h"
+        );
+        assert_eq!(one_line("plain § text"), "plain § text");
+    }
+
+    static TAP_TEST_GUARD: Mutex<()> = Mutex::new(());
+
+    /// The tap keeps lines only while on, never a line logged inside `untapped`, retains the
+    /// earliest `TAP_LINES` lines on overflow, reports the drop count once, and caps long text.
+    #[test]
+    fn the_tap_keeps_lines_while_on_and_skips_untapped_ones() {
+        let _guard = TAP_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let probes = |lines: Vec<TappedLine>| -> Vec<String> {
+            lines
+                .into_iter()
+                .filter(|l| l.message.starts_with("tap probe"))
+                .map(|l| format!("{}/{}: {}", l.thread, l.level, l.message))
+                .collect()
+        };
+        set_tap(false);
+        write_as("Server thread", log::Level::Info, "tap probe off");
+        set_tap(true);
+        write_as("Server thread", log::Level::Warn, "tap probe 1");
+        untapped(|| write_as("Server thread", log::Level::Info, "tap probe hidden"));
+        write_only(log::Level::Error, "tap probe 2");
+        let thread = std::thread::current().name().unwrap_or("main").to_owned();
+        let batch = take_tapped();
+        assert_eq!(batch.dropped, 0);
+        assert_eq!(
+            probes(batch.lines),
+            [
+                "Server thread/WARN: tap probe 1".to_owned(),
+                format!("{thread}/ERROR: tap probe 2"),
+            ]
+        );
+        for i in 0..TAP_LINES + 5 {
+            write_as("Server thread", log::Level::Info, &format!("tap probe {i}"));
+        }
+        let batch = take_tapped();
+        assert_eq!(batch.lines.len(), TAP_LINES);
+        assert_eq!(batch.lines.first().unwrap().message, "tap probe 0");
+        assert_eq!(
+            batch.lines.last().unwrap().message,
+            format!("tap probe {}", TAP_LINES - 1)
+        );
+        assert_eq!(batch.dropped, 5);
+        // The drop count resets after drain.
+        write_as("Server thread", log::Level::Info, "tap probe next");
+        let next = take_tapped();
+        assert_eq!(next.dropped, 0);
+        assert_eq!(
+            probes(next.lines),
+            ["Server thread/INFO: tap probe next".to_owned()]
+        );
+        // An oversized line is cut to the stated caps, at a character boundary: the message
+        // ends in a three-byte character that straddles the cap, the thread name is long.
+        let long = format!("tap probe long {}", "\u{20ac}".repeat(TAP_MESSAGE_BYTES));
+        write_as(&"t".repeat(TAP_THREAD_BYTES + 50), log::Level::Info, &long);
+        let kept = take_tapped();
+        assert_eq!(kept.dropped, 0);
+        let line = kept.lines.last().unwrap();
+        assert_eq!(line.thread, "t".repeat(TAP_THREAD_BYTES));
+        assert!(line.message.starts_with("tap probe long \u{20ac}"));
+        assert!(line.message.len() <= TAP_MESSAGE_BYTES);
+        assert!(
+            TAP_MESSAGE_BYTES - line.message.len() < 3,
+            "cut at the last whole character"
+        );
+        // Turning the tap off discards queued lines and overflow counts.
+        for i in 0..TAP_LINES + 3 {
+            write_as("Server thread", log::Level::Info, &format!("tap drop {i}"));
+        }
+        set_tap(false);
+        write_as("Server thread", log::Level::Info, "tap probe after");
+        let after = take_tapped();
+        assert_eq!(after.dropped, 0);
+        assert!(probes(after.lines).is_empty());
+    }
+
+    #[test]
+    fn the_tap_skips_locking_when_idle() {
+        use log::Log;
+        let _guard = TAP_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        set_tap(false);
+        let (out, _receive) = mpsc::channel();
+        let logger = Logger {
+            out,
+            recent: Mutex::new(VecDeque::new()),
+            main_thread: "Server thread",
+            floods: Mutex::new(Floods::default()),
+        };
+        let before = TAP_LOCKS.load(std::sync::atomic::Ordering::Relaxed);
+        set_tap(false);
+        assert_eq!(take_tapped(), TappedBatch::default());
+        write_as("Server thread", log::Level::Info, "idle line");
+        write_only(log::Level::Warn, "idle write_only");
+        logger.log(
+            &log::Record::builder()
+                .args(format_args!("idle logger"))
+                .level(log::Level::Info)
+                .target("horizon_client::test")
+                .build(),
+        );
+        let after = TAP_LOCKS.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(before, after, "idle tap paths must not take the tap lock");
+    }
+
+    #[test]
+    fn the_log_still_records_lines_dropped_from_the_tap() {
+        use log::Log;
+        let _guard = TAP_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let (out, receive) = mpsc::channel();
+        let logger = Logger {
+            out,
+            recent: Mutex::new(VecDeque::new()),
+            main_thread: "Server thread",
+            floods: Mutex::new(Floods::default()),
+        };
+        set_tap(true);
+        let _ = take_tapped();
+        let total = TAP_LINES + 7;
+        for i in 0..total {
+            logger.log(
+                &log::Record::builder()
+                    .args(format_args!("overflow record {i}"))
+                    .level(log::Level::Info)
+                    .target("horizon_client::test")
+                    .build(),
+            );
+        }
+        let batch = take_tapped();
+        set_tap(false);
+        assert_eq!(batch.lines.len(), TAP_LINES);
+        assert_eq!(batch.dropped, 7);
+        assert_eq!(batch.lines.first().unwrap().message, "overflow record 0");
+        assert_eq!(
+            batch.lines.last().unwrap().message,
+            format!("overflow record {}", TAP_LINES - 1)
+        );
+        drop(logger);
+        let logged: Vec<String> = receive
+            .into_iter()
+            .flat_map(|msg| match msg {
+                Out::Write { lines, .. } => lines,
+                Out::Flush(_) => Vec::new(),
+            })
+            .collect();
+        assert_eq!(logged.len(), total);
+        assert!(
+            logged
+                .last()
+                .unwrap()
+                .contains(&format!("overflow record {}", total - 1))
+        );
+    }
+
+    #[test]
+    fn the_tap_follows_flood_notices_and_skips_suppressed_records() {
+        use log::Log;
+        let _guard = TAP_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let (out, _receive) = mpsc::channel();
+        let logger = Logger {
+            out,
+            recent: Mutex::new(VecDeque::new()),
+            main_thread: "Server thread",
+            floods: Mutex::new(Floods::default()),
+        };
+        set_tap(true);
+        let _ = take_tapped();
+        for i in 0..FLOOD_LINES + 3 {
+            logger.log(
+                &log::Record::builder()
+                    .args(format_args!("flood warn {i}"))
+                    .level(log::Level::Warn)
+                    .target("horizon_client::test")
+                    .file(Some("flood_test.rs"))
+                    .line(Some(42))
+                    .build(),
+            );
+        }
+        let batch = take_tapped();
+        set_tap(false);
+        assert_eq!(batch.dropped, 0);
+        let flood_lines = FLOOD_LINES as usize;
+        let messages: Vec<&str> = batch.lines.iter().map(|l| l.message.as_str()).collect();
+        assert_eq!(messages.len(), flood_lines + 1);
+        assert_eq!(messages[0], "flood warn 0");
+        assert_eq!(
+            messages[flood_lines - 1],
+            format!("flood warn {}", FLOOD_LINES - 1)
+        );
+        assert!(
+            messages[flood_lines].contains("the next ones are counted, not logged"),
+            "{:?}",
+            messages[flood_lines]
+        );
+    }
+
+    #[test]
     fn native_mod_records_reach_the_file_with_their_targets() {
         use log::Log;
+        let _guard = TAP_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let dir =
             std::env::temp_dir().join(format!("horizon-native-log-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -719,6 +1033,7 @@ mod tests {
     #[test]
     fn horizon_stderr_and_external_file_records_stay_separate() {
         use log::Log;
+        let _guard = TAP_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let (out, receive) = mpsc::channel();
         let logger = Logger {
             out,
@@ -734,20 +1049,19 @@ mod tests {
                     .target(target)
                     .build(),
             );
-            let Out::Write {
-                stderr,
-                record: (_, _, message),
-                ..
-            } = receive.try_recv().unwrap()
-            else {
+            let Out::Write { stderr, lines, .. } = receive.try_recv().unwrap() else {
                 panic!("a diagnostic must write a record")
             };
             if ours(target) {
                 assert_eq!(stderr.as_deref(), Some("diagnostic"));
-                assert_eq!(message, "diagnostic");
+                assert!(lines.iter().any(|line| line.ends_with("diagnostic")));
             } else {
                 assert!(stderr.is_none());
-                assert_eq!(message, format!("[{target}] diagnostic"));
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.ends_with(&format!("[{target}] diagnostic")))
+                );
             }
         }
     }
@@ -842,6 +1156,14 @@ mod tests {
             ("2026-10-14-7.log.gz".into(), "2026-10-14-6.log.gz".into())
         );
         assert_eq!(plan.archive, "2026-10-14-7.log.gz");
+    }
+
+    #[test]
+    fn latest_log_sits_in_the_logs_folder_of_the_home() {
+        assert_eq!(
+            logs_dir(Path::new("/games/h")).join("latest.log"),
+            PathBuf::from("/games/h/logs/latest.log")
+        );
     }
 
     #[test]

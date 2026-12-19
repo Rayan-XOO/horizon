@@ -23,7 +23,25 @@ const CLIENT_JUMP_TICKS: usize = 4;
 const CLIENT_JUMP_DURATION: usize = 5;
 
 /// The killer bunny's variant id (`Rabbit.Variant.EVIL`).
-const EVIL: u8 = 99;
+pub const EVIL: u8 = 99;
+
+/// `Rabbit.getRandomRabbitVariant(level, pos)`: one `nextInt(100)` from the
+/// level's random, then the biome's tags pick the variant. The roll is drawn
+/// even where a tag decides alone (the gold rabbit).
+pub fn random_variant(white: bool, gold: bool, random: &mut impl RandomSource) -> u8 {
+    let roll = random.next_int_bound(100).unwrap_or(0);
+    if white {
+        if roll < 80 { 1 } else { 3 }
+    } else if gold {
+        4
+    } else if roll < 50 {
+        0
+    } else if roll < 90 {
+        5
+    } else {
+        2
+    }
+}
 
 /// Rabbit.registerGoals.
 pub fn register(m: &mut Mob) {
@@ -101,7 +119,7 @@ impl Goal for RaidGarden {
             self.block.next_start -= 1;
             return false;
         }
-        if !cx.w.mob_griefing {
+        if !cx.w.can_grief(m.id) {
             return false;
         }
         self.can_raid = false;
@@ -238,21 +256,42 @@ fn face_point(m: &mut Mob, x: f64, z: f64) {
     m.yaw = trig::atan2_degrees(z - m.position.z, x - m.position.x) - 90.0;
 }
 
-/// `Rabbit.setVariant(EVIL)`, run the first time a killer bunny ticks (its
-/// variant comes from `/summon`, a save or a spawn): armor 8, the bite and
-/// target goals, attack damage plus 5 and the "Killer Bunny" name.
-fn set_evil(m: &mut Mob) {
-    use super::finalize::{Attr, Op, add_modifier, set_base};
-    if m.ai.goals.has("MeleeAttack") {
-        return;
+/// `Rabbit.setVariant`: the variant every assignment goes through, so an
+/// evil rabbit carries its armor, bite, target goals and name from the
+/// moment the variant lands, not from its first tick. A non-evil variant
+/// takes the attack bonus back off (`removeModifier`); nothing else is
+/// undone.
+pub fn set_variant(m: &mut Mob, variant: u8) {
+    if variant == EVIL {
+        set_evil(m);
+    } else {
+        super::finalize::remove_modifier(m, super::finalize::Attr::AttackDamage, "minecraft:evil");
     }
+    m.extra.variant = variant;
+}
+
+/// `Rabbit.setVariant(EVIL)`: armor 8, the bite and target goals, attack
+/// damage plus 5 as a transient modifier (re-added by `setVariant` on every
+/// load, never saved) and the "Killer Bunny" name.
+fn set_evil(m: &mut Mob) {
+    use super::finalize::{Attr, Op, add_transient_modifier, remove_modifier, set_base};
     set_base(m, Attr::Armor, 8.0);
-    m.ai.goals.add(4, MeleeAttack::new(1.4, true));
-    m.ai.targets.add(1, HurtByTarget::new().alert());
-    m.ai.targets.add(2, NearestTarget::player(true));
-    m.ai.targets
-        .add(2, NearestTarget::species(&[Species::Wolf], true));
-    add_modifier(m, Attr::AttackDamage, "minecraft:evil", 5.0, Op::AddValue);
+    // Vanilla guards only the goal registrations: armor, the transient
+    // bonus and the name check run on every `setVariant(EVIL)`, so a rabbit
+    // that went evil -> non-evil -> evil regains the bonus `setVariant` of
+    // the non-evil variant took off, without registering the goals twice.
+    if !m.ai.goals.has("MeleeAttack") {
+        m.ai.goals.add(4, MeleeAttack::new(1.4, true));
+        m.ai.targets.add(1, HurtByTarget::new().alert());
+        m.ai.targets.add(2, NearestTarget::player(true));
+        m.ai.targets
+            .add(2, NearestTarget::species(&[Species::Wolf], true));
+    }
+    // A save written with the bonus as a permanent modifier (an older
+    // Horizon build wrote it saved) loads that first; drop it so the bonus
+    // is counted once, as the transient vanilla keeps.
+    remove_modifier(m, Attr::AttackDamage, "minecraft:evil");
+    add_transient_modifier(m, Attr::AttackDamage, "minecraft:evil", 5.0, Op::AddValue);
     if m.custom_name.is_none() && m.custom_name_text.is_none() {
         let name = crate::text::Text::translate("entity.minecraft.killer_bunny", &[]);
         m.custom_name = Some(name.plain());
@@ -297,9 +336,6 @@ pub fn attack_sound(m: &mut Mob, events: &mut Vec<MobEvent>) {
 /// Rabbit.customServerAiStep: start a hop toward the current path waypoint;
 /// `target` is where the rabbit's target stands, if it has one.
 pub fn server_ai_step(m: &mut Mob, target: Option<Vec3>) {
-    if m.extra.variant == EVIL {
-        set_evil(m);
-    }
     // RabbitMoveControl.setWantedPosition applies the water override before landing checks.
     if m.fluids.in_water && m.ai.mov.speed_modifier > 0.0 {
         m.ai.mov.speed_modifier = 1.5;
@@ -465,6 +501,7 @@ mod tests {
             &json!({"children": {"head": {}, "left_hind_foot": {}}}),
         ));
         let kind = Arc::new(MobType {
+            shadow: None,
             id: "minecraft:rabbit".into(),
             species: Species::Rabbit,
             width: 0.4,
@@ -482,8 +519,10 @@ mod tests {
             armor_toughness: 0.0,
             knockback_resistance: 0.0,
             jump_strength: 0.42,
+            spawn_reinforcements: 0.0,
             attributes: Arc::default(),
             item_stack_limits: Default::default(),
+            attribute_bounds: Default::default(),
             gravity: 0.08,
             safe_fall_distance: 3.0,
             fall_damage_multiplier: 1.0,
@@ -505,9 +544,10 @@ mod tests {
             brain: Brain::Passive,
             anim: Anim::Rabbit,
             sounds: [""; 3],
-            step_sound: None,
+            sound_overrides: Default::default(),
             food: Arc::default(),
             tempt: Arc::default(),
+            passenger_attachments: Vec::new(),
         });
         Mob::new(1, kind, Vec3::ZERO, 0.0)
     }
@@ -524,7 +564,7 @@ mod tests {
             .insert("rabbit_baby#main".into(), kind.model.clone());
         let types = HashMap::from([(kind.id.clone(), template.kind.clone())]);
         for (age, baby) in [(-24000, true), (-1, true), (0, false), (6000, false)] {
-            let (tag, _) = horizon_world::nbt::parse_snbt(&format!(
+            let (tag, _) = horizon_core::nbt::parse_snbt(&format!(
                 "{{id:\"minecraft:rabbit\",Pos:[0.0d,0.0d,0.0d],Age:{age}}}"
             ))
             .unwrap();
@@ -565,12 +605,126 @@ mod tests {
     }
 
     #[test]
+    fn setting_the_evil_variant_applies_its_bite_at_once_and_takes_it_back_off() {
+        // `Rabbit.setVariant(EVIL)`: armor 8, attack plus 5 as a transient
+        // modifier, the bite goal and the name, all before any tick runs.
+        use crate::mobs::finalize::{
+            Attr, base_value, has_modifier, has_transient_modifier, set_base, value,
+        };
+        let mut m = rabbit();
+        register(&mut m);
+        set_variant(&mut m, EVIL);
+        assert_eq!(base_value(&m, Attr::Armor), 8.0);
+        assert_eq!(value(&m, Attr::AttackDamage), 5.0);
+        assert!(has_transient_modifier(
+            &m,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
+        assert!(!has_modifier(&m, Attr::AttackDamage, "minecraft:evil"));
+        assert!(m.ai.goals.has("MeleeAttack"));
+        assert!(
+            m.custom_name
+                .as_deref()
+                .is_some_and(|n| n.contains("killer_bunny")),
+            "{:?}",
+            m.custom_name
+        );
+        // `setVariant` of any other variant removes the attack bonus again.
+        set_variant(&mut m, 0);
+        assert!(!has_transient_modifier(
+            &m,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
+        assert_eq!(value(&m, Attr::AttackDamage), 0.0);
+        // Back to evil: vanilla re-applies armor, the transient bonus and
+        // the name check on every `setVariant(EVIL)` — only the goal
+        // registrations are guarded, so the bite goal stays (once) and the
+        // bonus comes back at exactly +5, not 0 or +10.
+        set_base(&mut m, Attr::Armor, 3.0);
+        m.custom_name = None;
+        m.custom_name_text = None;
+        set_variant(&mut m, EVIL);
+        assert_eq!(base_value(&m, Attr::Armor), 8.0);
+        assert_eq!(value(&m, Attr::AttackDamage), 5.0);
+        assert!(has_transient_modifier(
+            &m,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
+        assert!(m.ai.goals.has("MeleeAttack"));
+        assert!(
+            m.custom_name
+                .as_deref()
+                .is_some_and(|n| n.contains("killer_bunny")),
+            "{:?}",
+            m.custom_name
+        );
+    }
+
+    #[test]
+    fn an_evil_rabbits_bonus_is_not_saved_and_a_saved_permanent_one_loads_once() {
+        // Vanilla's bonus is transient: the save carries no evil modifier,
+        // the load's `setVariant` puts it back, and a save that holds it as
+        // a permanent modifier (an older Horizon build wrote it saved)
+        // counts it once, as the transient.
+        use crate::mobs::finalize::{Attr, has_transient_modifier, modifier_amount, value};
+        let mut m = rabbit();
+        register(&mut m);
+        set_variant(&mut m, EVIL);
+        let types = HashMap::from([(m.kind.id.clone(), m.kind.clone())]);
+        let tag = crate::entity_nbt::mob_to_nbt(&m, [0, 0, 0, 1], None, None, |_| None);
+        assert_eq!(
+            tag.get("RabbitType"),
+            Some(&horizon_core::nbt::Tag::Int(99))
+        );
+        assert!(
+            !format!("{tag:?}").contains("minecraft:evil"),
+            "the transient bonus is not saved: {tag:?}"
+        );
+        let back = crate::entity_nbt::mob_from_nbt(&tag, &types, 2, None).unwrap();
+        assert_eq!(back.extra.variant, EVIL);
+        assert_eq!(value(&back, Attr::AttackDamage), 5.0);
+        assert!(has_transient_modifier(
+            &back,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
+        assert_eq!(
+            modifier_amount(&back, Attr::AttackDamage, "minecraft:evil"),
+            None
+        );
+        assert!(back.ai.goals.has("MeleeAttack"));
+
+        let (old, _) = horizon_core::nbt::parse_snbt(
+            r#"{id:"minecraft:rabbit",Pos:[0.5d,64d,0.5d],RabbitType:99,attributes:[{id:"minecraft:attack_damage",base:0d,modifiers:[{id:"minecraft:evil",amount:5d,operation:"add_value"}]}]}"#,
+        )
+        .unwrap();
+        let loaded = crate::entity_nbt::mob_from_nbt(&old, &types, 3, None).unwrap();
+        assert_eq!(
+            value(&loaded, Attr::AttackDamage),
+            5.0,
+            "counted once, not twice"
+        );
+        assert_eq!(
+            modifier_amount(&loaded, Attr::AttackDamage, "minecraft:evil"),
+            None
+        );
+        assert!(has_transient_modifier(
+            &loaded,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
+    }
+
+    #[test]
     fn love_ticks_survive_a_save() {
         // Animal.addAdditionalSaveData / readAdditionalSaveData: "InLove" (#1396).
         let mut m = rabbit();
         m.extra.in_love = 570;
         let tag = crate::entity_nbt::mob_to_nbt(&m, [0, 0, 0, 1], None, None, |_| None);
-        assert_eq!(tag.get("InLove"), Some(&horizon_world::nbt::Tag::Int(570)));
+        assert_eq!(tag.get("InLove"), Some(&horizon_core::nbt::Tag::Int(570)));
         let types = HashMap::from([(m.kind.id.clone(), m.kind.clone())]);
         let back = crate::entity_nbt::mob_from_nbt(&tag, &types, 2, None).unwrap();
         assert_eq!(back.extra.in_love, 570);
@@ -711,7 +865,11 @@ mod tests {
         m.horizontal_collision = true;
         near(f64::from(jump_power(&m, 1.0)), 0.5);
         m.attrs.jump_strength = 0.84;
-        m.extra.effects.push(("minecraft:jump_boost", 100, 1));
+        m.extra.effects.push(crate::mobs::StoredEffect::new(
+            "minecraft:jump_boost",
+            100,
+            1,
+        ));
         near(f64::from(jump_power(&m, 0.5)), 0.7);
         apply_jump(&mut m, 0.2);
         near(m.velocity.z, 0.1 / 3.25_f64.sqrt());

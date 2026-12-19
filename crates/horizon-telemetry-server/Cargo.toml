@@ -2,7 +2,7 @@
 name = "horizon-telemetry-server"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "LGPL-3.0-or-later"
 rust-version = "1.90"
 publish = false
 description = "Receives opt-in data collection batches, keeps them compactly in SQLite and serves anonymous totals"
@@ -29,6 +29,12 @@ ureq = { version = "2.12", features = ["json"] }
 horizon-telemetry = { path = "../horizon-telemetry" }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+
+# Same vendored mimalloc as the game workspace (see the root Cargo.toml): the registry
+# 0.1.49 build counts bits without POPCNT under MSVC, and `horizon-threads`' heap-owner
+# report uses the vendored `mi_thread_id` export.
+[patch.crates-io]
+libmimalloc-sys = { path = "../../third_party/libmimalloc-sys" }
 
 [profile.release]
 strip = true

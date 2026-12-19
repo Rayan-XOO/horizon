@@ -2,7 +2,7 @@
 //! `data/stopwatches.dat` (1.21.11) or `data/minecraft/stopwatches.dat`
 //! (26.3) as the elapsed milliseconds of each.
 use crate::save;
-use horizon_world::nbt::{Compound, JavaString, Tag};
+use horizon_core::nbt::{Compound, JavaString, Tag};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -43,7 +43,7 @@ impl Stopwatches {
         let mut s = Self::default();
         let now = current_time();
         if let Some(Tag::Compound(data)) =
-            save::read_dat(&file(root)).and_then(|t| t.get("data").cloned())
+            save::read_saved_dat(&file(root)).and_then(|t| t.get("data").cloned())
             && let Some(Tag::Compound(map)) = data.get(&JavaString::from("stopwatches"))
         {
             for (k, v) in map.iter() {

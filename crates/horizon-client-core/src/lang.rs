@@ -6,7 +6,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     sync::{
-        Arc, RwLock,
+        Arc, LazyLock, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -24,7 +24,7 @@ impl LanguageInfo {
         format!("{} ({})", self.name, self.region)
     }
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Language {
     pub code: String,
     /// `LanguageInfo.bidirectional`: text without a strong character reads
@@ -35,6 +35,19 @@ pub struct Language {
 pub const DEFAULT: &str = "en_us";
 
 static CURRENT: RwLock<Option<Arc<Language>>> = RwLock::new(None);
+/// Per-mod runtime translation entries: mod id -> language code -> (key -> value).
+/// Mods apply in `BTreeMap` key (id) order.
+type ModEntries = BTreeMap<String, HashMap<String, HashMap<String, String>>>;
+
+#[derive(Default)]
+struct ModOverlay {
+    entries: ModEntries,
+    /// Pack values shadowed by mod entries in the currently published `CURRENT` language:
+    /// `Some(pack_value)` if the pack defined the key, `None` if the pack did not.
+    shadowed: HashMap<String, Option<String>>,
+}
+
+static MOD_OVERLAY: LazyLock<Mutex<ModOverlay>> = LazyLock::new(Default::default);
 /// A language that only the calling thread sees, and the keys it was asked for and did not have
 /// (`scoped`).
 struct Scope {
@@ -410,6 +423,17 @@ impl ResourceSource for Bundled {
         vec!["horizon".into()]
     }
 }
+impl ResourceSource for horizon_assets::resource_source::ResourceSource {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.read(path).ok()
+    }
+    fn exists(&self, path: &str) -> bool {
+        self.contains(path)
+    }
+    fn namespaces(&self) -> Vec<String> {
+        self.namespaces("assets")
+    }
+}
 impl ResourceSource for std::path::PathBuf {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         std::fs::read(self.join(path)).ok()
@@ -458,10 +482,16 @@ pub fn apply_deprecated(map: &mut HashMap<String, String>, json: &[u8]) {
 /// characters in strings, `=` or `=>` and `;`), which vanilla reads lang files with (expected
 /// from `Language.loadFromJson`, Gson). A file that is not JSON even so adds nothing; a value
 /// that is not a string, number or boolean (`GsonHelper.convertToString`) ends the file there.
+///
+/// Each value then goes through [`supported_formats`], as vanilla's does.
 pub fn read_lang_file(bytes: &[u8], map: &mut HashMap<String, String>) {
     use horizon_world::datafix::json::{Json, parse_lenient};
     if let Ok(entries) = serde_json::from_slice::<HashMap<String, String>>(bytes) {
-        map.extend(entries);
+        map.extend(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key, supported_formats(value))),
+        );
         return;
     }
     let text = String::from_utf8_lossy(bytes);
@@ -478,17 +508,98 @@ pub fn read_lang_file(bytes: &[u8], map: &mut HashMap<String, String>) {
             Json::Bool(b) => b.to_string(),
             Json::Null | Json::Arr(_) | Json::Obj(_) => break,
         };
-        map.insert(String::from_utf16_lossy(&key), value);
+        map.insert(String::from_utf16_lossy(&key), supported_formats(value));
+    }
+}
+
+/// Merge `lang/<code>.json` layers in priority order (bottom first) through [`read_lang_file`],
+/// returning a strict JSON object with the merged key-value pairs.
+pub fn merge_lang_file(layers: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let mut strings = HashMap::new();
+    for layer in layers {
+        read_lang_file(layer, &mut strings);
+    }
+    let map: serde_json::Map<String, serde_json::Value> = strings
+        .into_iter()
+        .map(|(k, v)| (k, serde_json::Value::String(v)))
+        .collect();
+    serde_json::to_vec(&serde_json::Value::Object(map)).ok()
+}
+
+/// `Language.UNSUPPORTED_FORMAT_PATTERN` (`%(\d+\$)?[\d.]*[df]`) replaced with `%$1s`, which
+/// `Language.loadFromJson` runs on every value it loads: the game's text formatter only takes
+/// `%s`, so a lang file's `%d`, `%5d`, `%.2f` become `%s` and `%1$d` becomes `%1$s`. Matches
+/// don't overlap and the scan goes on after each one, as `Matcher.replaceAll` does (`%%d` is
+/// `%%s`); `\d` is ASCII in Java.
+pub fn supported_formats(text: String) -> String {
+    let bytes = text.as_bytes();
+    let digits = |from: usize| {
+        from + bytes[from..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count()
+    };
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        // `(\d+\$)?`, greedy: taken when digits end in `$`. Without it, `[\d.]*` would stop on
+        // that `$`, which isn't `[df]`, so leaving the group out can't match either.
+        let after_digits = digits(i + 1);
+        let index = (after_digits > i + 1 && bytes.get(after_digits) == Some(&b'$'))
+            .then(|| i + 1..after_digits + 1);
+        let mut end = index.as_ref().map_or(i + 1, |r| r.end);
+        end += bytes[end..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit() || **b == b'.')
+            .count();
+        if !matches!(bytes.get(end), Some(b'd' | b'f')) {
+            i += 1;
+            continue;
+        }
+        let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
+        out.push_str(&text[copied..i]);
+        out.push('%');
+        if let Some(index) = index {
+            out.push_str(&text[index]);
+        }
+        out.push('s');
+        copied = end + 1;
+        i = end + 1;
+    }
+    match out {
+        Some(mut out) => {
+            out.push_str(&text[copied..]);
+            out
+        }
+        None => text,
     }
 }
 
 impl Language {
+    /// A language holding only `entries` (key, template), as `code`: the part of the current
+    /// language a text needs, carried where no language is loaded.
+    pub fn of(code: &str, entries: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self {
+            code: code.to_owned(),
+            bidirectional: false,
+            map: entries.into_iter().collect(),
+        }
+    }
     /// ClientLanguage.loadFrom: en_us first, then the selected language, each
     /// from every namespace and every source in priority order (later sources
     /// override).
     pub fn load(sources: &[&dyn ResourceSource], code: &str) -> Self {
         let crate_files = CRATE_FILES.get().copied().unwrap_or_default();
         Self::load_with(sources, code, crate_files)
+    }
+    /// English (`en_us`) strings from `sources`, loaded with the same rules as [`Self::load`].
+    pub fn english(sources: &[&dyn ResourceSource]) -> HashMap<String, String> {
+        Self::load(sources, DEFAULT).map
     }
 
     /// [`Language::load`] with these crates' lang files.
@@ -597,13 +708,241 @@ pub fn available(sources: &[&dyn ResourceSource]) -> Vec<LanguageInfo> {
     found.into_values().collect()
 }
 
-pub fn set(language: Language) {
+#[cfg(any(test, feature = "test-language-publication"))]
+struct IsolatedPublication {
+    language: Arc<Language>,
+    shadowed: HashMap<String, Option<String>>,
+}
+
+#[cfg(any(test, feature = "test-language-publication"))]
+thread_local! {
+    static PUBLICATION: RefCell<Option<IsolatedPublication>> = const { RefCell::new(None) };
+}
+
+/// Isolate language reload publication on this fixture thread, including nested scopes.
+/// Unlike `scoped`, subsequent `set` calls replace the visible language.
+#[cfg(any(test, feature = "test-language-publication"))]
+pub fn isolate_publication(language: Language) -> impl Drop {
+    struct Restore(
+        Option<IsolatedPublication>,
+        std::marker::PhantomData<std::rc::Rc<()>>,
+    );
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PUBLICATION.with(|slot| *slot.borrow_mut() = self.0.take());
+            scope_changed();
+        }
+    }
+    let previous = PUBLICATION.with(|slot| {
+        slot.replace(Some(IsolatedPublication {
+            language: Arc::new(language),
+            shadowed: HashMap::new(),
+        }))
+    });
+    scope_changed();
+    Restore(previous, std::marker::PhantomData)
+}
+
+#[cfg(all(test, feature = "test-language-publication"))]
+#[test]
+fn isolated_reload_publications_are_mutable_nested_and_thread_local() {
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    std::thread::scope(|scope| {
+        for value in ["first", "second"] {
+            let barrier = barrier.clone();
+            scope.spawn(move || {
+                let _outer = isolate_publication(Language::of("en_us", []));
+                set(Language::of(
+                    "en_us",
+                    [("fixture.key".into(), value.into())],
+                ));
+                barrier.wait();
+                assert_eq!(get("fixture.key"), value);
+                {
+                    let _inner = isolate_publication(Language::of("en_us", []));
+                    set(Language::of(
+                        "en_us",
+                        [("fixture.key".into(), "nested".into())],
+                    ));
+                    assert_eq!(get("fixture.key"), "nested");
+                }
+                assert_eq!(get("fixture.key"), value);
+            });
+        }
+    });
+}
+
+fn apply_mod_entries(
+    language: &mut Language,
+    entries: &ModEntries,
+    shadowed: &mut HashMap<String, Option<String>>,
+) {
+    let mut codes = vec![DEFAULT];
+    if language.code != DEFAULT {
+        codes.push(language.code.as_str());
+    }
+    for c in codes {
+        for langs in entries.values() {
+            if let Some(mod_map) = langs.get(c) {
+                for (key, value) in mod_map {
+                    shadowed
+                        .entry(key.clone())
+                        .or_insert_with(|| language.map.get(key).cloned());
+                    language.map.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+}
+
+fn reapply_onto(
+    existing: &Language,
+    entries: &ModEntries,
+    shadowed: &mut HashMap<String, Option<String>>,
+) -> Language {
+    let mut language = existing.clone();
+    for (key, original) in shadowed.drain() {
+        match original {
+            Some(value) => {
+                language.map.insert(key, value);
+            }
+            None => {
+                language.map.remove(&key);
+            }
+        }
+    }
+    apply_mod_entries(&mut language, entries, shadowed);
+    language
+}
+
+fn republish_with_overlay(overlay: &mut ModOverlay) {
+    #[cfg(any(test, feature = "test-language-publication"))]
+    let handled = PUBLICATION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(isolated) = slot.as_mut() else {
+            return false;
+        };
+        let language = reapply_onto(&isolated.language, &overlay.entries, &mut isolated.shadowed);
+        isolated.language = Arc::new(language);
+        true
+    });
+    #[cfg(any(test, feature = "test-language-publication"))]
+    if handled {
+        scope_changed();
+        return;
+    }
+    let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+    let Some(existing) = current.as_ref() else {
+        overlay.shadowed.clear();
+        return;
+    };
+    let language = reapply_onto(existing, &overlay.entries, &mut overlay.shadowed);
+    *current = Some(Arc::new(language));
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn active_code() -> Option<String> {
+    #[cfg(any(test, feature = "test-language-publication"))]
+    if let Some(code) =
+        PUBLICATION.with(|slot| slot.borrow().as_ref().map(|p| p.language.code.clone()))
+    {
+        return Some(code);
+    }
+    CURRENT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|l| l.code.clone())
+}
+
+/// Replaces `mod_id`'s runtime translation entries for language `code`. An empty slice drops
+/// `mod_id`'s entries for `code`. Re-applies over the currently published language when `code`
+/// can affect it (`en_us` or the active language).
+pub fn set_mod_entries(mod_id: &str, code: &str, entries: &[(String, String)]) {
+    let mut overlay = MOD_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
+    if entries.is_empty() {
+        let removed = if let Some(langs) = overlay.entries.get_mut(mod_id) {
+            let had = langs.remove(code).is_some();
+            if langs.is_empty() {
+                overlay.entries.remove(mod_id);
+            }
+            had
+        } else {
+            false
+        };
+        if !removed {
+            return;
+        }
+    } else {
+        let map: HashMap<String, String> = entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        overlay
+            .entries
+            .entry(mod_id.to_owned())
+            .or_default()
+            .insert(code.to_owned(), map);
+    }
+    let affects_current = active_code().is_some_and(|c| code == DEFAULT || c == code);
+    if affects_current {
+        republish_with_overlay(&mut overlay);
+    }
+}
+
+/// Removes all runtime translation entries registered by `mod_id`, restoring any shadowed pack
+/// values in the currently published language.
+pub fn clear_mod_entries(mod_id: &str) {
+    let mut overlay = MOD_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(removed) = overlay.entries.remove(mod_id) else {
+        return;
+    };
+    let affects_current =
+        active_code().is_some_and(|c| removed.contains_key(DEFAULT) || removed.contains_key(&c));
+    if affects_current {
+        republish_with_overlay(&mut overlay);
+    }
+}
+
+pub fn set(mut language: Language) {
+    #[cfg(any(test, feature = "test-language-publication"))]
+    let mut language = match PUBLICATION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_some() {
+            let overlay = MOD_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
+            let mut shadowed = HashMap::new();
+            apply_mod_entries(&mut language, &overlay.entries, &mut shadowed);
+            *slot = Some(IsolatedPublication {
+                language: Arc::new(language),
+                shadowed,
+            });
+            None
+        } else {
+            Some(language)
+        }
+    }) {
+        Some(language) => language,
+        None => {
+            scope_changed();
+            return;
+        }
+    };
+    let mut overlay = MOD_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let overlay = &mut *overlay;
+    overlay.shadowed.clear();
+    apply_mod_entries(&mut language, &overlay.entries, &mut overlay.shadowed);
     BIDIRECTIONAL.store(language.bidirectional, Ordering::Relaxed);
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(language));
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 pub fn current() -> Option<Arc<Language>> {
     if let Some(language) = SCOPE.with(|s| s.borrow().as_ref().map(|s| s.language.clone())) {
+        return Some(language);
+    }
+    #[cfg(any(test, feature = "test-language-publication"))]
+    if let Some(language) =
+        PUBLICATION.with(|slot| slot.borrow().as_ref().map(|p| p.language.clone()))
+    {
         return Some(language);
     }
     CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone()
@@ -639,6 +978,26 @@ pub fn scoped<R>(language: Language, f: impl FnOnce() -> R) -> (R, Vec<String>) 
     });
     (result, missed.unwrap_or_default())
 }
+
+/// Run `f` with a shared language active on this thread, without cloning its table.
+pub fn scoped_arc<R>(language: Arc<Language>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Scope>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPE.with(|s| *s.borrow_mut() = self.0.take());
+            scope_changed();
+        }
+    }
+    let outer = SCOPE.with(|s| {
+        s.borrow_mut().replace(Scope {
+            language,
+            missed: Vec::new(),
+        })
+    });
+    let _restore = Restore(outer);
+    scope_changed();
+    f()
+}
 /// `key` was asked for in a `scoped` language that has no text for it.
 fn missed(key: &str) {
     SCOPE.with(|s| {
@@ -651,6 +1010,12 @@ fn missed(key: &str) {
 }
 /// `ClientLanguage.defaultRightToLeft` of the current language.
 pub fn bidirectional() -> bool {
+    #[cfg(any(test, feature = "test-language-publication"))]
+    if let Some(bidirectional) =
+        PUBLICATION.with(|slot| slot.borrow().as_ref().map(|p| p.language.bidirectional))
+    {
+        return bidirectional;
+    }
     BIDIRECTIONAL.load(Ordering::Relaxed)
 }
 pub fn code() -> String {
@@ -699,11 +1064,8 @@ mod tests {
         assert_eq!(en.get("horizon.options.controller"), Some("Controller"));
         let ru = Language::load(&[&empty], "ru_ru");
         assert_eq!(ru.get("horizon.options.controller"), Some("Геймпад"));
-        // Every bundled string carries both languages: a key added to one file
-        // and forgotten in the other shows as a key name on screen.
-        for key in en.map().keys() {
-            assert!(ru.get(key).is_some(), "{key} has no ru_ru value");
-        }
+        // A key ru_ru.json lacks is no gap on screen: `load` layers en_us under every
+        // language, so it shows the English (#12714). `tools/lang_coverage.py` lists them.
         assert_eq!(en.get("horizon.pages.mods"), Some("Mods"));
         assert_eq!(ru.get("horizon.pages.mods"), Some("Моды"));
         let zh = Language::load(&[&empty], "zh_cn");
@@ -747,6 +1109,52 @@ mod tests {
             es_ve.get("horizon.options.on_screen_keyboard"),
             Some("Teclado en pantalla")
         );
+    }
+
+    #[test]
+    fn a_lang_files_number_formats_load_as_string_formats() {
+        // Expected from java.util.regex on Language.UNSUPPORTED_FORMAT_PATTERN, replaceAll("%$1s").
+        let cases = [
+            ("%d", "%s"),
+            ("Stored: %d / %d", "Stored: %s / %s"),
+            ("%1$d of %2$d", "%1$s of %2$s"),
+            ("%.2f AE/t", "%s AE/t"),
+            ("%5d", "%s"),
+            ("%3.1f%%", "%s%%"),
+            ("%%d", "%%s"),
+            ("%1$s and %2$.1f", "%1$s and %2$s"),
+            ("%12$5.2f", "%12$s"),
+            ("%d%d", "%s%s"),
+            ("%1d$", "%s$"),
+            ("Läuft %d%%", "Läuft %s%%"),
+            ("100%", "100%"),
+            ("%1$", "%1$"),
+            ("%x", "%x"),
+            ("%$d", "%$d"),
+            ("%\u{661}d", "%\u{661}d"),
+        ];
+        let strict =
+            serde_json::to_vec(&serde_json::Map::from_iter(cases.iter().enumerate().map(
+                |(i, (from, _))| (format!("test.{i}"), serde_json::Value::from(*from)),
+            )))
+            .unwrap();
+        // The lenient reader's path too: a commented file.
+        let lenient = b"# a mod's text\n{test.lenient: 'Energy: %.1f / %1$d'}".to_vec();
+        let pack = Mem(HashMap::from([
+            ("assets/minecraft/lang/en_us.json".to_owned(), strict),
+            ("assets/horizon/lang/en_us.json".to_owned(), lenient),
+        ]));
+        let en = Language::load_with(&[&pack], "en_us", &[]);
+        for (i, (from, to)) in cases.iter().enumerate() {
+            assert_eq!(en.get(&format!("test.{i}")), Some(*to), "{from}");
+        }
+        assert_eq!(en.get("test.lenient"), Some("Energy: %s / %1$s"));
+        // And the text then fills in its arguments.
+        let ((), missing) = scoped(en, || {
+            assert_eq!(tr("test.1", &[&3, &64]), "Stored: 3 / 64");
+            assert_eq!(tr("test.2", &[&1, &2]), "1 of 2");
+        });
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]
@@ -865,28 +1273,335 @@ mod tests {
             })
             .collect()
     }
-    /// The fields the code fills in (`%s`, `%d`, `%1$s`, `%.2f`, `%%`), sorted. A
-    /// percent sign that starts none of them ("100% is") is plain text.
-    fn placeholders(text: &str) -> Vec<String> {
-        let mut found = Vec::new();
-        let mut rest = text;
-        while let Some(at) = rest.find('%') {
-            rest = &rest[at + 1..];
-            let spec = rest
-                .find(|c: char| !(c.is_ascii_digit() || c == '$' || c == '.'))
-                .unwrap_or(rest.len());
-            let after = rest[spec..].chars().next();
-            if after.is_some_and(|c| matches!(c, 's' | 'd' | 'f' | '%')) {
-                let end = spec + 1;
-                found.push(format!("%{}", &rest[..end]));
-                rest = &rest[end..];
+    /// How the game reads `text` as a template, walked by the formatter's own parser
+    /// (`crate::text::walk_template`): the argument indices it fills in, once per use and
+    /// sorted, and its literal text; `None` where it shows the template as written whatever the
+    /// arguments (`%d`, `%q`, a `%` at the end, `%0$s`). `tools/lang_coverage.py` mirrors it.
+    fn template(text: &str) -> Option<(Vec<usize>, String)> {
+        use crate::text::{TemplatePiece, TemplateWalk, walk_template};
+        use std::ops::ControlFlow;
+        let mut fields = Vec::new();
+        let mut literal = String::new();
+        let walk = walk_template(text, |piece| match piece {
+            // `%0$s`: no call has an argument at usize::MAX.
+            TemplatePiece::Argument(usize::MAX) => ControlFlow::Break(()),
+            TemplatePiece::Argument(index) => {
+                fields.push(index);
+                ControlFlow::Continue(())
+            }
+            TemplatePiece::Literal(text) => {
+                literal.push_str(text);
+                ControlFlow::Continue(())
+            }
+        });
+        if walk != TemplateWalk::Done {
+            return None;
+        }
+        fields.sort_unstable();
+        Some((fields, literal))
+    }
+    /// The keys whose English text the game cannot format: read as plain text, never formatted.
+    /// The list may only shrink: `a_listed_unformattable_key_still_cannot_be_formatted` pins it.
+    fn unformattable() -> HashMap<String, String> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/lang_unformattable.json"
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+    /// Unicode's bidirectional embedding, override and isolate controls.
+    fn is_bidi_control(c: char) -> bool {
+        matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }
+
+    /// What is wrong with one translated `value` of `key`, if anything: the game cannot format
+    /// it (it would show the template as written, `%s` and all), it fills in other arguments
+    /// than English, it drops the percent sign English writes as `%%`, or it carries a control
+    /// character. A line break is always allowed, a tab and a bidi control only where English
+    /// has one.
+    fn entry_problem(
+        key: &str,
+        value: &str,
+        english: &str,
+        plain: &HashMap<String, String>,
+    ) -> Option<&'static str> {
+        let (read, wanted) = (template(value), template(english));
+        if plain.contains_key(key) {
+            if read.map(|t| t.0).unwrap_or_default() != wanted.map(|t| t.0).unwrap_or_default() {
+                return Some("is read as plain text and must fill in no argument");
+            }
+        } else {
+            let Some((fields, literal)) = read else {
+                return Some("is a template the game cannot format");
+            };
+            if wanted.as_ref().map(|t| &t.0) != Some(&fields) {
+                return Some("changes the placeholders of the English text");
+            }
+            if english.contains("%%") && !literal.contains('%') {
+                return Some("drops the percent sign the English text shows");
             }
         }
-        found.sort();
+        text_problem(english, value).map(|rule| match rule {
+            "control" => "carries a control character its English text lacks",
+            "invisible" => "carries an invisible character its English text lacks",
+            "combining_marks" => "stacks more combining marks than its English text allows",
+            "bidi" => "opens bidi controls it does not close, or more than its English text",
+            "formatting_code" => "has other `§` formatting codes than its English text",
+            "line_break" => "has more line breaks than twice its English text's",
+            "length" => "is longer than its English text allows",
+            _ => "has a longer unbroken run than its English text allows",
+        })
+    }
+
+    /// At most this many times the English length in characters, or the English length plus
+    /// `LENGTH_SLACK`, whichever is more; the longest run without a break is `MAX_RUN`, and the
+    /// most combining marks in a row `MAX_MARKS`, unless English has more. The same as
+    /// `tools/lang_coverage.py`.
+    const LENGTH_FACTOR: usize = 4;
+    const LENGTH_SLACK: usize = 80;
+    const MAX_RUN: usize = 60;
+    const MAX_MARKS: usize = 4;
+
+    fn is_invisible(c: char) -> bool {
+        matches!(c,
+            '\u{200b}' | '\u{2060}' | '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{ad}' | '\u{34f}'
+            | '\u{180e}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+            | '\u{fdd0}'..='\u{fdef}'
+            | '\u{e000}'..='\u{f8ff}'
+            | '\u{f0000}'..='\u{ffffd}'
+            | '\u{100000}'..='\u{10fffd}')
+            || ((c as u32) & 0xfffe) == 0xfffe
+    }
+    fn is_variation_selector(c: char) -> bool {
+        matches!(c,
+            '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}' | '\u{180b}'..='\u{180d}' | '\u{180f}')
+    }
+    /// One of the sorted, disjoint range lists of `tools/lang_unicode_tables.json`, which
+    /// `tools/gen_lang_unicode_tables.py` writes from the Unicode Character Database and
+    /// `tools/lang_coverage.py` reads too: std has no general category or script.
+    fn in_table(name: &str, c: char) -> bool {
+        type Tables = HashMap<String, Vec<(u32, u32)>>;
+        static TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
+        let tables = TABLES.get_or_init(|| {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tools/lang_unicode_tables.json"
+            );
+            let body: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            ["spaceless", "combining", "transparent"]
+                .into_iter()
+                .map(|key| {
+                    let ranges = serde_json::from_value(body[key].clone()).unwrap();
+                    (key.to_owned(), ranges)
+                })
+                .collect()
+        });
+        let ranges = &tables[name];
+        let at = ranges.partition_point(|&(_, high)| high < c as u32);
+        ranges.get(at).is_some_and(|&(low, _)| low <= c as u32)
+    }
+    /// The legacy codes in `text` in order, ASCII ones lowercased: a `§` takes the character
+    /// after it, whatever it is, and neither is drawn (`Text::resolve_legacy`); a `§` at the end
+    /// is a code of its own.
+    fn formatting_codes(text: &str) -> Vec<Option<char>> {
+        let mut found = Vec::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '§' {
+                found.push(chars.next().map(|code| code.to_ascii_lowercase()));
+            }
+        }
         found
+    }
+    /// The most characters one token holds that the game's wrapper cannot break inside: a token
+    /// is what lies between spaces and line breaks (`Font::split_lines` breaks there only), and
+    /// letters of a script written without spaces do not count, since a line of them is cut
+    /// where it overflows.
+    fn longest_run(text: &str) -> usize {
+        text.split(['\n', ' '])
+            .map(|token| token.chars().filter(|&c| !in_table("spaceless", c)).count())
+            .max()
+            .unwrap_or(0)
+    }
+    /// The most combining marks in a row; a transparent character between them (a joiner, a
+    /// direction mark, an emoji modifier) neither counts nor ends the row.
+    fn most_marks(text: &str) -> usize {
+        let (mut most, mut current) = (0, 0);
+        for c in text.chars().filter(|&c| !in_table("transparent", c)) {
+            current = if in_table("combining", c) {
+                current + 1
+            } else {
+                0
+            };
+            most = most.max(current);
+        }
+        most
+    }
+    /// Every bidi embedding, override and isolate `text` opens it closes, nested, and no more of
+    /// each than English opens.
+    fn bidi_balanced(english: &str, text: &str) -> bool {
+        let embedding = |c: char| matches!(c, '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}');
+        let isolate = |c: char| matches!(c, '\u{2066}'..='\u{2068}');
+        let count = |s: &str, c: char| s.chars().filter(|&x| x == c).count();
+        if text
+            .chars()
+            .filter(|&c| embedding(c) || isolate(c))
+            .any(|c| count(text, c) > count(english, c))
+        {
+            return false;
+        }
+        let mut open = Vec::new();
+        for c in text.chars() {
+            if embedding(c) || isolate(c) {
+                open.push(c);
+            } else if c == '\u{202c}' || c == '\u{2069}' {
+                let closes: fn(char) -> bool = if c == '\u{202c}' { embedding } else { isolate };
+                if !open.pop().is_some_and(closes) {
+                    return false;
+                }
+            }
+        }
+        open.is_empty()
+    }
+    /// The first rule `text`, a translation of `english`, breaks, by its name in
+    /// `tests/fixtures/translation_text_rules.json`: what it may carry beyond its placeholders.
+    fn text_problem(english: &str, text: &str) -> Option<&'static str> {
+        let stray = text.chars().any(|c| match c {
+            '\n' => false,
+            '\t' => !english.contains('\t'),
+            c if is_bidi_control(c) => !english.contains(c),
+            c => c.is_control(),
+        });
+        if stray {
+            return Some("control");
+        }
+        let mut previous: Option<char> = None;
+        for c in text.chars() {
+            if is_invisible(c) && !english.contains(c)
+                || is_variation_selector(c)
+                    && previous.is_none_or(|p| p.is_whitespace() || is_variation_selector(p))
+            {
+                return Some("invisible");
+            }
+            previous = Some(c);
+        }
+        if most_marks(text) > MAX_MARKS.max(most_marks(english)) {
+            return Some("combining_marks");
+        }
+        if !bidi_balanced(english, text) {
+            return Some("bidi");
+        }
+        if formatting_codes(text) != formatting_codes(english) {
+            return Some("formatting_code");
+        }
+        let breaks = |s: &str| s.matches('\n').count();
+        if breaks(text) > 2 * breaks(english) {
+            return Some("line_break");
+        }
+        let length = english.chars().count();
+        if text.chars().count() > (LENGTH_FACTOR * length).max(length + LENGTH_SLACK) {
+            return Some("length");
+        }
+        (longest_run(text) > MAX_RUN.max(longest_run(english))).then_some("unbroken_run")
     }
 
     #[test]
+    fn translated_text_keeps_what_its_english_allows() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/translation_text_rules.json"
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let (english, text) = (
+                case["english"].as_str().unwrap(),
+                case["text"].as_str().unwrap(),
+            );
+            assert_eq!(
+                text_problem(english, text),
+                case["rule"].as_str(),
+                "{}",
+                case["case"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_translation_the_game_cannot_format_or_with_a_control_character_is_refused() {
+        let plain = HashMap::from([("plain".to_owned(), String::new())]);
+        let problem = |value: &str, english: &str| entry_problem("k", value, english, &plain);
+        assert_eq!(problem("%2$s, %1$s", "%s and %s"), None);
+        assert_eq!(problem("50% off %s, %%", "%s"), None);
+        assert_eq!(problem("50 % de %s", "50%% off %s"), None);
+        assert_eq!(problem("line\nnext", "one\ntwo"), None);
+        assert_eq!(problem("a\u{2067}b\u{2069}", "\u{2067}x\u{2069}"), None);
+        for (value, english) in [
+            ("%s %q", "%s %s"),
+            ("%s in %", "%s in"),
+            ("%d", "%s"),
+            ("%s", "%s and %s"),
+            ("%s %s", "%s"),
+            ("%1$s %1$s", "%s %s"),
+            // Past any argument count a probe would supply, and an index no call has.
+            ("Durability %33$s", "Durability"),
+            ("%0$s", "%0$s"),
+            // Text that looks like a filled-in argument is still text.
+            ("\u{e000}0\u{e001}", "%s"),
+            ("50 off %s", "50%% off %s"),
+        ] {
+            assert!(
+                problem(value, english).is_some(),
+                "{value:?} for {english:?}"
+            );
+        }
+        for value in [
+            "a\u{1b}[0m",
+            "a\tb",
+            "a\u{7f}",
+            "a\u{85}",
+            "a\u{202e}b",
+            "a\u{2066}b",
+        ] {
+            assert!(problem(value, "a b").is_some(), "{value:?}");
+        }
+        // A key read as plain text is held to filling in nothing.
+        assert_eq!(
+            entry_problem("plain", "En %", "Durability in %", &plain),
+            None
+        );
+        assert!(entry_problem("plain", "En %s", "Durability in %", &plain).is_some());
+        assert!(entry_problem("plain", "En %33$s", "Durability in %", &plain).is_some());
+    }
+
+    #[test]
+    fn a_listed_unformattable_key_still_cannot_be_formatted() {
+        let en: HashMap<String, String> = serde_json::from_str(
+            &std::fs::read_to_string(bundled_dir().join("en_us.json")).unwrap(),
+        )
+        .unwrap();
+        let listed = unformattable();
+        // Growing the list takes changing this test (and tests/test_lang_coverage.py's twin).
+        let mut keys: Vec<&str> = listed.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["horizon.pvp.hud_armour_percent"]);
+        for key in listed.keys() {
+            let english = en
+                .get(key)
+                .unwrap_or_else(|| panic!("{key} is not in en_us.json"));
+            assert_eq!(
+                template(english),
+                None,
+                "{key} formats now: take it off tools/lang_unformattable.json"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn bundled_files_are_served_and_have_no_stale_or_repeated_keys() {
         let engine = check_lang_dir(&bundled_dir(), true);
         assert!(
@@ -908,11 +1623,13 @@ mod tests {
         }
     }
 
-    /// The checks every lang folder passes: flat maps, no repeated key, no key en_us lacks, the
-    /// same placeholders as English, no empty text. Its en_us and how many files it has.
+    /// The checks every lang folder passes: flat maps, no repeated key, no key en_us lacks, text
+    /// the game can format with the same arguments as English, no control character English
+    /// lacks, no empty text. Its en_us and how many files it has.
     fn check_lang_dir(dir: &std::path::Path, bundled: bool) -> (HashMap<String, String>, usize) {
         let en_body = std::fs::read_to_string(dir.join("en_us.json")).unwrap();
         let en: HashMap<String, String> = serde_json::from_str(&en_body).unwrap();
+        let plain = unformattable();
         let mut seen = 0;
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let name = entry.file_name().into_string().unwrap();
@@ -940,12 +1657,9 @@ mod tests {
                 let english = en
                     .get(key)
                     .unwrap_or_else(|| panic!("{code}: {key} is not in en_us.json"));
-                // A translation keeps the fields the code fills in.
-                assert_eq!(
-                    placeholders(value),
-                    placeholders(english),
-                    "{code}: {key} changes the placeholders of the English text"
-                );
+                if let Some(problem) = entry_problem(key, value, english, &plain) {
+                    panic!("{code}: {key} {problem}: {value:?}");
+                }
                 assert!(!value.trim().is_empty(), "{code}: {key} is empty");
             }
         }
@@ -990,6 +1704,7 @@ mod tests {
     /// source names as a string literal is text the game no longer shows: its
     /// rewording left it behind in every language (#13802).
     #[test]
+    #[ignore = "daily"]
     fn every_sentence_key_in_en_us_is_one_the_code_names() {
         let en: HashMap<String, String> = serde_json::from_str(
             &std::fs::read_to_string(bundled_dir().join("en_us.json")).unwrap(),
@@ -1006,10 +1721,25 @@ mod tests {
             "found only {} sentence keys",
             sentences.len()
         );
+        // Every quote in the sources opens a candidate literal that runs to the next
+        // unescaped quote, quotes included. A needle is a quote, escaped text and a
+        // quote, so wherever it occurs it is exactly such a slice, and one pass
+        // over the sources replaces a `contains` scan per key.
+        let bytes = code.as_bytes();
+        let mut literals: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for (start, _) in bytes.iter().enumerate().filter(|(_, b)| **b == b'"') {
+            let mut at = start + 1;
+            while at < bytes.len() && bytes[at] != b'"' {
+                at += if bytes[at] == b'\\' { 2 } else { 1 };
+            }
+            if at < bytes.len() {
+                literals.insert(&code[start..=at]);
+            }
+        }
         // A JSON string literal escapes `"` and `\` as Rust's does.
         let mut dead: Vec<&str> = sentences
             .into_iter()
-            .filter(|key| !code.contains(&serde_json::to_string(key).unwrap()))
+            .filter(|key| !literals.contains(serde_json::to_string(key).unwrap().as_str()))
             .map(String::as_str)
             .collect();
         dead.sort_unstable();
@@ -1267,3 +1997,7 @@ mod tests {
         assert!(failed.is_empty(), "{failed:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "lang_tests.rs"]
+mod shared_source_tests;

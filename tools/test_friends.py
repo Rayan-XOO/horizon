@@ -254,7 +254,13 @@ def full(args, work):
         # (a) The code alone: no relay anywhere.
         code = host_world(host)
         status = host('friends status')
-        assert status['short'] is None and len(code) > 30, status
+        # With loopback on, the invite holds at least one IPv4 endpoint
+        # (127.0.0.1, guaranteed even when interface enumeration fails), so
+        # it is at least 20 bytes (15 base bytes: version, secret, port and
+        # checksum, plus >=5 endpoint bytes, in invite.rs) = >=32 symbols;
+        # a relay's short code is 8. Failing here is faster than a guest
+        # timing out on a zero-endpoint code 60s later.
+        assert status['short'] is None and len(code.replace('-', '')) >= 32, status
         print(f'host shares the world: a {len(code.replace("-", ""))}-symbol code, no relay; {status["summary"]}')
         if args.baseline:
             # The same checks over plain LAN, without the tunnel: the behaviour
@@ -377,8 +383,6 @@ def main():
     parser.add_argument('--hold', type=float, default=0, help='guest: stay this many seconds before leaving')
     parser.add_argument('--baseline', action='store_true', help='first run the same checks over plain LAN')
     parser.add_argument('--offscreen', action='store_true', help='run the games without a window')
-    # The host always runs on its server thread; the flag stays for existing callers.
-    parser.add_argument('--server-thread', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--xvfb', action='store_true', help='run the games under xvfb-run (headless Linux)')
     args = parser.parse_args()
     Game.prefix = ['xvfb-run', '-a'] if args.xvfb else []

@@ -1,7 +1,10 @@
 use super::*;
 use horizon_core::geometry::{Axis, VoxelShape};
-use horizon_world::{collision::CachedCollisionRegistry, nbt::Tag, registry::BlockRegistry};
 use std::{collections::BTreeSet, sync::Arc};
+use {
+    horizon_core::nbt::Tag,
+    horizon_world::{collision::CachedCollisionRegistry, registry::BlockRegistry},
+};
 fn text(value: &str) -> Tag {
     Tag::String(value.into())
 }
@@ -48,15 +51,25 @@ fn shape_tag(shape: &VoxelShape) -> Tag {
 }
 
 const TNT: u32 = 20;
+const HONEY: u32 = 21;
+#[derive(Clone, Copy)]
 struct Rules<'o> {
     mob_griefing: bool,
     owners: &'o dyn OwnerLookup,
     server: bool,
+    border: Option<[f64; 4]>,
+    /// The boxes a server tick is handed.
+    targets: &'o [(crate::mobs::Who, Aabb)],
+    /// Hand them only on the ticks that read them ([`reads_targets`]).
+    skip_unread: bool,
 }
 const CLIENT: Rules<'static> = Rules {
     mob_griefing: true,
     owners: &(),
     server: false,
+    border: None,
+    targets: &[],
+    skip_unread: false,
 };
 fn run(cells: &[([i32; 3], u32)], ticks: usize, shared_fire: bool) -> Vec<Projectile> {
     run_with(cells, ticks, shared_fire, |_| {})
@@ -84,6 +97,7 @@ fn run_in(
         definitions.push(("bubble_column", Some(("drag", drag.to_string()))));
     }
     definitions.push(("tnt", None));
+    definitions.push(("honey_block", None));
     let states: Vec<_> = definitions
         .iter()
         .map(|(name, property)| {
@@ -105,6 +119,7 @@ fn run_in(
                 ("minecraft:water", Tag::Int(2)),
                 ("minecraft:bubble_column", Tag::Int(18)),
                 ("minecraft:tnt", Tag::Int(TNT as i32)),
+                ("minecraft:honey_block", Tag::Int(HONEY as i32)),
             ]),
         ),
     ]))
@@ -121,7 +136,7 @@ fn run_in(
         serde_json::json!({"states":(0..states.len()).map(|id|serde_json::json!({"id":id})).collect::<Vec<_>>()} ).to_string(),
     )
     .unwrap();
-    let behaviours = serde_json::json!({"states":(0..states.len()).map(|id|if id==1||id==20{[63,0]}else{[0,0]}).collect::<Vec<_>>(),"blocks":(["air","stone","water","bubble_column","tnt"].iter().map(|name|serde_json::json!({"name":format!("minecraft:{name}"),"class":["Block"]})).collect::<Vec<_>>())});
+    let behaviours = serde_json::json!({"states":(0..states.len()).map(|id|if id==1||id==20{[63,0]}else{[0,0]}).collect::<Vec<_>>(),"blocks":(["air","stone","water","bubble_column","tnt","honey_block"].iter().map(|name|serde_json::json!({"name":format!("minecraft:{name}"),"class":["Block"]})).collect::<Vec<_>>())});
     let facts = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
     std::fs::remove_dir_all(root).unwrap();
     let table = Tag::compound([
@@ -136,7 +151,7 @@ fn run_in(
         ),
         (
             "cached_shapes",
-            Tag::IntArray((0..21).map(|id| i32::from(id == 1 || id == TNT)).collect()),
+            Tag::IntArray((0..22).map(|id| i32::from(id == 1 || id == TNT)).collect()),
         ),
     ]);
     let collision = BlockCollisionRegistry::new(Arc::new(
@@ -161,10 +176,14 @@ fn run_in(
         facts: &facts,
         collision: &collision,
         fluids: &fluids,
+        loop_context: crate::test_resources::server_loop_context(),
+        mob_hooks: None,
         raining: &|_| false,
         mob_griefing: rules.mob_griefing,
         tnt_explodes: true,
         owners: rules.owners,
+        can_harm_player: &(),
+        border: rules.border,
     };
     let mut p = Projectile::new(
         ProjectileKind::Arrow {
@@ -183,7 +202,12 @@ fn run_in(
     for _ in 0..ticks {
         p.arrow.as_mut().unwrap().events.clear();
         if rules.server {
-            tick(&mut p, &scene, &[]);
+            let targets = if rules.skip_unread && !reads_targets(&p) {
+                &[]
+            } else {
+                rules.targets
+            };
+            tick(&mut p, &scene, targets);
         } else {
             tick_client(&mut p, &scene);
         }
@@ -216,6 +240,59 @@ fn first_water_tick_moves_before_water_inertia_and_keeps_synced_flames() {
     }
 }
 
+/// `Entity.baseTick` sets the shared on-fire flag from the remaining fire
+/// ticks on every flying tick, and `AbstractArrow.tick`'s stuck branch does
+/// the same after its block effects (with no countdown there). A client
+/// never writes the flag: it rides the server's packets.
+#[test]
+fn a_server_arrow_syncs_its_fire_flag_in_flight_and_stuck() {
+    let rules = Rules {
+        mob_griefing: true,
+        owners: &(),
+        server: true,
+        border: None,
+        targets: &[],
+        skip_unread: false,
+    };
+    // Flying: 2 ticks of fire count down and sync, then the flag goes off
+    // with them, whatever it was loaded as.
+    let steps = run_in(&[], 3, true, rules, |p| {
+        let a = p.arrow.as_mut().unwrap();
+        a.fire_ticks = 2;
+        a.synced_fire = true;
+    });
+    let fires: Vec<(i32, bool)> = steps
+        .iter()
+        .map(|p| {
+            let a = p.arrow.as_ref().unwrap();
+            (a.fire_ticks, a.synced_fire)
+        })
+        .collect();
+    assert_eq!(fires, [(1, true), (0, false), (0, false)]);
+
+    // Stuck: no countdown, but the flag follows the remaining ticks.
+    let stuck = |p: &mut Projectile| {
+        let a = p.arrow.as_mut().unwrap();
+        a.in_ground = true;
+        a.last_state = Some(BlockStateId(0));
+        a.fire_ticks = 5;
+        a.synced_fire = false;
+    };
+    let steps = run_in(&[], 2, false, rules, stuck);
+    for p in &steps {
+        let a = p.arrow.as_ref().unwrap();
+        assert_eq!(
+            (a.fire_ticks, a.synced_fire),
+            (5, true),
+            "stuck arrows do not count down"
+        );
+    }
+    // On a client the stuck branch leaves the synced flag to the packets.
+    let steps = run_with(&[], 1, false, stuck);
+    let a = steps[0].arrow.as_ref().unwrap();
+    assert_eq!((a.fire_ticks, a.synced_fire), (5, false));
+}
+
 struct ArmorStand;
 impl OwnerLookup for ArmorStand {
     fn non_player_entity(&self, uuid: [i32; 4]) -> bool {
@@ -227,6 +304,9 @@ fn primes_tnt(owner_uuid: Option<[i32; 4]>, mob_griefing: bool) -> bool {
         mob_griefing,
         owners: &ArmorStand,
         server: true,
+        border: None,
+        targets: &[],
+        skip_unread: false,
     };
     let steps = run_in(&[([1, 18, 0], TNT)], 2, false, rules, |p| {
         p.owner_uuid = owner_uuid;
@@ -251,6 +331,35 @@ fn an_arrow_owned_by_an_armor_stand_needs_mob_griefing_to_prime_tnt() {
     // An owner that isn't loaded is no owner (getOwner is null).
     assert!(primes_tnt(Some([9, 9, 9, 9]), false));
     assert!(primes_tnt(None, false));
+}
+
+/// `HoneyBlock.entityInside` from `AbstractArrow.applyEffectsFromBlocks`: an
+/// arrow falling beside a honey column, 0.72 east of its centre (outside
+/// `isSlidingDown`'s 0.4375 + half-width 0.25, inside the cell), slides at
+/// `getNewDeltaY(-0.05)` with its fall reset, then takes its own drag (0.99F)
+/// and gravity (0.05), as the trident does. One 0.65 away is inside the
+/// overlap and keeps falling.
+#[test]
+fn an_arrow_beside_honey_slides_down_it_before_its_drag_and_gravity() {
+    let honey: Vec<_> = (15..=18).map(|y| ([0, y, 0], HONEY)).collect();
+    let fall = |x: f64| {
+        let rules = Rules {
+            server: true,
+            ..CLIENT
+        };
+        let steps = run_in(&honey, 1, false, rules, |p| {
+            p.position = Vec3::new(x, 18.0, 0.5);
+            p.velocity = Vec3::new(0.0, -0.5, 0.0);
+            p.arrow.as_mut().unwrap().fall_distance = 5.0;
+        });
+        let p = &steps[0];
+        (p.velocity, p.arrow.as_ref().unwrap().fall_distance)
+    };
+    let air = f64::from(0.99_f32);
+    let (velocity, fall_distance) = fall(1.22);
+    assert_eq!(velocity, Vec3::new(0.0, -0.1761260036697388, 0.0));
+    assert_eq!(fall_distance, 0.0);
+    assert_eq!(fall(1.15).0, Vec3::new(0.0, -0.5 * air - 0.05, 0.0));
 }
 
 #[test]
@@ -435,7 +544,14 @@ fn air_and_stuck_arrows_leave_no_water_bubbles() {
 #[test]
 fn remote_arrow_preserves_previous_rotation_as_it_turns_and_falls() {
     let steps = run_with(&[], 30, false, |p| {
-        p.shoot(&mut LegacyRandom::new(7), [0.0, 1.0, 0.0], 0.3, 0.0);
+        p.shoot(
+            &mut horizon_core::random::EntityRandom::own(horizon_core::random::LegacyRandom::new(
+                7,
+            )),
+            [0.0, 1.0, 0.0],
+            0.3,
+            0.0,
+        );
         assert_eq!(p.previous_pitch, p.pitch);
         assert_eq!(p.previous_yaw, p.yaw);
         assert!((p.pitch - 90.0).abs() < 1e-4);
@@ -481,5 +597,100 @@ fn a_client_arrow_hitting_stone_or_entering_water_plays_no_sound_itself() {
             !events.iter().any(|e| matches!(e, ArrowEvent::Sound { .. })),
             "{events:?}"
         );
+    }
+}
+
+/// `AbstractArrow.tick`'s `clipIncludingBorder`, then `hitTargetOrDeflectSelf`'s
+/// border branch: an arrow shot east at a border whose east edge is x = 1
+/// stops on it and comes back at a tenth of its speed, unstuck and silent.
+/// A client's `deflect` turns nothing, so its copy only stops there.
+#[test]
+fn an_arrow_bounces_back_off_the_world_border() {
+    let border = Some([-4.5, -4.5, 1.0, 5.5]);
+    let at_border = 1.0 - f64::from(1.0e-5_f32);
+    let server = Rules {
+        mob_griefing: true,
+        owners: &(),
+        server: true,
+        border,
+        targets: &[],
+        skip_unread: false,
+    };
+    let steps = run_in(&[], 1, false, server, |_| {});
+    let p = &steps[0];
+    let st = p.arrow.as_ref().unwrap();
+    assert_eq!(p.position, Vec3::new(at_border, 18.7, 0.5));
+    // (1, 0.2, 0) * -0.1, then the air drag and gravity.
+    let drag = f64::from(0.99_f32);
+    assert_eq!(p.velocity.x, -0.1 * drag);
+    assert_eq!(p.velocity.y, 0.2 * -0.1 * drag - 0.05);
+    assert!(!st.in_ground && !st.removed);
+    assert!(p.needs_sync);
+    assert!(
+        !st.events
+            .iter()
+            .any(|e| matches!(e, ArrowEvent::Sound { .. }))
+    );
+
+    let client = Rules {
+        server: false,
+        ..server
+    };
+    let p = &run_in(&[], 1, false, client, |_| {})[0];
+    assert_eq!(p.position, Vec3::new(at_border, 18.7, 0.5));
+    assert!(p.velocity.x > 0.0);
+}
+
+/// A stuck arrow's tick reads no box (`reads_targets` is false): handed none on those ticks, an arrow stuck in
+/// stone and one that falls once its block is gone onto a box below tick exactly as when handed every box.
+#[test]
+fn a_stuck_arrow_reads_no_target_box() {
+    use crate::mobs::Who;
+    let below = Aabb::new(Vec3::new(0.2, 16.0, 0.2), Vec3::new(0.8, 17.8, 0.8));
+    let around = Aabb::new(Vec3::new(-1.0, 17.0, -1.0), Vec3::new(4.0, 21.0, 2.0));
+    let targets = [(Who::Mob(5), below), (Who::Mob(6), around)];
+    // One random and UUID for every run (a new projectile draws its own).
+    let template = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None);
+    let same = |p: &mut Projectile| {
+        p.random = template.random.clone();
+        p.uuid = template.uuid;
+    };
+    let falls = |p: &mut Projectile| {
+        same(p);
+        p.position = Vec3::new(0.5, 19.5, 0.5);
+        p.velocity = Vec3::ZERO;
+        let st = p.arrow.as_mut().unwrap();
+        st.in_ground = true;
+        st.last_state = Some(BlockStateId(1));
+    };
+    let sticks = |p: &mut Projectile| {
+        same(p);
+        p.owner = Some(Who::Mob(6));
+    };
+    let wall = [([2, 18, 0], 1), ([2, 19, 0], 1)];
+    for (cells, setup) in [
+        (&[][..], &falls as &dyn Fn(&mut Projectile)),
+        (&wall[..], &sticks),
+    ] {
+        let rules = |targets, skip_unread| Rules {
+            mob_griefing: true,
+            owners: &(),
+            server: true,
+            border: None,
+            targets,
+            skip_unread,
+        };
+        let every = run_in(cells, 40, false, rules(&targets, false), setup);
+        let read = run_in(cells, 40, false, rules(&targets, true), setup);
+        let none = run_in(cells, 40, false, rules(&[], false), setup);
+        assert_eq!(every, read);
+        if cells.is_empty() {
+            assert_ne!(every, none, "the falling arrow meets a box");
+        } else {
+            assert!(
+                every.iter().filter(|p| p.stuck).count() > 20,
+                "the arrow sticks in the wall"
+            );
+        }
     }
 }

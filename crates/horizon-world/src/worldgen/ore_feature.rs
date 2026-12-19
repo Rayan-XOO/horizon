@@ -252,7 +252,9 @@ impl OreFeature {
         size_y: i32,
     ) -> Result<bool, FeatureExecutionError<W::Error>> {
         let size = self.size as usize;
-        let mut data = vec![[0f64; 4]; size];
+        // The decoder bounds the number of spheres at 64.
+        let mut data_stack = [[0f64; 4]; 64];
+        let data = &mut data_stack[..size];
         for (i, entry) in data.iter_mut().enumerate() {
             let step = i as f32 / self.size as f32;
             let step64 = f64::from(step);
@@ -285,94 +287,110 @@ impl OreFeature {
                 }
             }
         }
-        let tested_len = (size_xz as usize) * (size_y as usize) * (size_xz as usize);
-        let mut tested = vec![0u64; tested_len.div_ceil(64)];
+        // Size is bounded by 64, so a vein spans at most 26 × 14 × 26.
+        let mut tested = [0u32; 26 * 14];
         let mut placed = 0;
         let mut matches = TargetMemo::default();
+        // The ranges mask depends on Y alone, and a Z run holds Y: fold it once per Y.
+        let mut last_ranges: Option<(i32, u64)> = None;
         let mut squares = SphereSquares::default();
-        for sphere in data {
+        for &sphere in &*data {
             if sphere[3] < 0.0 {
                 continue;
             }
-            squares.each_cell(sphere, [x_start, y_start, z_start], |[x, y, z]| {
+            squares.each_row(sphere, [x_start, y_start, z_start], |x, y, low, high| {
                 if world
                     .outside_build_height(y)
                     .map_err(FeatureExecutionError::Query)?
                 {
                     return Ok(());
                 }
-                let index = i64::from(x.wrapping_sub(x_start))
-                    + i64::from(y.wrapping_sub(y_start)) * i64::from(size_xz)
-                    + i64::from(z.wrapping_sub(z_start)) * i64::from(size_xz) * i64::from(size_y);
-                // The sphere bounds keep indices inside the native BitSet.
-                let Some(index) = usize::try_from(index).ok().filter(|&i| i < tested_len) else {
+                let dx = x.wrapping_sub(x_start) as u32;
+                let dy = y.wrapping_sub(y_start) as u32;
+                let lo = low.wrapping_sub(z_start) as u32;
+                let hi = high.wrapping_sub(z_start) as u32;
+                if dx >= size_xz as u32 || dy >= size_y as u32 || lo > hi || hi >= size_xz as u32 {
                     return Err(FeatureExecutionError::WorkLimit);
-                };
-                let (word, bit) = (&mut tested[index / 64], 1u64 << (index % 64));
-                if *word & bit != 0 {
-                    return Ok(());
                 }
-                *word |= bit;
-                let p = [x, y, z];
-                if !world
-                    .ensure_can_write(p)
-                    .map_err(FeatureExecutionError::Query)?
-                {
-                    return Ok(());
-                }
-                let Some(state) = world
-                    .section_block(p)
-                    .map_err(FeatureExecutionError::Query)?
-                else {
-                    return Ok(());
-                };
-                let matched = match &self.heights {
-                    Some(heights) => {
-                        let ranges = heights.iter().enumerate().fold(0u64, |m, (i, &(lo, hi))| {
-                            m | u64::from(lo <= p[1] && p[1] <= hi) << i
-                        });
-                        matches.get(state, ranges, || {
-                            self.targets
-                                .iter()
-                                .enumerate()
-                                .fold(0u32, |m, (i, (rule, _))| {
-                                    m | u32::from(rule.test(state, p, random)) << i
-                                })
-                        })
-                    }
-                    None => u32::MAX,
-                };
-                for (i, (rule, target)) in self.targets.iter().enumerate() {
-                    if self.heights.is_some() {
-                        if matched >> i & 1 == 0 {
-                            continue;
-                        }
-                    } else if !rule.test(state, p, random) {
+                // Subtract earlier spheres a whole Z run at a time. Visiting
+                // low bits first preserves vanilla's first-hit and RNG order.
+                let row = (dx * size_y as u32 + dy) as usize;
+                let mut remaining = (u32::MAX << lo) & (u32::MAX >> (31 - hi)) & !tested[row];
+                tested[row] |= remaining;
+                while remaining != 0 {
+                    let z = z_start.wrapping_add(remaining.trailing_zeros() as i32);
+                    remaining &= remaining - 1;
+                    let p = [x, y, z];
+                    if !world
+                        .ensure_can_write(p)
+                        .map_err(FeatureExecutionError::Query)?
+                    {
                         continue;
                     }
-                    if !skip_air_check(random, self.discard) {
-                        let mut exposed = false;
-                        for direction in Direction::ALL {
-                            let n = direction.normal();
-                            let q = std::array::from_fn(|i| p[i].wrapping_add(n[i]));
-                            let neighbor = world
-                                .section_block(q)
-                                .map_err(FeatureExecutionError::Query)?
-                                .unwrap_or(self.air[0]);
-                            if self.air.contains(&neighbor) {
-                                exposed = true;
-                                break;
-                            }
+                    let Some(state) = world
+                        .section_block(p)
+                        .map_err(FeatureExecutionError::Query)?
+                    else {
+                        continue;
+                    };
+                    let matched = match &self.heights {
+                        Some(heights) => {
+                            let ranges = match last_ranges {
+                                Some((y, ranges)) if y == p[1] => ranges,
+                                _ => {
+                                    let ranges = heights.iter().enumerate().fold(
+                                        0u64,
+                                        |m, (i, &(lo, hi))| {
+                                            m | u64::from(lo <= p[1] && p[1] <= hi) << i
+                                        },
+                                    );
+                                    last_ranges = Some((p[1], ranges));
+                                    ranges
+                                }
+                            };
+                            matches.get(state, ranges, || {
+                                self.targets
+                                    .iter()
+                                    .enumerate()
+                                    .fold(0u32, |m, (i, (rule, _))| {
+                                        m | u32::from(rule.test(state, p, random)) << i
+                                    })
+                            })
                         }
-                        if exposed {
+                        None => u32::MAX,
+                    };
+                    for (i, (rule, target)) in self.targets.iter().enumerate() {
+                        if self.heights.is_some() {
+                            if matched >> i & 1 == 0 {
+                                continue;
+                            }
+                        } else if !rule.test(state, p, random) {
                             continue;
                         }
+                        if !skip_air_check(random, self.discard) {
+                            let mut exposed = false;
+                            for direction in Direction::ALL {
+                                let n = direction.normal();
+                                let q = std::array::from_fn(|i| p[i].wrapping_add(n[i]));
+                                let neighbor = world
+                                    .section_block(q)
+                                    .map_err(FeatureExecutionError::Query)?
+                                    .unwrap_or(self.air[0]);
+                                if self.air.contains(&neighbor) {
+                                    exposed = true;
+                                    break;
+                                }
+                            }
+                            if exposed {
+                                continue;
+                            }
+                        }
+                        world
+                            .set_section_block(p, *target)
+                            .map_err(FeatureExecutionError::Query)?;
+                        placed += 1;
+                        break;
                     }
-                    world
-                        .set_section_block(p, *target)
-                        .map_err(FeatureExecutionError::Query)?;
-                    placed += 1;
-                    break;
                 }
                 Ok(())
             })?;
@@ -393,33 +411,36 @@ impl OreFeature {
 /// never visited.
 #[derive(Default)]
 struct SphereSquares {
-    axes: [Vec<f64>; 3],
+    // At size 64 the radius is at most 4.5, covering at most ten
+    // integer coordinates per axis including both endpoints.
+    axes: [[f64; 10]; 3],
 }
 impl SphereSquares {
-    fn each_cell<E>(
+    fn each_row<E>(
         &mut self,
         [xx, yy, zz, r]: [f64; 4],
         start: [i32; 3],
-        mut cell: impl FnMut([i32; 3]) -> Result<(), E>,
+        mut row: impl FnMut(i32, i32, i32, i32) -> Result<(), E>,
     ) -> Result<(), E> {
         let centre = [xx, yy, zz];
         let mut from = [0; 3];
         let mut lowest = [0; 3];
+        let mut lengths = [0; 3];
         for axis in 0..3 {
             let low = ((centre[axis] - r).floor() as i32).max(start[axis]);
             let high = ((centre[axis] + r).floor() as i32).max(low);
-            let squares = &mut self.axes[axis];
-            squares.clear();
-            squares.extend((low..=high).map(|v| {
+            lengths[axis] = (high - low + 1) as usize;
+            let squares = &mut self.axes[axis][..lengths[axis]];
+            for (v, square) in (low..=high).zip(squares.iter_mut()) {
                 let d = (f64::from(v) + 0.5 - centre[axis]) / r;
-                d * d
-            }));
+                *square = d * d;
+            }
             from[axis] = low;
             lowest[axis] = (0..squares.len())
                 .min_by(|&a, &b| squares[a].total_cmp(&squares[b]))
                 .unwrap_or(0);
         }
-        let [xs, ys, zs] = &self.axes;
+        let [xs, ys, zs] = std::array::from_fn(|i| &self.axes[i][..lengths[i]]);
         // Vanilla's `xd * xd >= 1.0` is `0.0 + xd * xd >= 1.0`: a square is
         // never negative zero, and adding zero to it rounds nothing.
         let Some((x_low, x_high)) = pass_run(xs, lowest[0], 0.0) else {
@@ -435,9 +456,12 @@ impl SphereSquares {
                 let Some((z_low, z_high)) = pass_run(zs, lowest[2], xy) else {
                     continue;
                 };
-                for k in z_low..=z_high {
-                    cell([from[0] + i as i32, from[1] + j as i32, from[2] + k as i32])?;
-                }
+                row(
+                    from[0] + i as i32,
+                    from[1] + j as i32,
+                    from[2] + z_low as i32,
+                    from[2] + z_high as i32,
+                )?;
             }
         }
         Ok(())
@@ -467,17 +491,26 @@ struct TargetMemo {
     entries: [(u32, u64, u32); 8],
     len: usize,
     next: usize,
+    /// The last answered (state, ranges): a Z run asks for it again per cell.
+    last: Option<(u32, u64, u32)>,
 }
 impl TargetMemo {
     fn get(&mut self, state: BlockStateId, ranges: u64, compute: impl FnOnce() -> u32) -> u32 {
         let key = (state.0, ranges);
+        if let Some((s, r, v)) = self.last
+            && (s, r) == key
+        {
+            return v;
+        }
         if let Some(e) = self.entries[..self.len].iter().find(|e| (e.0, e.1) == key) {
+            self.last = Some((key.0, key.1, e.2));
             return e.2;
         }
         let value = compute();
         self.entries[self.next] = (key.0, key.1, value);
         self.next = (self.next + 1) % self.entries.len();
         self.len = (self.len + 1).min(self.entries.len());
+        self.last = Some((key.0, key.1, value));
         value
     }
 }
@@ -563,8 +596,8 @@ mod tests {
             }
             let mut cells = Vec::new();
             squares
-                .each_cell::<()>(sphere, start, |p| {
-                    cells.push(p);
+                .each_row::<()>(sphere, start, |x, y, low, high| {
+                    cells.extend((low..=high).map(|z| [x, y, z]));
                     Ok(())
                 })
                 .unwrap();

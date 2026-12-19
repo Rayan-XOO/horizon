@@ -20,7 +20,7 @@ use horizon_core::{
         trig::{DEG_TO_RAD, Mth},
     },
     jmath,
-    random::{LegacyRandom, RandomSource},
+    random::{EntityRandom, RandomSource},
 };
 
 /// `Panda.Gene` ids (the order of `Gene.values()`).
@@ -138,7 +138,7 @@ pub fn set_attributes(m: &mut Mob) {
 /// a baby the game made (its attributes go back to the type's first).
 pub fn inherit(child: &mut Mob, parent: &Mob, partner: &Mob) {
     let r = &mut child.random;
-    let one_of = |p: &Mob, r: &mut LegacyRandom| {
+    let one_of = |p: &Mob, r: &mut EntityRandom| {
         if r.next_boolean() {
             p.extra.variant
         } else {
@@ -289,7 +289,7 @@ pub fn set_sneeze(m: &mut Mob, sneeze: i32) {
 }
 /// `EAT_COUNTER` from a server: a bite every five.
 pub fn set_eat(m: &mut Mob, eat: i32) {
-    let bite = eat > 0 && eat % 5 == 0 && st(m).eat != eat && m.extra.main_hand.is_some();
+    let bite = eat > 0 && eat % 5 == 0 && st(m).eat != eat && m.extra.main_hand_id().is_some();
     st(m).eat = eat;
     if bite {
         let crumbs = crumbs(m);
@@ -368,7 +368,7 @@ fn rnd(m: &mut Mob, bound: i32) -> i32 {
 }
 /// `Panda.handleEating`: the bite's sound and crumbs, and the end of a meal.
 fn handle_eating(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
-    let holds = m.extra.main_hand.is_some();
+    let holds = m.extra.main_hand_id().is_some();
     if !is_eating(m) && is_sitting(m) && !is_scared(m, w.thundering) && holds && rnd(m, 80) == 1 {
         eat(m, true);
     } else if !holds || !is_sitting(m) {
@@ -389,13 +389,22 @@ fn handle_eating(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     }
     let count = st(m).eat;
     if count > 80 && rnd(m, 20) == 1 {
-        let eats_from_ground = m.extra.main_hand.as_deref().is_some_and(|item| {
+        let eats_from_ground = m.extra.main_hand_id().is_some_and(|item| {
             w.items
                 .and_then(|i| i.item_tags.get("minecraft:panda_eats_from_ground"))
                 .is_some_and(|tag| tag.contains(item))
         });
         if count > 100 && eats_from_ground {
+            // `Panda.handleEating`: the ground food clears, then
+            // `gameEvent(GameEvent.EAT)` at its own position, itself the
+            // source (`Entity.gameEvent`).
             super::drops::clear_slot(m, "mainhand");
+            events.push(MobEvent::GameEvent {
+                event: "minecraft:eat",
+                at: [m.position.x, m.position.y, m.position.z],
+                source: m.id,
+                state: horizon_world::registry::BlockStateId(0),
+            });
             sit(m, false);
         }
         eat(m, false);
@@ -524,15 +533,27 @@ pub fn client_tick(m: &mut Mob, thundering: bool) {
 // ---- drawing ---------------------------------------------------------------
 
 /// `PandaRenderer.getTextureLocation`.
-pub fn texture(m: &Mob) -> String {
+pub fn texture(m: &Mob) -> &'static str {
+    const ADULT: [&str; 7] = [
+        "entity/panda/panda",
+        "entity/panda/panda_lazy",
+        "entity/panda/panda_worried",
+        "entity/panda/panda_playful",
+        "entity/panda/panda_brown",
+        "entity/panda/panda_weak",
+        "entity/panda/panda_aggressive",
+    ];
+    const BABY: [&str; 7] = [
+        "entity/panda/panda_baby",
+        "entity/panda/lazy_panda_baby",
+        "entity/panda/worried_panda_baby",
+        "entity/panda/playful_panda_baby",
+        "entity/panda/brown_panda_baby",
+        "entity/panda/weak_panda_baby",
+        "entity/panda/aggressive_panda_baby",
+    ];
     let v = usize::from(variant(m)).min(GENES.len() - 1);
-    let gene = GENES[v];
-    match (m.is_baby(), gene) {
-        (false, "normal") => "entity/panda/panda".into(),
-        (false, g) => format!("entity/panda/panda_{g}"),
-        (true, "normal") => "entity/panda/panda_baby".into(),
-        (true, g) => format!("entity/panda/{g}_panda_baby"),
-    }
+    if m.is_baby() { BABY[v] } else { ADULT[v] }
 }
 /// What `PandaRenderState` gives `PandaModel.setupAnim`.
 pub fn pose(m: &Mob, partial: f32) -> Pose {
@@ -621,7 +642,7 @@ pub fn rotations(m: &Mob, partial: f32) -> glam::Mat4 {
 /// space, while it sits and eats.
 pub fn item_offset(m: &Mob, partial: f32) -> Option<glam::Mat4> {
     let s = get(m)?;
-    if m.extra.main_hand.is_none() || s.flags & FLAG_SIT == 0 || s.scared {
+    if m.extra.main_hand_id().is_none() || s.flags & FLAG_SIT == 0 || s.scared {
         return None;
     }
     let (mut y, mut z) = (1.4_f32, -0.6_f32);
@@ -708,12 +729,11 @@ impl Goal for PandaPanic {
         self.0.stop(m, cx)
     }
 }
-/// `DamageTypeTags.PANIC_ENVIRONMENTAL_CAUSES` (`armadillo::environmental`), or burning.
+/// `DamageTypeTags.PANIC_ENVIRONMENTAL_CAUSES` (`armadillo::environmental`):
+/// burning picks the water, it does not start the panic.
 fn environmental(m: &Mob) -> bool {
-    m.fire_ticks > 0 && !m.kind.flags.fire_immune
-        || m.last_damage.is_some_and(|(d, t)| {
-            super::armadillo::environmental(d.kind) && i64::from(m.age) - t <= 40
-        })
+    m.last_damage
+        .is_some_and(|(d, t)| super::armadillo::environmental(d.kind) && i64::from(m.age) - t <= 40)
 }
 
 /// `PandaBreedGoal`: a panda in love finds no mate happy unless there is
@@ -791,7 +811,7 @@ impl Goal for PandaHurtBy {
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         let s = st(m);
         if s.got_bamboo || s.did_bite {
-            m.ai.target = None;
+            m.set_ai_target(cx.w, None);
             false
         } else {
             self.0.can_continue(m, cx)
@@ -834,18 +854,18 @@ impl Goal for PandaSit {
         {
             return false;
         }
-        m.extra.main_hand.is_some() || st(m).food_near
+        m.extra.main_hand_id().is_some() || st(m).food_near
     }
     fn can_continue(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
         rest_goes_on(m)
     }
     fn tick(&mut self, m: &mut Mob, _: &mut Cx) {
-        if !is_sitting(m) && m.extra.main_hand.is_some() {
+        if !is_sitting(m) && m.extra.main_hand_id().is_some() {
             try_to_sit(m);
         }
     }
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if m.extra.main_hand.is_none() {
+        if m.extra.main_hand_id().is_none() {
             if let Some(at) = st(m).food_at {
                 m.nav_move_to_entity(cx.w, at, 0, f64::from(1.2_f32));
             }
@@ -855,7 +875,7 @@ impl Goal for PandaSit {
         self.cooldown = 0;
     }
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if let Some(item) = m.extra.main_hand.clone() {
+        if let Some(item) = super::finalize::item(m, super::finalize::MAINHAND) {
             let count = held_count(m);
             cx.events.push(MobEvent::DropItem {
                 mob: m.id,
@@ -937,8 +957,7 @@ impl PandaLook {
     fn target(m: &Mob, cx: &Cx) -> Option<(Vec3, f64)> {
         match get(m)?.look_at? {
             Who::Player => {
-                cx.w.player
-                    .as_ref()
+                cx.w.selected_player()
                     .filter(|p| p.alive)
                     .map(|p| (p.position, p.eye[1]))
             }
@@ -963,7 +982,9 @@ impl Goal for PandaLook {
             return false;
         }
         if st(m).look_at.is_none() {
-            let seen = m.can_see_player(cx.w, 6.0);
+            // `LookAtPlayerGoal`'s `EntitySelector.notRiding(mob)`, inherited
+            // by `PandaLookAtPlayerGoal`: never the player riding it.
+            let seen = !super::riders::player_rides(m, cx.w) && m.can_see_player(cx.w, 6.0);
             st(m).look_at = seen.then_some(Who::Player);
         }
         acts(m, cx.w) && st(m).look_at.is_some()
@@ -1089,6 +1110,63 @@ pub fn register(m: &mut Mob) {
 }
 
 #[cfg(test)]
+mod look_at_tests {
+    use super::*;
+    use crate::mobs::world::{test_player, with_test_world};
+
+    /// `PandaLookAtPlayerGoal` inherits `LookAtPlayerGoal`'s player targeting,
+    /// `EntitySelector.notRiding(mob)`: a panda does not look at the player
+    /// riding it, while the same player standing a block off is its target.
+    #[test]
+    fn a_panda_does_not_look_at_the_player_riding_it() {
+        let mut out = Vec::new();
+        let ran = with_test_world(&[], |w, types| {
+            for riding in [false, true] {
+                let mut m = Mob::new(
+                    1,
+                    std::sync::Arc::new(types.types["minecraft:panda"].clone()),
+                    Vec3::new(0.5, 64.0, 0.5),
+                    0.0,
+                );
+                let mut player = test_player(Vec3::new(0.5, 64.0, 1.5));
+                player.passenger = riding;
+                player.riding_vehicle = riding.then_some(m.id);
+                let world = MobWorld {
+                    player: Some(player),
+                    ..w.clone()
+                };
+                m.ai.goals.add(9, PandaLook::default());
+                let (mut test_level, mut events) = (crate::health::TestLevel::new(0), Vec::new());
+                let mut cx = Cx {
+                    w: &world,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goals = std::mem::take(&mut m.ai.goals);
+                let mut looked = false;
+                for _ in 0..1000 {
+                    goals.tick(&mut m, &mut cx);
+                    if goals.is_running("LookAtPlayer") {
+                        looked = true;
+                        break;
+                    }
+                }
+                m.ai.goals = goals;
+                out.push(looked);
+            }
+        });
+        if !ran {
+            return;
+        }
+        assert_eq!(
+            out,
+            vec![true, false],
+            "a player beside the panda is looked at; the one riding it is not"
+        );
+    }
+}
+
+#[cfg(test)]
 mod freeze_panic_tests {
     use super::*;
 
@@ -1109,5 +1187,93 @@ mod freeze_panic_tests {
             m.last_damage = Some((super::super::Damage::of(cause), i64::from(m.age)));
             assert!(environmental(&m), "{cause:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod eat_event_tests {
+    use super::*;
+    use crate::mobs::world::with_test_world;
+    use horizon_world::registry::BlockStateId;
+    use std::collections::HashSet;
+
+    /// A sitting panda past the 100-tick ground-food mark, eating `item`
+    /// (`#minecraft:panda_eats_from_ground` holds bamboo, via panda_food):
+    /// run `handleEating` until the meal ends (the 1-in-20 end draw past 80
+    /// ticks) and collect its events.
+    fn eat(item: &str, w: &MobWorld<'_>, types: &crate::mobs::MobTypes) -> (Mob, Vec<MobEvent>) {
+        let mut items = w.items.expect("the test world loads item data").clone();
+        items.item_tags.insert(
+            "minecraft:panda_eats_from_ground".into(),
+            HashSet::from(["minecraft:bamboo".to_string()]),
+        );
+        let world = MobWorld {
+            items: Some(&items),
+            thundering: false,
+            ..w.clone()
+        };
+        let mut m = Mob::new(
+            1,
+            std::sync::Arc::new(types.types["minecraft:panda"].clone()),
+            Vec3::new(0.5, 64.0, 0.5),
+            0.0,
+        );
+        m.random.set_seed(7);
+        hold(&mut m, item, 1, true);
+        set_flag(&mut m, FLAG_SIT, true);
+        st(&mut m).eat = 101;
+        let mut events = Vec::new();
+        for _ in 0..5000 {
+            handle_eating(&mut m, &world, &mut events);
+            if !is_eating(&m) {
+                break;
+            }
+        }
+        (m, events)
+    }
+
+    /// `Panda.handleEating`: clearing ground food posts `GameEvent.EAT` at
+    /// the panda, from the panda (sculk sensors hear it), while a meal on
+    /// what it holds — not `#panda_eats_from_ground` — ends silently and
+    /// keeps the item.
+    #[test]
+    #[ignore = "daily"]
+    fn clearing_ground_food_posts_an_eat_game_event() {
+        let ran = with_test_world(&[], |w, types| {
+            let eat_events = |events: &[MobEvent]| {
+                events
+                    .iter()
+                    .filter_map(|e| match e {
+                        MobEvent::GameEvent {
+                            event: "minecraft:eat",
+                            at,
+                            source,
+                            state,
+                        } => Some((*at, *source, *state)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let (m, events) = eat("minecraft:bamboo", w, types);
+            assert_eq!(
+                eat_events(&events),
+                vec![([0.5, 64.0, 0.5], 1, BlockStateId(0))],
+                "one EAT at the panda, from itself, no affected state: {events:?}"
+            );
+            assert_eq!(m.extra.main_hand_id(), None, "the ground food cleared");
+            assert!(!is_sitting(&m), "the panda got up as it finished");
+
+            let (m, events) = eat("minecraft:apple", w, types);
+            assert!(
+                eat_events(&events).is_empty(),
+                "hand-held food posts no EAT: {events:?}"
+            );
+            assert_eq!(
+                m.extra.main_hand_id(),
+                Some("minecraft:apple"),
+                "the held item stays in its mouth"
+            );
+        });
+        assert!(ran, "vanilla data is missing");
     }
 }

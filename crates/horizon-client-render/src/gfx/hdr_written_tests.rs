@@ -1,9 +1,13 @@
 use super::{
     Hdr, Output,
-    tests::{gpu, legacy_light, texel, writers_lift},
+    tests::{gpu, texel},
 };
+use std::{cell::RefCell, collections::HashMap};
 use wgpu::TextureFormat as F;
 use wgpu::util::DeviceExt;
+
+/// The look's gains, low to very bright (hdr_look.wgsl `HDR_GAIN`).
+const GAINS: [f32; 4] = [1.6, 2.4, 2.8, 4.0];
 
 const TERRAIN_VERTEX: &str = r#"
 override TEST_TIER: u32 = 0u;
@@ -14,8 +18,13 @@ override TEST_OVERLAY: u32 = 0u;
     o.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0);
     o.uv = vec2(0.5);
     o.local = vec3(p.x, 0.0, p.y);
-    o.color = vec4(0.8, 0.9, 0.7, select(1.0, 0.5, globals.misc.z > 0.5));
-    o.scene = vec2(15.0);
+    // Its brightest channel is 1, as on a top face in full light, so a lifted texel has no
+    // shading to leave behind (`hdr_unshade`); `misc.w` shades it as another face. A test's own
+    // colour comes in the first coloured light's lane (none is counted, so nothing reads it).
+    let shade = select(1.0, globals.misc.w, globals.misc.w > 0.0);
+    let own = globals.colored_lights[0];
+    o.color = vec4(select(vec3(0.8, 1.0, 0.7), own.rgb, own.a > 0.0) * shade,
+        select(1.0, 0.5, globals.misc.z > 0.5));
     o.spherical = globals.misc.x;
     o.cylindrical = globals.misc.x;
     o.visibility = globals.misc.y;
@@ -36,12 +45,33 @@ override TEST_OVERLAY: u32 = 0u;
     o.back_color = o.color;
     o.light_color = vec4(0.7, 0.8, 0.9, 1.0);
     o.overlay_color = vec4(1.0);
-    o.scene = 0.8;
     o.tier = TEST_TIER;
     o.overlay = TEST_OVERLAY;
     o.wrap = vec2(0.0, 1.0);
     o.proj = vec4(0.4, 0.6, 0.0, 1.0);
     o.fog_distance = vec2(globals.misc.x);
+    return o;
+}
+"#;
+
+/// A quad the entity stage lights as an entity (kind 0), unshaded, at full light.
+const ENTITY_STAGE_VERTEX: &str = r#"
+override TEST_TIER: u32 = 0u;
+override TEST_OVERLAY: u32 = 0u;
+override test_layer_alpha: f32 = 1.0;
+@vertex fn test_vertex(@builtin(vertex_index) i: u32) -> horizon_entity_out {
+    let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
+    var o: horizon_entity_out;
+    o.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+    o.uv = vec2(0.5);
+    o.color = vec4(1.0, 1.0, 1.0, test_layer_alpha);
+    o.back_color = vec4(1.0, 1.0, 0.0, 0.0);
+    o.light_color = vec4(240.0, 240.0, 0.0, 0.0);
+    o.overlay_color = vec4(1.0);
+    o.overlay = TEST_OVERLAY;
+    o.wrap = vec2(0.0, 1.0);
+    o.glint_uv = vec2(0.5);
+    o.flags = (1u << 3u) | (TEST_TIER << 8u);
     return o;
 }
 "#;
@@ -80,6 +110,27 @@ struct Draw<'a> {
     raw: bool,
     hdr_lighting: bool,
     material_frame: Option<super::super::native_post::NativeFrame>,
+    /// More pipeline constants, for the material wrappers' own.
+    constants: Vec<(&'static str, f64)>,
+    pipelines: RefCell<HashMap<PipelineKey, wgpu::RenderPipeline>>,
+    /// Group 1, for `counting_material`'s counter.
+    counter: Option<wgpu::BindGroup>,
+}
+/// Everything that changes a pipeline built by `Draw::render`: the entry point,
+/// the override constants, and the draw's own flags. The
+/// shader and layout only change in `material`, which empties the cache.
+#[derive(PartialEq, Eq, Hash)]
+struct PipelineKey {
+    entry: String,
+    written: bool,
+    tier: u32,
+    overlay: u32,
+    terrain: bool,
+    raw: bool,
+    hdr_lighting: bool,
+    material: bool,
+    /// `Draw::constants`, each value by its bits.
+    constants: Vec<(&'static str, u64)>,
 }
 impl<'a> Draw<'a> {
     fn render_oit(
@@ -96,12 +147,40 @@ impl<'a> Draw<'a> {
                 + include_str!("../oit.wgsl")
                 + include_str!("../oit_world.wgsl")
                 + TERRAIN_VERTEX
+                + r#"
+@vertex fn test_oit_alpha(@builtin(vertex_index) i: u32) -> OitAlphaWire {
+    let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
+    let alpha = select(1.0, 0.5, globals.misc.z > 0.5);
+    return OitAlphaWire(vec4(p * 2.0 - 1.0, 0.5, 1.0), vec4(0.5, 0.5, alpha, globals.misc.y), 0u);
+}
+"#
         } else {
             super::super::entity_shader()
                 + include_str!("../oit.wgsl")
                 + include_str!("../oit_features.wgsl")
                 + include_str!("../oit_clouds.wgsl")
                 + ENTITY_VERTEX
+                + r#"
+@vertex fn test_oit_cloud_bounds(@builtin(vertex_index) i: u32) -> OitCloudBoundsOut {
+    let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
+    let tex = textureSampleLevel(atlas, atlas_sampler, vec2(0.5), 0.0);
+    return OitCloudBoundsOut(vec4(p * 2.0 - 1.0, 0.5, 1.0), tex.a);
+}
+@vertex fn test_oit_cloud_trans(@builtin(vertex_index) i: u32) -> OitCloudTransOut {
+    let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
+    let tex = textureSampleLevel(atlas, atlas_sampler, vec2(0.5), 0.0);
+    return OitCloudTransOut(vec4(p * 2.0 - 1.0, 0.5, 1.0), tex.a, globals.misc.x);
+}
+@vertex fn test_oit_cloud_acc(@builtin(vertex_index) i: u32) -> OitCloudAccOut {
+    let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
+    let tex = textureSampleLevel(atlas, atlas_sampler, vec2(0.5), 0.0);
+    return OitCloudAccOut(
+        vec4(p * 2.0 - 1.0, 0.5, 1.0),
+        vec4(0.8, 0.9, 0.7, 1.0) * tex,
+        globals.misc.x,
+    );
+}
+"#
         }
         .replace(
             "o.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0)",
@@ -141,10 +220,11 @@ impl<'a> Draw<'a> {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
-        let bounds = make(F::Rgba32Float);
+        let bounds = make(super::super::oit::BOUNDS_FORMAT);
         let depth = make(F::Depth32Float);
         let coeff = [make(F::Rgba16Float), make(F::Rgba16Float)];
         let accumulated = make(F::Rgba16Float);
@@ -245,6 +325,19 @@ impl<'a> Draw<'a> {
                 stage_targets([Stage::DepthBounds, Stage::Transmittance, Stage::Accumulate][stage])
             };
             let shader = if stage == 3 { &screen_shader } else { &shader };
+            let vertex_entry = if stage == 3 {
+                "test_vertex"
+            } else if self.terrain && stage < 2 {
+                "test_oit_alpha"
+            } else if !self.terrain && kind == "cloud" {
+                [
+                    "test_oit_cloud_bounds",
+                    "test_oit_cloud_trans",
+                    "test_oit_cloud_acc",
+                ][stage]
+            } else {
+                "test_vertex"
+            };
             let pipeline = self
                 .device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -252,7 +345,7 @@ impl<'a> Draw<'a> {
                     layout: Some(&layout),
                     vertex: wgpu::VertexState {
                         module: shader,
-                        entry_point: Some("test_vertex"),
+                        entry_point: Some(vertex_entry),
                         compilation_options: wgpu::PipelineCompilationOptions {
                             constants: &constants,
                             ..Default::default()
@@ -341,6 +434,19 @@ impl<'a> Draw<'a> {
         globals: &super::super::Globals,
         alpha: u8,
     ) -> Self {
+        Self::with_lightmap(device, queue, terrain, globals, [200, 100, 50], alpha, 255)
+    }
+    /// `new` with the sprite's `texel`, and the terrain's lightmap at `full` in every channel at
+    /// full light (sky 15, block 15), where `new` has white. Every other light level is black.
+    fn with_lightmap(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        terrain: bool,
+        globals: &super::super::Globals,
+        [r, g, b]: [u8; 3],
+        alpha: u8,
+        full: u8,
+    ) -> Self {
         let source = if terrain {
             super::super::terrain_shader() + TERRAIN_VERTEX + TERRAIN_EXTRA_VERTICES
         } else {
@@ -395,7 +501,7 @@ impl<'a> Draw<'a> {
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::bytes_of(globals),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let texture = |layers, data: &[u8]| {
             device.create_texture_with_data(
@@ -413,18 +519,43 @@ impl<'a> Draw<'a> {
                     format: F::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 data,
             )
         };
-        let array = texture(2, &[200, 100, 50, alpha, 240, 210, 80, 128]);
+        let array = texture(2, &[r, g, b, alpha, 240, 210, 80, 128]);
         let array = array.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let image = texture(1, &[200, 100, 50, alpha]).create_view(&Default::default());
+        let image = texture(1, &[r, g, b, alpha]).create_view(&Default::default());
         let threshold = texture(1, &[0, 0, 0, 0]).create_view(&Default::default());
+        let mut levels = [0u8; 16 * 16 * 4];
+        levels[16 * 16 * 4 - 4..].copy_from_slice(&[full, full, full, 255]);
+        let lightmap = device
+            .create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: 16,
+                        height: 16,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: F::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &levels,
+            )
+            .create_view(&Default::default());
         let sampler = device.create_sampler(&Default::default());
         let resources: Vec<_> = entries
             .iter()
@@ -437,10 +568,10 @@ impl<'a> Draw<'a> {
                         view_dimension: wgpu::TextureViewDimension::D2Array,
                         ..
                     } => wgpu::BindingResource::TextureView(&array),
-                    _ => wgpu::BindingResource::TextureView(if entry.binding == 12 {
-                        &threshold
-                    } else {
-                        &image
+                    _ => wgpu::BindingResource::TextureView(match entry.binding {
+                        12 => &threshold,
+                        3 if terrain => &lightmap,
+                        _ => &image,
                     }),
                 },
             })
@@ -461,15 +592,74 @@ impl<'a> Draw<'a> {
             raw: false,
             hdr_lighting: true,
             material_frame: None,
+            constants: Vec::new(),
+            pipelines: RefCell::default(),
+            counter: None,
         }
     }
 
-    fn material(&mut self, api: horizon_shader_api::Api) {
-        let source = super::super::native_material::coverage_test_shader((api, false));
+    fn material(&mut self) {
+        self.pack_stage(super::super::native_material::coverage_test_shader(false));
+    }
+    /// `material`, with the pack's `material` adding 1 to `counter` (group 1) each time it runs.
+    fn counting_material(&mut self, counter: &wgpu::Buffer) {
+        let source = super::super::native_material::coverage_test_shader(false);
+        let call = "return Surface(vec4<f32>(1.4, 0.3, 0.1, test_alpha));";
+        assert!(
+            source.contains(call),
+            "the coverage shader's material changed"
+        );
+        let source = source.replace(
+            call,
+            &format!("atomicAdd(&test_material_calls, 1u);\n    {call}"),
+        ) + "@group(1) @binding(0) var<storage, read_write> test_material_calls: atomic<u32>;\n";
+        self.pack_stage(source);
+        let counted = self
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+        let frame = &self.material_frame.as_ref().unwrap().layout;
+        self.layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(&self.bindings), Some(&counted), None, Some(frame)],
+                ..Default::default()
+            });
+        self.counter = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &counted,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: counter.as_entire_binding(),
+            }],
+        }));
+    }
+    /// The entity stage's wrapper around a pack's `entity` that returns alpha `test_alpha`,
+    /// lighting a quad as an entity with the vertex alpha `test_layer_alpha` (the layer's
+    /// opacity).
+    fn entity_stage(&mut self) {
+        let entity = "override test_alpha: f32 = 0.7;\n\
+            fn entity(input: EntityInput) -> Surface { return Surface(vec4(1.4, 0.3, 0.1, test_alpha)); }\n";
+        self.pack_stage(super::super::native_entity::tests::shader(entity) + ENTITY_STAGE_VERTEX);
+    }
+    /// Draws through the pack wrapper `source` with the pack's frame, as the pack runs.
+    fn pack_stage(&mut self, source: String) {
         self.shader = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("actual assembled material wrappers"),
+                label: Some("actual assembled pack wrappers"),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
         let frame = super::super::native_post::NativeFrame::new(
@@ -478,8 +668,9 @@ impl<'a> Draw<'a> {
             Vec::new(),
             Default::default(),
             None,
-            (api, false),
-        );
+            false,
+        )
+        .unwrap();
         self.queue.write_buffer(
             &frame.buffer,
             0,
@@ -494,10 +685,10 @@ impl<'a> Draw<'a> {
             });
         self.material_frame = Some(frame);
         self.raw = true;
+        self.pipelines.borrow_mut().clear();
     }
     fn render(
         &self,
-        hdr: &mut Hdr,
         written: bool,
         entry: &str,
         tier: u32,
@@ -506,16 +697,17 @@ impl<'a> Draw<'a> {
     ) -> [f32; 4] {
         let mut constants = vec![
             (
-                if self.material_frame.is_some() {
-                    "horizon_terrain_HDR_WRITE_LIGHT"
-                } else {
-                    "HDR_WRITE_LIGHT"
+                match (self.material_frame.is_some(), self.terrain) {
+                    (true, true) => "horizon_terrain_HDR_WRITE_LIGHT",
+                    (true, false) => "horizon_vanilla_HDR_WRITE_LIGHT",
+                    (false, _) => "HDR_WRITE_LIGHT",
                 },
                 f64::from(u8::from(written)),
             ),
             ("TEST_TIER", f64::from(tier)),
             ("TEST_OVERLAY", f64::from(overlay)),
         ];
+        constants.extend(self.constants.iter().copied());
         if self.terrain {
             constants.push((
                 if self.material_frame.is_some() {
@@ -526,7 +718,7 @@ impl<'a> Draw<'a> {
                 f64::from(u8::from(self.hdr_lighting)),
             ));
         }
-        if self.material_frame.is_some() {
+        if self.material_frame.is_some() && self.terrain {
             constants.push((
                 "horizon_displace_distance",
                 if entry == "horizon_material_fs_displaced" {
@@ -543,13 +735,26 @@ impl<'a> Draw<'a> {
             "fs_native_fluid" => "test_fluid",
             _ => "test_vertex",
         };
-        let format = if !written && !self.raw {
-            F::Rgba16Unorm
-        } else {
-            F::Rgba16Float
+        let format = F::Rgba16Float;
+        let key = PipelineKey {
+            entry: entry.to_owned(),
+            written,
+            tier,
+            overlay,
+            terrain: self.terrain,
+            raw: self.raw,
+            hdr_lighting: self.hdr_lighting,
+            material: self.material_frame.is_some(),
+            constants: self
+                .constants
+                .iter()
+                .map(|&(name, value)| (name, value.to_bits()))
+                .collect(),
         };
-        let pipeline = |entry, mark| {
-            self.device
+        let cached = self.pipelines.borrow().get(&key).cloned();
+        let pipeline = cached.unwrap_or_else(|| {
+            let built = self
+                .device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: None,
                     layout: Some(&self.layout),
@@ -575,33 +780,20 @@ impl<'a> Draw<'a> {
                         targets: &[Some(wgpu::ColorTargetState {
                             format,
                             blend: Some(
-                                if self.raw || mark || (self.terrain && entry != "fs_translucent") {
+                                if self.raw || (self.terrain && entry != "fs_translucent") {
                                     wgpu::BlendState::REPLACE
                                 } else {
                                     wgpu::BlendState::ALPHA_BLENDING
                                 },
                             ),
-                            write_mask: if mark {
-                                wgpu::ColorWrites::ALPHA
-                            } else {
-                                wgpu::ColorWrites::ALL
-                            },
+                            write_mask: wgpu::ColorWrites::ALL,
                         })],
                     }),
                     multiview_mask: None,
                     cache: None,
-                })
-        };
-        let color = pipeline(entry, false);
-        let mark = (!self.raw && !self.terrain && !written && entry == "fs_entity").then(|| {
-            pipeline(
-                if overlay == 4 {
-                    "fs_hdr_cloud_mark"
-                } else {
-                    "fs_hdr_mark"
-                },
-                true,
-            )
+                });
+            self.pipelines.borrow_mut().insert(key, built.clone());
+            built
         });
         let frame = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -618,6 +810,7 @@ impl<'a> Draw<'a> {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = frame.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -639,17 +832,11 @@ impl<'a> Draw<'a> {
             if let Some(frame) = &self.material_frame {
                 pass.set_bind_group(3, &frame.group, &[]);
             }
-            pass.set_pipeline(&color);
-            pass.draw(0..3, 0..1);
-            if let Some(mark) = &mark {
-                pass.set_pipeline(mark);
-                pass.draw(0..3, 0..1);
+            if let Some(counter) = &self.counter {
+                pass.set_bind_group(1, counter, &[]);
             }
-        }
-        if !written && !self.raw {
-            let light = hdr.frame(self.device, [1, 1]);
-            legacy_light(self.device, &mut encoder, writers_lift(hdr), &frame, &light);
-            return texel(self.device, self.queue, encoder, &light);
+            pass.set_pipeline(&pipeline);
+            pass.draw(0..3, 0..1);
         }
         texel(self.device, self.queue, encoder, &frame)
     }
@@ -657,12 +844,13 @@ impl<'a> Draw<'a> {
 
 #[test]
 fn float_plain_fragments_keep_rgb_and_write_only_coverage() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
         eprintln!("plain float GPU unavailable");
         return;
     };
-    let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-    let (settings, gains) = hdr.draw_params(true);
+    let hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+    let settings = hdr.draw_params(true);
     let mut cases = 0;
     for hdr_on in [false, true] {
         let globals = super::super::Globals {
@@ -674,10 +862,8 @@ fn float_plain_fragments_keep_rgb_and_write_only_coverage() {
             fog_ends: [100.0, 100.0, 0.0, 0.0],
             misc: [0.0, 1.0, 0.0, 0.0],
             filtering: [0.0, 1.0, 0.0, 0.0],
-            hdr_windows: hdr.windows(),
-            hdr_light: [0.8, 0.8, f32::from(u8::from(hdr_on)), 0.0],
+            hdr_light: [0.0, 0.0, f32::from(u8::from(hdr_on)), 0.0],
             hdr_settings: settings,
-            hdr_gains: gains,
             ..bytemuck::Zeroable::zeroed()
         };
         for terrain in [true, false] {
@@ -703,13 +889,29 @@ fn float_plain_fragments_keep_rgb_and_write_only_coverage() {
                     ("fs_sky_celestial", coverage),
                 ]
             };
-            for plain in [false, true] {
+            // `HDR_LIGHTING` is only a pipeline constant for terrain, so entity
+            // pipelines are identical for both values and need one pass.
+            for plain in if terrain {
+                vec![false, true]
+            } else {
+                vec![false]
+            } {
                 draw.hdr_lighting = !plain;
                 for &(entry, alpha) in &entries {
-                    for tier in [0, 3, 4] {
-                        for overlay in if terrain { vec![0, 1] } else { vec![0, 6] } {
-                            let old = draw.render(&mut hdr, false, entry, tier, overlay, [0.0; 4]);
-                            let float = draw.render(&mut hdr, true, entry, tier, overlay, [0.0; 4]);
+                    // These vertex functions never read `TEST_TIER` or
+                    // `TEST_OVERLAY`, so one combination covers them.
+                    let fixed =
+                        matches!(entry, "fs_native_model" | "fs_native_fluid" | "fs_sunrise");
+                    for tier in if fixed { vec![0] } else { vec![0, 3, 4] } {
+                        for overlay in if fixed {
+                            vec![0]
+                        } else if terrain {
+                            vec![0, 1]
+                        } else {
+                            vec![0, 6]
+                        } {
+                            let old = draw.render(false, entry, tier, overlay, [0.0; 4]);
+                            let float = draw.render(true, entry, tier, overlay, [0.0; 4]);
                             assert_eq!(
                                 &float[..3],
                                 &old[..3],
@@ -734,14 +936,57 @@ fn float_plain_fragments_keep_rgb_and_write_only_coverage() {
 }
 
 #[test]
+fn native_model_and_fluid_store_linear_light_and_keep_coverage() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+        return;
+    };
+    let globals = super::super::Globals {
+        fog_color: [0.2, 0.3, 0.4, 1.0],
+        fog: [0.0, 100.0, 0.0, 100.0],
+        filtering: [0.0, 1.0, 0.0, 0.0],
+        ..bytemuck::Zeroable::zeroed()
+    };
+    let mut draw = Draw::new(&device, &queue, true, &globals, 180);
+    draw.raw = true;
+    for (entry, extra, coverage) in [
+        ("fs_native_model", None, 1.0),
+        (
+            "fs_native_model",
+            Some(("NATIVE_MODEL_TRANSLUCENT", 1.0)),
+            180.0 / 255.0,
+        ),
+        ("fs_native_fluid", None, 180.0 / 255.0),
+    ] {
+        draw.constants.clear();
+        if let Some(constant) = extra {
+            draw.constants.push(constant);
+        }
+        let gamma = draw.render(true, entry, 0, 0, [0.0; 4]);
+        draw.constants.push(("FRAME_LINEAR", 1.0));
+        let linear = draw.render(true, entry, 0, 0, [0.0; 4]);
+        for channel in 0..3 {
+            let expected = gamma[channel].powf(2.2);
+            assert!(
+                (linear[channel] - expected).abs() < 0.001,
+                "{entry}: gamma {gamma:?}, linear {linear:?}"
+            );
+        }
+        assert!((gamma[3] - coverage).abs() < 0.001, "{entry}: {gamma:?}");
+        assert!((linear[3] - coverage).abs() < 0.001, "{entry}: {linear:?}");
+    }
+}
+
+#[test]
 fn float_stars_keep_the_original_rgb_with_brightness_as_coverage() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
         return;
     };
     let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-    let (settings, gains) = hdr.draw_params(true);
+    let settings = hdr.draw_params(true);
     // Frozen f030d9c80 fragment: the original written branch and its marked fallback.
-    let source = include_str!("../hdr_light.wgsl").to_owned()
+    let source = super::super::wgsl_prefix::HDR_LIGHT.to_owned()
         + include_str!("stars.wgsl")
         + r#"
 @vertex fn fixture(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -750,7 +995,7 @@ fn float_stars_keep_the_original_rgb_with_brightness_as_coverage() {
 @fragment fn reference() -> @location(0) vec4<f32> {
     let b = stars.color.a;
     if HDR_WRITE_LIGHT && stars.hdr_light.w != 0.0 {
-        return vec4(hdr_written(stars.color.rgb * b, 0.175, stars.hdr_settings, stars.hdr_gains), b);
+        return vec4(hdr_written(stars.color.rgb * b, 0.175, stars.hdr_settings), b);
     }
     return vec4(stars.color.rgb * b, 0.175);
 }
@@ -760,11 +1005,10 @@ fn float_stars_keep_the_original_rgb_with_brightness_as_coverage() {
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     for gain in [0.0, 1.0] {
-        let mut data = [0.0_f32; 32];
+        let mut data = [0.0_f32; 28];
         data[16..20].copy_from_slice(&[0.7, 0.8, 0.9, 0.35]);
         data[20..24].copy_from_slice(&settings);
-        data[24..28].copy_from_slice(&gains);
-        data[31] = gain;
+        data[27] = gain;
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(&data),
@@ -836,152 +1080,234 @@ fn float_stars_keep_the_original_rgb_with_brightness_as_coverage() {
     }
 }
 
-#[test]
-fn float_material_wrappers_keep_rgb_and_coverage_including_displacement() {
-    let instance = super::super::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-        return;
-    };
-    // The real material layout binds the terrain arrays and the pack's frame together.
+/// A device for the real material layout, which binds the terrain arrays and the pack's frame
+/// together.
+fn material_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let adapter = super::super::test_gpu::adapter()?;
     if adapter.limits().max_sampled_textures_per_shader_stage < 19 {
-        return;
+        crate::gfx::test_gpu::skip_or_fail("requires max_sampled_textures_per_shader_stage >= 19");
+        return None;
     }
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: wgpu::Limits {
-            max_sampled_textures_per_shader_stage: 19,
+    crate::gfx::test_gpu::request_device(
+        &adapter,
+        &wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits {
+                max_sampled_textures_per_shader_stage: 19,
+                ..Default::default()
+            },
             ..Default::default()
         },
-        ..Default::default()
-    })) else {
-        return;
-    };
-    let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-    let globals = super::super::Globals {
-        filtering: [0.0, 1.0, 0.0, 0.0],
-        hdr_windows: hdr.windows(),
-        ..bytemuck::Zeroable::zeroed()
-    };
-    for api in [horizon_shader_api::Api::V0_1, horizon_shader_api::Api::V0_2] {
-        let mut draw = Draw::new(&device, &queue, true, &globals, 255);
-        draw.material(api);
-        for entry in [
-            "horizon_material_fs_solid",
-            "horizon_material_fs_displaced",
-            "horizon_material_fs_translucent",
-        ] {
-            let old = draw.render(&mut hdr, false, entry, 3, 0, [0.0; 4]);
-            let float = draw.render(&mut hdr, true, entry, 3, 0, [0.0; 4]);
-            assert_eq!(&float[..3], &old[..3], "{api} {entry}");
-            let alpha = if entry.ends_with("translucent") {
-                0.7
-            } else {
-                1.0
-            };
-            assert!((float[3] - alpha).abs() < 0.001, "{api} {entry}: {float:?}");
-            assert!(
-                float[0] > 1.0,
-                "{api} {entry}: clipping or an empty fixture: {float:?}"
-            );
-            if alpha == 1.0 {
-                assert_ne!(
-                    old[3], float[3],
-                    "the legacy source mark must distinguish the paths"
-                );
-            }
-        }
-    }
-    eprintln!("material GPU ran both API lines through solid, displaced and translucent wrappers");
+    )
 }
 
 #[test]
-fn actual_opaque_writers_match_the_legacy_non_float_oracle() {
-    let Some((device, queue)) = gpu() else {
-        eprintln!("HDR draw GPU unavailable");
+fn float_material_wrappers_keep_rgb_and_coverage_including_displacement() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, queue)) = material_gpu() else {
         return;
     };
-    if !device.features().contains(
-        wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
-            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
-    ) {
-        eprintln!("opaque oracle GPU skipped: 16-bit UNORM unavailable");
-        return;
+    let globals = super::super::Globals {
+        filtering: [0.0, 1.0, 0.0, 0.0],
+        ..bytemuck::Zeroable::zeroed()
+    };
+    let mut draw = Draw::new(&device, &queue, true, &globals, 255);
+    draw.material();
+    for entry in [
+        "horizon_material_fs_solid",
+        "horizon_material_fs_displaced",
+        "horizon_material_fs_translucent",
+    ] {
+        let old = draw.render(false, entry, 3, 0, [0.0; 4]);
+        let float = draw.render(true, entry, 3, 0, [0.0; 4]);
+        assert_eq!(&float[..3], &old[..3], "{entry}");
+        let alpha = if entry.ends_with("translucent") {
+            0.7
+        } else {
+            1.0
+        };
+        assert!((float[3] - alpha).abs() < 0.001, "{entry}: {float:?}");
+        assert!(
+            float[0] > 1.0,
+            "{entry}: clipping or an empty fixture: {float:?}"
+        );
     }
-    let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-    (hdr.paper_white, hdr.peak) = (203.0, 1000.0);
-    let (settings, gains) = hdr.draw_params(true);
-    let mut count = 0;
-    for fog in [0.0, 0.5, 1.0] {
-        for visibility in [1.0, 0.4] {
-            let globals = super::super::Globals {
-                fog_color: [0.2, 0.3, 0.4, 1.0],
-                fog: [0.0, 1.0, 0.0, 1.0],
-                fog_ends: [100.0, 100.0, 0.0, 0.0],
-                misc: [fog, visibility, 0.0, 0.0],
-                filtering: [0.0, 1.0, 0.0, 0.0],
-                hdr_windows: hdr.windows(),
-                hdr_light: [0.8, 0.8, 1.0, 1.0],
-                hdr_settings: settings,
-                hdr_gains: gains,
-                ..bytemuck::Zeroable::zeroed()
-            };
-            for terrain in [true, false] {
-                let draw = Draw::new(&device, &queue, terrain, &globals, 255);
-                for tier in 0..=4 {
-                    for overlay in if terrain {
-                        vec![0, 1]
-                    } else {
-                        vec![0, 6, 9, 10, 38]
-                    } {
-                        let entries = if terrain {
-                            vec!["fs_opaque", "fs_solid"]
-                        } else {
-                            vec!["fs_entity"]
-                        };
-                        for entry in entries {
-                            let marked =
-                                draw.render(&mut hdr, false, entry, tier, overlay, [0.0; 4]);
-                            let written =
-                                draw.render(&mut hdr, true, entry, tier, overlay, [0.0; 4]);
-                            // The oracle stores UNORM before conversion; the direct writer
-                            // stores half floats after it. Allow two half-float ULPs in gamma light.
-                            for i in 0..3 {
-                                assert!(
-                                    (marked[i] - written[i]).abs() <= 0.002 * marked[i].max(1.0),
-                                    "{terrain} {entry} tier {tier} overlay {overlay} fog {fog} visibility {visibility}: {marked:?} {written:?}"
-                                );
-                            }
-                            assert_eq!(written[3], 1.0);
-                            count += 1;
-                        }
-                    }
-                }
+    eprintln!("material GPU ran the solid, displaced and translucent wrappers");
+}
+
+/// Under `coverage = "engine"` a translucent texel the texture leaves clear is cut before the
+/// pack's `material` runs, not after (counted by the test's material). Under `"pack"`, or for
+/// a texel the texture covers, `material` runs.
+#[test]
+fn engine_coverage_cuts_before_the_translucent_material_runs() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, queue)) = material_gpu() else {
+        return;
+    };
+    let globals = super::super::Globals {
+        filtering: [0.0, 1.0, 0.0, 0.0],
+        ..bytemuck::Zeroable::zeroed()
+    };
+    let counter = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 4,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 4,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    // (coverage = "pack", the texel's alpha, the times `material` runs)
+    for (pack, texel, runs) in [(false, 0, 0), (true, 0, 1), (false, 255, 1)] {
+        let mut draw = Draw::new(&device, &queue, true, &globals, texel);
+        draw.counting_material(&counter);
+        draw.constants = vec![
+            ("horizon_material_coverage_pack", f64::from(u8::from(pack))),
+            ("test_alpha", 1.0),
+        ];
+        queue.write_buffer(&counter, 0, &[0; 4]);
+        draw.render(true, "horizon_material_fs_translucent", 0, 0, [0.0; 4]);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&counter, 0, &read, 0, 4);
+        queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let calls = u32::from_le_bytes(
+            read.slice(..).get_mapped_range().unwrap()[..4]
+                .try_into()
+                .unwrap(),
+        );
+        read.unmap();
+        assert_eq!(calls, runs, "pack {pack}, texel alpha {texel}");
+    }
+}
+
+#[test]
+fn material_coverage_is_the_texture_s_unless_the_pack_declares_its_own() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, queue)) = material_gpu() else {
+        eprintln!("material coverage GPU unavailable");
+        return;
+    };
+    let globals = super::super::Globals {
+        filtering: [0.0, 1.0, 0.0, 0.0],
+        ..bytemuck::Zeroable::zeroed()
+    };
+    let background = [0.0, 0.0, 0.25, 0.5];
+    // (coverage = "pack", the texel's alpha, the alpha `material` returns, solid drawn,
+    // translucent drawn): under "engine" the texture decides and the returned alpha is the
+    // translucent pass's opacity only; under "pack" the returned alpha decides.
+    for (pack, texel, returned, solid, translucent) in [
+        (false, 255, 0.0, true, true),
+        (false, 0, 1.0, false, false),
+        (false, 255, 0.7, true, true),
+        (true, 255, 0.0, false, false),
+        (true, 0, 1.0, true, true),
+        (true, 255, 0.7, true, true),
+    ] {
+        let mut draw = Draw::new(&device, &queue, true, &globals, texel);
+        draw.material();
+        draw.constants = vec![
+            ("horizon_material_coverage_pack", f64::from(u8::from(pack))),
+            ("test_alpha", returned),
+        ];
+        let case = format!("pack {pack}, texel alpha {texel}, returned {returned}");
+        for (entry, drawn) in [
+            ("horizon_material_fs_solid", solid),
+            ("horizon_material_fs_translucent", translucent),
+        ] {
+            let got = draw.render(true, entry, 0, 0, background);
+            if !drawn {
+                assert_eq!(got, background.map(|c| c as f32), "{case} {entry}");
+                continue;
             }
+            assert!(got[0] > 1.0, "{case} {entry}: not drawn: {got:?}");
+            // The test pipeline replaces: the alpha written is what the blend would weigh by.
+            let alpha = if entry.ends_with("translucent") {
+                returned as f32
+            } else {
+                1.0
+            };
+            assert!((got[3] - alpha).abs() < 0.001, "{case} {entry}: {got:?}");
         }
     }
-    eprintln!("HDR actual draw GPU ran {count} opaque comparisons");
+}
+
+#[test]
+fn entity_coverage_is_the_texture_s_and_the_layer_s_unless_the_pack_declares_its_own() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, queue)) = material_gpu() else {
+        eprintln!("entity coverage GPU unavailable");
+        return;
+    };
+    let globals = super::super::Globals {
+        filtering: [0.0, 1.0, 0.0, 0.0],
+        ..bytemuck::Zeroable::zeroed()
+    };
+    let background = [0.0, 0.0, 0.25, 0.5];
+    // (coverage = "pack", overlay, the texel's alpha, the vertex alpha, the alpha `entity`
+    // returns, the alpha drawn or None): under "engine" the texture's alpha times the layer's
+    // opacity is cut below 0.1 and blends, as Horizon's own entities; a dissolve mask (overlay
+    // 38, the texel's alpha here) cuts where the vertex alpha is below it and draws the rest
+    // at the texture's alpha. Under "pack" the returned alpha does both.
+    let half = 128.0 / 255.0;
+    for (pack, overlay, texel, layer, returned, drawn) in [
+        (false, 0, 255, 1.0, 0.0, Some(1.0)),
+        (false, 0, 255, 0.5, 1.0, Some(0.5)),
+        (false, 0, 0, 1.0, 1.0, None),
+        (false, 0, 255, 0.05, 1.0, None),
+        (false, 38, 128, 0.6, 0.0, Some(half)),
+        (false, 38, 128, 0.4, 1.0, None),
+        (true, 0, 255, 1.0, 0.0, None),
+        (true, 0, 0, 1.0, 0.7, Some(0.7)),
+        (true, 0, 255, 0.5, 0.7, Some(0.7)),
+        (true, 38, 128, 0.4, 1.0, None),
+    ] {
+        let mut draw = Draw::new(&device, &queue, false, &globals, texel);
+        draw.entity_stage();
+        draw.constants = vec![
+            ("horizon_entity_coverage_pack", f64::from(u8::from(pack))),
+            ("test_alpha", returned),
+            ("test_layer_alpha", layer),
+        ];
+        let case = format!(
+            "pack {pack}, overlay {overlay}, texel alpha {texel}, layer {layer}, returned {returned}"
+        );
+        let got = draw.render(true, "horizon_entity_fs", 0, overlay, background);
+        let Some(alpha) = drawn else {
+            assert_eq!(got, background.map(|c| c as f32), "{case}");
+            continue;
+        };
+        assert!(got[0] > 1.0, "{case}: not drawn: {got:?}");
+        // The test pipeline replaces: the alpha written is what the blend would weigh by.
+        assert!((got[3] - alpha).abs() < 0.001, "{case}: {got:?}");
+    }
 }
 
 #[test]
 fn actual_translucent_writers_blend_their_own_light() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
         eprintln!("HDR blend GPU unavailable");
         return;
     };
-    let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-    let (settings, gains) = hdr.draw_params(true);
+    let hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+    let settings = hdr.draw_params(true);
     let globals = super::super::Globals {
         fog: [0.0, 100.0, 0.0, 100.0],
         fog_ends: [100.0, 100.0, 0.0, 0.0],
         misc: [0.0, 1.0, 0.0, 0.0],
         filtering: [0.0, 1.0, 0.0, 0.0],
-        hdr_windows: hdr.windows(),
-        hdr_light: [0.8, 0.8, 1.0, 1.0],
+        hdr_light: [0.0, 0.0, 1.0, 1.0],
         hdr_settings: settings,
-        hdr_gains: gains,
         ..bytemuck::Zeroable::zeroed()
     };
-    // Texel alpha 100 is clear glass's kind of texel, below the 0.6 the marked frame's
-    // `fs_translucent_mark` skips: written, it still gets its own light.
+    // Texel alpha 100 is clear glass's kind of texel: it gets its own light too.
     for (terrain, entry, overlay, tier, tint_alpha, texel_alpha) in [
         (true, "fs_translucent", 0, 0, 1.0, 180),
         (true, "fs_translucent", 0, 0, 0.5, 180),
@@ -992,19 +1318,18 @@ fn actual_translucent_writers_blend_their_own_light() {
         let mut globals = globals;
         globals.misc[2] = if tint_alpha < 1.0 { 1.0 } else { 0.0 };
         let draw = Draw::new(&device, &queue, terrain, &globals, texel_alpha);
-        let src = draw.render(&mut hdr, true, entry, tier, overlay, [0.0; 4]);
+        let src = draw.render(true, entry, tier, overlay, [0.0; 4]);
         let dst = [2.5, 1.8, 0.9, 1.0];
-        let got = draw.render(&mut hdr, true, entry, tier, overlay, dst);
+        let got = draw.render(true, entry, tier, overlay, dst);
         let alpha = f32::from(texel_alpha) / 255.0 * tint_alpha;
         assert!(
             (src[3] - alpha).abs() < 0.001,
             "{entry}: {src:?}, coverage {alpha}"
         );
         if terrain {
-            // Full block light leaves mark 194/255 whatever the texel's alpha, even when
+            // Full block and sky light give no gain, whatever the texel's alpha, even when
             // vertex coverage is halved.
-            let gain = (1.0 + (settings[1] - 1.0) * (1.0 - 194.0 / 255.0) / 0.24).powf(1.0 / 2.2);
-            let expected = 200.0 / 255.0 * 0.8 * gain * alpha;
+            let expected = 200.0 / 255.0 * 0.8 * alpha;
             assert!(
                 (src[0] - expected).abs() < 0.002,
                 "coverage {tint_alpha}: {src:?}, expected {expected}"
@@ -1022,30 +1347,264 @@ fn actual_translucent_writers_blend_their_own_light() {
     eprintln!("HDR actual blend GPU ran terrain, particle and cloud equations");
 }
 
+/// HDR Lighting lifts light sources and the sun, not what they light: under full block and sky
+/// light, the sun straight on the face, a surface writes the light of its colour as drawn; a
+/// light source's tier still gains.
 #[test]
-fn unmarked_entity_users_keep_their_source_gain() {
+fn lit_surfaces_stay_at_their_sdr_light() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
+        eprintln!("HDR lit surface GPU unavailable");
         return;
     };
-    if !device.features().contains(
-        wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
-            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
-    ) {
-        eprintln!("legacy oracle GPU skipped: 16-bit UNORM unavailable");
-        return;
-    }
-    let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-    let (settings, gains) = hdr.draw_params(true);
+    let hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+    let settings = hdr.draw_params(true);
     let globals = super::super::Globals {
         fog: [0.0, 100.0, 0.0, 100.0],
         fog_ends: [100.0, 100.0, 0.0, 0.0],
-        hdr_windows: hdr.windows(),
-        hdr_light: [1.0, 1.0, 1.0, 1.0],
+        misc: [0.0, 1.0, 0.0, 0.0],
+        filtering: [0.0, 1.0, 0.0, 0.0],
+        // The test face lies flat (`TERRAIN_VERTEX`, at light level 15): a noon sun meets it
+        // straight on.
+        sun: [0.0, 1.0, 0.0, 0.0],
+        hdr_light: [0.0, 0.0, 1.0, 1.0],
         hdr_settings: settings,
-        hdr_gains: gains,
         ..bytemuck::Zeroable::zeroed()
     };
+    // The texel (200, 100, 50) times the test vertex's colour, and an entity's light, in gamma.
+    let texel = [200.0 / 255.0, 100.0 / 255.0, 50.0 / 255.0];
+    let terrain = [texel[0] * 0.8, texel[1], texel[2] * 0.7];
+    let entity = [
+        texel[0] * 0.8 * 0.7,
+        texel[1] * 0.9 * 0.8,
+        texel[2] * 0.7 * 0.9,
+    ];
+    for (is_terrain, entry, overlay, colour) in [
+        (true, "fs_opaque", 0, terrain),
+        (true, "fs_solid", 0, terrain),
+        (true, "fs_translucent", 0, terrain),
+        (false, "fs_entity", 0, entity),
+    ] {
+        let draw = Draw::new(&device, &queue, is_terrain, &globals, 255);
+        let got = draw.render(true, entry, 0, overlay, [0.0; 4]);
+        for i in 0..3 {
+            assert!(
+                (got[i] - colour[i]).abs() < 0.002,
+                "{entry}: {got:?}, drawn {colour:?}"
+            );
+        }
+    }
+    // The very bright tier all over (emission 8), bright enough to be fully lifted: its gain.
+    let draw = Draw::new(&device, &queue, true, &globals, 255);
+    let lifted = draw.render(true, "fs_opaque", 8, 0, [0.0; 4]);
+    for i in 0..3 {
+        let want = terrain[i] * GAINS[3].powf(1.0 / 2.2);
+        assert!(
+            (lifted[i] - want).abs() < 0.003,
+            "{lifted:?}: expected {want}"
+        );
+    }
+}
+
+/// Terrain's light sources on the float frame: a fully lifted texel writes the same light on a
+/// top face (shade 1), a north or south one (0.8), an east or west one (0.6), a bottom one (0.5)
+/// and in dim light, its tier's gain times the texel and the face's hue; a half-lifted one sheds
+/// half its shading; an unlifted one, and a face that gives no light, keep all of it. So does
+/// every face with HDR Lighting off, where nothing is lifted. What dims the lightmap at full
+/// light (the Darkness effect) dims a lifted texel as much on every face. A coloured shade keeps
+/// its hue, and one without a channel stays without it.
+#[test]
+fn a_lifted_texel_shines_the_same_on_every_face() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("HDR face shading GPU unavailable");
+        return;
+    };
+    let hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+    let settings = hdr.draw_params(true);
+    // The test texels, by their brightness before lighting (hdr_look.wgsl `brightness`): one
+    // past every tier's window (0.40) and one before them all (0.03).
+    const FULL: [u8; 3] = [200, 100, 50];
+    const DIM: [u8; 3] = [60, 40, 20];
+    // And one about halfway through the tier's window, the low tier's (0.08 to 0.09) or the
+    // others' (0.14 to 0.38), with its lift.
+    let half = |emission: u32| {
+        let (texel, start, full) = if matches!(emission, 1 | 5) {
+            ([96u8, 58, 30], 0.08, 0.09)
+        } else {
+            ([170, 85, 40], 0.14, 0.38)
+        };
+        let light = texel.map(|c| (f32::from(c) / 255.0).powf(2.2));
+        let y = 0.5 * (0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2] + light[0]);
+        let t = (y - start) / (full - start);
+        (texel, t * t * (3.0 - 2.0 * t))
+    };
+    // `own`: the vertex colour before `shade`, where a is above 0. `full`: the lightmap at full
+    // light.
+    let lit = |settings: [f32; 4],
+               texel: [u8; 3],
+               shade: f32,
+               emission: u32,
+               entry: &str,
+               own: [f32; 4],
+               full: u8| {
+        let mut globals = super::super::Globals {
+            fog: [0.0, 100.0, 0.0, 100.0],
+            fog_ends: [100.0, 100.0, 0.0, 0.0],
+            misc: [0.0, 1.0, 0.0, shade],
+            filtering: [0.0, 1.0, 0.0, 0.0],
+            hdr_light: [0.0, 0.0, 1.0, 1.0],
+            hdr_settings: settings,
+            ..bytemuck::Zeroable::zeroed()
+        };
+        globals.colored_lights[0][0] = own;
+        let draw = Draw::with_lightmap(&device, &queue, true, &globals, texel, 255, full);
+        draw.render(true, entry, emission, 0, [0.0; 4])
+    };
+    let draw = |settings, texel, shade, emission, entry: &str| {
+        lit(settings, texel, shade, emission, entry, [0.0; 4], 255)
+    };
+    let face = |texel, shade, emission, entry: &str| draw(settings, texel, shade, emission, entry);
+    let texel = [200.0 / 255.0 * 0.8, 100.0 / 255.0, 50.0 / 255.0 * 0.7];
+    let near = |a: f32, b: f32| (a - b).abs() < 0.003 * b.max(1.0);
+    let shades = [0.8, 0.6, 0.5, 0.2];
+    for entry in ["fs_opaque", "fs_solid"] {
+        // Each tier, by its bright parts (1 to 4) and all over (5 to 8).
+        for emission in 1..=8 {
+            let gain = GAINS[(emission as usize - 1) % 4].powf(1.0 / 2.2);
+            let top = face(FULL, 1.0, emission, entry);
+            for shade in shades {
+                let side = face(FULL, shade, emission, entry);
+                for i in 0..3 {
+                    // The mark's 8 bits take up to 1% of a lift (`hdr_quantized_mark`).
+                    assert!(
+                        (top[i] - texel[i] * gain).abs() < 0.006 && near(side[i], top[i]),
+                        "{entry} emission {emission} shade {shade}: {side:?}, top {top:?}"
+                    );
+                }
+            }
+            // A texel halfway through the tier's window: about half lifted, so it keeps about
+            // half its shading. And one before it: not lifted, so shaded as any surface.
+            let (half, half_lift) = half(emission);
+            for shade in shades {
+                let (lit, unlit) = (
+                    face(half, shade, emission, entry),
+                    face(half, 1.0, emission, entry),
+                );
+                let want = shade + (1.0 - shade) * half_lift;
+                let (dark, bright) = (
+                    face(DIM, shade, emission, entry),
+                    face(DIM, 1.0, emission, entry),
+                );
+                for i in 0..3 {
+                    assert!(
+                        near(lit[i], unlit[i] * want) && near(dark[i], bright[i] * shade),
+                        "{entry} emission {emission} shade {shade}: half {lit:?} of {unlit:?}, none {dark:?} of {bright:?}"
+                    );
+                }
+            }
+        }
+        // The lightmap at 0.3 in full light, as under the Darkness effect. A top face is then
+        // shaded 0.3 and a bottom one 0.15, and fully lifted both write 0.3 of the undimmed
+        // top's light (0.3 is 0.3 in the frame too: it stores what the game draws). An unlifted
+        // texel is drawn exactly as with any lightmap, since its shade is all it has.
+        let dim = 77;
+        let dimmed = f32::from(dim) / 255.0;
+        for emission in [2, 7] {
+            let top = face(FULL, 1.0, emission, entry);
+            for shade in [dimmed, 0.5 * dimmed, 0.2 * dimmed] {
+                let lifted = lit(settings, FULL, shade, emission, entry, [0.0; 4], dim);
+                for i in 0..3 {
+                    assert!(
+                        near(lifted[i], top[i] * dimmed),
+                        "{entry} emission {emission} shade {shade}, dimmed: {lifted:?} of {top:?}"
+                    );
+                }
+                assert_eq!(
+                    lit(settings, DIM, shade, emission, entry, [0.0; 4], dim),
+                    face(DIM, shade, emission, entry),
+                    "{entry} emission {emission} shade {shade}, dimmed and unlifted"
+                );
+            }
+            // A shade brighter than the lightmap at full light (a coloured light adds past
+            // it): lifting doesn't darken it.
+            assert_eq!(
+                lit(settings, FULL, 0.5, emission, entry, [0.0; 4], dim),
+                lit(settings, FULL, 0.5, emission, entry, [0.0; 4], 0),
+                "{entry} emission {emission}: a shade above the dimmed lightmap"
+            );
+        }
+        // A coloured shade: its brightest channel goes to 1 and the others keep their ratio to
+        // it, at any shade. One without blue stays without it, and all are finite.
+        let gain = GAINS[2].powf(1.0 / 2.2);
+        for own in [[0.9f32, 0.6, 0.3], [0.5, 0.25, 0.0], [0.0, 0.0, 0.0]] {
+            let brightest = own[0].max(1e-4);
+            for shade in [1.0, 0.5] {
+                let lifted = lit(
+                    settings,
+                    FULL,
+                    shade,
+                    3,
+                    entry,
+                    [own[0], own[1], own[2], 1.0],
+                    255,
+                );
+                let texel = [200.0 / 255.0, 100.0 / 255.0, 50.0 / 255.0];
+                for i in 0..3 {
+                    let want = texel[i] * own[i] / brightest * gain;
+                    assert!(
+                        lifted[i].is_finite()
+                            && (lifted[i] - want).abs() < 0.006
+                            && (own[i] != 0.0 || lifted[i] == 0.0),
+                        "{entry} shade {own:?} x {shade}: {lifted:?}, want {want}"
+                    );
+                }
+            }
+        }
+        // HDR Lighting off (the look's lane at 0): a light source is drawn as a plain surface.
+        let unlit = [settings[0], settings[1], 0.0, settings[3]];
+        for shade in shades {
+            for emission in [3, 8] {
+                assert_eq!(
+                    draw(unlit, FULL, shade, emission, entry),
+                    draw(unlit, FULL, shade, 0, entry),
+                    "{entry} emission {emission} shade {shade}, HDR Lighting off"
+                );
+            }
+        }
+        for shade in shades {
+            let surface = face(FULL, shade, 0, entry);
+            for i in 0..3 {
+                assert!(
+                    near(surface[i], texel[i] * shade),
+                    "{entry} shade {shade}: {surface:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unmarked_entity_users_keep_their_source_gain() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+    let settings = hdr.draw_params(true);
+    let globals = super::super::Globals {
+        fog: [0.0, 100.0, 0.0, 100.0],
+        fog_ends: [100.0, 100.0, 0.0, 0.0],
+        hdr_light: [0.0, 0.0, 1.0, 1.0],
+        hdr_settings: settings,
+        ..bytemuck::Zeroable::zeroed()
+    };
+    // HDR Lighting off (the look's lane at 0): nothing is lifted.
+    let unlit = super::super::Globals {
+        hdr_settings: [settings[0], settings[1], 0.0, settings[3]],
+        ..globals
+    };
     let draw = Draw::new(&device, &queue, false, &globals, 255);
+    let plain = Draw::new(&device, &queue, false, &unlit, 255);
     for (entry, overlay) in [
         ("fs_entity_unmarked", 0),
         ("fs_entity_shadow", 0),
@@ -1053,14 +1612,12 @@ fn unmarked_entity_users_keep_their_source_gain() {
         ("fs_entity", 11),
         ("fs_entity", 12),
     ] {
-        let raw = draw.render(&mut hdr, true, entry, 0, overlay, [0.0; 4]);
-        let mut hdr_off = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-        hdr_off.look = false;
-        let legacy = draw.render(&mut hdr_off, false, entry, 0, overlay, [0.0; 4]);
+        let raw = draw.render(true, entry, 0, overlay, [0.0; 4]);
+        let unlifted = plain.render(true, entry, 0, overlay, [0.0; 4]);
         for i in 0..3 {
             assert!(
-                (raw[i] - legacy[i]).abs() < 0.001,
-                "{entry} {overlay}: {raw:?} {legacy:?}"
+                (raw[i] - unlifted[i]).abs() < 0.001,
+                "{entry} {overlay}: {raw:?} {unlifted:?}"
             );
         }
     }
@@ -1068,47 +1625,31 @@ fn unmarked_entity_users_keep_their_source_gain() {
 
 #[test]
 fn additive_texels_below_the_mark_cutoff_keep_their_gain() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
         return;
     };
-    if !device.features().contains(
-        wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
-            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
-    ) {
-        eprintln!("legacy oracle GPU skipped: 16-bit UNORM unavailable");
-        return;
-    }
-    let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-    let (settings, gains) = hdr.draw_params(true);
+    let hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+    let settings = hdr.draw_params(true);
     let globals = super::super::Globals {
         fog: [0.0, 100.0, 0.0, 100.0],
-        hdr_windows: hdr.windows(),
-        hdr_light: [1.0, 1.0, 1.0, 1.0],
+        hdr_light: [0.0, 0.0, 1.0, 1.0],
         hdr_settings: settings,
-        hdr_gains: gains,
         ..bytemuck::Zeroable::zeroed()
     };
     let draw = Draw::new(&device, &queue, false, &globals, 16);
     let background = [0.0, 0.0, 0.0, 1.0];
-    let marked = draw.render(&mut hdr, false, "fs_celestial", 4, 0, background);
-    let written = draw.render(&mut hdr, true, "fs_celestial", 4, 0, background);
-    // The old mark draw discards this texel; source alpha still contributes its colour.
+    let written = draw.render(true, "fs_celestial", 4, 0, background);
+    // A texel this faint is not lifted (`hdr_entity_mark`); its alpha still adds its colour.
     let red = (200.0 / 255.0) * 0.8 * 0.7 * (16.0 / 255.0);
     assert!(
         (written[0] - red).abs() < 0.0001,
         "{written:?}: expected {red}"
     );
-    for i in 0..3 {
-        assert!(
-            (written[i] - marked[i]).abs() < 0.0001,
-            "{written:?} {marked:?}"
-        );
-    }
 }
 
 fn check_oit_writer(terrain: bool, kind: &str, overlay: u32, tier: u32, alphas: &[u8]) {
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         eprintln!("OIT GPU unavailable");
         return;
     };
@@ -1116,29 +1657,34 @@ fn check_oit_writer(terrain: bool, kind: &str, overlay: u32, tier: u32, alphas: 
         .features()
         .contains(wgpu::Features::FLOAT32_BLENDABLE)
     {
-        eprintln!("OIT unsupported on {:?}", adapter.get_info());
+        crate::gfx::test_gpu::skip_or_fail(format_args!(
+            "OIT unsupported on {:?}",
+            adapter.get_info()
+        ));
         return;
     }
     eprintln!(
         "OIT GPU {:?}: {kind}, alphas {alphas:?}",
         adapter.get_info()
     );
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: wgpu::Features::FLOAT32_BLENDABLE,
-        ..Default::default()
-    }))
-    .unwrap();
+    let Some((device, queue)) = crate::gfx::test_gpu::request_device(
+        &adapter,
+        &wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::FLOAT32_BLENDABLE,
+            ..Default::default()
+        },
+    ) else {
+        return;
+    };
     let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-    let (settings, gains) = hdr.draw_params(true);
+    let settings = hdr.draw_params(true);
     let globals = super::super::Globals {
         fog: [0.0, 100.0, 0.0, 100.0],
         fog_ends: [100.0, 100.0, 0.0, 0.0],
         misc: [0.0, 1.0, 0.0, 0.0],
         filtering: [0.0, 1.0, 0.0, 0.0],
-        hdr_windows: hdr.windows(),
-        hdr_light: [0.8, 0.8, 1.0, 1.0],
+        hdr_light: [0.0, 0.0, 1.0, 1.0],
         hdr_settings: settings,
-        hdr_gains: gains,
         ..bytemuck::Zeroable::zeroed()
     };
     for &alpha in alphas {
@@ -1153,7 +1699,6 @@ fn check_oit_writer(terrain: bool, kind: &str, overlay: u32, tier: u32, alphas: 
             "fs_entity"
         };
         let mut expected = draw.render(
-            &mut hdr,
             true,
             entry,
             tier,
@@ -1177,26 +1722,32 @@ fn check_oit_writer(terrain: bool, kind: &str, overlay: u32, tier: u32, alphas: 
         }
         assert_eq!(got[3], 1.0);
         assert!(got[0] > 1.0, "OIT clipped light: {got:?}");
-        assert!(
+        // A light source's conversion lifts it; a surface's or a cloud's leaves it as drawn.
+        assert_eq!(
             (got[0] - unconverted[0]).abs() > 0.01,
-            "test must distinguish missing conversion: {got:?} {unconverted:?}"
+            tier > 0,
+            "{kind}: {got:?} unconverted {unconverted:?}"
         );
     }
 }
 
 #[test]
 fn actual_oit_terrain_writes_its_own_light_including_clear_glass() {
+    let _gpu = crate::gfx::test_gpu::lock();
     check_oit_writer(true, "terrain", 0, 0, &[180, 100]);
 }
 #[test]
 fn actual_oit_particle_writes_its_own_light() {
+    let _gpu = crate::gfx::test_gpu::lock();
     check_oit_writer(false, "entity", 0, 3, &[180]);
 }
 #[test]
 fn actual_oit_cloud_writes_its_own_light() {
+    let _gpu = crate::gfx::test_gpu::lock();
     check_oit_writer(false, "cloud", 4, 0, &[180]);
 }
 #[test]
 fn actual_oit_additive_adds_converted_light_without_coverage() {
+    let _gpu = crate::gfx::test_gpu::lock();
     check_oit_writer(false, "lightning", 0, 4, &[180]);
 }

@@ -1,0 +1,4 @@
+# A cat's morning gift: the hop centres on the leash holder, keeps its motion inside the border, and rolls from the table's random sequence.
+horizon-client game::creatures::cat_gift_loot_tests::a_cats_morning_gift_is_rolled_from_the_tables_random_sequence lib daily resources
+horizon-client-lib mobs::tame::tests::a_leashed_cats_morning_gift_hop_centres_on_the_leash_holder lib daily resources
+horizon-client-lib mobs::tame::tests::a_morning_gift_hop_keeps_the_cats_motion_inside_the_border lib daily resources

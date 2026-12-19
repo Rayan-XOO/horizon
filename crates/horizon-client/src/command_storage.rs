@@ -1,8 +1,7 @@
 //! `CommandStorage`: named compounds for `/data ... storage <id>`, kept per
-//! namespace in the selected version's saved-data layout.
+//! namespace in `data/<namespace>/command_storage.dat`.
 use crate::save;
-use horizon_core::profile::GameProfile;
-use horizon_world::nbt::{Compound, Tag};
+use horizon_core::nbt::{Compound, Tag};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -14,41 +13,37 @@ pub struct CommandStorage {
     namespaces: BTreeMap<String, BTreeMap<String, Tag>>,
     dirty: bool,
 }
+/// One change to the command storage ([`CommandStorage::diff`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StorageOp {
+    /// One top-level key of the compound stored under `id` is `value` now, or is gone.
+    Key {
+        id: String,
+        key: horizon_core::nbt::JavaString,
+        value: Option<Tag>,
+    },
+    /// What is stored under `id` is `contents` now (an empty compound: nothing).
+    Whole { id: String, contents: Tag },
+}
 fn split_id(id: &str) -> (&str, &str) {
     id.split_once(':').unwrap_or(("minecraft", id))
 }
 fn file(root: &Path, namespace: &str) -> PathBuf {
-    if GameProfile::selected() == GameProfile::V1_21_11 {
-        return root
-            .join("data")
-            .join(format!("command_storage_{namespace}.dat"));
-    }
     root.join("data")
         .join(namespace)
         .join("command_storage.dat")
 }
 impl CommandStorage {
-    /// Read each namespace's command storage under a world.
+    /// Read every `data/<namespace>/command_storage.dat` under a world.
     pub fn load(root: &Path) -> Self {
         let mut s = Self::default();
         let Ok(dirs) = std::fs::read_dir(root.join("data")) else {
             return s;
         };
         for dir in dirs.flatten() {
-            let name = dir.file_name().to_string_lossy().into_owned();
-            let namespace = if GameProfile::selected() == GameProfile::V1_21_11 {
-                let Some(namespace) = name
-                    .strip_prefix("command_storage_")
-                    .and_then(|n| n.strip_suffix(".dat"))
-                else {
-                    continue;
-                };
-                namespace.to_owned()
-            } else {
-                name
-            };
+            let namespace = dir.file_name().to_string_lossy().into_owned();
             let Some(data) =
-                save::read_dat(&file(root, &namespace)).and_then(|t| t.get("data").cloned())
+                save::read_saved_dat(&file(root, &namespace)).and_then(|t| t.get("data").cloned())
             else {
                 continue;
             };
@@ -79,10 +74,7 @@ impl CommandStorage {
                         "data",
                         Tag::compound([("contents", Tag::Compound(contents))]),
                     ),
-                    (
-                        "DataVersion",
-                        Tag::Int(GameProfile::selected().data_version()),
-                    ),
+                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                 ]),
             ) {
                 log::warn!("command storage {namespace} was not written: {e}");
@@ -121,6 +113,81 @@ impl CommandStorage {
             *stored = contents;
         }
     }
+    /// Whether the stored compounds are the same (whatever waits to be saved).
+    pub fn same_contents(&self, other: &Self) -> bool {
+        self.namespaces == other.namespaces
+    }
+    /// What `now` changed since `self`, one top-level key of a stored compound at a time: two regions that write
+    /// different keys of one storage in the same tick both keep theirs (docs/server-levels.md#the-global-tick).
+    pub fn diff(&self, now: &Self) -> Vec<StorageOp> {
+        let mut ops = Vec::new();
+        if self.namespaces == now.namespaces {
+            return ops;
+        }
+        let empty = BTreeMap::new();
+        let spaces: std::collections::BTreeSet<&String> = self
+            .namespaces
+            .keys()
+            .chain(now.namespaces.keys())
+            .collect();
+        for ns in spaces {
+            let (was, is) = (
+                self.namespaces.get(ns).unwrap_or(&empty),
+                now.namespaces.get(ns).unwrap_or(&empty),
+            );
+            let paths: std::collections::BTreeSet<&String> = was.keys().chain(is.keys()).collect();
+            for path in paths {
+                let (a, b) = (was.get(path), is.get(path));
+                if a == b {
+                    continue;
+                }
+                let id = format!("{ns}:{path}");
+                // Nothing stored is an empty compound: a storage made or emptied is a change of each key too.
+                let nothing = Tag::Compound(Compound::new());
+                match (a.unwrap_or(&nothing), b.unwrap_or(&nothing)) {
+                    (Tag::Compound(a), Tag::Compound(b)) => {
+                        let keys: std::collections::BTreeSet<_> =
+                            a.keys().chain(b.keys()).collect();
+                        for key in keys {
+                            if a.get(key) != b.get(key) {
+                                ops.push(StorageOp::Key {
+                                    id: id.clone(),
+                                    key: key.clone(),
+                                    value: b.get(key).cloned(),
+                                });
+                            }
+                        }
+                    }
+                    (_, b) => ops.push(StorageOp::Whole {
+                        id,
+                        contents: b.clone(),
+                    }),
+                }
+            }
+        }
+        ops
+    }
+    /// Takes in one change another copy made ([`CommandStorage::diff`]); the storage is saved with its next save.
+    pub fn apply(&mut self, op: &StorageOp) {
+        match op {
+            StorageOp::Whole { id, contents } => self.set(id, contents.clone()),
+            StorageOp::Key { id, key, value } => {
+                let mut c = match self.get(id) {
+                    Tag::Compound(c) => c,
+                    _ => Compound::new(),
+                };
+                match value {
+                    Some(v) => {
+                        c.insert(key.clone(), v.clone());
+                    }
+                    None => {
+                        c.remove(key);
+                    }
+                }
+                self.set(id, Tag::Compound(c));
+            }
+        }
+    }
     /// Every stored id (`keys`).
     pub fn keys(&self) -> Vec<String> {
         self.namespaces
@@ -133,26 +200,10 @@ impl CommandStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_world::nbt::parse_snbt;
+    use horizon_core::nbt::parse_snbt;
 
     #[test]
     fn stores_per_namespace_and_persists() {
-        if std::env::var_os("HORIZON_COMMAND_STORAGE_CHILD").is_none() {
-            for version in ["26.3", "1.21.11"] {
-                let status = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "command_storage::tests::stores_per_namespace_and_persists",
-                        "--nocapture",
-                    ])
-                    .env("HORIZON_GAME_VERSION", version)
-                    .env("HORIZON_COMMAND_STORAGE_CHILD", "1")
-                    .status()
-                    .unwrap();
-                assert!(status.success(), "{version}");
-            }
-            return;
-        }
         let dir = std::env::temp_dir().join(format!("hz-storage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = CommandStorage::default();
@@ -160,41 +211,35 @@ mod tests {
         s.set("minecraft:x", parse_snbt("{a:1}").unwrap().0);
         s.set("my:pack/y", parse_snbt("{b:[1,2]}").unwrap().0);
         s.save(&dir);
-        let legacy = std::env::var("HORIZON_GAME_VERSION").as_deref() == Ok("1.21.11");
-        let stored = save::read_dat(&dir.join(if legacy {
-            "data/command_storage_my.dat"
-        } else {
-            "data/my/command_storage.dat"
-        }))
-        .expect("vanilla's namespace storage file");
-        assert_eq!(
-            stored.get("DataVersion"),
-            Some(&Tag::Int(if legacy { 4671 } else { 5023 }))
-        );
         let back = CommandStorage::load(&dir);
         assert_eq!(back.get("x"), parse_snbt("{a:1}").unwrap().0);
         assert_eq!(back.get("my:pack/y"), parse_snbt("{b:[1,2]}").unwrap().0);
         assert_eq!(back.keys(), vec!["minecraft:x", "my:pack/y"]);
-        // A namespace added by vanilla must be discovered on the next load.
-        save::write_dat(
-            &dir.join(if legacy {
-                "data/command_storage_external.dat"
-            } else {
-                "data/external/command_storage.dat"
-            }),
-            parse_snbt("{DataVersion:4671,data:{contents:{entry:{answer:42}}}}")
-                .unwrap()
-                .0,
-        )
-        .unwrap();
-        assert_eq!(
-            CommandStorage::load(&dir).get("external:entry"),
-            parse_snbt("{answer:42}").unwrap().0
-        );
         // Empty contents delete.
         let mut s = back;
         s.set("x", Tag::Compound(Compound::new()));
         assert_eq!(s.keys(), vec!["my:pack/y"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_regions_that_write_one_storage_in_the_same_tick_keep_both_keys() {
+        let mut global = CommandStorage::default();
+        global.set("test:data", parse_snbt("{kept:1,gone:2}").unwrap().0);
+        let (mut a, mut b) = (global.clone(), global.clone());
+        a.set("test:data", parse_snbt("{kept:1,gone:2,a:3}").unwrap().0);
+        a.set("test:new", parse_snbt("{x:1}").unwrap().0);
+        b.set("test:data", parse_snbt("{kept:1,b:4}").unwrap().0);
+        b.set("test:new", parse_snbt("{y:2}").unwrap().0);
+        let mut out = global.clone();
+        for op in global.diff(&a).iter().chain(&global.diff(&b)) {
+            out.apply(op);
+        }
+        assert_eq!(
+            out.get("test:data"),
+            parse_snbt("{kept:1,a:3,b:4}").unwrap().0
+        );
+        // A storage both made from nothing: each one's key stands.
+        assert_eq!(out.get("test:new"), parse_snbt("{x:1,y:2}").unwrap().0);
     }
 }

@@ -12,9 +12,7 @@ mod normalise;
 
 use horizon_server_files::chat_guard::{self, ChatGuard, Loaded, Place};
 pub use horizon_server_files::chat_guard::{Action, Mute};
-pub use horizon_server_files::duration::{
-    DurationUnit, duration_parts, duration_text, now_millis, parse_duration,
-};
+pub use horizon_server_files::duration::{duration_text, now_millis};
 pub use normalise::{Run, Text};
 
 /// The list built into the game, used when `words_file` is empty.
@@ -82,6 +80,14 @@ impl Config {
         if self.window_minutes == 0 {
             return Err("chat_filter.window_minutes must be 1 or more".into());
         }
+        // A mute or a ban that lasts no time would lift itself the moment it is given, so the hit
+        // that was meant to stop the player would only refuse one more message.
+        if self.mute_after > 0 && self.mute_minutes == 0 {
+            return Err("chat_filter.mute_minutes must be 1 or more when mute_after is".into());
+        }
+        if self.tempban_after > 0 && self.tempban_hours == 0 {
+            return Err("chat_filter.tempban_hours must be 1 or more when tempban_after is".into());
+        }
         Ok(())
     }
 }
@@ -107,7 +113,7 @@ struct Entry {
 #[derive(Debug)]
 pub struct Filter {
     entries: Vec<Entry>,
-    by_first: [Vec<u16>; 27],
+    by_first: [Vec<usize>; 27],
     /// Words never matched: exact (`false`) or as a prefix (`true`).
     allowed: Vec<(Vec<Run>, bool)>,
 }
@@ -146,7 +152,7 @@ impl Filter {
             let Some(first) = runs.first() else {
                 continue;
             };
-            f.by_first[usize::from(first.letter)].push(f.entries.len() as u16);
+            f.by_first[usize::from(first.letter)].push(f.entries.len());
             f.entries.push(Entry { runs, kind });
         }
         f
@@ -170,24 +176,14 @@ impl Filter {
         let t = Text::new(text);
         let runs = &t.runs;
         for &(start, end) in t.words.iter().chain(&t.spaced) {
-            let word = &runs[start..end];
-            if self.is_allowed(word) {
-                continue;
-            }
-            for at in 0..word.len() {
-                for &e in &self.by_first[usize::from(word[at].letter)] {
-                    let e = &self.entries[usize::from(e)];
-                    let whole = e.kind == Kind::Whole;
-                    if (!whole || at == 0) && fits(&e.runs, &word[at..], whole) {
-                        return true;
-                    }
-                }
+            if self.word_hits(&runs[start..end]) {
+                return true;
             }
         }
         // Spread entries over the whole text, from the start of a word, across at least two.
         for (w, &at) in t.joined_at.iter().enumerate() {
             for &e in &self.by_first[usize::from(t.joined[at].letter)] {
-                let e = &self.entries[usize::from(e)];
+                let e = &self.entries[e];
                 if e.kind == Kind::Spread
                     && fits(&e.runs, &t.joined[at..], false)
                     && t.spans_words(w, e.runs.len())
@@ -199,14 +195,50 @@ impl Filter {
         false
     }
 
-    fn is_allowed(&self, word: &[Run]) -> bool {
-        self.allowed.iter().any(|(a, prefix)| {
-            if *prefix {
-                // A prefix: its last run may be part of a longer one.
-                word.len() >= a.len() && fits(a, word, false)
-            } else {
-                fits(a, word, true)
+    /// Whether one word holds a slur, after what the allow entries excuse. Allow entries and
+    /// whole-word blocks are tied to the word as it was written, from its first run to its last.
+    fn word_hits(&self, word: &[Run]) -> bool {
+        // A whole word that is allowed is excused, whatever a prefix would leave of it.
+        if self
+            .allowed
+            .iter()
+            .any(|(a, prefix)| !*prefix && fits(a, word, true))
+        {
+            return false;
+        }
+        // The longest allowed prefix that starts the word covers the most: what it leaves is
+        // scanned once, and text a shorter prefix would leave but this one covers is not flagged.
+        let longest = self
+            .allowed
+            .iter()
+            .filter(|(a, prefix)| *prefix && fits(a, word, false))
+            .map(|(a, _)| a.len())
+            .max();
+        if let Some(covered) = longest {
+            // It excuses what it matches, with every repeat of its last letter. What is left is
+            // scanned for blocked words inside it: a whole-word block never matches it (it is
+            // part of a longer word), and no allow entry applies to it (it is no word of its own).
+            return self.embedded_hit(&word[covered..]);
+        }
+        for at in 0..word.len() {
+            for &e in &self.by_first[usize::from(word[at].letter)] {
+                let e = &self.entries[e];
+                let whole = e.kind == Kind::Whole;
+                if (!whole || at == 0) && fits(&e.runs, &word[at..], whole) {
+                    return true;
+                }
             }
+        }
+        false
+    }
+
+    /// Whether `runs`, the end of a longer word, hold a blocked word inside them.
+    fn embedded_hit(&self, runs: &[Run]) -> bool {
+        (0..runs.len()).any(|at| {
+            self.by_first[usize::from(runs[at].letter)]
+                .iter()
+                .map(|&e| &self.entries[e])
+                .any(|e| e.kind != Kind::Whole && fits(&e.runs, &runs[at..], false))
         })
     }
 }
@@ -514,7 +546,7 @@ pub fn load(server_toml: &str, dir: &Path) -> Loaded {
         Err(e) => {
             loaded.log.push((
                 "ERROR",
-                format!("server.toml: {e}; the chat filter stays off"),
+                format!("server.toml: {e}; text_allowed refuses nothing extra"),
             ));
             return loaded;
         }
@@ -542,6 +574,33 @@ pub fn install() {
     chat_guard::install(load);
 }
 
+/// How much of a refused text the log keeps: a chat line (256) whole, with room for a sign (4 lines)
+/// or a title; a book page is cut.
+const LOG_TEXT_CHARS: usize = 1024;
+/// A player name is 16 characters; the rest is cut.
+const LOG_NAME_CHARS: usize = 64;
+
+/// `text` on one line: every control and line-separator character (`\r`, U+0085, U+2028/2029...)
+/// becomes a space, so that a text can't start a log line of its own, and what is past `max`
+/// characters is cut, with a marker.
+fn one_line(text: &str, max: usize) -> String {
+    let mut out: String = text
+        .chars()
+        .take(max)
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    if text.chars().nth(max).is_some() {
+        out.push_str("...[cut]");
+    }
+    out
+}
+
 /// One line of `logs/chat-filter.log`, without its newline.
 pub fn log_line(
     now: i64,
@@ -552,10 +611,8 @@ pub fn log_line(
     action: Action,
     text: &str,
 ) -> String {
-    let text: String = text
-        .chars()
-        .map(|c| if c == '\n' { ' ' } else { c })
-        .collect();
+    let text = one_line(text, LOG_TEXT_CHARS);
+    let name = one_line(name, LOG_NAME_CHARS);
     format!(
         "{} {name} {} {place} hit {count} {}: {text}",
         utc(now),

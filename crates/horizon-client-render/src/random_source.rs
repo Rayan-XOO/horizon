@@ -42,6 +42,8 @@ impl SeedReplay {
 enum SeedScope {
     Record(Vec<i64>),
     Replay(std::sync::Arc<SeedReplay>),
+    /// A uniquifier of this scope's own, stepped without the clock.
+    Repeat(i64),
 }
 
 struct RestoreSeeds(Option<SeedScope>);
@@ -81,6 +83,16 @@ pub fn record_seeds<R>(f: impl FnOnce() -> R) -> (R, std::sync::Arc<SeedReplay>)
 /// accesses across groups; an extra or missing allocation makes `complete` false.
 pub fn replay_seeds<R>(seeds: std::sync::Arc<SeedReplay>, f: impl FnOnce() -> R) -> R {
     let _restore = RestoreSeeds(SEEDS.with(|s| s.replace(Some(SeedScope::Replay(seeds)))));
+    f()
+}
+
+/// Run a test whose unseeded randoms must repeat from run to run and from process to process:
+/// inside `f` this thread steps a uniquifier of its own, which starts from `start`, and the
+/// clock is left out, as under `HORIZON_TEST_SEEDS`. Nothing outside `f` changes.
+pub fn repeat_seeds<R>(start: i64, f: impl FnOnce() -> R) -> R {
+    // An even uniquifier would lose a bit with every step.
+    let scope = SeedScope::Repeat(UNIQUIFIER_START ^ (start << 1));
+    let _restore = RestoreSeeds(SEEDS.with(|s| s.replace(Some(scope))));
     f()
 }
 
@@ -139,10 +151,14 @@ pub fn unique_seed() -> i64 {
             }
         }
     });
-    let replay = SEEDS.with(|s| match &*s.borrow() {
+    let replay = SEEDS.with(|s| match &mut *s.borrow_mut() {
         Some(SeedScope::Replay(replay)) => {
             let at = replay.next.fetch_add(1, Ordering::Relaxed);
             replay.seeds.get(at).copied()
+        }
+        Some(SeedScope::Repeat(uniquifier)) => {
+            *uniquifier = uniquifier.wrapping_mul(UNIQUIFIER_STEP);
+            Some(*uniquifier)
         }
         _ => None,
     });
@@ -183,8 +199,63 @@ fn allocate_seed() -> i64 {
     next ^ nanos
 }
 
+/// `java.util.Random`'s own `seedUniquifier`: it starts and steps as
+/// `RandomSupport.SEED_UNIQUIFIER` does, but is a counter of its own, which
+/// `RandomSource.create()` never steps.
+static JDK_UNIQUIFIER: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(UNIQUIFIER_START);
+
+/// `Collections.r`, the JDK's shared random behind `Collections.shuffle(List)`, made
+/// on the first shuffle that draws.
+static COLLECTIONS_RANDOM: std::sync::Mutex<Option<LegacyRandom>> = std::sync::Mutex::new(None);
+
+/// The order `EntitySelector.sortAndLimit` gives `@r` and `sort=random`
+/// (`EntitySelectorParser.ORDER_RANDOM`, the JDK's `Collections.shuffle(List)`):
+/// Fisher-Yates from the back, `for (i = size; i > 1; i--) swap(list, i - 1, r.nextInt(i))`,
+/// on the JDK's shared random, never a level's or an entity's. That random is the
+/// JDK's `new Random()`: its own uniquifier XORed with the nanosecond clock. The wall
+/// clock stands in for that clock (neither repeats run to run), and the uniquifier
+/// counts only this random, not the others a JVM makes first. Under `HORIZON_STILL` or
+/// `HORIZON_TEST_SEEDS` the clock is left out, as in [`unique_seed`].
+pub fn collections_shuffle<T>(list: &mut [T]) {
+    use horizon_core::random::RandomSource;
+    use std::sync::atomic::Ordering;
+    if list.len() < 2 {
+        return;
+    }
+    let mut random = COLLECTIONS_RANDOM
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let random = random.get_or_insert_with(|| {
+        let mut current = JDK_UNIQUIFIER.load(Ordering::Relaxed);
+        let next = loop {
+            let next = current.wrapping_mul(UNIQUIFIER_STEP);
+            match JDK_UNIQUIFIER.compare_exchange(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break next,
+                Err(v) => current = v,
+            }
+        };
+        if still() || test_seeds() {
+            return LegacyRandom::new(next);
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as i64);
+        LegacyRandom::new(next ^ nanos)
+    });
+    for i in (1..list.len()).rev() {
+        let j = random.next_int_bound(i as i32 + 1).unwrap_or(0) as usize;
+        list.swap(i, j);
+    }
+}
+
 /// `HORIZON_STILL=1`, read once, as the clock's `still_requested` reads it.
-fn still() -> bool {
+pub(crate) fn still() -> bool {
     static STILL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *STILL.get_or_init(|| std::env::var("HORIZON_STILL").is_ok_and(|v| v == "1"))
 }
@@ -251,6 +322,24 @@ mod tests {
         assert!(caught.is_err());
         let (fresh, fresh_tape) = record_seeds(unique_seed);
         replay_seeds(fresh_tape, || assert_eq!(unique_seed(), fresh));
+    }
+
+    /// A repeating scope gives the same seeds each time, a different list for each start,
+    /// and ends with the scope.
+    #[test]
+    fn repeated_seeds_depend_only_on_the_start_and_end_with_the_scope() {
+        let take = |start| repeat_seeds(start, || [unique_seed(), unique_seed(), unique_seed()]);
+        let first = take(7);
+        assert_eq!(first, take(7));
+        assert_ne!(first, take(8));
+        assert_ne!(first[0], first[1]);
+        assert_ne!(first[1], first[2]);
+        let on_a_thread = std::thread::spawn(move || take(7)).join().unwrap();
+        assert_eq!(first, on_a_thread);
+        assert!(!take(7).contains(&unique_seed()));
+        let caught = std::panic::catch_unwind(|| repeat_seeds(7, || panic!("the test panics")));
+        assert!(caught.is_err());
+        assert_ne!(unique_seed(), first[0]);
     }
 
     /// New RNGs and level draws share the same dependency direction, even when the later lane

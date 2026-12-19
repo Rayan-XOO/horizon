@@ -1,0 +1,25 @@
+{
+  "$comment": "How the host (ludothinkpad, ludovic111/LifeOS nixos/ludothinkpad/horizon.nix) deploys this service: it rebuilds when main changes a path in watchPatterns, then checks healthcheckPath.",
+  "watchPatterns": [
+    "/crates/horizon-telemetry/**",
+    "/crates/horizon-addresses/**",
+    "/crates/horizon-assets/**",
+    "/crates/horizon-bench/**",
+    "/crates/horizon-core/**",
+    "/crates/horizon-guest-stack/**",
+    "/crates/horizon-hooks/**",
+    "/crates/horizon-mod-api-macros/**",
+    "/crates/horizon-mod-runtime/**",
+    "/crates/horizon-perf-format/**",
+    "/crates/horizon-platform/**",
+    "/crates/horizon-protocol/**",
+    "/crates/horizon-simd/**",
+    "/crates/horizon-system/**",
+    "/crates/horizon-telemetry-server/**",
+    "/crates/horizon-threads/**",
+    "/crates/horizon-world/**",
+    "/third_party/libmimalloc-sys/**",
+    "/Cargo.toml"
+  ],
+  "healthcheckPath": "/healthz"
+}

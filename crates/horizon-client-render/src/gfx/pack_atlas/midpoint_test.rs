@@ -1,16 +1,19 @@
 //! Original GPU probes of the production terrain inputs, without a resource or shader pack.
 
-use super::PackAtlas;
-use crate::mesher::{TerrainVertex, UV_STEPS};
+use super::{Face, PackAtlas, TerrainInput};
+use crate::mesher::{TerrainSource, TerrainVertex, UV_STEPS};
 use wgpu::util::DeviceExt;
 
 #[test]
 fn mid_tex_coord_follows_each_quads_mapped_corners() {
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         return;
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let Some((device, queue)) = crate::gfx::test_gpu::request_device(&adapter, &Default::default())
+    else {
+        return;
+    };
     eprintln!("midpoint probe adapter: {:?}", adapter.get_info());
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -25,6 +28,7 @@ fn mid_tex_coord_follows_each_quads_mapped_corners() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     let atlas = PackAtlas::new(&device, &mut encoder, &[texture], 5, 5, 16).unwrap();
@@ -36,14 +40,12 @@ fn mid_tex_coord_follows_each_quads_mapped_corners() {
             "whole",
             [[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
             [1. / 6., 0.25],
-            [1. / 6., 0.25],
             [[0., 0.], [1. / 3., 0.], [1. / 3., 0.5], [0., 0.5]],
         ),
         (
             "half-height",
             [[0., 0.], [1., 0.], [1., 0.5], [0., 0.5]],
             [0.5, 0.125],
-            [0.5, 0.25],
             [
                 [1. / 3., 0.],
                 [2. / 3., 0.],
@@ -55,7 +57,6 @@ fn mid_tex_coord_follows_each_quads_mapped_corners() {
             "rotated partial",
             [[0.25, 0.75], [0.25, 0.25], [0.5, 0.25], [0.5, 0.75]],
             [19. / 24., 0.25],
-            [5. / 6., 0.25],
             [
                 [0.75, 0.375],
                 [0.75, 0.125],
@@ -67,14 +68,12 @@ fn mid_tex_coord_follows_each_quads_mapped_corners() {
             "clamped",
             [[0., 0.], [1.5, 0.], [1.5, 0.5], [0., 0.5]],
             [1. / 6., 0.625],
-            [1. / 6., 0.75],
             [[0., 0.5], [1. / 3., 0.5], [1. / 3., 0.75], [0., 0.75]],
         ),
         (
             "fourth corner",
             [[0., 0.], [1., 0.], [1., 0.5], [0., 1.]],
             [0.5, 0.6875],
-            [0.5, 0.75],
             [
                 [1. / 3., 0.5],
                 [2. / 3., 0.5],
@@ -100,11 +99,14 @@ fn mid_tex_coord_follows_each_quads_mapped_corners() {
         f32::from_bits((1. / UV_STEPS).to_bits() | 0x12345),
         -3. - 1. / UV_STEPS,
     ] {
-        for flat in [true, false] {
+        for input in [
+            TerrainInput::Flat,
+            TerrainInput::Section,
+            TerrainInput::Attributes,
+        ] {
             for shadow in [false, true] {
-                let pixels = sample(&device, &queue, &atlas, &vertices, origin, [flat, shadow]);
-                for (quad, (name, _, midpoint, fallback, mapped)) in cases.iter().enumerate() {
-                    let centre = if flat { midpoint } else { fallback };
+                let pixels = sample(&device, &queue, &atlas, &vertices, origin, (input, shadow));
+                for (quad, (name, _, centre, mapped)) in cases.iter().enumerate() {
                     for (corner, uv) in mapped.iter().enumerate() {
                         let actual = pixels[4 * quad + corner];
                         let expected = [centre[0], centre[1], uv[0], uv[1]];
@@ -113,7 +115,7 @@ fn mid_tex_coord_follows_each_quads_mapped_corners() {
                             .zip(expected)
                             .any(|(a, b)| !a.is_finite() || (a - b).abs() > 1e-6)
                         {
-                            failures.push(format!("{name} corner {corner}, flat={flat} shadow={shadow} origin={origin}: {actual:?} != {expected:?}"));
+                            failures.push(format!("{name} corner {corner}, input={input:?} shadow={shadow} origin={origin}: {actual:?} != {expected:?}"));
                         }
                     }
                 }
@@ -128,11 +130,10 @@ fn mid_tex_coord_follows_each_quads_mapped_corners() {
 /// sprite's own pixels, so a corner is half the sprite's own side from `mc_midTexCoord`.
 #[test]
 fn flat_draws_map_uvs_onto_a_stitched_sprite() {
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let array = super::tests::upscaled_array(&device, &queue, &[2, 4, 1]);
     let mut encoder = device.create_command_encoder(&Default::default());
     let atlas =
@@ -150,7 +151,14 @@ fn flat_draws_map_uvs_onto_a_stitched_sprite() {
     // Corner and side of each layer's sprite, in atlas pixels.
     let sprites = [([9., 1.], 2.), ([1., 1.], 4.), ([9., 5.], 1.)];
     let origin = f32::from_bits((1. / UV_STEPS).to_bits());
-    let pixels = sample(&device, &queue, &atlas, &vertices, origin, [true, false]);
+    let pixels = sample(
+        &device,
+        &queue,
+        &atlas,
+        &vertices,
+        origin,
+        (TerrainInput::Flat, false),
+    );
     let mut failures = Vec::new();
     for (layer, ([x, y], side)) in sprites.into_iter().enumerate() {
         let mid = [(x + side / 2.) / 16., (y + side / 2.) / 8.];
@@ -171,6 +179,106 @@ fn flat_draws_map_uvs_onto_a_stitched_sprite() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// #16758: a small model element samples its own sprite region, not a wider one. The redstone
+/// torch's flame is a 2x2-pixel element with UVs [7, 6]-[9, 8] of a 16-pixel sprite. Whatever
+/// padding the Mipmap Levels and anisotropy options give the sprite's holder, the element's
+/// corners must land on its own [7, 9] x [6, 8] pixels of it, and `mc_midTexCoord` on its middle.
+#[test]
+fn a_small_elements_flat_uvs_cover_its_own_sprite_region() {
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+        return;
+    };
+    // The flame's UVs, as the model asks for them.
+    let uv = [
+        [7. / 16., 6. / 16.],
+        [9. / 16., 6. / 16.],
+        [9. / 16., 8. / 16.],
+        [7. / 16., 8. / 16.],
+    ];
+    let positions = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+    let vertices: Vec<_> = (0..4)
+        .map(|k| TerrainVertex::new(positions[k], uv[k], 0x8000, u32::MAX, 0))
+        .collect();
+    let origin = f32::from_bits((1. / UV_STEPS).to_bits());
+    // The same quad in the compact layout, as a solid quad on the block grid reaches a pack:
+    // one record, padded to a whole quad of slots (`mesher::packed::place`).
+    let record = crate::mesher::packed::pack_quad(
+        vertices.as_chunks::<4>().0.first().unwrap(),
+        crate::mesher::packed::WHITE,
+    )
+    .expect("the flame's grid position and 1/32-step UVs pack");
+    let records = [record, [0; 6], [0; 6], [0; 6]];
+    // The game's Mipmap Levels option, and 16x anisotropy with anisotropic filtering on: the
+    // padding is vanilla's `1 << level`, times 8 at that bit. One 16 px sprite in a holder of
+    // 16 + 2 * padding, rounded up to the mip step, in an atlas of that power of two.
+    for (mip, anisotropy) in [(0u32, 0u32), (4, 0), (4, 4)] {
+        let padding: u32 = (1 << mip) << anisotropy.saturating_sub(1).min(4);
+        let holder = (16 + 2 * padding).div_ceil(1 << mip) << mip;
+        let atlas_side = holder.next_power_of_two();
+        let array = super::tests::upscaled_array(&device, &queue, &[16]);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let atlas = PackAtlas::stitched(
+            &device,
+            &mut encoder,
+            &[array],
+            1,
+            16,
+            &[16],
+            mip,
+            anisotropy,
+        )
+        .unwrap();
+        queue.submit([encoder.finish()]);
+        let corner = padding | padding << 16;
+        assert_eq!(
+            (atlas.size(), atlas.rects_table()),
+            ([atlas_side, atlas_side], vec![corner, 16])
+        );
+        for shadow in [false, true] {
+            let pixels = sample(
+                &device,
+                &queue,
+                &atlas,
+                &vertices,
+                origin,
+                (TerrainInput::Flat, shadow),
+            );
+            let packed = sample_page(
+                &device,
+                &queue,
+                &atlas,
+                bytemuck::cast_slice(&records),
+                crate::mesher::packed::PACKED_BASE..crate::mesher::packed::PACKED_BASE + 4,
+                origin,
+                (TerrainInput::Flat, shadow),
+                "vec4(mc_midTexCoord, gl_MultiTexCoord0.xy)",
+                &[],
+                &[],
+            );
+            let corner = padding as f32;
+            let side = atlas_side as f32;
+            for (k, [u, v]) in uv.iter().enumerate() {
+                let expected = [
+                    (corner + 8.) / side,
+                    (corner + 7.) / side,
+                    (corner + u * 16.) / side,
+                    (corner + v * 16.) / side,
+                ];
+                for actual in [pixels[k], packed[k]] {
+                    assert!(
+                        actual
+                            .iter()
+                            .zip(expected)
+                            .all(|(a, b)| (a - b).abs() < 1e-6),
+                        "corner {k}, mip={mip} anisotropy={anisotropy}, shadow={shadow}: \
+                         {actual:?} != {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Read back with a probe pack of ours, Iris 1.11.7's terrain `gl_Vertex` (camera on the block
 /// grid) puts a water top, 8/9 - 0.001 of a block up, at 29094/32768, and plants offset by 13/15
 /// and 0.1 of a block at 28398/32768 and 3276/32768 (#8464): each 32768th below the position.
@@ -178,11 +286,10 @@ fn flat_draws_map_uvs_onto_a_stitched_sprite() {
 /// below a grid line: Iris reads plants offset by 9/15 exactly on a half block.
 #[test]
 fn terrain_vertices_go_down_to_the_32768th_below_them() {
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -196,6 +303,7 @@ fn terrain_vertices_go_down_to_the_32768th_below_them() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     let atlas = PackAtlas::new(&device, &mut encoder, &[texture], 1, 1, 16).unwrap();
@@ -221,7 +329,11 @@ fn terrain_vertices_go_down_to_the_32768th_below_them() {
         .collect();
     let origin = f32::from_bits((1. / UV_STEPS).to_bits());
     let mut failures = Vec::new();
-    for flat in [true, false] {
+    for input in [
+        TerrainInput::Flat,
+        TerrainInput::Section,
+        TerrainInput::Attributes,
+    ] {
         for shadow in [false, true] {
             let read = sample_probe(
                 &device,
@@ -229,14 +341,14 @@ fn terrain_vertices_go_down_to_the_32768th_below_them() {
                 &atlas,
                 &vertices,
                 origin,
-                [flat, shadow],
+                (input, shadow),
                 "gl_Vertex",
             );
             for ((pos, expected), got) in cases.iter().zip(&read) {
                 let got = [got[0], got[1], got[2]].map(|v| v * 32768.0);
                 if got != *expected {
                     failures.push(format!(
-                        "{pos:?}, flat={flat} shadow={shadow}: {got:?} != {expected:?}"
+                        "{pos:?}, input={input:?} shadow={shadow}: {got:?} != {expected:?}"
                     ));
                 }
             }
@@ -250,12 +362,11 @@ fn terrain_vertices_go_down_to_the_32768th_below_them() {
 /// (`separateAo`), two more, and a slab's top kept as its vertices (`packed::FULL`).
 #[test]
 fn compact_records_feed_a_pack_the_vertices_they_hold() {
+    let _gpu = crate::gfx::test_gpu::lock();
     use crate::mesher::packed;
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -269,6 +380,7 @@ fn compact_records_feed_a_pack_the_vertices_they_hold() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     let mut atlas = PackAtlas::new(&device, &mut encoder, &[texture], 1, 1, 16).unwrap();
@@ -319,7 +431,7 @@ fn compact_records_feed_a_pack_the_vertices_they_hold() {
         "vec4(mc_midTexCoord, mc_Entity.xy)",
     ] {
         for shadow in [false, true] {
-            let flags = [true, shadow];
+            let flags = (TerrainInput::Flat, shadow);
             let wide = sample_probe(&device, &queue, &atlas, &solid, origin, flags, expression);
             let compact = sample_page(
                 &device,
@@ -330,6 +442,8 @@ fn compact_records_feed_a_pack_the_vertices_they_hold() {
                 origin,
                 flags,
                 expression,
+                &[],
+                &[],
             );
             let bits = |v: &[[f32; 4]]| v.iter().flatten().map(|f| f.to_bits()).collect::<Vec<_>>();
             if bits(&wide) != bits(&compact) {
@@ -354,7 +468,7 @@ fn compact_records_feed_a_pack_the_vertices_they_hold() {
     let at = page.len() as u32;
     page.extend(water.iter().map(|v| bytemuck::cast::<_, [u32; 6]>(*v)));
     for expression in ["vec4(gl_Normal, 0.0)", "at_tangent", "at_midBlock"] {
-        let flags = [true, false];
+        let flags = (TerrainInput::Flat, false);
         let wide = sample_probe(&device, &queue, &atlas, &water, origin, flags, expression);
         let page = bytemuck::cast_slice(&page);
         let after = sample_page(
@@ -366,6 +480,8 @@ fn compact_records_feed_a_pack_the_vertices_they_hold() {
             origin,
             flags,
             expression,
+            &[],
+            &[],
         );
         if wide != after {
             failures.push(format!("water {expression}: {wide:?} != {after:?}"));
@@ -374,13 +490,91 @@ fn compact_records_feed_a_pack_the_vertices_they_hold() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Local indices start at zero but the first drawn quad is not the first in the page.
+/// Mirroring V changes handedness, not the sloped frame's normal or tangent direction.
+#[test]
+fn section_frames_and_owners_reach_pack_pixels() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let instance = crate::gfx::test_gpu::instance();
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("SKIP terrain section control: no adapter");
+        return;
+    };
+    eprintln!("section input adapter: {:?}", adapter.get_info());
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let array = super::tests::upscaled_array(&device, &queue, &[2]);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let atlas = PackAtlas::new(&device, &mut encoder, &[array], 1, 1, 2).unwrap();
+    queue.submit([encoder.finish()]);
+    let mut vertices = vec![TerrainVertex::new([0.; 3], [0.; 2], 0, u32::MAX, 0); 4];
+    let positions = [[2., 3.25, 4.], [3., 3.25, 4.], [3., 4., 5.], [2., 4., 5.]];
+    for v in [0., 1.] {
+        for (pos, uv) in positions
+            .into_iter()
+            .zip([[0., v], [0., 1. - v], [1., 1. - v], [1., v]])
+        {
+            vertices.push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0));
+        }
+    }
+    let sources = [
+        TerrainSource::default(),
+        TerrainSource::new(1, [2, 3, 4], 13, false),
+        TerrainSource::new(1, [2, 3, 4], 7, true),
+    ];
+    let materials = [31, 32, 731, 952];
+    for input in [
+        TerrainInput::Flat,
+        TerrainInput::Section,
+        TerrainInput::Attributes,
+    ] {
+        for shadow in [false, true] {
+            for (expression, expected) in [
+                ("vec4(gl_Normal, 0.0)", [[0., -0.8, 0.6, 0.]; 2]),
+                ("at_tangent", [[0., 0.6, 0.8, 1.], [0., 0.6, 0.8, -1.]]),
+                ("mc_Entity", [[731., 0., 0., 0.], [952., 1., 0., 0.]]),
+                ("at_midBlock", [[32., 16., 32., 13.], [32., 16., 32., 7.]]),
+            ] {
+                let pixels = sample_page(
+                    &device,
+                    &queue,
+                    &atlas,
+                    bytemuck::cast_slice(&vertices),
+                    4..12,
+                    1. / UV_STEPS,
+                    (input, shadow),
+                    expression,
+                    &sources,
+                    &materials,
+                );
+                for (i, actual) in pixels.iter().enumerate() {
+                    let mut want = expected[i / 4];
+                    if expression == "at_midBlock" {
+                        let [x, y, z] = positions[i % 4];
+                        want = [(2.5 - x) * 64., (3.5 - y) * 64., (4.5 - z) * 64., want[3]];
+                    }
+                    assert!(
+                        actual
+                            .iter()
+                            .zip(want)
+                            .all(|(a, b)| (a - b).abs() < 0.00003),
+                        "{input:?} shadow={shadow} {expression} corner {i}: {actual:?} != {want:?}"
+                    );
+                }
+            }
+        }
+        eprintln!(
+            "{input:?}: terrain and shadow, 2 quads x 4 corners, frame and ownership matched"
+        );
+    }
+}
+
 fn sample(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     atlas: &PackAtlas,
     vertices: &[TerrainVertex],
     scale: f32,
-    flags: [bool; 2],
+    flags: (TerrainInput, bool),
 ) -> Vec<[f32; 4]> {
     sample_probe(
         device,
@@ -400,12 +594,23 @@ fn sample_probe(
     atlas: &PackAtlas,
     vertices: &[TerrainVertex],
     scale: f32,
-    flags: [bool; 2],
+    flags: (TerrainInput, bool),
     expression: &str,
 ) -> Vec<[f32; 4]> {
     let page = bytemuck::cast_slice(vertices);
     let drawn = 0..vertices.len() as u32;
-    sample_page(device, queue, atlas, page, drawn, scale, flags, expression)
+    sample_page(
+        device,
+        queue,
+        atlas,
+        page,
+        drawn,
+        scale,
+        flags,
+        expression,
+        &[],
+        &[],
+    )
 }
 
 /// `sample_probe` of the vertex indices `drawn` of an arena page holding `page`.
@@ -417,8 +622,10 @@ fn sample_page(
     page: &[u8],
     drawn: std::ops::Range<u32>,
     scale: f32,
-    [flat, shadow]: [bool; 2],
+    (input, shadow): (TerrainInput, bool),
     expression: &str,
+    sources: &[TerrainSource],
+    materials: &[i32],
 ) -> Vec<[f32; 4]> {
     let count = drawn.len() as u32;
     let pp = |code| horizon_shaders::Preprocessed {
@@ -440,7 +647,7 @@ fn sample_page(
         void main() { midpoint_bits = floatBitsToUint(probe); }"
             .into(),
     );
-    let inputs = atlas.terrain_inputs(flat);
+    let inputs = atlas.terrain_inputs(input);
     let program = if shadow {
         horizon_shaders::translate_shadow(&vertex, &fragment, &inputs)
     } else {
@@ -499,18 +706,6 @@ fn sample_page(
     };
     let vs = module(program.vertex);
     let fs = module(program.fragment);
-    let vertex_layouts = [
-        Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TerrainVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &crate::gfx::TERRAIN_ATTRIBUTES,
-        }),
-        Some(wgpu::VertexBufferLayout {
-            array_stride: 16,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![5 => Float32x4],
-        }),
-    ];
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: Some(&layout),
@@ -518,8 +713,7 @@ fn sample_page(
             module: &vs,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            // Flat draws pull their vertices from the page (`PULL_FLAT`), as in the game.
-            buffers: if flat { &[] } else { &vertex_layouts[..] },
+            buffers: input.buffers(),
         },
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::PointList,
@@ -556,14 +750,21 @@ fn sample_page(
         bytemuck::bytes_of(&[0., 0., 0., scale]),
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
     );
-    let ids = buffer(bytemuck::bytes_of(&[0u32; 2]), wgpu::BufferUsages::STORAGE);
+    let mut slots_data = vec![TerrainSource::default(); 4 * sources.len().max(1)];
+    for (q, &source) in sources.iter().enumerate() {
+        slots_data[q * 4] = source;
+    }
+    let ids = buffer(
+        bytemuck::cast_slice(&slots_data),
+        wgpu::BufferUsages::STORAGE,
+    );
     let data = buffer(
         page,
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
     );
     let rects = buffer(
         bytemuck::cast_slice(&super::super::pack_post::terrain_tables(
-            &[],
+            materials,
             &atlas.rects_table(),
         )),
         wgpu::BufferUsages::STORAGE,
@@ -604,6 +805,7 @@ fn sample_page(
         format: wgpu::TextureFormat::Rgba32Uint,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -612,6 +814,32 @@ fn sample_page(
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
+    let attributes = (input == TerrainInput::Attributes).then(|| {
+        let vertices: &[TerrainVertex] = bytemuck::cast_slice(page);
+        let mut uploads = crate::gfx::upload::Uploads::new(device);
+        let target = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: vertices.len() as u64 * Face::STRIDE,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Face::upload(
+            &mut uploads,
+            &mut encoder,
+            &target,
+            0,
+            vertices,
+            sources,
+            materials,
+            UV_STEPS as u16,
+        );
+        uploads.finish(&encoder);
+        target
+    });
+    let local = buffer(
+        bytemuck::cast_slice(&(0..count).collect::<Vec<_>>()),
+        wgpu::BufferUsages::INDEX,
+    );
     {
         let view = output.create_view(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -631,11 +859,17 @@ fn sample_page(
         for (k, group) in groups.iter().enumerate() {
             pass.set_bind_group(k as u32, group, &[]);
         }
-        if !flat {
+        if input == TerrainInput::Flat {
+            pass.draw(drawn, 0..1);
+        } else {
             pass.set_vertex_buffer(0, data.slice(..));
             pass.set_vertex_buffer(1, origin.slice(..));
+            if let Some(attributes) = attributes {
+                pass.set_vertex_buffer(2, attributes.slice(..));
+            }
+            pass.set_index_buffer(local.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..count, drawn.start as i32, 0..1);
         }
-        pass.draw(drawn, 0..1);
     }
     encoder.copy_texture_to_buffer(
         output.as_image_copy(),

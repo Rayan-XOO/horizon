@@ -4,8 +4,9 @@
 //!
 //! Only what makes the instance goes in, from a fixed list ([`FILES`], [`FOLDERS`]): never logs,
 //! screenshots, backups, caches, or anything tied to the player's account. A world goes without
-//! its per-player files (`playerdata/`, `stats/`, `advancements/`) and its level.dat without the
-//! player's UUID.
+//! its per-player files (`players/`, `playerdata/`, `stats/`, `advancements/`) and its level.dat
+//! and level.dat_old without the player's UUID; options.txt and servers.dat go without the
+//! servers the player typed in Direct Connection.
 //!
 //! In a `.mrpack`, a resource pack the browser installed from Modrinth, still the same file, is
 //! listed by its download (`files`, with its SHA-1 and SHA-512) instead of being copied; the
@@ -29,8 +30,15 @@ pub const FILES: [&str; 6] = [
 ];
 /// Its folders of packs, mods and their settings.
 pub const FOLDERS: [&str; 4] = ["resourcepacks", "shaderpacks", "horizon-mods", "config"];
-/// What a world keeps per player: left out.
-const PER_PLAYER: [&str; 4] = ["playerdata", "stats", "advancements", "session.lock"];
+/// What a world keeps per player: left out. 26.3 keeps the per-player files under `players/`
+/// (`data/<uuid>.dat`, `stats/`, `advancements/`); older worlds keep them at the top.
+const PER_PLAYER: [&str; 5] = [
+    "players",
+    "playerdata",
+    "stats",
+    "advancements",
+    "session.lock",
+];
 const INDEX: &str = "modrinth.index.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,11 +95,16 @@ pub fn export(
     for folder in FOLDERS {
         walk(home, &home.join(folder), &[], &mut files);
     }
+    // Each picked world's lock, held until the zip is in place: the game writes
+    // an open world in place, and reading it file by file without the lock
+    // would export a half-old/half-new copy that only fails when opened.
+    let mut locks = Vec::new();
     for world in worlds {
         let dir = home.join("saves").join(world);
         if world.contains(['/', '\\']) || !dir.join("level.dat").is_file() {
             return Err(format!("{name} has no world {world}."));
         }
+        locks.push(crate::worlds::lock_world(&dir).map_err(|e| format!("{}: {e}", dir.display()))?);
         walk(home, &dir, &PER_PLAYER, &mut files);
     }
     let linked: Vec<&Linked> = match format {
@@ -110,6 +123,7 @@ pub fn export(
     let part = out.with_extension("part");
     let written = write(&part, name, format, &files, &linked);
     let done = written.and_then(|()| fs::rename(&part, out).map_err(|e| e.to_string()));
+    drop(locks);
     if let Err(e) = done {
         let _ = fs::remove_file(&part);
         return Err(format!("Could not export {name}: {e}"));
@@ -141,9 +155,13 @@ fn write(
         Format::Zip => "",
     };
     for (rel, file) in files {
-        let bytes = match rel.ends_with("/level.dat") {
-            true => shareable_level(file)?,
-            false => fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?,
+        let bytes = match rel.as_str() {
+            rel if rel.ends_with("/level.dat") || rel.ends_with("/level.dat_old") => {
+                shareable_level(file)?
+            }
+            "options.txt" => shareable_options(file)?,
+            "servers.dat" => shareable_servers(file)?,
+            _ => fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?,
         };
         zip.start_file(format!("{prefix}{rel}"), options)
             .map_err(|e| e.to_string())?;
@@ -200,7 +218,54 @@ fn walk(home: &Path, dir: &Path, skip: &[&str], out: &mut Vec<(String, PathBuf)>
     }
 }
 
-/// A world's level.dat without the player's UUID; unreadable, it goes as it is.
+/// options.txt without `lastServer`, the address the player last typed in Direct Connection: the
+/// only server address the game keeps there. Every other byte goes as it is.
+fn shareable_options(file: &Path) -> Result<Vec<u8>, String> {
+    let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(option_lines(&bytes)
+        .into_iter()
+        .filter(|line| !line.starts_with(b"lastServer:"))
+        .flatten()
+        .copied()
+        .collect())
+}
+
+/// options.txt's lines, each with its end, split where the game splits them
+/// (`BufferedReader.lines()`): at `\n`, `\r\n` and a lone `\r`.
+fn option_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let end = match bytes[i] {
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => Some(i + 2),
+            b'\r' | b'\n' => Some(i + 1),
+            _ => None,
+        };
+        match end {
+            Some(end) => {
+                lines.push(&bytes[start..end]);
+                start = end;
+                i = end;
+            }
+            None => i += 1,
+        }
+    }
+    if start < bytes.len() {
+        lines.push(&bytes[start..]);
+    }
+    lines
+}
+
+/// servers.dat with only the servers the Multiplayer screen shows: the hidden entries are the
+/// servers joined through Direct Connection. A list that can't be read goes as an empty one, as
+/// the game reads it.
+fn shareable_servers(file: &Path) -> Result<Vec<u8>, String> {
+    crate::server_list::List::load(file.parent().unwrap_or(Path::new(""))).shown_file()
+}
+
+/// A world's level.dat without the player's UUID (`Data.Player.UUID`, and `Data.singleplayer_uuid`
+/// that 26.3 keeps instead); unreadable, it goes as it is.
 fn shareable_level(file: &Path) -> Result<Vec<u8>, String> {
     let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let mut raw = Vec::new();
@@ -215,6 +280,7 @@ fn shareable_level(file: &Path) -> Result<Vec<u8>, String> {
         return Ok(bytes);
     };
     if let Some(Tag::Compound(data)) = root.tag.get_mut("Data") {
+        data.remove(&"singleplayer_uuid".into());
         if let Some(Tag::Compound(player)) = data.get_mut(&"Player".into()) {
             player.remove(&"UUID".into());
         }
@@ -228,7 +294,7 @@ fn shareable_level(file: &Path) -> Result<Vec<u8>, String> {
 /// The resource packs the browser installed from Modrinth that are still the file it checked:
 /// with `lookup` (the source's file for an entry), what a `.mrpack` can list by download.
 pub fn linkable(home: &Path, lookup: &dyn Fn(&Entry) -> Option<FileRef>) -> Vec<Linked> {
-    Installed::load(home)
+    Installed::for_display(home)
         .entries
         .iter()
         .filter(|e| e.source == SourceId::Modrinth && e.kind == Kind::ResourcePack)

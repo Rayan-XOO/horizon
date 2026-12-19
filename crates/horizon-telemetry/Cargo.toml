@@ -9,13 +9,15 @@ description = "Opt-in data collection: the player's consent, the payloads, the l
 [dependencies]
 horizon-addresses = { path = "../horizon-addresses" }
 # The machine's description (horizon-system, through the platform's API).
-horizon-platform = { path = "../horizon-platform" }
+horizon-platform = { path = "../horizon-platform", features = ["protocol"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # zstd in pure Rust: batches are compressed before they leave and checked when they arrive.
 ruzstd = "0.9"
 # The random install ID and outbox file names.
 getrandom = "0.3"
+# SHA-256 of the per-install delete secret (`consent::delete_hash`): stored by the server instead of the secret.
+sha2 = "0.10"
 # Sending, for the launcher (and the game's "I'm playing" ping); the ingest server builds without it.
 ureq = { version = "2", default-features = false, features = ["tls"], optional = true }
 

@@ -1,0 +1,4 @@
+# Where a player gets out of a minecart: prepared resources.
+# PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::minecarts::dismount_tests::a_player_leaves_a_cart_by_floor_heights_and_the_box_of_each_pose lib daily resources
+horizon-client game::minecarts::dismount_tests::a_mob_walled_in_by_a_cart_gets_out_on_top_in_the_pose_that_fits lib daily resources

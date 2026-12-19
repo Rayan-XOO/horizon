@@ -1,0 +1,3 @@
+# Pass-timing reset (horizon-rust/horizon#21375): a GPU timestamp test, like its pack_timing siblings.
+# Rows: PACKAGE TEST TARGET daily REASON.
+horizon-client-render gfx::pack_timing::tests::a_reset_leaves_out_the_frame_in_flight_and_records_the_next lib daily slow

@@ -20,7 +20,7 @@ const OBJECTS: &str = "https://resources.download.minecraft.net";
 /// The index of Mojang's Java runtimes, the one the official launcher reads.
 const JAVA_RUNTIMES: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
-/// Set to stop the download under way (the window's Cancel); cleared when a preparation starts.
+/// Java Edition downloads. Horizon preparations have their own cancellation flags.
 pub static CANCEL: AtomicBool = AtomicBool::new(false);
 /// The download under way: files done, of how many (0 when none runs).
 static DONE: AtomicUsize = AtomicUsize::new(0);
@@ -28,19 +28,23 @@ static TOTAL: AtomicUsize = AtomicUsize::new(0);
 
 /// How far the download under way is, files done of how many; none when none runs.
 pub fn progress() -> Option<(usize, usize)> {
+    if let Some(p) = crate::downloads::current_progress() {
+        return Some((
+            p.completed as usize,
+            (p.completed + p.pending + p.active + p.failed) as usize,
+        ));
+    }
     let total = TOTAL.load(Relaxed);
     (total > 0).then(|| (DONE.load(Relaxed).min(total), total))
 }
 
-const CANCELLED: &str = "Download cancelled. Download again to go on where it stopped.";
+pub use crate::downloads::CANCELLED;
 
+/// Files downloaded at a time. Most of a version is thousands of small assets, so files in
+/// parallel over the shared HTTP pool is what fills the line.
+pub const JOBS: usize = 16;
 /// One file to download, with the size Mojang lists for it when it lists one.
-struct File {
-    url: String,
-    sha1: String,
-    size: Option<u64>,
-    path: PathBuf,
-}
+type File = crate::downloads::Artifact;
 
 /// Downloads the pinned version into `dir`, `jobs` files at a time; files already there and
 /// whole are kept. An asset that fails is a line in the log (the game is then partly silent),
@@ -54,11 +58,38 @@ pub fn download(
     cancel: &AtomicBool,
     log: &dyn Fn(String),
 ) -> Result<(), String> {
+    download_with(None, pins, dir, os, jobs, fetch, cancel, log)
+}
+
+pub fn download_http(
+    pins: &Pins,
+    dir: &Path,
+    os: &str,
+    jobs: usize,
+    fetch: Fetch,
+    cancel: &AtomicBool,
+    log: &dyn Fn(String),
+) -> Result<(), String> {
+    let http = crate::downloads::shared()?.session();
+    download_with(Some(&http), pins, dir, os, jobs, fetch, cancel, log)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_with(
+    http: Option<&crate::downloads::Downloader>,
+    pins: &Pins,
+    dir: &Path,
+    os: &str,
+    jobs: usize,
+    fetch: Fetch,
+    cancel: &AtomicBool,
+    log: &dyn Fn(String),
+) -> Result<(), String> {
     let v = &pins.version;
     let versions = dir.join("versions").join(v);
     let manifest = versions.join(format!("{v}.json"));
-    fetch_manifest(pins, &manifest, fetch, log)?;
-    let manifest = read_json(&manifest)?;
+    let manifest: Value = serde_json::from_slice(&fetch_manifest(pins, &manifest, fetch, log)?)
+        .map_err(|e| format!("{}: {e}", manifest.display()))?;
     let client = &manifest["downloads"]["client"];
     // A version Horizon doesn't pin takes its client's sha1 from its version file, itself
     // checked against the sha1 Mojang's version list gives (`Pins::for_version`).
@@ -111,7 +142,6 @@ pub fn download(
     log(format!(
         "Downloading Minecraft {v} from Mojang: the game and {libraries} libraries"
     ));
-    fetch_all(&game, jobs, fetch, cancel, log)?;
     let index = &manifest["assetIndex"];
     let index = File {
         url: text(index, "url")?,
@@ -121,6 +151,31 @@ pub fn download(
             .join("assets/indexes")
             .join(relative(&format!("{}.json", text(index, "id")?))?),
     };
+    if let Some(http) = http {
+        let discovered = crate::downloads::run(http.download(&index, cancel))
+            .and_then(|_| objects(&read_json(&index.path)?, dir));
+        let objects = match discovered {
+            Ok(objects) => objects,
+            Err(e) => {
+                if e == CANCELLED {
+                    return Err(e);
+                }
+                crate::downloads::run(http.batch(&game, cancel, log))?;
+                log(format!("The sounds could not all be downloaded: {e}"));
+                return Ok(());
+            }
+        };
+        log(format!("Downloading the sounds ({} files)", objects.len()));
+        let assets = crate::downloads::run(http.install(&game, &objects, cancel, log))?;
+        if let Err(e) = assets {
+            if e == CANCELLED {
+                return Err(e);
+            }
+            log(format!("The sounds could not all be downloaded: {e}"));
+        }
+        return Ok(());
+    }
+    fetch_all(&game, jobs, fetch, cancel, log)?;
     let assets = fetch_all(std::slice::from_ref(&index), 1, fetch, cancel, log)
         .and_then(|_| objects(&read_json(&index.path)?, dir))
         .and_then(|objects| {
@@ -174,6 +229,31 @@ pub fn java_runtime(
     cancel: &AtomicBool,
     log: &dyn Fn(String),
 ) -> Result<PathBuf, String> {
+    java_runtime_with(None, component, runtime, jobs, fetch, cancel, log)
+}
+
+pub fn java_runtime_http(
+    component: &str,
+    runtime: &Path,
+    jobs: usize,
+    fetch: Fetch,
+    cancel: &AtomicBool,
+    log: &dyn Fn(String),
+) -> Result<PathBuf, String> {
+    let http = crate::downloads::shared()?.session();
+    java_runtime_with(Some(&http), component, runtime, jobs, fetch, cancel, log)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn java_runtime_with(
+    http: Option<&crate::downloads::Downloader>,
+    component: &str,
+    runtime: &Path,
+    jobs: usize,
+    fetch: Fetch,
+    cancel: &AtomicBool,
+    log: &dyn Fn(String),
+) -> Result<PathBuf, String> {
     let platform = java_platform().ok_or("Mojang has no Java for this system")?;
     let index: Value = serde_json::from_slice(&fetch(JAVA_RUNTIMES)?)
         .map_err(|e| format!("Mojang's Java index: {e}"))?;
@@ -219,7 +299,10 @@ pub fn java_runtime(
         "Downloading Minecraft's Java {name} from Mojang ({} files)",
         downloads.len()
     ));
-    fetch_all(&downloads, jobs, fetch, cancel, log)?;
+    match http {
+        Some(http) => crate::downloads::run(http.batch(&downloads, cancel, log)),
+        None => fetch_all(&downloads, jobs, fetch, cancel, log),
+    }?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -363,7 +446,7 @@ fn fetch_file(fetch: Fetch, file: &File) -> Result<Vec<u8>, String> {
 
 /// Downloads the files not already there, `jobs` at a time, with a line every second; stops at
 /// the first error, or between files once `cancel` is set.
-fn fetch_all(
+pub(crate) fn fetch_all(
     files: &[File],
     jobs: usize,
     fetch: Fetch,
@@ -394,11 +477,16 @@ fn fetch_each(
             .map(|_| {
                 scope.spawn(|| {
                     while let Some(file) = files.get(next.fetch_add(1, Relaxed)) {
-                        if stop_on_error && failed.lock().unwrap().is_some() {
+                        if stop_on_error
+                            && failed.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+                        {
                             break;
                         }
                         if cancel.load(Relaxed) {
-                            failed.lock().unwrap().get_or_insert(CANCELLED.to_string());
+                            failed
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get_or_insert(CANCELLED.to_string());
                             break;
                         }
                         if sha1_file(&file.path).as_ref() != Some(&file.sha1) {
@@ -407,7 +495,10 @@ fn fetch_each(
                                 .and_then(|body| write_file(&file.path, &body));
                             if let Err(e) = got {
                                 errors.fetch_add(1, Relaxed);
-                                failed.lock().unwrap().get_or_insert(e);
+                                failed
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .get_or_insert(e);
                             }
                         }
                         DONE.store(done.fetch_add(1, Relaxed) + 1, Relaxed);
@@ -425,7 +516,7 @@ fn fetch_each(
         }
     });
     TOTAL.store(0, Relaxed);
-    match failed.into_inner().unwrap() {
+    match failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
         Some(e) if !stop_on_error && e != CANCELLED => Err(format!(
             "{} of {} files failed, the first: {e}",
             errors.load(Relaxed),

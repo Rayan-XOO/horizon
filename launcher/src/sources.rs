@@ -10,6 +10,7 @@ use sha1::{Digest, Sha1};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 
 /// What a version's research-lock.json pins about the game files.
 pub struct Pins {
@@ -134,6 +135,10 @@ pub fn known_folders(os: Os, f: &Folders) -> Vec<(&'static str, PathBuf)> {
                 flatpak("com.atlauncher.ATLauncher", "data/atlauncher"),
             ),
             ("Dawn Client", f.home.join(".dawn")),
+            (
+                "the CurseForge app",
+                f.home.join("Documents/curseforge/minecraft/Install"),
+            ),
         ],
         Os::MacOs => vec![
             (OFFICIAL, f.data.join("minecraft")),
@@ -142,6 +147,10 @@ pub fn known_folders(os: Os, f: &Folders) -> Vec<(&'static str, PathBuf)> {
             ("Modrinth App", f.data.join("ModrinthApp")),
             ("ATLauncher", f.data.join("ATLauncher")),
             ("Dawn Client", f.data.join(".dawn")),
+            (
+                "the CurseForge app",
+                f.home.join("Documents/curseforge/minecraft/Install"),
+            ),
         ],
         Os::Windows => vec![
             (OFFICIAL, f.data.join(".minecraft")),
@@ -149,6 +158,10 @@ pub fn known_folders(os: Os, f: &Folders) -> Vec<(&'static str, PathBuf)> {
             ("Modrinth App", f.data.join("ModrinthApp")),
             ("ATLauncher", f.data.join("ATLauncher")),
             ("Dawn Client", f.data.join(".dawn")),
+            (
+                "the CurseForge app",
+                f.home.join("curseforge/minecraft/Install"),
+            ),
         ],
     };
     // Names every system shares: the Modrinth App before its rename, GDLauncher and its
@@ -245,7 +258,11 @@ pub(crate) fn sha1_file(path: &Path) -> Option<String> {
 /// folders above what players naturally pick.
 fn instance_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
-        .find(|a| a.file_name() == Some(std::ffi::OsStr::new("instances")))
+        .find(|a| {
+            a.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("instances"))
+        })
         .and_then(Path::parent)
         .map(Path::to_path_buf)
 }
@@ -271,6 +288,7 @@ fn launcher_of(path: &Path) -> Option<&'static str> {
             "atlauncher" | "ATLauncher" => Some("ATLauncher"),
             "gdlauncher_carbon" | "gdlauncher_next" => Some("GDLauncher"),
             ".dawn" | "dawn" => Some("Dawn Client"),
+            name if name.eq_ignore_ascii_case("curseforge") => Some("the CurseForge app"),
             _ => None,
         })
 }
@@ -286,7 +304,7 @@ pub fn find(dir: &Path, pins: &Pins) -> Result<Found, String> {
     let mut other = None;
     let bases: Vec<PathBuf> = [dir.to_path_buf()]
         .into_iter()
-        .chain(["meta", "data", "datastore", "cache/minecraft"].map(|sub| dir.join(sub)))
+        .chain(["Install", "meta", "data", "datastore", "cache/minecraft"].map(|sub| dir.join(sub)))
         .collect();
     for base in bases.iter().cloned() {
         for jar in client_jars(&base, v) {
@@ -298,8 +316,12 @@ pub fn find(dir: &Path, pins: &Pins) -> Result<Found, String> {
                 other.get_or_insert(client);
                 continue;
             }
-            let manifest = base.join(format!("versions/{v}/{v}.json"));
-            let manifest = pins.manifest_accepted(&manifest).then_some(manifest);
+            let manifest = [
+                base.join(format!("versions/{v}/{v}.json")),
+                base.join(format!("configs/json/minecraft/{v}.json")),
+            ]
+            .into_iter()
+            .find(|path| pins.manifest_accepted(path));
             return Ok(Found {
                 base,
                 client,
@@ -365,24 +387,71 @@ pub type Fetch<'a> = &'a (dyn Fn(&str) -> Result<Vec<u8>, String> + Sync);
 pub enum Resolved {
     /// A folder in the official launcher's layout.
     Folder(PathBuf),
-    /// In none of these folders; each with what it lacks.
-    NotFound(Vec<(PathBuf, String)>),
+    /// In none of these folders; each with what it lacks. Then the file name of a library missing
+    /// from the first folder that had the game but not all its libraries, as an official download
+    /// that stopped halfway leaves it.
+    NotFound(Vec<(PathBuf, String)>, Option<String>),
+}
+
+/// The library missing from `found`, when its version file is the pinned one and lists one its
+/// `libraries` lack and that isn't already imported, checksum-valid, into `imported` (Prepare
+/// keeps such a copy, so the folder still prepares offline). A folder whose version file Horizon
+/// can't read here (another launcher's rewrite, fetched from Mojang later) is kept, as before:
+/// the import names what it lacks.
+fn missing_library(found: &Found, imported: &Path) -> Option<PathBuf> {
+    let manifest = found.manifest.as_ref()?;
+    horizon_platform::prepare::artifacts::missing_library(
+        &found.base.join("libraries"),
+        manifest,
+        Some(imported),
+    )
+}
+
+/// What Home says when the only folders with the game lack one of its libraries (`file`).
+pub fn incomplete(version: &str, file: &str) -> String {
+    crate::i18n::trf(
+        "Your Minecraft {version} files are incomplete ({file} is missing).",
+        &[("version", version), ("file", file)],
+    )
 }
 
 /// A Minecraft folder in the official launcher's layout holding the pinned version: the
 /// chosen folder when it is one, else the files found in the chosen folder, a folder above it
 /// (a launcher's instance folder may be chosen, and the launcher root above a Prism or MultiMC
 /// `instances` folder is looked in too) or any launcher's default folder, linked into `linked`.
+/// With `whole` (the folder the version's import keeps its files in), a folder whose pinned
+/// version file lists a library it lacks, and that import doesn't already hold, is passed over
+/// for the next one, as Prepare prefers a complete folder (#13872): the official launcher's
+/// download that stopped after the jar would otherwise be the one handed to Prepare, which then
+/// fails. None when the game's files are reused and only the assets are needed.
 pub fn resolve(
     chosen: &Path,
     pins: &Pins,
     known: &[(&'static str, PathBuf)],
     linked: &Path,
+    whole: Option<&Path>,
     fetch: Fetch,
     log: &dyn Fn(String),
 ) -> Result<Resolved, String> {
     let mut checked = Vec::new();
     let mut found = None;
+    let mut incomplete = None;
+    // Another launcher's folder missing a library is linked when no folder is complete: its
+    // libraries are then downloaded (`download_libraries`), not the whole game.
+    let mut repairable = None;
+    let mut look = |name: &'static str, dir: &Path| {
+        let found = find(dir, pins)?;
+        let Some(library) = whole.and_then(|imported| missing_library(&found, imported)) else {
+            return Ok(found);
+        };
+        let file = library.file_name().unwrap_or_default().to_string_lossy();
+        let missing = format!("its libraries are incomplete: {file} is missing");
+        incomplete.get_or_insert_with(|| file.into_owned());
+        if !found.official_layout(&pins.version) {
+            repairable.get_or_insert((name, found));
+        }
+        Err(missing)
+    };
     // The chosen folder, the folders above it (an instance's own folder may be chosen), and,
     // when it is inside a Prism or MultiMC instance tree or a Dawn Client folder, the launcher
     // root that holds their shared `libraries` (#693).
@@ -393,7 +462,7 @@ pub fn resolve(
         }
     }
     for dir in dirs {
-        match find(&dir, pins) {
+        match look("the chosen folder", &dir) {
             Ok(f) => {
                 found = Some(("the chosen folder", f));
                 break;
@@ -407,13 +476,13 @@ pub fn resolve(
         if found.is_some() {
             break;
         }
-        match find(dir, pins) {
+        match look(name, dir) {
             Ok(f) => found = Some((name, f)),
             Err(missing) => checked.push((dir.clone(), format!("{name}: {missing}"))),
         }
     }
-    let Some((name, found)) = found else {
-        return Ok(Resolved::NotFound(checked));
+    let Some((name, found)) = found.or(repairable) else {
+        return Ok(Resolved::NotFound(checked, incomplete));
     };
     log(format!(
         "Using Minecraft {} from {name} ({})",
@@ -424,25 +493,87 @@ pub fn resolve(
         return Ok(Resolved::Folder(found.base));
     }
     link_official_layout(&found, pins, linked, fetch, log)?;
+    if let Some(imported) = whole {
+        download_libraries(linked, pins, imported, fetch, log);
+    }
     Ok(Resolved::Folder(linked.to_path_buf()))
 }
 
-/// The pinned version JSON at `path`, from piston-meta (by its sha1) unless it is there.
+/// The client libraries the version file in `linked` lists that the other launcher's folder
+/// lacks or keeps another build of (Prism Launcher's Mojang-patched LWJGL, #21403), each from the
+/// version file's URL and checked against its size and sha1, into the version's import
+/// (`imported`), which Prepare then keeps. The launcher's own folder is left as it is. A download
+/// that fails is a line in the log: Prepare then names the library and the download that has it.
+/// Like the version file's, these few files don't wait on a cancel. The URLs and checksums come
+/// only from the version file's bytes read once and checked against the pins: one changed
+/// after it was linked downloads nothing.
+fn download_libraries(
+    linked: &Path,
+    pins: &Pins,
+    imported: &Path,
+    fetch: Fetch,
+    log: &dyn Fn(String),
+) {
+    let v = &pins.version;
+    let manifest = linked.join("versions").join(v).join(format!("{v}.json"));
+    let Ok(manifest) = fs::read(&manifest) else {
+        return;
+    };
+    if !pins.manifests.contains(&sha1_hex(&manifest)) {
+        log(format!(
+            "{} is not the pinned {v} version file: no libraries are downloaded",
+            linked.join("versions").join(v).display()
+        ));
+        return;
+    }
+    let files: Vec<crate::downloads::Artifact> =
+        horizon_platform::prepare::artifacts::libraries_to_download(
+            &linked.join("libraries"),
+            &manifest,
+            imported,
+        )
+        .into_iter()
+        .map(|library| crate::downloads::Artifact {
+            url: library.url,
+            path: library.destination,
+            sha1: library.sha1,
+            size: library.size,
+        })
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    log(format!(
+        "Downloading {} libraries the folder lacks or has another build of from Mojang",
+        files.len()
+    ));
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    if let Err(e) = crate::mojang::fetch_all(&files, crate::mojang::JOBS, fetch, &cancel, log) {
+        log(format!("A library could not be downloaded: {e}"));
+    }
+}
+
+/// The pinned version JSON at `path`, from piston-meta (by its sha1) unless it is there; its
+/// bytes, as checked, for the caller to read instead of the path again.
 pub(crate) fn fetch_manifest(
     pins: &Pins,
     path: &Path,
     fetch: Fetch,
     log: &dyn Fn(String),
-) -> Result<(), String> {
-    if pins.manifest_accepted(path) {
-        return Ok(());
+) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = fs::read(path)
+        .ok()
+        .filter(|bytes| pins.manifests.contains(&sha1_hex(bytes)))
+    {
+        return Ok(bytes);
     }
     let (v, sha1) = (&pins.version, &pins.manifests[0]);
     log(format!("Downloading the {v} version file from Mojang"));
     let url = format!("https://piston-meta.mojang.com/v1/packages/{sha1}/{v}.json");
     let body =
         fetch_checked(fetch, &url, sha1).map_err(|e| format!("Mojang's {v} version file {e}"))?;
-    write_file(path, &body)
+    write_file(path, &body)?;
+    Ok(body)
 }
 
 pub(crate) fn sha1_hex(data: &[u8]) -> String {
@@ -461,17 +592,84 @@ pub(crate) fn fetch_checked(fetch: Fetch, url: &str, sha1: &str) -> Result<Vec<u
     }
 }
 
-/// Writes a file whole: a partial one never takes its place.
+/// Writes a file whole: a partial one never takes its place. The partial file is this write's
+/// own, created new beside it, so two preparations downloading the same file at once never
+/// truncate or rename each other's.
 pub(crate) fn write_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    write_file_with(path, data, &WRITES)
+}
+
+/// [`write_file`], numbering its partial files from `writes`.
+fn write_file_with(path: &Path, data: &[u8], writes: &AtomicUsize) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::Ordering::Relaxed;
     let error = |e: std::io::Error| format!("{}: {e}", path.display());
     fs::create_dir_all(path.parent().unwrap()).map_err(error)?;
-    let partial = path.with_file_name(format!(
-        "{}.partial",
-        path.file_name().unwrap().to_string_lossy()
-    ));
-    fs::write(&partial, data)
-        .and_then(|_| fs::rename(&partial, path))
-        .map_err(error)
+    let name = path.file_name().unwrap().to_string_lossy();
+    let (partial, mut file) = loop {
+        let partial = path.with_file_name(format!(
+            ".{name}.partial-{}-{}",
+            std::process::id(),
+            writes.fetch_add(1, Relaxed)
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+        {
+            Ok(file) => break (partial, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(error(e)),
+        }
+    };
+    file.write_all(data)
+        .and_then(|_| {
+            drop(file);
+            fs::rename(&partial, path)
+        })
+        .map_err(|e| {
+            // A full disk leaves no half-written file behind.
+            let _ = fs::remove_file(&partial);
+            error(e)
+        })
+}
+
+/// The folder in the launcher's data that other launchers' files are linked into.
+pub(crate) const LINKED: &str = "linked-minecraft";
+
+/// The links preparing makes in `launcher`'s [`LINKED`] folder: to another launcher's files,
+/// remade by every prepare, so a move of the launcher's data leaves them out. None is followed,
+/// and a real file or folder at one of these paths is not listed (it is the player's to keep).
+pub(crate) fn linked_layout_links(launcher: &Path) -> Vec<PathBuf> {
+    // Each folder on the way must be a folder itself: a linked one is the copy's to refuse.
+    let plain_dir = |dir: &Path| fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    // Symlinks and junctions only (name-surrogate reparse points on Windows): a cloud
+    // placeholder folder is a reparse point too, and is the player's.
+    let is_link =
+        |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let linked = launcher.join(LINKED);
+    if !(plain_dir(launcher) && plain_dir(linked.as_path())) {
+        return Vec::new();
+    }
+    let mut links = vec![linked.join("libraries"), linked.join("assets")];
+    // Only Unix links the client jar; Windows hard-links or copies it.
+    #[cfg(unix)]
+    {
+        let versions = linked.join("versions");
+        if plain_dir(versions.as_path()) {
+            for entry in fs::read_dir(&versions).into_iter().flatten().flatten() {
+                let version = entry.path();
+                if plain_dir(version.as_path()) {
+                    let mut jar = entry.file_name();
+                    jar.push(".jar");
+                    links.push(version.join(jar));
+                }
+            }
+        }
+    }
+    links.retain(|path| is_link(path.as_path()));
+    links
 }
 
 /// Links a launcher's files into the official layout in `linked`: the client jar as
@@ -488,10 +686,17 @@ fn link_official_layout(
     let versions = linked.join("versions").join(v);
     fs::create_dir_all(&versions).map_err(|e| format!("{}: {e}", versions.display()))?;
     let manifest = versions.join(format!("{v}.json"));
-    if let Some(source) = &found.manifest {
-        fs::copy(source, &manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    } else {
-        fetch_manifest(pins, &manifest, fetch, log)?;
+    // The launcher's own version file, read once and written only when those bytes are pinned.
+    let pinned = found
+        .manifest
+        .as_ref()
+        .and_then(|source| fs::read(source).ok())
+        .filter(|bytes| pins.manifests.contains(&sha1_hex(bytes)));
+    match pinned {
+        Some(bytes) => write_file(&manifest, &bytes)?,
+        None => {
+            fetch_manifest(pins, &manifest, fetch, log)?;
+        }
     }
     link(&found.client, &versions.join(format!("{v}.jar")))?;
     for dir in ["libraries", "assets"] {
@@ -539,22 +744,35 @@ fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
 }
 
 /// Makes `link` a junction to the folder `target` (no admin rights needed, unlike a symlink). The
-/// error carries cmd's own message ("Access is denied", "The system cannot find the path…").
+/// error carries cmd's own message when cmd fails ("Access is denied", "The system cannot find the
+/// path…"), and the reason a path cmd would expand, or can't take, is refused.
 #[cfg(windows)]
 pub(crate) fn junction(target: &Path, link: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
-    // Always quoted: cmd reads `&`, `^` or `(` in an unquoted path (a user folder may have
-    // them) as its own syntax. A Windows path never holds a quote.
-    let quoted = |path: &Path| {
-        let mut arg = std::ffi::OsString::from("\"");
-        arg.push(path);
-        arg.push("\"");
-        arg
+    // `/D` skips cmd's AutoRun registry command (for example, ANSICon), which
+    // can otherwise change or fail the junction command before it runs.
+    // Always quoted: cmd reads `&`, `^` or `(` in an unquoted path (a user
+    // folder may have them) as its own syntax. Quotes are not enough for
+    // everything: cmd expands `%NAME%` and takes `"` as its own syntax inside
+    // them too, so a path holding either would silently link elsewhere (or
+    // nowhere) with a success exit code (#18411). Such paths are refused, as
+    // the server installer refuses them.
+    let quoted = |path: &Path| -> std::io::Result<String> {
+        let text = path.to_str().ok_or_else(|| {
+            std::io::Error::other(format!("{}: not a path cmd can take", path.display()))
+        })?;
+        if text.contains(['%', '"']) {
+            return Err(std::io::Error::other(format!(
+                "{text}: a folder whose path holds % or \" can't be linked; move the game folder \
+                 elsewhere"
+            )));
+        }
+        Ok(format!("\"{text}\""))
     };
     let out = crate::process::command("cmd")
-        .args(["/C", "mklink", "/J"])
-        .raw_arg(quoted(link))
-        .raw_arg(quoted(target))
+        .args(["/D", "/C", "mklink", "/J"])
+        .raw_arg(quoted(link)?)
+        .raw_arg(quoted(target)?)
         .output()?;
     if out.status.success() {
         return Ok(());

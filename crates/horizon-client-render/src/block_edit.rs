@@ -6,7 +6,7 @@
 //! section changed is remeshed once.
 use crate::chunk::index;
 use crate::fast_hash::FxHashMap;
-use crate::world::World;
+use crate::world::{RECORDER_WRITES_KEPT, World, recorder_order};
 
 /// A run of one column, resolved: blocks `y0..=y1` of column (x, z) set to
 /// `state` where filter `only` (if any) passes the block there.
@@ -62,6 +62,7 @@ impl World {
     /// goes in `bulk_log` instead, sent whole), no `path_writes` (mobs'
     /// paths are not recomputed for these blocks) and no `light_edits` (the
     /// chunk and its neighbours are lit again whole, through `dirty_light`).
+    /// Only the anticheat recorder's `recorder_writes` takes each block.
     pub fn edit_runs(
         &mut self,
         runs: &[Run],
@@ -132,6 +133,11 @@ impl World {
                         vals[at] = r.state;
                         changed[s] = true;
                         any += 1;
+                        if let Some(writes) = &mut self.recorder_writes
+                            && writes.len() < RECORDER_WRITES_KEPT
+                        {
+                            writes.push(((r.x, yy, r.z), old, r.state, recorder_order()));
+                        }
                         if tracked_memo.get(old, &mut tracked)
                             || tracked_memo.get(r.state, &mut tracked)
                         {
@@ -146,17 +152,20 @@ impl World {
             }
             out.changed += any;
             out.chunks += 1;
-            let chunk =
-                std::sync::Arc::make_mut(self.chunks.get_mut(&key).expect("looked up above"));
-            for s in 0..sections {
-                if changed[s]
-                    && let Some(v) = &values[s]
-                {
-                    chunk.replace_blocks(s, v);
-                }
-            }
+            self.chunks
+                .mutate_chunk(key, |chunk| {
+                    let chunk = std::sync::Arc::make_mut(chunk);
+                    for s in 0..sections {
+                        if changed[s]
+                            && let Some(v) = &values[s]
+                        {
+                            chunk.replace_blocks(s, v);
+                        }
+                    }
+                })
+                .expect("looked up above");
             self.revision = self.revision.wrapping_add(1);
-            self.modified.insert(key);
+            self.mark_dirty(key);
             if self.block_log.is_some() {
                 self.bulk_log.insert(key);
             }
@@ -266,6 +275,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn tracked_states_are_reported() {
         let mut w = world();
         let out = w.edit_runs(&[run(1, 1, 60, 65, 3, None)], |_, _| true, |s| s == 3);

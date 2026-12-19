@@ -301,8 +301,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 state: source_state,
                 kind: "push_entities_up",
             });
-            self.set_block_and_update(source_pos, b.default_of(b.named.clay));
-            self.game_event(source_pos, "minecraft:block_change");
+            let next = b.default_of(b.named.clay);
+            self.set_block_and_update(source_pos, next);
+            self.game_event_state(source_pos, "minecraft:block_change", next);
             self.level_event(1504, tip, 0);
         } else if let Some(cauldron) = self.dripstone_find_cauldron(tip, fluid) {
             self.level_event(1504, tip, 0);

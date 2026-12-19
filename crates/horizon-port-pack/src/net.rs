@@ -47,15 +47,185 @@ fn spec_for(url: &str) -> Option<String> {
 }
 
 /// An agent for downloading `url`: through the proxy when one is set, unless `url` is a host that
-/// must be reached directly.
+/// must be reached directly. Only sets `timeout_read` (no whole-request timeout) so large archive
+/// downloads (such as SDK mirrors) are not aborted mid-transfer.
 pub fn agent(url: &str) -> ureq::Agent {
     keep("port-pack", spec_for(url).as_deref(), |proxy| {
-        let builder = ureq::AgentBuilder::new();
+        let builder = ureq::AgentBuilder::new().timeout_read(std::time::Duration::from_secs(30));
         match proxy {
             Some(proxy) => builder.proxy(proxy).build(),
             None => builder.build(),
         }
     })
+}
+
+/// An agent for short metadata/checksum lookups (Modrinth API, `.sha1` sidecars): bounds both
+/// per-read stalls and overall request time so slow-drip responses cannot hang verification.
+pub(crate) fn lookup_agent(url: &str) -> ureq::Agent {
+    keep("port-pack-lookup", spec_for(url).as_deref(), |proxy| {
+        let builder = ureq::AgentBuilder::new()
+            .timeout_read(std::time::Duration::from_secs(30))
+            .timeout(std::time::Duration::from_secs(60));
+        match proxy {
+            Some(proxy) => builder.proxy(proxy).build(),
+            None => builder.build(),
+        }
+    })
+}
+
+/// Only transport and host failures can leave a jar unchecked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FetchError {
+    Unavailable(String),
+    Failed(String),
+}
+
+impl From<FetchError> for String {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Unavailable(reason) | FetchError::Failed(reason) => reason,
+        }
+    }
+}
+
+/// GET from allowed HTTPS hosts, validating every redirect before contacting it.
+pub(crate) fn get_from_hosts(
+    url: &str,
+    hosts: &[&str],
+) -> Result<Option<ureq::Response>, FetchError> {
+    follow(url, hosts, |address| {
+        let agent = keep(
+            "port-pack-no-redirect",
+            spec_for(address).as_deref(),
+            |proxy| {
+                let builder = ureq::AgentBuilder::new()
+                    .timeout_read(std::time::Duration::from_secs(30))
+                    .timeout(crate::fetch::MAX_TRANSFER)
+                    .redirects(0);
+                match proxy {
+                    Some(proxy) => builder.proxy(proxy).build(),
+                    None => builder.build(),
+                }
+            },
+        );
+        match agent
+            .get(address)
+            .set("User-Agent", crate::modrinth::AGENT)
+            .call()
+        {
+            Ok(response) => Ok(Some(response)),
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(error) => Err(FetchError::Unavailable(format!("{address}: {error}"))),
+        }
+    })
+}
+
+fn follow(
+    url: &str,
+    hosts: &[&str],
+    mut request: impl FnMut(&str) -> Result<Option<ureq::Response>, FetchError>,
+) -> Result<Option<ureq::Response>, FetchError> {
+    let mut current = checked_url(url, hosts).map_err(FetchError::Failed)?;
+    for _ in 0..=5 {
+        let Some(response) = request(current.as_str())? else {
+            return Ok(None);
+        };
+        if !(300..400).contains(&response.status()) {
+            return Ok(Some(response));
+        }
+        let location = response
+            .header("Location")
+            .ok_or_else(|| FetchError::Failed("Redirect without Location".into()))?;
+        let next = current
+            .join(location)
+            .map_err(|e| FetchError::Failed(e.to_string()))?;
+        current = checked_url(next.as_str(), hosts).map_err(FetchError::Failed)?;
+    }
+    Err(FetchError::Failed("Too many redirects".into()))
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use super::*;
+    #[test]
+    fn checks_each_redirect_before_requesting_it() {
+        let mut seen = Vec::new();
+        let result = follow("https://cdn.modrinth.com/a", &["cdn.modrinth.com"], |url| {
+            seen.push(url.to_owned());
+            let raw = if seen.len() == 1 {
+                "HTTP/1.1 302 Found\r\nLocation: /b\r\n\r\n"
+            } else {
+                "HTTP/1.1 302 Found\r\nLocation: https://evil.example/steal\r\n\r\n"
+            };
+            Ok(Some(raw.parse().unwrap()))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            seen,
+            ["https://cdn.modrinth.com/a", "https://cdn.modrinth.com/b"]
+        );
+        let mut seen = Vec::new();
+        let result = follow("https://github.com/a", &["github.com", "release-assets.githubusercontent.com"], |url| {
+            seen.push(url.to_owned());
+            let raw = if seen.len() == 1 {
+                "HTTP/1.1 302 Found\r\nLocation: https://release-assets.githubusercontent.com/file\r\n\r\n"
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+            };
+            Ok(Some(raw.parse().unwrap()))
+        }).unwrap();
+        assert!(result.is_some());
+        assert_eq!(seen.len(), 2);
+        for url in [
+            "http://cdn.modrinth.com/a",
+            "https://cdn.modrinth.com.evil/a",
+            "https://user@cdn.modrinth.com/a",
+            "https://cdn.modrinth.com:444/a",
+        ] {
+            assert!(checked_url(url, &["cdn.modrinth.com"]).is_err());
+        }
+        let mut count = 0;
+        assert!(
+            follow("https://cdn.modrinth.com/a", &["cdn.modrinth.com"], |_| {
+                count += 1;
+                Ok(Some(
+                    "HTTP/1.1 302 Found\r\nLocation: /a\r\n\r\n"
+                        .parse()
+                        .unwrap(),
+                ))
+            })
+            .is_err()
+        );
+        assert_eq!(count, 6);
+        assert!(
+            follow("https://cdn.modrinth.com/a", &["cdn.modrinth.com"], |_| Ok(
+                None
+            ))
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            follow(
+                "https://cdn.modrinth.com/a",
+                &["cdn.modrinth.com"],
+                |_| Err(FetchError::Unavailable("network failure".into()))
+            )
+            .is_err()
+        );
+    }
+}
+
+fn checked_url(address: &str, hosts: &[&str]) -> Result<url::Url, String> {
+    let url = url::Url::parse(address).map_err(|e| e.to_string())?;
+    if url.scheme() != "https"
+        || !url.host_str().is_some_and(|host| hosts.contains(&host))
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Refused download URL outside allowed HTTPS hosts".into());
+    }
+    Ok(url)
 }
 
 /// The agent `url` is fetched with, built by `build` and then kept for the next request that names
@@ -86,6 +256,13 @@ pub fn keep(
     agent
 }
 
+/// What is said when the proxy setting can't be used: neither the setting (it can hold a password
+/// or a query) nor ureq's error, which can quote it.
+const REJECTED: &str = concat!(
+    "The proxy setting (the launcher's, or HTTPS_PROXY, HTTP_PROXY or ALL_PROXY) can't be used ",
+    "and is ignored: downloads go without a proxy."
+);
+
 /// `spec` as a proxy, when it is one. An address that can't be used is said once: a download left
 /// to go direct would otherwise fail with nothing pointing at the proxy.
 pub fn parse(spec: &str) -> Option<ureq::Proxy> {
@@ -95,36 +272,77 @@ pub fn parse(spec: &str) -> Option<ureq::Proxy> {
         Some(rest) => format!("socks5://{rest}"),
         None => spec.to_owned(),
     };
-    match ureq::Proxy::new(&address) {
-        Ok(proxy) => Some(proxy),
-        Err(e) => {
-            say(&format!(
-                "The proxy address {} can't be used ({e}); downloads go without one.",
-                redacted(spec)
-            ));
+    match (refusal(&address), ureq::Proxy::new(&address)) {
+        (None, Ok(proxy)) => Some(proxy),
+        (why, _) => {
+            say(why.unwrap_or(REJECTED));
             None
         }
     }
 }
 
-/// `spec` as it may be shown: a user name and password in it become `***`. An address that can't
-/// be used is printed to stderr and shown in the launcher, and a proxy's credentials don't belong in
-/// either. Everything up to the last `@` is the credentials, so a password with an unescaped `/` or
-/// `@` is hidden too.
-pub fn redacted(spec: &str) -> String {
-    let (scheme, rest) = match spec.split_once("://") {
-        Some((scheme, rest)) => (format!("{scheme}://"), rest),
-        None => (String::new(), spec),
-    };
-    match rest.rfind('@') {
-        Some(at) => format!("{scheme}***@{}", &rest[at + 1..]),
-        None => spec.to_owned(),
+/// What is said of a proxy address with an IPv6 host: `ureq` splits the address at its colons,
+/// so `[::1]:3128` would become the host `[`.
+pub const IPV6_UNSUPPORTED: &str =
+    "IPv6 proxy addresses aren't supported; use a host name or an IPv4 address.";
+
+/// Why a proxy address is refused before `ureq` reads it, if it is. What is taken is an allowlist:
+///
+/// ```text
+/// [scheme "://"] [userinfo "@"] host [":" port] ["/"]
+/// host = letters, digits, "-", "." and "_", not starting or ending with "-" or "."
+/// port = 1 to 5 digits, 1..=65535
+/// ```
+///
+/// `ureq` keeps whatever else follows the host in the host it resolves, so a lookup's error would
+/// quote it, and it reads everything before the last `@` as credentials. So there is no `/` but
+/// one trailing, no `?`, `#`, `\`, white space or control character, and the host starts at the
+/// last `@`: a password can hold `@` and `%`, but none of those. The scheme is left to `ureq`.
+fn refusal(address: &str) -> Option<&'static str> {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.contains(['/', '?', '#', '\\'])
+        || rest.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Some(REJECTED);
     }
+    let authority = rest
+        .rsplit_once('@')
+        .map_or(rest, |(_, authority)| authority);
+    if authority.starts_with('[') {
+        return Some(IPV6_UNSUPPORTED);
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let host_ok = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        && !host.starts_with(['-', '.'])
+        && !host.ends_with(['-', '.']);
+    let port_ok = port.is_none_or(|port| {
+        (1..=5).contains(&port.len())
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u32>().is_ok_and(|n| (1..=65535).contains(&n))
+    });
+    (!(host_ok && port_ok)).then_some(REJECTED)
 }
 
 /// Whether `url` is reached without the proxy: a local address, or a host `NO_PROXY` names. The
-/// launcher asks this of its own requests, so both reach the same hosts directly.
+/// launcher asks this of its own requests, so both reach the same hosts directly. The host is
+/// read with the URL parser the HTTP clients use, not a raw-string split: the two disagree on a
+/// backslash in the authority and on non-canonical loopback spellings (`http://2130706433/`,
+/// `http://0x7f000001/`, `http://localhost./`, an expanded IPv6 loopback all parse to a loopback
+/// host), and classifying by the string while fetching by the parse would send a plain-http
+/// loopback address to the proxy — or read a remote one as local.
 pub fn direct(url: &str) -> bool {
+    if let Ok(parsed) = url::Url::parse(url) {
+        return parsed
+            .host_str()
+            .is_some_and(|host| local(host) || excluded(host, &no_proxy()));
+    }
     host_of(url).is_some_and(|host| local(host) || excluded(host, &no_proxy()))
 }
 
@@ -176,6 +394,9 @@ fn local(host: &str) -> bool {
         || host.ends_with(".localhost")
         || host == "::1"
         || host == "0.0.0.0"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
         || is_loopback_v4(&host)
 }
 
@@ -215,18 +436,34 @@ fn excluded(host: &str, no_proxy: &str) -> bool {
         })
 }
 
-/// A host without the brackets an IPv6 literal wears, lower case.
+/// A host without the brackets an IPv6 literal wears, a trailing dot, lower case.
 fn bare(host: &str) -> String {
-    host.trim().trim_matches(['[', ']']).to_ascii_lowercase()
+    host.trim()
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
 }
 
 /// Said once, however many downloads follow: a wrong address is one thing to report, not one
 /// report per file.
 fn say(what: &str) {
+    use std::io::Write as _;
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.swap(true, Ordering::Relaxed) {
-        eprintln!("{what}");
+        // A failed write is ignored: `eprintln!` would panic when stderr is closed, and the
+        // download still has to go on without the proxy.
+        let _ = writeln!(warnings(), "{what}");
     }
+}
+
+/// Where warnings go: stderr. A test run captures `eprint!`, not writes to stderr, so only the
+/// child run that reads them (`a_rejected_proxy_setting_is_never_printed`) writes there.
+fn warnings() -> Box<dyn std::io::Write> {
+    #[cfg(test)]
+    if std::env::var_os(tests::CHILD).is_none() {
+        return Box::new(std::io::sink());
+    }
+    Box::new(std::io::stderr())
 }
 
 /// The lock, even after a thread panicked while holding it: an address lost to a panic is worse
@@ -244,26 +481,6 @@ mod tests {
     fn alone() -> MutexGuard<'static, ()> {
         static TURN: Mutex<()> = Mutex::new(());
         lock(&TURN)
-    }
-
-    #[test]
-    fn credentials_are_not_shown() {
-        assert_eq!(redacted("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
-        assert_eq!(redacted("proxy.local:3128"), "proxy.local:3128");
-        assert_eq!(
-            redacted("http://user:pass@proxy.local:3128"),
-            "http://***@proxy.local:3128"
-        );
-        assert_eq!(
-            redacted("socks5://u:p@10.0.0.1:1080"),
-            "socks5://***@10.0.0.1:1080"
-        );
-        assert_eq!(
-            redacted("user:pass@proxy.local:3128"),
-            "***@proxy.local:3128"
-        );
-        assert_eq!(redacted("http://u:p/a@ss@proxy:1"), "http://***@proxy:1");
-        assert_eq!(redacted("http://user:pass@"), "http://***@");
     }
 
     #[test]
@@ -285,6 +502,16 @@ mod tests {
         assert!(direct("http://127.0.0.1:8130/api/v1/status"));
         assert!(direct("http://localhost/api/v1/status"));
         assert!(direct("https://[::1]:25565/"));
+        // Non-canonical spellings of the same loopback hosts parse to them, so they are
+        // reached directly too — never sent to a proxy in plain http.
+        assert!(direct("http://localhost./api/v1/status"));
+        assert!(direct("http://2130706433/api/v1/status"));
+        assert!(direct("http://0x7f000001/api/v1/status"));
+        assert!(direct("http://[0:0:0:0:0:0:0:1]:25565/"));
+        // A backslash ends the authority for the clients' parser: this connects to the
+        // first host, not the loopback name after the `\@`.
+        assert!(!direct("http://remote.example\\@127.0.0.1/x.jar"));
+        assert!(!direct("http://remote.example\\@localhost/x.jar"));
     }
 
     #[test]
@@ -318,8 +545,10 @@ mod tests {
         for host in [
             "localhost",
             "LOCALHOST",
+            "localhost.",
             "[::1]",
             "::1",
+            "[0:0:0:0:0:0:0:1]",
             "127.0.0.1",
             "127.1.2.3",
         ] {
@@ -373,6 +602,125 @@ mod tests {
         assert!(parse("socks3://127.0.0.1:7890").is_none());
     }
 
+    #[test]
+    fn a_proxy_address_with_a_path_or_query_is_refused() {
+        for spec in [
+            "http://proxy.local:3128/?code=SECRET",
+            "http://proxy.local?code=SECRET",
+            "http://proxy.local:3128/path",
+            "http://proxy.local:3128#SECRET",
+            "socks5h://u:p@proxy.local:1080/x",
+            // An `@` past the host, which a split at the last `@` would read as credentials.
+            "http://proxy.local:3128/a@evil.example:1",
+            "http://proxy.local:3128?x=a@evil.example:1",
+            "http://proxy.local:3128#a@evil.example:1",
+            // A password with `/`, `?` or `#` can't be told apart from a path, query or fragment.
+            "http://u:p/a?b#c@proxy.local:3128",
+            "http://proxy.local:3128//",
+        ] {
+            assert_eq!(refusal(spec), Some(REJECTED), "{spec}");
+            assert!(parse(spec).is_none(), "{spec}");
+        }
+        for spec in [
+            "http://proxy.local:3128/",
+            "http://user:p@ss@proxy.local:3128",
+            "socks5h://proxy.local:1080",
+        ] {
+            assert!(parse(spec).is_some(), "{spec}");
+        }
+    }
+
+    #[test]
+    fn only_a_host_and_a_port_are_taken_after_the_credentials() {
+        for spec in [
+            // A percent-encoded suffix, which `ureq` would resolve as part of the host.
+            "http://proxy.local%3Fcode%3DSECRET:3128",
+            // A backslash, which URL parsers read as a `/`, before an `@`.
+            "http://proxy.local:3128\\a@evil.example:1",
+            "http://",
+            "http://proxy local:3128",
+            "http://proxy.local:3128:1",
+            "http://::1",
+            "http://proxy.local:0",
+            "http://proxy.local:70000",
+            "http://proxy.local:http",
+            "http://proxy.local:",
+            "http://-proxy.local:3128",
+            "http://proxy.local.:3128",
+            "http://proxy.local:3128\t",
+        ] {
+            assert_eq!(refusal(spec), Some(REJECTED), "{spec:?}");
+            assert!(parse(spec).is_none(), "{spec:?}");
+        }
+        for spec in [
+            "http://user:p@ss@proxy.local:3128",
+            "http://user:p%40ss@proxy.local:3128",
+            "socks5://proxy_1.corp:1080/",
+            "http://127.0.0.1:7890",
+            "127.0.0.1:7890",
+            "http://proxy.local:65535",
+        ] {
+            assert_eq!(refusal(spec), None, "{spec}");
+            assert!(parse(spec).is_some(), "{spec}");
+        }
+    }
+
+    /// A refused address never becomes a `ureq` proxy, so no download error can quote it.
+    #[test]
+    fn a_refused_proxy_never_reaches_a_download_agent() {
+        let _turn = alone();
+        let spec = "http://proxy.local%3Fcode%3DSECRET:3128";
+        keep("refused-proxy-test", Some(spec), |proxy| {
+            assert!(proxy.is_none());
+            ureq::AgentBuilder::new().build()
+        });
+    }
+
+    #[test]
+    fn an_ipv6_proxy_address_is_refused() {
+        for spec in [
+            "http://[::1]:3128",
+            "http://[::1]:3128/",
+            "socks5://u:p@[2001:db8::1]:1080",
+        ] {
+            assert_eq!(refusal(spec), Some(IPV6_UNSUPPORTED), "{spec}");
+            assert!(parse(spec).is_none(), "{spec}");
+        }
+    }
+
+    /// Set in the child run of the test below: it parses the setting there, where nothing else
+    /// has printed the once-only warning yet. Only that run writes warnings to stderr.
+    pub(super) const CHILD: &str = "HORIZON_NET_REJECTED_PROXY_CHILD";
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_rejected_proxy_setting_is_never_printed() {
+        if std::env::var_os(CHILD).is_some() {
+            // `ureq` takes these; the warning is for the percent-encoded host and the query.
+            assert!(parse("http://proxy.invalid%3Fcode%3DSECRET:3128").is_none());
+            assert!(parse("http://user:SECRET@proxy.invalid:1080/?code=SECRET").is_none());
+            assert!(parse("socks3://user:SECRET@proxy.invalid:1080/?code=SECRET").is_none());
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "net::tests::a_rejected_proxy_setting_is_never_printed",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("can't be used and is ignored"), "{said}");
+        assert!(
+            !said.contains("SECRET") && !said.contains("proxy.invalid"),
+            "{said}"
+        );
+    }
+
     /// A stand-in SOCKS5 proxy: answers one request itself and returns the host it was asked for.
     fn socks5_proxy() -> (u16, std::thread::JoinHandle<String>) {
         use std::io::{BufRead, BufReader, Read, Write};
@@ -410,6 +758,7 @@ mod tests {
     /// `.invalid` never resolves here (RFC 2606), so the answer can only have come through the
     /// proxy, which is handed the name to resolve.
     #[test]
+    #[ignore = "daily"]
     fn a_request_goes_through_a_socks_proxy() {
         for scheme in ["socks5", "socks5h"] {
             let (port, server) = socks5_proxy();
